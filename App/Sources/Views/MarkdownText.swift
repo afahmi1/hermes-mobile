@@ -27,6 +27,20 @@ enum InlineMarkdown {
 
     /// Inline Markdown with `code` spans styled as chips that copy themselves when tapped.
     static func attributed(_ s: String, codeTint: Color = .accentColor) -> AttributedString {
+        // Converted once per text (and theme/tint), app-wide: a long reply was re-parsed every time a row
+        // reappeared, which the phone's hang reports showed taking seconds.
+        let key = "\(HMTheme.isThermocline ? 1 : 0)|\(codeTint)|\(s)" as NSString
+        if let hit = AttributedCache.shared.object(forKey: key) { return hit.value }
+        let made = convert(s, codeTint: codeTint)
+        AttributedCache.shared.setObject(AttributedBox(made), forKey: key, cost: s.utf16.count)
+        return made
+    }
+    final class AttributedBox { let value: AttributedString; init(_ v: AttributedString) { value = v } }
+    enum AttributedCache {
+        static let shared: NSCache<NSString, AttributedBox> = { let c = NSCache<NSString, AttributedBox>(); c.totalCostLimit = 12_000_000; return c }()
+    }
+
+    private static func convert(_ s: String, codeTint: Color) -> AttributedString {
         let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         var out = (try? AttributedString(markdown: s, options: opts)) ?? AttributedString(s)
         for run in out.runs {
@@ -49,7 +63,12 @@ enum InlineMarkdown {
         for run in out.runs {
             if let link = run.link, link.scheme?.hasPrefix("http") == true { out[run.range].link = phoneURL(link) }
         }
-        linkify(&out)
+        // Only text that can contain a local URL or a file path pays for the link scan (most replies can't).
+        if s.contains("localhost") || s.contains("127.0.0.1") || s.contains("0.0.0.0") || s.contains("~/")
+            || s.contains("/Users/") || s.contains("/tmp/") || s.contains("/private/") || s.contains("/var/")
+            || s.contains("/opt/") || s.contains("/Volumes/") || s.contains("/home/") {
+            linkify(&out)
+        }
         if HMTheme.isThermocline {
             for run in out.runs where run.link != nil { out[run.range].foregroundColor = HMDesign.link }
         }
@@ -154,9 +173,9 @@ struct MarkdownText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: HMDesign.medium) {
-            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
                 switch group {
-                case .prose(let blocks): ProseText(blocks: blocks, onQuote: onQuote)
+                case .prose(let blocks): ProseText(blocks: blocks, onQuote: onQuote, cacheKey: "\(text.hashValue)|\(text.utf16.count)|\(blocks.count)|\(index)")
                 case .other(let block): view(for: block)
                 }
             }
@@ -450,13 +469,26 @@ private struct SelectableText: UIViewRepresentable {
 struct ProseText: UIViewRepresentable {
     let blocks: [MarkdownBlock]
     var onQuote: ((String) -> Void)? = nil
+    /// Identifies this text across view lifetimes, so a row scrolling back into view reuses its built text and its
+    /// measured height instead of converting and laying the text out again.
+    var cacheKey: String? = nil
+
+    final class Built { let text: NSAttributedString; let sources: [(NSRange, String)]
+        init(_ t: NSAttributedString, _ s: [(NSRange, String)]) { text = t; sources = s } }
+    final class Height { let value: CGFloat; init(_ v: CGFloat) { value = v } }
+    enum Cache {
+        static let built: NSCache<NSString, Built> = { let c = NSCache<NSString, Built>(); c.totalCostLimit = 12_000_000; return c }()
+        static let heights: NSCache<NSString, Height> = { let c = NSCache<NSString, Height>(); c.countLimit = 4000; return c }()
+    }
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var typeSize
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        // TextKit 1: for read-only text it lays out once and is far cheaper than TextKit 2, which recomputed
+        // caret and scroll geometry every time SwiftUI set the row's frame (a quarter of all scrolling time).
+        let view = UITextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
@@ -476,7 +508,15 @@ struct ProseText: UIViewRepresentable {
         // Build and hand over the text only when it actually changed (or the text size did). Rebuilding and
         // comparing it on every update of the chat screen is what made long chats stutter.
         if c.blocks != blocks || c.typeSize != typeSize {
-            let built = Self.build(blocks)
+            let key = cacheKey.map { "\($0)|\(typeSize)|\(HMTheme.isThermocline)" as NSString }
+            let built: (text: NSAttributedString, sources: [(NSRange, String)])
+            if let key, let hit = Cache.built.object(forKey: key) {
+                built = (hit.text, hit.sources)
+            } else {
+                built = Self.build(blocks)
+                if let key { Cache.built.setObject(Built(built.text, built.sources), forKey: key, cost: built.text.length) }
+            }
+            c.key = key
             c.blocks = blocks
             c.typeSize = typeSize
             c.sources = built.sources
@@ -492,7 +532,14 @@ struct ProseText: UIViewRepresentable {
         // same question many times while scrolling. Measure once per width; a text change clears it.
         let c = context.coordinator
         if let h = c.heights[width] { return CGSize(width: width, height: h) }
-        let h = ceil(uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        let shared = c.key.map { "\($0)|\(width)" as NSString }
+        let h: CGFloat
+        if let shared, let hit = Cache.heights.object(forKey: shared) {
+            h = hit.value
+        } else {
+            h = ceil(uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+            if let shared { Cache.heights.setObject(Height(h), forKey: shared) }
+        }
         if c.heights.count > 6 { c.heights.removeAll() }
         c.heights[width] = h
         return CGSize(width: width, height: h)
@@ -500,6 +547,7 @@ struct ProseText: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var blocks: [MarkdownBlock]?
+        var key: NSString?
         var typeSize: DynamicTypeSize?
         var heights: [CGFloat: CGFloat] = [:]
         var openURL: OpenURLAction?
