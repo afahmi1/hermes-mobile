@@ -31,14 +31,14 @@ struct SignInView: View {
                         HStack(spacing: HMDesign.small) {
                             if HMTheme.isThermocline {
                                 HorizonEyeMark().frame(width: 48).accessibilityHidden(true)
-                                Text("Hermes").font(.largeTitle.weight(.semibold)).tracking(-0.7)
+                                Text("Prometheus").font(.largeTitle.weight(.semibold)).tracking(-0.7)
                                     .foregroundStyle(Thermocline.text).accessibilityAddTraits(.isHeader)
                             } else {
                                 Image(systemName: "flame.fill").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
-                                Text("Hermes").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                                Text("Prometheus").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                             }
                         }
-                        Text(adding ? "Add a gateway." : "Sign in to your gateway.")
+                        Text(adding ? "Add a Hermes gateway." : "Sign in to your Hermes gateway.")
                             .font(.subheadline).foregroundStyle(HMDesign.text2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, HMDesign.small)

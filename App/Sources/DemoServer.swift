@@ -393,13 +393,13 @@ enum DemoFixtures {
     ]
 
     static let bots: [[String: Any]] = [
-        ["id": "default", "name": "Muad'Dib", "blurb": "Front door. Quick answers, Mac control and building things.",
+        ["id": "default", "name": "Atlas", "blurb": "Front door. Quick answers, Mac control and building things.",
          "model": "claude-opus-5-5", "provider": "anthropic", "reachable": true, "front": true,
          "skills": ["thermocline", "hermes-mobile", "swarm-orchestration", "imessage", "github", "macos-native-app"]],
         ["id": "research", "name": "Research", "blurb": "Peer-reviewed evidence, multilingual search and the STEM briefing.",
          "model": "gpt-6.2-sol", "provider": "openai-codex", "reachable": true, "front": false,
          "skills": ["global-literature-search", "arxiv", "grounded-citations"]],
-        ["id": "career", "name": "Master Splinter", "blurb": "Job search, FSE2 readiness, resumes and interview prep.",
+        ["id": "career", "name": "Mentor", "blurb": "Job search, FSE2 readiness, resumes and interview prep.",
          "model": "claude-sonnet-5-5", "provider": "anthropic", "reachable": true, "front": false,
          "skills": ["job-outreach-drafting", "docx"]],
         ["id": "3d-printing", "name": "3D Printing", "blurb": "Turns requests and photos into print-checked STLs.",
@@ -772,7 +772,7 @@ enum DemoFixtures {
     static let manageBots: [String: Any] = [
         "personas": [["id": "persona-editor", "name": "Editor", "persona": "Tightens drafts to short, active sentences.",
                       "host": "default"]],
-        "hosts": [["id": "default", "name": "Muad'Dib"]],
+        "hosts": [["id": "default", "name": "Atlas"]],
         "manageable": ["3d-printing", "sandbox"],
     ]
 }

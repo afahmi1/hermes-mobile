@@ -42,6 +42,10 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 66, items: [
+            WhatsNewItem(symbol: "flame", text: "The app is called Prometheus everywhere, sign-in to Settings"),
+            WhatsNewItem(symbol: "sparkles.rectangle.stack", text: "Sample chats use neutral agent names"),
+        ]),
         WhatsNewRelease(build: 65, items: [
             .fix("A queued message no longer shows twice when its turn starts"),
             .fix("The Mac's chat engine could freeze until restarted; fixed"),

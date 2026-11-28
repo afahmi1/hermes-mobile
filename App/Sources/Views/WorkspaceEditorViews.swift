@@ -433,7 +433,7 @@ struct ReferenceDetailView: View {
     var body: some View {
         List {
             Section {
-                Text("A reference to a file on your Mac. Hermes Mobile doesn't open, copy or change the original. You can start a separate Workspace file with the same name and type or import its text yourself; edits there never reach the Mac file.")
+                Text("A reference to a file on your Mac. Prometheus doesn't open, copy or change the original. You can start a separate Workspace file with the same name and type or import its text yourself; edits there never reach the Mac file.")
             }.hmRows()
             Section {
                 LabeledContent("Root", value: reference.rootName)
