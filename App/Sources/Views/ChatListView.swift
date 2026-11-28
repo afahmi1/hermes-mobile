@@ -839,7 +839,7 @@ struct SessionRow: View {
         // "Mobile" on every row is noise in your own inbox; other sources (Telegram, desktop, cron) are worth a word.
         if !session.sourceLabel.isEmpty, session.sourceLabel != "Mobile" { parts.append(session.sourceLabel) }
         // The model's family and version is what differs between rows; the context size ("1M") doesn't.
-        if let m = session.model, !m.isEmpty { parts.append(ModelName.short(m).components(separatedBy: " · ").first ?? m) }
+        if let m = session.shownModel, !m.isEmpty { parts.append(ModelName.short(m).components(separatedBy: " · ").first ?? m) }
         if let cost = session.cost?.rowLabel { parts.append(cost) }
         return parts
     }

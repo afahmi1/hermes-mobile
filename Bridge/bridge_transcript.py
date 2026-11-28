@@ -64,6 +64,14 @@ MAX_REFS = 20
 _BRIDGE_NOTE = re.compile(r"(?m)^[ \t]*The user (?:attached|sent) (?:an image|a file|a video clip|an audio file)\b"
                           r"(?: named (\"(?:[^\"\\\n]|\\.)*\"))?[^\n]*?"
                           r"Local file path: (\"(?:[^\"\\\n]|\\.)*\")[ \t]*$")
+# Documents, videos and image files the bridge hands over (bridge_turns._document_note): a bracketed note with the
+# display name in single quotes and an unquoted path after "saved at:". A small text file's content follows its note
+# ("[Content of NAME]:" to the next note or the end). None of it is the person's words.
+_DOC_NOTE = re.compile(
+    r"(?s)\[The user sent a text document: '([^'\n]*)'\. Its content has been included below\. The file is also saved "
+    r"at: ([^\]\n]+)\]\n\[Content of [^\]\n]*\]:\n.*?(?=\n\n\[The user sent |\nThe user (?:attached|sent) |\Z)"
+    r"|\[The user sent (?:a text document|a video|an image file|a document): '([^'\n]*)'[^\n]*?saved at: (/[^\n]+?)"
+    r"(?:\. |, but )[^\n]*\]")
 # The note for a photo sent as its original file (HEIC, PNG, a JPEG over the size cap): one line, the original's path
 # after "It is saved at", then where its JPEG copy is. The original is what the phone shows (iOS decodes HEIC).
 _PHOTO_NOTE = re.compile(r"(?m)^[ \t]*The user attached a photo named (\"(?:[^\"\\\n]|\\.)*\") \([^\n]*?\)\. "
@@ -530,6 +538,7 @@ def _marker_paths(text):
     paths = _IMAGE_AT.findall(text) + [_media_path(m) for m in _MEDIA.finditer(text)] + _MD_IMAGE.findall(text)
     paths += [p for p in (_json_path(raw) for _, raw in _BRIDGE_NOTE.findall(text)) if p]
     paths += [p for p in (_json_path(raw) for _, raw in _PHOTO_NOTE.findall(text)) if p]
+    paths += [(a or c, (b or d).strip())[1] for a, b, c, d in _DOC_NOTE.findall(text) if (b or d)]
     paths += mentioned_images(text)
     return paths + _AUDIO_NOTE.findall(text) + _PASTE_NOTE.findall(text)
 
@@ -576,6 +585,9 @@ def _refs(text, roots, bare=False):
                                               label=_json_path(m.group(1)) if m.group(1) else None), cleaned)
     cleaned = _PHOTO_NOTE.sub(lambda m: take(_json_path(m.group(2)), keep=gone_note(m),
                                              label=_json_path(m.group(1))), cleaned)
+    cleaned = _DOC_NOTE.sub(lambda m: take((m.group(2) or m.group(4) or "").strip(),
+                                           keep="📎 " + (m.group(1) or m.group(3) or "file"),
+                                           label=m.group(1) or m.group(3)), cleaned)
     cleaned = _AUDIO_NOTE.sub(lambda m: take(m.group(1).strip(), keep=""), cleaned)
     cleaned = _PASTE_NOTE.sub(lambda m: take(m.group(1).strip(), keep=m.group(0), gone=m.group(0)), cleaned)
     if bare:
