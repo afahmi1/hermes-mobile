@@ -98,6 +98,40 @@ class Sandbox(unittest.TestCase):
         with open(self.plist, "rb") as f:
             return plistlib.load(f)["EnvironmentVariables"]["HERMES_MOBILE_PORT"]
 
+    def fake_hermes_env(self, folder, marker):
+        """A Hermes install whose Python lives in hermes-agent/<folder> and announces itself as `marker`."""
+        root = self.home / ".hermes" / "hermes-agent"
+        (root / "hermes_cli").mkdir(parents=True, exist_ok=True)
+        (root / "hermes_cli" / "__init__.py").write_text("")
+        (root / "hermes_cli" / "gateway_client.py").write_text("")
+        for old in (".venv", "venv"):
+            shutil.rmtree(root / old, ignore_errors=True)
+        py = root / folder / "bin" / "python"
+        py.parent.mkdir(parents=True)
+        py.write_text('#!/bin/sh\nHM_WHICH=%s exec "%s" "$@"\n' % (marker, sys.executable))
+        py.chmod(0o755)
+
+    def test_hm_project_finds_hermes_python_after_a_hermes_update(self):
+        """The wrapper baked the install-time interpreter in. Hermes moves its environment on update, so hm-project
+        then pointed at a deleted venv. It must look Python up again, in this install's Hermes home."""
+        self.fake_hermes_env(".venv", "first")
+        r = self.run_install(HERMES_PYTHON=None)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        installed = self.home / "share" / "hermes-mobile" / "current" / "Bridge" / "hm_project.py"
+        installed.write_text("import os, sys\nprint(os.environ.get('HM_WHICH'), *sys.argv[1:])\n")
+        wrapper = self.home / ".local" / "bin" / "hm-project"
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
+        run = lambda **extra: subprocess.run([str(wrapper), "detect", "--json"], env={**env, **extra},
+                                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(run().stdout.strip(), "first detect --json")
+        self.fake_hermes_env("venv", "second")  # a Hermes update moved the environment
+        out = run(HERMES_HOME=str(self.home / "elsewhere" / "profiles" / "bot"))  # as a bot's terminal sets it
+        self.assertEqual(out.stdout.strip(), "second detect --json", out.stderr)
+        override = self.home / "custom-python"
+        override.write_text('#!/bin/sh\nHM_WHICH=override exec "%s" "$@"\n' % sys.executable)
+        override.chmod(0o755)
+        self.assertEqual(run(HERMES_PYTHON=str(override)).stdout.split()[0], "override")
+
     def calls_since(self, mark):
         return self.calls.read_text().splitlines()[mark:] if self.calls.exists() else []
 

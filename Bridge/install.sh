@@ -93,9 +93,21 @@ chmod +x "$HERE/run-bridge.sh"
 # local-only header, so it needs no key or PIN.
 BIN_DIR="$HOME/.local/bin"
 mkdir -p "$BIN_DIR"
+# Only the paths are fixed here, never the interpreter: Hermes moves its environment on every update, so a baked-in
+# python path left hm-project pointing at a deleted venv. The lookup uses this install's Hermes home (a bot's
+# terminal may set HERMES_HOME to its profile), and HERMES_PYTHON (set now or at run time) still wins.
+printf -v _q_here '%q' "$HERE"
+printf -v _q_home '%q' "$HERMES_HOME"
+_py_default=""
+if [[ -n "${HERMES_PYTHON:-}" ]]; then printf -v _py_default ': ${HERMES_PYTHON:=%q}' "$HERMES_PYTHON"; fi
 cat > "$BIN_DIR/hm-project" <<WRAP
 #!/bin/bash
-exec "$PY" "$HERE/hm_project.py" "\$@"
+source $_q_here/hermes-python.sh
+$_py_default
+_home=$_q_home
+HERMES_HOME="\$_home" hermes_python || {
+  echo "hm-project: couldn't find Hermes's Python under \$_home. Run Bridge/install.sh again." >&2; exit 78; }
+exec "\$PY" $_q_here/hm_project.py "\$@"
 WRAP
 chmod +x "$BIN_DIR/hm-project"
 
