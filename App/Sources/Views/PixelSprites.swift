@@ -6,8 +6,8 @@ import SwiftUI
 /// Macaw (Thermocline sampling/consensus.json and tokens): W/B/T wing shadow/deep blue/sky-lit,
 /// C blue-green back, G green crown, P pale cheek, Y/D gold/shade, I throat and bill, K bill edge, E eye.
 /// A dot leaves the layer beneath it unchanged. Frames read left to right in playback order.
-/// Rainbow trout: the salmon's frames recolored (olive back, silver flank, pink band) with black speckles (S).
-enum SpriteArt: String {
+/// Rainbow trout: the salmon's frames reskinned silver with a pink band (see `troutInk`).
+enum SpriteArt: String, CaseIterable {
     case salmon, macaw, trout
 
     private static let salmonInk: [Character: UInt32] = [
@@ -23,11 +23,25 @@ enum SpriteArt: String {
         "K": 0x515760,
     ]
 
-    /// Rainbow trout (Oncorhynchus mykiss): dark olive edge, silver-olive flank, the pink-magenta lateral band where
-    /// the salmon's flank highlight sits, an olive-green head, and black spots over the back and tail.
+    /// Rainbow trout: silver with a pink band. Hues are measured from Duane Raver's rainbow trout
+    /// for the US Fish and Wildlife Service (public domain; Wikimedia Commons
+    /// "Oncorhynchus mykiss mid res 150dpi.jpg", 1098 × 409) after a half-strength white balance
+    /// against its cream paper: the band's most saturated 5% of [380,195,620,225] is OKLCH hue 12.9.
+    /// Lightness and chroma are set in OKLCH so the flanks read silver: the painting's flank means
+    /// (#C3AA99, #B6ABA2) are warm from its paper and read tan at 16 pixels. The tail strokes keep
+    /// the salmon's keys (D/M/R), so the trout swims the salmon's exact frames. Zone's island uses
+    /// the same drawing (Shared/IslandFlipbook.swift).
     private static let troutInk: [Character: UInt32] = [
-        "D": 0x34452B, "G": 0x5F7A43, "R": 0xE07A96, "M": 0xC9CDB6,
-        "J": 0x3F5A2E, "O": 0x5E7D3E, "L": 0x93B25E, "X": 0x1B2313, "S": 0x1C2216,
+        // D shadow (L 0.42, olive h 112), M tail (L 0.70 C 0.035 h 100), R upper silver (L 0.82 C 0.018 h 110).
+        "D": 0x4D4F36, "M": 0xA39F87, "R": 0xC4C5B8,
+        // B olive back (L 0.62 C 0.06 h 112), S spot (L 0.28).
+        "B": 0x878A60, "S": 0x2B291E,
+        // P band (L 0.70 C 0.125 h 12.9), Q its light edge (L 0.80 C 0.08), C gill cover (L 0.62 C 0.125 h 8.9).
+        "P": 0xE17C88, "Q": 0xECA9AF, "C": 0xC46376,
+        // V silver (L 0.76 C 0.012, cool), W belly (L 0.93).
+        "V": 0xACB2B9, "W": 0xE5E8EC,
+        // O head (L 0.58 olive), J jaw shadow (L 0.40), L jaw silver (L 0.84), X eye (L 0.24).
+        "O": 0x7D7D53, "J": 0x494933, "L": 0xC6CBD1, "X": 0x212015,
     ]
 
     var ink: [Character: UInt32] {
@@ -38,7 +52,7 @@ enum SpriteArt: String {
         }
     }
     var halo: Color {
-        let hex: UInt32 = switch self { case .salmon: 0xC55050; case .macaw: 0x4899AC; case .trout: 0xD9728E }
+        let hex: UInt32 = switch self { case .salmon: 0xC55050; case .macaw: 0x4899AC; case .trout: 0xE17C88 }
         return Color(uiColor: UIColor(hex: hex))
     }
     var frames: [[[Character]]] {
@@ -72,38 +86,35 @@ enum SpriteArt: String {
         return grid
     }
 
+    // Pinned head, caudal peduncle bends first, then the forked tail follows through.
+    private static let strokes = [
+        Layer(10, 4, ["....DD", "..DMMD", "DMMMD", "..DMM", "....DD"]),
+        Layer(10, 3, ["....DD", "...DRD", "..DRD", "MMMD", "..DMMD", "....D"]),
+        Layer(10, 3, [".....D", "...DMD", "..RMD", "DMMMD", "...MD", "....D"]),
+        Layer(10, 4, ["....DD", "...DRD", "DMMMD", ".DMM", "...DMD"]),
+        Layer(10, 5, ["....DD", "DMMMMD", ".DMM", "..DMD", "....DD"]),
+        Layer(10, 5, ["....D", "DMMD", ".DMMD", "..DMMD", "...DMD", ".....D"]),
+        Layer(10, 5, [".....D", "DMMDMD", "..MMD", "...DMD", "....DD"]),
+        Layer(10, 4, [".....D", "...DMD", "DMMMD", "..DMM", "...DMD"]),
+    ]
+
     private static let swim: [[[Character]]] = {
         let body = Layer(0, 2, [
             "......DR", ".....DRRR", "..LOOMRRRD", ".LXOLRRRMMMD", "OOOLMRRMMMMD",
             "J..OOMMMMD", ".JJJJDDDR", ".....D.D",
         ])
-        // Pinned head, caudal peduncle bends first, then the forked tail follows through.
-        let strokes = [
-            Layer(10, 4, ["....DD", "..DMMD", "DMMMD", "..DMM", "....DD"]),
-            Layer(10, 3, ["....DD", "...DRD", "..DRD", "MMMD", "..DMMD", "....D"]),
-            Layer(10, 3, [".....D", "...DMD", "..RMD", "DMMMD", "...MD", "....D"]),
-            Layer(10, 4, ["....DD", "...DRD", "DMMMD", ".DMM", "...DMD"]),
-            Layer(10, 5, ["....DD", "DMMMMD", ".DMM", "..DMD", "....DD"]),
-            Layer(10, 5, ["....D", "DMMD", ".DMMD", "..DMMD", "...DMD", ".....D"]),
-            Layer(10, 5, [".....D", "DMMDMD", "..MMD", "...DMD", "....DD"]),
-            Layer(10, 4, [".....D", "...DMD", "DMMMD", "..DMM", "...DMD"]),
-        ]
         return strokes.map { compose($0, body) }
     }()
 
-    /// The salmon's strokes, recolored by row: olive back (G), the pink band along the side (R), a silvery belly (M),
-    /// and black speckles over the back and the tail.
-    private static let troutSwim: [[[Character]]] = swim.map { grid in
-        var g = grid
-        for y in 0..<height {
-            for x in 0..<width where g[y][x] == "M" || g[y][x] == "R" {
-                let tail = x >= 11
-                g[y][x] = y <= 4 ? "G" : (y <= 6 && !tail ? "R" : (tail ? "G" : "M"))
-                if (g[y][x] == "G") && (x * 2 + y) % 4 == 0 { g[y][x] = "S" }
-            }
-        }
-        return g
-    }
+    /// The salmon's silhouette, cell for cell, painted as a rainbow trout: a spotted olive back,
+    /// a pink gill cover running into the pink band along the flank, silver below and a white belly.
+    private static let troutSwim: [[[Character]]] = {
+        let body = Layer(0, 2, [
+            "......DS", ".....DBBB", "..OOOBSBBD", ".OXCRRRRSRRD", "OLLCPPPPPPPD",
+            "J..LLQQQVD", ".JJJJWWWV", ".....D.D",
+        ])
+        return strokes.map { compose($0, body) }
+    }()
 
     private static let flap: [[[Character]]] = {
         let body = Layer(1, 1, [
@@ -198,7 +209,7 @@ private struct SpriteFrame: View {
 }
 
 #if DEBUG
-/// Offline audit of the exact Canvas frames used in Settings and chat. `-HMDemo 1 -HMSpriteFrames salmon|macaw`.
+/// Offline audit of the exact Canvas frames used in Settings and chat. `-HMDemo 1 -HMSpriteFrames salmon|macaw|trout`.
 struct SpriteFrameStrip: View {
     let art: SpriteArt
     @Environment(\.thermoclineAccent) private var accent
