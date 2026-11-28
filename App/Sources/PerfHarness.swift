@@ -10,6 +10,11 @@ enum PerfHarness {
     static var enabled: Bool { UserDefaults.standard.bool(forKey: "HMPerfScroll") }
 
     static func run(_ proxy: ScrollViewProxy, ids: @escaping () -> [String]) async {
+        let kb = UserDefaults.standard.integer(forKey: "HMDraftCost")
+        if kb > 0 {
+            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("draftcost.json")
+            try? JSONSerialization.data(withJSONObject: oldDraftCosts(kb: kb), options: [.sortedKeys, .prettyPrinted]).write(to: url)
+        }
         guard enabled else { return }
         try? await Task.sleep(for: .seconds(4))            // let the page load and settle
         let all = ids()
@@ -39,6 +44,31 @@ enum PerfHarness {
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("perf.json")
         try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]).write(to: url)
         NSLog("HMPerf %@", report.description)
+    }
+
+    /// A long typed draft (`-HMDemoDraft <KB>`), the case that froze the phone.
+    nonisolated static func draft(kb: Int) -> String {
+        let line = "Need to add branching chats as a hold-menu option, and the latest button should be better designed.\n"
+        return String(repeating: line, count: max(1, kb * 1024 / line.utf8.count))
+    }
+
+    /// What the composer used to do with the draft on EVERY pass of the chat screen, timed once each (ms).
+    static func oldDraftCosts(kb: Int, width: CGFloat = 320) -> [String: Double] {
+        let text = draft(kb: kb)
+        func ms(_ work: () -> Void) -> Double { let t = CACurrentMediaTime(); work(); return (CACurrentMediaTime() - t) * 1000 }
+        let view = UITextView(); view.text = text
+        var out: [String: Double] = [:]
+        out["1 measure whole draft (boundingRect)"] = ms {
+            _ = (text as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                                                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                                attributes: [.font: UIFont.preferredFont(forTextStyle: .body)], context: nil)
+        }
+        out["2 copy draft out of the text view to compare"] = ms { _ = view.text != text + " " }
+        out["3 count characters + newlines (longDraft)"] = ms { _ = text.count > 140 || text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } >= 2 }
+        out["4 trim a copy, four times (send buttons)"] = ms { for _ in 0..<4 { _ = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+        out["5 split into words (/model check)"] = ms { _ = text.split(whereSeparator: \.isWhitespace).map(String.init).first }
+        out["total per pass"] = out.values.reduce(0, +)
+        return out
     }
 
     final class FrameMeter: NSObject {

@@ -59,11 +59,13 @@ struct ChatScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showRuntime = false
     @State private var sendTick = 0
-    @State private var showFullComposer = false
+    /// (`-HMOpenComposer 1` opens the full editor at launch, for screenshots.)
+    @State private var showFullComposer = UserDefaults.standard.bool(forKey: "HMOpenComposer")
     @State private var showSendAt = false
     @State private var previewedImage: UIImage?
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var landTick = 0
+    @State private var landing: Task<Void, Never>?
     @State private var pathPreview: URL?
     @State private var revealTimes = false
     @State private var showPicker = false
@@ -227,7 +229,11 @@ struct ChatScreen: View {
             // gets a whole transcript at once can otherwise sit past its content: a blank screen until you scroll.
             .onChange(of: landTick) { _, _ in land(proxy) }
             #if DEBUG
-            .task { await PerfHarness.run(proxy) { chat.items.map(\.id) } }
+            .task {
+                let kb = UserDefaults.standard.integer(forKey: "HMDemoDraft")
+                if kb > 0, chat.draft.isEmpty { chat.draft = PerfHarness.draft(kb: kb) }
+                await PerfHarness.run(proxy) { chat.items.map(\.id) }
+            }
             #endif
             .onAppear {
                 if followLatest { land(proxy) }
@@ -240,11 +246,7 @@ struct ChatScreen: View {
             // replaced by the fresh page (different row heights) without the list ever being empty in between.
             .task(id: chat.items.last?.id) {
                 guard !chat.items.isEmpty, followLatest else { return }
-                proxy.scrollTo("bottom", anchor: .bottom)
-                try? await Task.sleep(for: .milliseconds(150))
-                proxy.scrollTo("bottom", anchor: .bottom)
-                try? await Task.sleep(for: .milliseconds(450))
-                if followLatest { proxy.scrollTo("bottom", anchor: .bottom) }
+                land(proxy)
             }
             .overlay { if chat.isLoading { ProgressView("Loading messages…") } }
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -697,7 +699,7 @@ struct ChatScreen: View {
                     .accessibilityLabel("Stop reply")
                     // While Hermes replies, Send queues the message for right after this reply.
                     // Touch and hold to guide the current reply instead.
-                    let canQueue = !(preparingMedia || chat.updatingSchedule || (chat.combinedDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chat.draftAttachments.isEmpty))
+                    let canQueue = !(preparingMedia || chat.updatingSchedule || (chat.draftIsBlank && chat.draftAttachments.isEmpty))
                     Button { followUp("queue") } label: {
                         Group {
                             if HMTheme.isThermocline { HMSendGlyph(enabled: canQueue) }
@@ -721,7 +723,7 @@ struct ChatScreen: View {
                     .accessibilityHint("Queues after this reply. Touch and hold to guide or send later.")
                 } else {
                     let canSend = !(preparingMedia || chat.savingRuntime || chat.slashBusy || chat.updatingSchedule
-                                    || (chat.combinedDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chat.draftAttachments.isEmpty))
+                                    || (chat.draftIsBlank && chat.draftAttachments.isEmpty))
                     Button { send() } label: {
                         Group {
                             if HMTheme.isThermocline { HMSendGlyph(enabled: canSend) }
@@ -738,7 +740,7 @@ struct ChatScreen: View {
             .buttonStyle(.borderless)
             .padding(.horizontal, HMDesign.small).padding(.bottom, HMDesign.micro)
             // Send already queues. Guide only shows once there is something to say: an empty row costs a line of chat.
-            if chat.isRunning, !chat.combinedDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.draftAttachments.isEmpty {
+            if chat.isRunning, !chat.draftIsBlank || !chat.draftAttachments.isEmpty {
                 HStack(spacing: HMDesign.gutter) {
                     Button { followUp("steer") } label: {
                         Label("Guide this reply instead", systemImage: "arrow.turn.up.right").hmTouchTarget()
@@ -748,7 +750,7 @@ struct ChatScreen: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .font(.subheadline.weight(.medium))
-                .disabled(!chat.acceptsFollowUp || (chat.combinedDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chat.draftAttachments.isEmpty))
+                .disabled(!chat.acceptsFollowUp || (chat.draftIsBlank && chat.draftAttachments.isEmpty))
                 .padding(.horizontal, 16).padding(.bottom, 5)
             }
         }
@@ -760,8 +762,8 @@ struct ChatScreen: View {
         if !chat.draftAttachments.isEmpty { return "Remove attachments to send later" }
         if chat.sessionId == nil, chat.isRunning { return "Wait for the chat to start" }
         if chat.savingRuntime { return "Wait for the model to save" }
-        if chat.acceptsSlash(chat.combinedDraft)
-            || (chat.pastedTexts.isEmpty && ModelCommand.parse(chat.draft) != nil) { return "Commands can't be scheduled" }
+        if (chat.draft.isEmpty || chat.draft.first == "/" || chat.draft.first?.isWhitespace == true) && chat.acceptsSlash(chat.combinedDraft)
+            || (chat.pastedTexts.isEmpty && chat.draft.hasPrefix("/") && ModelCommand.parse(chat.draft) != nil) { return "Commands can't be scheduled" }
         return nil
     }
 
@@ -853,8 +855,11 @@ struct ChatScreen: View {
         .accessibilityLabel(preparingMedia ? "Preparing attachment" : "Add attachment")
     }
 
+    /// Worth offering the full editor. Byte counts and a bounded scan: counting characters or building the
+    /// combined draft walked the whole text on every pass of the composer.
     private var longDraft: Bool {
-        chat.combinedDraft.count > 140 || chat.draft.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } >= 2
+        if chat.draft.utf8.count > 140 || chat.pastedTexts.contains(where: { !$0.text.isEmpty }) { return true }
+        return chat.draft.utf8.lazy.filter { $0 == 10 }.prefix(2).count >= 2
     }
 
     static func hideKeyboard() {
@@ -927,14 +932,17 @@ struct ChatScreen: View {
     }
 
     /// Bottom, then again once rows have measured themselves (lazy rows report estimated heights first).
+    /// One landing at a time. Every scrollTo forces SwiftUI to lay the list out again; opening a chat used to fire
+    /// six of them back to back (appear, first page, reload, each with two retries), which the phone's hang
+    /// reports showed as the same layout pass running three times in a row. Now: land now, settle once.
     private func land(_ proxy: ScrollViewProxy) {
         followLatest = true
+        landing?.cancel()
         proxy.scrollTo("bottom", anchor: .bottom)
-        Task {
-            try? await Task.sleep(for: .milliseconds(120))
+        landing = Task {
+            try? await Task.sleep(for: .milliseconds(350))   // rows have measured themselves by now
+            guard !Task.isCancelled, followLatest else { return }
             proxy.scrollTo("bottom", anchor: .bottom)
-            try? await Task.sleep(for: .milliseconds(380))
-            if followLatest { proxy.scrollTo("bottom", anchor: .bottom) }
         }
     }
 
@@ -1580,14 +1588,21 @@ struct ComposerField: UIViewRepresentable {
         view.accessibilityLabel = placeholder
         view.placeholder = placeholder
         view.text = text
+        context.coordinator.current = text
         view.updatePlaceholder()
         return view
     }
 
     func updateUIView(_ view: PasteTextView, context: Context) {
-        context.coordinator.parent = self
-        if view.text != text {
+        let c = context.coordinator
+        c.parent = self
+        // Compared with the last value this field saw, not with `view.text`: reading a text view's text copies the
+        // whole draft, and this runs on every update of the chat screen. With a long draft that copy (plus the
+        // layout below) froze scrolling and made every chat slow to open.
+        if c.current != text {
+            c.current = text
             view.text = text
+            view.shortHeight = nil
         }
         view.placeholder = placeholder
         view.onPasteText = onPasteText
@@ -1598,19 +1613,24 @@ struct ComposerField: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: PasteTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        if expanded, let height = proposal.height, height.isFinite { return CGSize(width: width, height: height) }
+        // The full editor takes the space it's offered and scrolls inside; it never needs its text measured.
+        // (An unbounded offer used to fall through to measuring the whole draft: seconds for a long one.)
+        if expanded { return CGSize(width: width, height: proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 10_000) }
         let line = uiView.font?.lineHeight ?? 21
         // Five lines, then it scrolls: the transcript keeps the screen. Expand opens a full editor.
-        let height = min(max(uiView.textHeight(forWidth: width), line), line * 5)
-        return CGSize(width: width, height: height)
+        return CGSize(width: width, height: min(max(uiView.cappedHeight(forWidth: width, lines: 5), line), line * 5))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerField
         init(_ parent: ComposerField) { self.parent = parent }
+        /// What the field last showed or was told to show.
+        var current = ""
         func textViewDidChange(_ textView: UITextView) {
             let view = textView as? PasteTextView
-            if textView.text != parent.text { parent.text = textView.text }
+            let now = textView.text ?? ""          // one copy per edit, not one per comparison
+            view?.shortHeight = nil
+            if now != current { current = now; parent.text = now }
             view?.updatePlaceholder()
         }
     }
@@ -1687,6 +1707,26 @@ final class PasteTextView: UITextView {
         let board = UIPasteboard.general
         guard !board.hasStrings, !board.hasImages else { return nil }
         return PastedFile.type(in: board.types)
+    }
+
+    /// (width, height) of the last measurement, cleared when the text changes.
+    var shortHeight: (CGFloat, CGFloat)?
+
+    /// Height up to `lines` lines. A draft that is obviously longer than that is never laid out: measuring a
+    /// whole long draft to learn "more than five lines" cost hundreds of milliseconds, on every pass.
+    func cappedHeight(forWidth width: CGFloat, lines: Int) -> CGFloat {
+        if let shortHeight, shortHeight.0 == width { return shortHeight.1 }
+        let line = font?.lineHeight ?? 21
+        let cap = line * CGFloat(lines)
+        let length = textStorage.length                                    // O(1), no copy
+        let height: CGFloat
+        if length > 1200 {
+            height = cap + 1
+        } else {
+            height = textHeight(forWidth: width)
+        }
+        shortHeight = (width, height)
+        return height
     }
 
     func textHeight(forWidth width: CGFloat) -> CGFloat {
