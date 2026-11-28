@@ -4,7 +4,7 @@
 
 <h1 align="center">Prometheus</h1>
 
-<p align="center">The iPhone app for <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a>. On the App Store as <b>Prometheus: AI Agent</b>.</p>
+<p align="center">The iPhone app for <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a>. On the App Store as <b>Prometheus: Fire from the Gods</b>.</p>
 
 <p align="center">
   <b>Your <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a>, in your pocket.</b><br>
