@@ -251,6 +251,13 @@ final class ChatModel {
     }
 
     /// What the next send actually delivers: the draft plus every pasted chunk.
+    /// Nothing to send in the text boxes. Stops at the first real character, so a long draft costs nothing.
+    var draftIsBlank: Bool {
+        !draft.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+            && !pastedTexts.contains { p in p.text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+                                         || (p.answer ?? "").unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) } }
+    }
+
     var combinedDraft: String {
         let quotes = pastedTexts.filter(\.isQuote)
         let extra = pastedTexts.filter { !$0.isQuote }.map(\.text).joined(separator: "\n\n")
@@ -846,7 +853,9 @@ final class ChatModel {
     }
 
     func acceptsSlash(_ raw: String) -> Bool {
-        guard draftAttachments.isEmpty, let name = SlashCommand.name(in: raw) else { return false }
+        // A command starts with "/" (after any blank space): anything else is refused before the text is copied.
+        guard draftAttachments.isEmpty, raw.unicodeScalars.first(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) == "/",
+              let name = SlashCommand.name(in: raw) else { return false }
         return slashCommands.contains { $0.name == name } || skillCommands.contains(name)
     }
 
