@@ -37,6 +37,48 @@ APNS_SETTINGS = APNS_KEYS + ("HERMES_MOBILE_APNS_TOPIC", "HERMES_MOBILE_APNS_HOS
 APPLE_ID_RE = re.compile(r"[A-Z0-9]{10}")  # Key IDs and Team IDs are 10 upper-case letters and digits
 PUSH_FIX = ("Set HERMES_MOBILE_APNS_KEY_PATH, HERMES_MOBILE_APNS_KEY_ID and HERMES_MOBILE_APNS_TEAM_ID, then run "
             "Bridge/install.sh again (README, Push notifications).")
+# Windows keeps the settings as user environment variables that Start-HermesMobile.ps1 reads on every start.
+WIN_PUSH_FIX = ("Run Windows\\Install-HermesMobile.ps1 -ApnsKeyPath <AuthKey_KEYID.p8> -ApnsTeamId <TEAMID> "
+                "[-ApnsTopic <bundle id>] (README, Push notifications): it copies the key somewhere private and saves "
+                "the settings, then restarts the bridge.")
+WIN_KEY_FIX = ("Install it again with Windows\\Install-HermesMobile.ps1 -ApnsKeyPath <the key> -ApnsTeamId <TEAMID>: it "
+               "copies the key into the private %LOCALAPPDATA%\\hermes\\mobile\\apns folder. Then delete the exposed copy.")
+
+
+def _push_fix() -> str:
+    return WIN_PUSH_FIX if os.name == "nt" else PUSH_FIX
+
+
+def _windows_key_readers(path) -> list:
+    """Accounts other than you, SYSTEM and Administrators that may read *path*, from its DACL (pywin32, which Hermes
+    ships on Windows). A key under %LOCALAPPDATA% inherits whatever that folder grants, e.g. a sandbox users group."""
+    import win32security as ws
+    sd = ws.GetFileSecurity(str(path), ws.DACL_SECURITY_INFORMATION | ws.OWNER_SECURITY_INFORMATION)
+    dacl = sd.GetSecurityDescriptorDacl()
+    if dacl is None:  # a null DACL grants everyone everything
+        return ["Everyone"]
+    import win32api, win32con
+    token = ws.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+    trusted = [ws.GetTokenInformation(token, ws.TokenUser)[0], sd.GetSecurityDescriptorOwner(),
+               ws.CreateWellKnownSid(ws.WinLocalSystemSid), ws.CreateWellKnownSid(ws.WinBuiltinAdministratorsSid)]
+    read = 0x1 | 0x80000000 | 0x10000000  # FILE_READ_DATA, GENERIC_READ, GENERIC_ALL
+    out = []
+    for i in range(dacl.GetAceCount()):
+        (kind, flags), mask, sid = dacl.GetAce(i)[:3]
+        if kind != ws.ACCESS_ALLOWED_ACE_TYPE or flags & ws.INHERIT_ONLY_ACE or not mask & read:
+            continue
+        if any(sid == t for t in trusted):
+            continue
+        try:
+            name, domain, _ = ws.LookupAccountSid(None, sid)
+            label = "%s\\%s" % (domain, name) if domain else name
+        except Exception:
+            label = ws.ConvertSidToStringSid(sid)
+        if label not in out:
+            out.append(label)
+    return out
+
+
 # What a failed APNs answer means and what fixes it. Keys are APNs reasons (or the status when there's no reason).
 APNS_FIXES = {
     "InvalidProviderToken": (FAIL, "APNs refused the signing key: the Key ID, Team ID and .p8 don't belong together.",
@@ -74,22 +116,24 @@ def push_env(env=None, service=None) -> dict:
     return {k: service[k] for k in APNS_SETTINGS if service.get(k)}
 
 
-def push_check(env=None, service=None, sign=None) -> tuple[str, str, str]:
-    """(status, detail, fix) for APNs push configuration. Reports what is wrong, never the values."""
+def push_check(env=None, service=None, sign=None, readers=None) -> tuple[str, str, str]:
+    """(status, detail, fix) for APNs push configuration. Reports what is wrong, never the values.
+    *readers* (tests) replaces the Windows key-ACL reader."""
     source = push_env(env, service)
     have = [k for k in APNS_KEYS if (source.get(k) or "").strip()]
     if not have:
-        return WARN, "Push notifications are not configured (optional: replies still arrive while the app is open).", PUSH_FIX
+        return WARN, "Push notifications are not configured (optional: replies still arrive while the app is open).", _push_fix()
     if len(have) < len(APNS_KEYS):
         missing = ", ".join(k for k in APNS_KEYS if k not in have)
-        return FAIL, "Push is half configured: %s missing, so push stays off." % missing, PUSH_FIX
+        return FAIL, "Push is half configured: %s missing, so push stays off." % missing, _push_fix()
     key = Path(source["HERMES_MOBILE_APNS_KEY_PATH"].strip()).expanduser()
     if not key.is_file():
         return FAIL, "Push is configured but the APNs key file isn't there, so push stays off.", \
             "Put the .p8 back at the configured HERMES_MOBILE_APNS_KEY_PATH, or point the setting at it and reinstall."
     if not os.access(key, os.R_OK):
         return FAIL, "The APNs key file is there but this user can't read it, so push fails.", \
-            "Make it yours and private: chown $USER <key> && chmod 600 <key> (the configured HERMES_MOBILE_APNS_KEY_PATH)."
+            (WIN_KEY_FIX if os.name == "nt" else
+             "Make it yours and private: chown $USER <key> && chmod 600 <key> (the configured HERMES_MOBILE_APNS_KEY_PATH).")
     bad = [k for k in APNS_KEYS[1:] if not APPLE_ID_RE.fullmatch(source[k].strip())]
     if bad:
         return FAIL, "%s isn't a 10-character Apple ID (upper-case letters and digits)." % " and ".join(bad), \
@@ -104,10 +148,19 @@ def push_check(env=None, service=None, sign=None) -> tuple[str, str, str]:
     host = (source.get("HERMES_MOBILE_APNS_HOST") or "").strip()
     if host:
         return WARN, "Push is configured but goes to a test server (HERMES_MOBILE_APNS_HOST is set), not Apple.", \
-            "Remove it: HERMES_MOBILE_APNS_HOST= Bridge/install.sh"
+            ("Remove it: [Environment]::SetEnvironmentVariable('HERMES_MOBILE_APNS_HOST', $null, 'User'), then restart "
+             "the HermesMobileBridge task" if os.name == "nt" else "Remove it: HERMES_MOBILE_APNS_HOST= Bridge/install.sh")
     topic = "your setting" if (source.get("HERMES_MOBILE_APNS_TOPIC") or "").strip() else "the default"
     if os.name == "posix" and key.stat().st_mode & 0o077:
         return WARN, "Push is configured, but other users on this Mac can read the APNs key.", "chmod 600 <the .p8 file>"
+    if os.name == "nt":
+        try:
+            others = (readers or _windows_key_readers)(key)
+        except Exception:
+            others = []  # can't read the ACL: say nothing rather than guess
+        if others:
+            return WARN, ("Push is configured, but other accounts on this PC can read the APNs key (%s)."
+                          % ", ".join(others)), WIN_KEY_FIX
     return OK, ("Push notifications are configured (key readable and valid; the app reports its own bundle ID, "
                 "older builds use %s)." % topic), ""
 
@@ -168,7 +221,7 @@ def push_test(devices, status_path, log=lambda message: None, env=None, service=
         return 1
     config = bridge_push.Config.from_env(push_env(env, service))
     if config is None:
-        print("✗ Push isn't configured.\n  → %s" % PUSH_FIX)
+        print("✗ Push isn't configured.\n  → %s" % _push_fix())
         return 1
     pusher = bridge_push.Pusher(devices, config=lambda: config, log=log, inline=True, status=status_path,
                                 **({"send": send} if send else {}))
@@ -228,6 +281,29 @@ def _service_env(home: Path | None = None) -> dict:
                     if "=" in pair:
                         k, v = pair.split("=", 1)
                         out[k] = v
+    except Exception:
+        pass
+    if os.name == "nt":
+        out.update(_windows_user_env())
+    return out
+
+
+def _windows_user_env() -> dict:
+    """HERMES_MOBILE_* user environment variables: where Install-HermesMobile.ps1 keeps the service's settings and
+    Start-HermesMobile.ps1 reads them on every start."""
+    out: dict = {}
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            i = 0
+            while True:
+                try:
+                    name, value, kind = winreg.EnumValue(key, i)
+                except OSError:
+                    break
+                i += 1
+                if name.upper().startswith("HERMES_MOBILE_") and isinstance(value, str) and value:
+                    out[name.upper()] = os.path.expandvars(value) if kind == winreg.REG_EXPAND_SZ else value
     except Exception:
         pass
     return out

@@ -72,13 +72,17 @@ The bridge doesn't reload itself. Every machine that runs one must be restarted 
    * macOS / Linux: from the repo, `Bridge/install.sh`. It copies the new code into
      `~/.local/share/hermes-mobile/releases/<commit>`, points `current` at it, and restarts the service.
      When only the code changed, it restarts in place (`launchctl kickstart` / `systemctl restart`).
-   * Windows: `git pull`, then `powershell -ExecutionPolicy Bypass -File Windows\Install-HermesMobile.ps1`. Or
-     restart the task: `Stop-ScheduledTask HermesMobileBridge; Start-ScheduledTask HermesMobileBridge`.
-     Hands-off (for an agent over SSH): unpack the new `Bridge`, `Status` and `Windows` folders into
-     `%LOCALAPPDATA%\HermesMobileCompanion.staged`, then run `Windows\Update-HermesMobile.ps1 -Staged <that folder>` as a
-     one-shot scheduled task (`New-ScheduledTaskPrincipal -LogonType S4U`). It waits until Hermes is idle, swaps the copy
-     in, restarts both tasks, checks `/m/ping` (rolling back if the new bridge doesn't answer), runs the doctor, and
-     logs to `%LOCALAPPDATA%\hermes\mobile\update.log`.
+   * Windows: `git pull`, then `powershell -ExecutionPolicy Bypass -File Windows\Install-HermesMobile.ps1`. It stops
+     the running tasks (and any of their processes left behind) and starts them on the new code; rerunning it keeps
+     your settings.
+     Hands-off (for an agent over SSH): unpack the new `Bridge`, `Status` and `Windows` folders into a fresh
+     `%LOCALAPPDATA%\HermesMobileCompanion.staged`, then run that folder's `Windows\Update-HermesMobile.ps1 -Staged
+     <that folder>` as a one-shot scheduled task (`New-ScheduledTaskPrincipal -LogonType S4U`, full `pwsh.exe` or
+     `powershell.exe` path; both work). It waits until Hermes is idle, swaps the copy in (keeping anything that lives
+     only in the installed folder), restarts both tasks, checks that the *new* bridge answers `/m/ping` (rolling back
+     if it doesn't), runs the doctor, deletes the staged folder, and logs UTF-8 to
+     `%LOCALAPPDATA%\hermes\mobile\update.log`. Exit 0 means it swapped; 1 means it didn't (the log's last lines say
+     why); 2 means the staged folder was missing or incomplete.
 3. **Check it's the new code, not just that something answers.** `/m/ping` returning 200 only proves *a* bridge is
    up; the old one answers the same way. Read the version back:
    * macOS: `readlink ~/.local/share/hermes-mobile/current` and the path in
@@ -99,11 +103,15 @@ The bridge doesn't reload itself. Every machine that runs one must be restarted 
 the new Hermes before trusting transcripts, since Hermes moves internal APIs between releases. The launchers pick up
 Hermes's new Python environment on the next start, so restart the bridge after Hermes updates too.
 
-**When the idle wait never ends.** Both `Update-HermesMobile.ps1` and deploy scripts wait for `active_agents == 0`.
-If it stays above 0 while `active_work` is `null` and `platforms.api_server.metrics.active_runs` is 0, nothing is
-actually running and the count is stuck; the updater will wait out its whole deadline and log "Hermes never went
-idle; nothing changed". Restarting the Hermes gateway (by the person, from their own terminal) clears the count; then
-run the update again.
+**When the idle wait never ends.** `gateway_state.json`'s `active_agents` can stay above 0 after the work ended (the
+gateway only rewrites it on some changes). `Update-HermesMobile.ps1` therefore asks the running gateway for its live
+count (`Bridge/gateway_idle.py`, the same `active-work` answer `hermes update` uses) and only falls back to the file
+when the gateway can't answer. It logs what is still running every five minutes and gives up after `-WaitMinutes`
+(default 180) with the reason. If its last line says the count looks stuck (the file says busy, nothing is listed in
+`active_work`, the API server has no runs, and the gateway didn't answer), restart the Hermes gateway from your own
+terminal and run the update again. Check by hand with `Windows\Start-HermesMobile.ps1 -Service Idle --once`
+(macOS/Linux: `Bridge/run-bridge.sh`'s Python on `Bridge/gateway_idle.py --once`). `-Force` skips the wait; use it
+only when you know no reply is running.
 
 An agent running *inside* Hermes can't restart the bridge or gateway that is carrying its own conversation: Hermes
 blocks it, because the restart would cut that conversation off. Hand the person the command for their own Terminal,

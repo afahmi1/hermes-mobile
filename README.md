@@ -296,6 +296,18 @@ The bridge only needs a key from the Apple Developer account that owns the app:
    | `HERMES_MOBILE_APNS_TEAM_ID` | Your Apple Team ID. Required. |
    | `HERMES_MOBILE_APNS_TOPIC` | The app's bundle ID. Defaults to `HERMES_BUNDLE_ID` from `App/Config/Signing.xcconfig` when you use `install.sh`, otherwise `com.example.hermesmobile`. |
 
+   On Windows, let the installer do steps 3 and 4. It copies the key into the private
+   `%LOCALAPPDATA%\hermes\mobile\apns` folder and saves the settings as user environment variables, which the launcher
+   reads on every start:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File Windows\Install-HermesMobile.ps1 `
+     -ApnsKeyPath $HOME\Downloads\AuthKey_ABC123DEFG.p8 -ApnsTeamId ABCDE12345 -ApnsTopic com.yourname.hermesmobile
+   ```
+
+   Don't keep the key in the companion's code folder: an update replaces that folder, and it inherits whatever
+   `%LOCALAPPDATA%` grants to other accounts.
+
 5. Open the app once after the update and allow notifications. The phone sends its token to the bridge, signed with the same device grant
    it uses for everything else, and the bridge forgets it when that grant is revoked or expires.
 
@@ -334,7 +346,7 @@ parallel and reports any row it could not change.
 | `Bridge/bridge_transcript.py`, `bridge_media.py`, `bridge_uploads.py` | Transcript projection, media serving and resumable uploads. |
 | `Bridge/run-bridge.sh` | Starts the bridge on Hermes's current Python (looked up on every start). `--doctor`, `--pair-code`, `--issue-token` live here. |
 | `Bridge/install.sh` | Installs the bridge as a launch agent (macOS) or systemd user unit (Linux). |
-| `Windows/` | `Install-`, `Start-` and `Update-HermesMobile.ps1`: the Windows scheduled tasks and the idle-gated updater. |
+| `Windows/` | `Install-`, `Start-` and `Update-HermesMobile.ps1`: the Windows scheduled tasks (with push settings) and the idle-gated updater, which asks the live gateway whether it is idle (`Bridge/gateway_idle.py`). |
 | `Tests/` | `test_*.py` (bridge, about 700 tests) and `*Tests.swift` suites (`run-swift.sh`), plus `render-snapshots.sh`. |
 | `Status/hermes_status_server.py`, `Status/dashboard.html` | The status dashboard: gateway, bots, cron jobs, running agents, incidents, provider usage, and what's new. It is read-only toward Hermes; its only state is `~/Library/Application Support/hermes-status/seen.json` (what it has seen, for the "new" badges). |
 | `Status/install.sh` | Installs the dashboard as a launch agent on port 9230. The bridge's `/m/status` reads it (`HERMES_STATUS_URL` overrides the address). |
