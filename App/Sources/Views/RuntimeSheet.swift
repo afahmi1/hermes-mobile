@@ -68,7 +68,7 @@ struct RuntimeSheet: View {
             }
             if let cost = s.cost, cost.included {
                 let plans = Array(Set(covered.compactMap { $0.provider }.map(Self.pname))).sorted()
-                LabeledContent("Covered by " + (plans.isEmpty ? "your plan" : plans.joined(separator: ", "))) {
+                LabeledContent("Covered by " + (plans.isEmpty ? "your sub" : plans.joined(separator: ", "))) {
                     Text(cost.includedApiUsd >= 0.01 ? "≈ \(CostSummary.money(cost.includedApiUsd)) API" : "Included").monospacedDigit()
                 }
             }
@@ -90,7 +90,7 @@ struct RuntimeSheet: View {
                             Text(Self.pname(f.provider)).font(.caption).foregroundStyle(HMDesign.text2)
                         }
                         Spacer()
-                        Text(f.kind == "plan" ? "Plan" : f.kind == "free" ? "Free" : "Paid per use")
+                        Text(f.kind == "plan" ? "Sub" : f.kind == "free" ? "Free" : "Paid per use")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(f.kind == "paid" ? HMDesign.caution : HMDesign.text2)
                     }
