@@ -30,11 +30,11 @@ struct SignInView: View {
                     VStack(alignment: .leading, spacing: HMDesign.small) {
                         HStack(spacing: HMDesign.small) {
                             if HMTheme.isThermocline {
-                                HorizonEyeMark().frame(width: 48).accessibilityHidden(true)
+                                GodfireMark().frame(width: 46).accessibilityHidden(true)
                                 Text("Prometheus").font(.largeTitle.weight(.semibold)).tracking(-0.7)
                                     .foregroundStyle(Thermocline.text).accessibilityAddTraits(.isHeader)
                             } else {
-                                Image(systemName: "flame.fill").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
+                                GodfireMark().frame(width: 44).accessibilityHidden(true)
                                 Text("Prometheus").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                             }
                         }

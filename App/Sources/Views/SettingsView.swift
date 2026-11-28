@@ -94,7 +94,10 @@ struct SettingsView: View {
                 Section {
                     Button("Sign Out", role: .destructive) { confirmSignOut = true }
                 } footer: {
-                    Text("Prometheus \(appVersion)")
+                    HStack(spacing: 6) {
+                        GodfireMark(monochrome: true).frame(width: 14).accessibilityHidden(true)
+                        Text("Prometheus \(appVersion)")
+                    }
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.top, 8)

@@ -1127,7 +1127,7 @@ struct HMUnavailable<Actions: View>: View {
     let title: String
     let symbol: String
     var message: String?
-    /// The Horizon-eye mark instead of the symbol. Its spark dot counts as the screen's one gold element.
+    /// The Prometheus mark instead of the symbol. Its fire counts as the screen's one warm element.
     var mark = false
     @ViewBuilder var actions: Actions
 
@@ -1135,7 +1135,7 @@ struct HMUnavailable<Actions: View>: View {
         if HMTheme.isThermocline {
             VStack(spacing: HMDesign.medium) {
                 if mark {
-                    HorizonEyeMark().frame(width: 58).padding(.bottom, HMDesign.micro).accessibilityHidden(true)
+                    GodfireMark().frame(width: 64).padding(.bottom, HMDesign.micro).accessibilityHidden(true)
                 } else {
                     Image(systemName: symbol).font(.system(.largeTitle, weight: .light)).foregroundStyle(Thermocline.text3)
                         .padding(.bottom, HMDesign.micro).accessibilityHidden(true)
@@ -1154,7 +1154,14 @@ struct HMUnavailable<Actions: View>: View {
             .accessibilityElement(children: .contain)
         } else {
             ContentUnavailableView {
-                Label(title, systemImage: symbol)
+                if mark {
+                    VStack(spacing: HMDesign.small) {
+                        GodfireMark().frame(width: 72).accessibilityHidden(true)
+                        Text(title)
+                    }
+                } else {
+                    Label(title, systemImage: symbol)
+                }
             } description: {
                 if let message { Text(message) }
             } actions: {
