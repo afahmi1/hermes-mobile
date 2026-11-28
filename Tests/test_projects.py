@@ -315,11 +315,6 @@ class FileSafetyTests(Base):
         with self.assertRaises(bridge_projects.CatalogError):
             bridge_projects.read_catalog_bytes(str(real) + "\0x")
 
-    def test_install_script_uses_plutil_insert_string(self):
-        s = (BRIDGE_DIR / "install.sh").read_text()
-        self.assertIn('plutil -insert "EnvironmentVariables.$_name" -string "${!_name}"', s)
-        self.assertLess(s.index("-insert"), s.index("plutil -lint"))
-
 
 if __name__ == "__main__":
     unittest.main()

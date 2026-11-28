@@ -40,6 +40,17 @@ performance pass, a scroll or landing change, or a release. Each line is the rul
 - **Show a warning only for the real condition.** (The orange fallback sign fired for an ordinary "you just switched"
   state; it now needs `fallback_active`.)
 
+## Delivery engine (build 65)
+
+- Never `await` while holding a `threading.Lock` on the event-loop thread. The holder suspends, another coroutine blocks the loop on the same lock, and every live reply freezes until a restart. `test_queue_audit` parses the engine and fails on any await under `TURNS_LOCK`.
+- Settle an optimistic row against Hermes's own row by content and time, at every insert point. Matching by id alone showed queued messages twice once their turn started.
+- Only a guide answers an open question; a queued message never does.
+- Save the outbox before any network call, so a phone killed mid-send still knows the attempt.
+
+## Tests that earn their place
+
+Test behavior, not source text. A test that greps a file for an exact line breaks on harmless rewording and proves nothing the behavior test doesn't. The install script is checked by running it (`test_install_env`), not by matching its text. The one structural check kept is the lock rule above, because a deadlock can't be caught reliably by running it.
+
 ## Delivery (builds 56 to 57)
 
 - **A cancelled admission is not success.** Reusing its id answers 409 `submission_reused`; a turn that is reconnecting
