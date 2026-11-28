@@ -135,9 +135,7 @@ final class API: @unchecked Sendable {
         return SavedGateways(defaults: .standard, read: Keychain.read, write: Keychain.write, remove: Keychain.delete)
     }()
     private static var client: API = {
-        #if DEBUG
-        if DemoMode.isOn { return API(GatewayLogin(server: DemoMode.origin, token: "demo")) }
-        #endif
+        if DemoMode.isOn { return API(DemoMode.login) }
         return API(accounts.restore())
     }()
 
@@ -183,10 +181,8 @@ final class API: @unchecked Sendable {
         configuration.waitsForConnectivity = false
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
-        #if DEBUG
-        // Screenshot QA: `-HMDemo 1` answers every request from fixtures in DemoServer.swift, never the network.
+        // Sample mode (and `-HMDemo 1` in debug builds) answers every request from DemoServer.swift's fixtures.
         if DemoMode.isOn { configuration.protocolClasses = [DemoURLProtocol.self] }
-        #endif
         return URLSession(configuration: configuration, delegate: transport, delegateQueue: nil)
     }
 
