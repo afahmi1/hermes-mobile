@@ -40,6 +40,19 @@ struct ChatScreen: View {
     /// Scrolled far enough above the newest message to show the Latest button. A Bool on purpose: a distance that
     /// changes every scroll frame would rebuild this whole (possibly thousand-message) screen 60 times a second.
     @State private var awayFromLatest = false
+    /// Day separators and time marks, recomputed only when the messages change (not on every pass of the screen).
+    @State private var markCache = MarkCache()
+    final class MarkCache {
+        private var key: (Int, String?, String?)?
+        private var value: (days: [String: Date], times: Set<String>) = ([:], [])
+        @MainActor func marks(for items: [ChatItem]) -> (days: [String: Date], times: Set<String>) {
+            let k = (items.count, items.first?.id, items.last?.id)
+            if let key, key == k, items.last?.streaming != true { return value }
+            key = k
+            value = (ChatScreen.dayStarts(items), ChatScreen.timeMarks(items))
+            return value
+        }
+    }
     @State private var unseenSinceAway = 0
     /// The Latest button appears only once you're clearly reading back, never for a nudge at the bottom.
     private let latestThreshold: CGFloat = 280
@@ -150,8 +163,9 @@ struct ChatScreen: View {
                     if chat.items.isEmpty && !chat.isLoading {
                         emptyState.padding(.vertical, HMDesign.section)
                     }
-                    let days = Self.dayStarts(chat.items)
-                    let timeMarks = Self.timeMarks(chat.items)
+                    let marks = markCache.marks(for: chat.items)
+                    let days = marks.days
+                    let timeMarks = marks.times
                     let lastReply = chat.isRunning ? nil : chat.items.last(where: { $0.kind == .assistant && !$0.streaming })?.id
                     ForEach(chat.items) { item in
                         if let day = days[item.id] { DaySeparator(date: day) }
@@ -212,6 +226,9 @@ struct ChatScreen: View {
             // Land on the newest message after a reload, and when coming back to the chat. A lazy list that
             // gets a whole transcript at once can otherwise sit past its content: a blank screen until you scroll.
             .onChange(of: landTick) { _, _ in land(proxy) }
+            #if DEBUG
+            .task { await PerfHarness.run(proxy) { chat.items.map(\.id) } }
+            #endif
             .onAppear {
                 if followLatest { land(proxy) }
                 if let sid = chat.sessionId { ChatSeen.mark(chat.profile + "|" + sid) }
@@ -1693,6 +1710,12 @@ final class PasteTextView: UITextView {
     }
 }
 
+/// Builds a context menu's items only when the menu opens, not on every pass of every row.
+struct LazyMenu<Content: View>: View {
+    @ViewBuilder let make: () -> Content
+    var body: some View { make() }
+}
+
 /// What a row shows. The closures are left out on purpose: they're rebuilt on every pass of the chat screen but
 /// always do the same thing for the same item, so comparing them would make every row look changed every time.
 extension MessageRow: Equatable {
@@ -1846,7 +1869,7 @@ struct MessageRow: View {
                                     userBubble(replySplit.quote == nil ? userText : replySplit.body)
                                 }
                             }
-                                .contextMenu { messageMenu }
+                                .contextMenu { LazyMenu { messageMenu } }
                         }
                     }
                     if userIsLong {

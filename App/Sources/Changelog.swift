@@ -32,6 +32,10 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 61, items: [
+            WhatsNewItem(symbol: "hare", text: "Long chats scroll at full speed: each message is laid out once"),
+            WhatsNewItem(symbol: "checkmark.seal", text: "Fixes the freezes and crashes from your hang reports"),
+        ]),
         WhatsNewRelease(build: 60, items: [
             WhatsNewItem(symbol: "gauge.with.dots.needle.67percent", text: "Long chats scroll smoothly again"),
             WhatsNewItem(symbol: "exclamationmark.triangle", text: "Fixed a freeze (and crash) in chats with very long messages"),

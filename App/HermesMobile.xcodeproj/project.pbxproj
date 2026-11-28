@@ -24,6 +24,7 @@
 		3BBF682D7E5335FF09BD3930 /* Changelog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14ABEDE9E3F12DE6866644A0 /* Changelog.swift */; };
 		3BCA6C3D1DD5C5F3F281F37E /* AddonsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D71F10B6E419CFE471B991D0 /* AddonsView.swift */; };
 		482564AE7EB3587E51D1112B /* WhatsNew.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66ACD344C8D0AAB1D4095EB2 /* WhatsNew.swift */; };
+		495F4675347EA814030B392F /* PerfHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF42159AB4F7119E82E66236 /* PerfHarness.swift */; };
 		4F01CC9DBF27354A9230DABF /* StatusModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 785C4DB8C31E64EB728F4674 /* StatusModel.swift */; };
 		51ACEB889D7ABB15C3937A97 /* Thermocline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74DC4319E52126D6153EF72E /* Thermocline.swift */; };
 		569136F100411902E2211011 /* HermesMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6686DC90CF4C5218AD9EE3C5 /* HermesMobileApp.swift */; };
@@ -99,6 +100,7 @@
 		D7223536BDFD6A8A524C9B2B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D7AC94C0A7E3ECC0AA98E648 /* WorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceViews.swift; sourceTree = "<group>"; };
 		D8B09A12DF8227E0055AF3A1 /* RecentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentModels.swift; sourceTree = "<group>"; };
+		DF42159AB4F7119E82E66236 /* PerfHarness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfHarness.swift; sourceTree = "<group>"; };
 		E11909D98B0F5781E0DA91D1 /* HermesMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HermesMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E5C951BAAEA0B569AB229B9E /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
 		E7B82EEB179DC61751CFE04C /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -136,6 +138,7 @@
 				A7064B9C91B578271B8CD8CC /* ManagementAPI.swift */,
 				C87199BB4AB4041206610E84 /* MediaStaging.swift */,
 				B2964B8E32E7A6E7CAE8E6CD /* Models.swift */,
+				DF42159AB4F7119E82E66236 /* PerfHarness.swift */,
 				AAD07289071E7483A587F926 /* Projects.swift */,
 				0B7ADE2F1616D13629C51A3B /* PushRegistration.swift */,
 				D8B09A12DF8227E0055AF3A1 /* RecentModels.swift */,
@@ -314,6 +317,7 @@
 				2DA9ED00AD66FD68506A0E7F /* MarkdownText.swift in Sources */,
 				6BFCE82C26EA31F0239C7BC8 /* MediaStaging.swift in Sources */,
 				DC49B7D33B67F372F3FA8773 /* Models.swift in Sources */,
+				495F4675347EA814030B392F /* PerfHarness.swift in Sources */,
 				B6B9D9C9F8C210B93BD484A1 /* PixelSprites.swift in Sources */,
 				B16507F21903C2EEF6219FFB /* Projects.swift in Sources */,
 				13EC70EBF845B6FBB26EADC7 /* ProjectsView.swift in Sources */,

@@ -84,7 +84,12 @@ final class DemoURLProtocol: URLProtocol {
                     || (($0["preview"] as? String) ?? "").lowercased().contains(text)
             }]
         case ("GET", let p) where p.count == 6 && p[0] == "p" && p[2] == "api" && p[3] == "sessions" && p[5] == "messages":
-            body = ["data": DemoFixtures.transcript(session: p[4]), "has_more": false, "next_offset": 100]
+            var rows = DemoFixtures.transcript(session: p[4])
+            #if DEBUG
+            let long = UserDefaults.standard.integer(forKey: "HMDemoLong")
+            if long > 0, p[4] == DemoMode.chatID { rows = PerfHarness.longRows(long, from: Date().timeIntervalSince1970 - Double(long) * 60 - 7200) + rows }
+            #endif
+            body = ["data": rows, "has_more": false, "next_offset": 100]
         case ("GET", let p) where p.count == 5 && p[0] == "p" && p[2] == "api" && p[3] == "model" && p[4] == "options":
             body = DemoFixtures.catalog
         case ("GET", let p) where p.count == 3 && p[0] == "runtime": body = DemoFixtures.runtime
