@@ -1467,6 +1467,9 @@ final class ChatModel {
     /// One follow-up to the running reply. False stops the pump (offline, or the person must decide).
     private func deliverFollowUp(_ item: Outgoing, run: String) async -> Bool {
         update(item.id) { $0 = $0.attempted() }
+        // On disk before the request: if the app dies with the request in flight, the row still knows it may be on
+        // the Mac (so Remove withdraws it there, and a model switch or edit doesn't change it under the same id).
+        await persistOutgoing()
         let text = item.edit ?? item.text
         do {
             // The original words with the original ID: if a lost acknowledgment means the Mac already has it,
@@ -1578,6 +1581,18 @@ final class ChatModel {
     private func recordReceipt(_ receipt: ControlReceipt) async {
         guard let key = receiptKey else { return }
         receipts.removeAll { $0.id == receipt.id }
+        // Hermes's own row for this message is already in the chat (its turn started and the transcript loaded it
+        // before the queue check got here): another copy appended at the end showed the message twice, the second
+        // one under its own reply and labelled "next". The row is the receipt; nothing more to keep.
+        let match = Self.receiptMatchKey(receipt.text)
+        let since = receipt.at.timeIntervalSince1970 - 5
+        if items.contains(where: { $0.kind == .user && $0.id != receipt.id.uuidString
+                                   && Self.receiptMatchKey($0.text) == match && ($0.timestamp ?? .infinity) >= since }) {
+            items.removeAll { $0.id == receipt.id.uuidString }
+            try? await InboxDisk.shared.record(receipt, key: key)   // settles on the next load like any matched receipt
+            receipts.append(receipt)
+            return
+        }
         receipts.append(receipt)
         if !items.contains(where: { $0.id == receipt.id.uuidString }) { items.append(receipt.item) }
         try? await InboxDisk.shared.record(receipt, key: key)

@@ -1547,23 +1547,25 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
                         "Send it again as a new message.", 409)
     # The gateway copies native images at admission (as for a first send); other files are read by path later.
     await asyncio.to_thread(bridge_media.discard, images)
+    # Look up and insert under one hold of TURNS_LOCK, and never await while holding it: it is a plain lock on the
+    # loop's one thread, so another coroutine taking it during an await blocked the loop and froze the whole engine.
     with TURNS_LOCK:
-        existing = next((t for t in TURNS.values() if t.admission == admission and t.profile == turn.profile
-                         and t.sid == turn.sid), None)
-        if existing:
-            await asyncio.to_thread(bridge_media.discard, [m for m in staged if m not in images])
-            return {"status": "queued", "turn_id": existing.id, "attachments": len(existing.media),
-                    "admission_id": admission}
-        queued = Turn(turn.profile, turn.home, turn.sid, text, choice)
-        queued.media_key = media_key
-        queued.media = list(staged)
-        queued.canonical_sid = turn.canonical_sid
-        queued.admission = admission
-        queued.submission = submission
-        queued.device_id = turn.device_id  # a queued reply's push goes to whoever sent the turn it follows
-        if receipt.get("status") == "started":
-            queued.generation = receipt.get("execution_generation")
-        TURNS[queued.id] = queued
+        raced = next((t for t in TURNS.values() if t.admission == admission and t.profile == turn.profile
+                      and t.sid == turn.sid), None)
+        if raced is None:
+            queued = Turn(turn.profile, turn.home, turn.sid, text, choice)
+            queued.media_key = media_key
+            queued.media = list(staged)
+            queued.canonical_sid = turn.canonical_sid
+            queued.admission = admission
+            queued.submission = submission
+            queued.device_id = turn.device_id  # a queued reply's push goes to whoever sent the turn it follows
+            if receipt.get("status") == "started":
+                queued.generation = receipt.get("execution_generation")
+            TURNS[queued.id] = queued
+    if raced:
+        await asyncio.to_thread(bridge_media.discard, [m for m in staged if m not in images])
+        return {"status": "queued", "turn_id": raced.id, "attachments": len(raced.media), "admission_id": admission}
     asyncio.create_task(_drive(queued))
     return {"status": "queued", "turn_id": queued.id, "attachments": len(staged), "admission_id": admission}
 
@@ -1650,7 +1652,9 @@ def follow_up(turn, mode, text, submission=None, choice=None, attachments=None):
     images natively and files by path; a steer (text-only in Hermes) hands every file over by path.
     While Hermes is waiting on a question, a text reply is the answer: people just reply, like in any chat."""
     text = text.strip() if isinstance(text, str) else ""
-    if turn.clarify and text and not attachments:
+    # Only a guide answers Hermes's open question. A queued "send next" message is its own turn: used as the answer
+    # it vanished from the chat (the phone never got an admission for it).
+    if turn.clarify and text and not attachments and mode == "steer":
         answer_clarify(turn, text)
         return {"status": "steer_accepted" if mode == "steer" else "queued", "turn_id": turn.id,
                 "attachments": 0, "answered": True, "admission_id": None}

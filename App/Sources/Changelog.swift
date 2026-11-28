@@ -42,6 +42,15 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 65, items: [
+            .fix("A queued message no longer shows twice when its turn starts"),
+            .fix("The Mac's chat engine could freeze until restarted; fixed"),
+            .fix("Messages with a document or video show your words, not a note"),
+            .fix("A queued message is never swallowed as an answer to a question"),
+            .fix("Closing the app mid-send no longer loses track of the message"),
+            .fix("The chat list shows the model that actually replied last"),
+            .fix("The Latest button works mid-scroll, not only once it stops"),
+        ]),
         WhatsNewRelease(build: 64, items: [
             WhatsNewItem(symbol: "sparkles.rectangle.stack", text: "Explore a Sample: try the app with no Mac, nothing sent"),
             WhatsNewItem(symbol: "hand.raised", text: "A clear note on where your messages go before you sign in"),
