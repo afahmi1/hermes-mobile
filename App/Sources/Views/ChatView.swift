@@ -37,7 +37,9 @@ struct ChatScreen: View {
     @State private var includeProjectContext = false
     @State private var followLatest = true
     /// Points above the newest message (from `ReadingPosition`), and how many rows arrived while you were up there.
-    @State private var distanceFromLatest: CGFloat = 0
+    /// Scrolled far enough above the newest message to show the Latest button. A Bool on purpose: a distance that
+    /// changes every scroll frame would rebuild this whole (possibly thousand-message) screen 60 times a second.
+    @State private var awayFromLatest = false
     @State private var unseenSinceAway = 0
     /// The Latest button appears only once you're clearly reading back, never for a nudge at the bottom.
     private let latestThreshold: CGFloat = 280
@@ -161,6 +163,9 @@ struct ChatScreen: View {
                                    showActions: item.kind == .assistant && !item.streaming,  // every finished reply, like T3
                                    chat: chat,
                                    showTime: revealTimes || timeMarks.contains(item.id))
+                            // Rows compare by what they show, not by their (always new) closures: without this,
+                            // any change to this screen re-rendered every visible message, markdown and all.
+                            .equatable()
                             .id(item.id)
                     }
                     if !backgroundTasks.isEmpty {
@@ -184,9 +189,9 @@ struct ChatScreen: View {
                 .padding(.top, 12).padding(.bottom, 4)
             }
             .scrollDismissesKeyboard(.interactively)
-            .modifier(ReadingPosition(followLatest: $followLatest, distance: $distanceFromLatest,
+            .modifier(ReadingPosition(followLatest: $followLatest, away: $awayFromLatest, threshold: latestThreshold,
                                       pastEnd: { land(proxy) }))
-            .modifier(LatestControl(distance: distanceFromLatest, threshold: latestThreshold, count: chat.items.count,
+            .modifier(LatestControl(away: awayFromLatest, count: chat.items.count,
                                     unseen: $unseenSinceAway) {
                 followLatest = true
                 withAnimation(HMMotion.standard) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -1685,6 +1690,18 @@ final class PasteTextView: UITextView {
         let y = textContainerInset.top
         placeholderLabel.sizeToFit()
         placeholderLabel.frame.origin = CGPoint(x: x, y: y)
+    }
+}
+
+/// What a row shows. The closures are left out on purpose: they're rebuilt on every pass of the chat screen but
+/// always do the same thing for the same item, so comparing them would make every row look changed every time.
+extension MessageRow: Equatable {
+    nonisolated static func == (a: MessageRow, b: MessageRow) -> Bool {
+        MainActor.assumeIsolated {
+            a.item == b.item && a.profile == b.profile && a.session == b.session && a.pinned == b.pinned
+                && a.highlighted == b.highlighted && a.showActions == b.showActions && a.showTime == b.showTime
+                && (a.onPin == nil) == (b.onPin == nil) && a.chat === b.chat
+        }
     }
 }
 
@@ -3386,16 +3403,19 @@ struct QuoteCard: View {
 /// The list starts at the bottom, but growing content (a streaming reply, an older page) doesn't drag you down.
 struct ReadingPosition: ViewModifier {
     @Binding var followLatest: Bool
-    /// How far above the newest message the view is, in points (0 at the bottom). Drives the Latest button.
-    @Binding var distance: CGFloat
+    /// Further above the newest message than `threshold` points. Drives the Latest button. Written only when it
+    /// flips, never per frame: every write re-renders the chat screen.
+    @Binding var away: Bool
+    var threshold: CGFloat = 600
     /// The list parked itself past its last row (a blank screen): land again.
     var pastEnd: () -> Void = {}
     /// True while your finger or a flick is moving the list. Growing content alone never stops following.
     @State private var userScrolling = false
     @State private var atBottom = true
     @State private var lastRescue = Date.distantPast
-    @State private var latestGap: CGFloat = 0
-    @State private var rescueQueued = false
+    /// Scroll bookkeeping that must not re-render anything (a plain reference, not observed state).
+    @State private var track = Track()
+    final class Track { var gap: CGFloat = 0; var rescueQueued = false }
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
@@ -3405,24 +3425,26 @@ struct ReadingPosition: ViewModifier {
                 .onScrollGeometryChange(for: CGFloat.self) { geo in
                     geo.contentSize.height - (geo.contentOffset.y + geo.containerSize.height)
                 } action: { _, gap in
-                    distance = max(0, gap)
+                    let far = gap > threshold
+                    if far != away { away = far }
                     let bottom = gap < 80
                     if bottom != atBottom { atBottom = bottom }
                     if bottom { if !followLatest { followLatest = true } }
                     else if userScrolling { followLatest = false }
                     // Far below the content with nobody scrolling: a lazy list that measured short. Never a reading spot.
-                    latestGap = gap
+                    track.gap = gap
                     if gap < -120, !userScrolling {
                         if Date().timeIntervalSince(lastRescue) > 1 {
                             lastRescue = Date()
                             pastEnd()
-                        } else if !rescueQueued {
+                        } else if !track.rescueQueued {
                             // Throttled, and the geometry may never change again: look once more shortly.
-                            rescueQueued = true
+                            track.rescueQueued = true
+                            let track = track
                             Task { @MainActor in
                                 try? await Task.sleep(for: .seconds(1.05))
-                                rescueQueued = false
-                                if latestGap < -120, !userScrolling { lastRescue = Date(); pastEnd() }
+                                track.rescueQueued = false
+                                if track.gap < -120, !userScrolling { lastRescue = Date(); pastEnd() }
                             }
                         }
                     }
@@ -3712,14 +3734,12 @@ private struct LatestButton: View {
 /// The Latest button and its "new" count, kept out of the chat's body (one modifier chain that long is more than
 /// the type checker will solve in reasonable time).
 private struct LatestControl: ViewModifier {
-    let distance: CGFloat
-    let threshold: CGFloat
+    let away: Bool
     let count: Int
     @Binding var unseen: Int
     let jump: () -> Void
 
     func body(content: Content) -> some View {
-        let away = distance > threshold
         content
             .onChange(of: count) { old, new in
                 // Count what arrives while you're reading further up.

@@ -32,6 +32,10 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 60, items: [
+            WhatsNewItem(symbol: "gauge.with.dots.needle.67percent", text: "Long chats scroll smoothly again"),
+            WhatsNewItem(symbol: "exclamationmark.triangle", text: "Fixed a freeze (and crash) in chats with very long messages"),
+        ]),
         WhatsNewRelease(build: 59, items: [
             WhatsNewItem(symbol: "checkmark.shield", text: "Projects have Rules: hard do's and don'ts Hermes follows"),
             WhatsNewItem(symbol: "arrow.triangle.2.circlepath", text: "Projects keep growing as you come back to the same work"),
@@ -46,7 +50,7 @@ enum WhatsNew {
             WhatsNewItem(symbol: "arrow.triangle.branch", text: "Branch from any message: hold it, then Branch from Here"),
             WhatsNewItem(symbol: "puzzlepiece.extension", text: "Add-ons: browse and install skills, plugins and MCP servers"),
             WhatsNewItem(symbol: "checkmark.shield", text: "Hermes scans every skill before it installs; you approve"),
-            WhatsNewItem(symbol: "bubble.left.and.text.bubble.right", text: "Queued and guiding messages stay put until Hermes shows them"),
+            WhatsNewItem(symbol: "bubble.left.and.text.bubble.right", text: "Queued and guiding messages stay in the chat until sent"),
             WhatsNewItem(symbol: "bolt.horizontal.circle", text: "A blip on the Mac no longer freezes a reply in progress"),
         ]),
         WhatsNewRelease(build: 56, items: [

@@ -127,8 +127,19 @@ struct MarkdownText: View {
 
     /// Prose blocks next to each other render as one native text view, so a long-press selects any range
     /// across paragraphs, lists and headings (like T3). Code, tables and callouts keep their own views.
-    private enum Group { case prose([MarkdownBlock]), other(MarkdownBlock) }
+    fileprivate enum Group { case prose([MarkdownBlock]), other(MarkdownBlock) }
+    /// Parsed once per distinct text, not on every redraw (a long reply re-parsed per frame was part of the lag).
     private var groups: [Group] {
+        if let hit = GroupCache.shared.object(forKey: text as NSString) { return hit.groups }
+        let made = Self.group(text)
+        GroupCache.shared.setObject(GroupBox(made), forKey: text as NSString, cost: text.utf16.count)
+        return made
+    }
+    fileprivate final class GroupBox { let groups: [Group]; init(_ g: [Group]) { groups = g } }
+    fileprivate enum GroupCache {
+        static let shared: NSCache<NSString, GroupBox> = { let c = NSCache<NSString, GroupBox>(); c.totalCostLimit = 8_000_000; return c }()
+    }
+    private static func group(_ text: String) -> [Group] {
         var out: [Group] = []
         for block in MarkdownBlock.parse(text) {
             switch block {
@@ -459,21 +470,38 @@ struct ProseText: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        context.coordinator.openURL = openURL
-        context.coordinator.onQuote = onQuote
-        let built = Self.build(blocks)
-        context.coordinator.sources = built.sources
-        if view.attributedText != built.text { view.attributedText = built.text }
-        view.linkTextAttributes = [.foregroundColor: UIColor(HMDesign.link)]
+        let c = context.coordinator
+        c.openURL = openURL
+        c.onQuote = onQuote
+        // Build and hand over the text only when it actually changed (or the text size did). Rebuilding and
+        // comparing it on every update of the chat screen is what made long chats stutter.
+        if c.blocks != blocks || c.typeSize != typeSize {
+            let built = Self.build(blocks)
+            c.blocks = blocks
+            c.typeSize = typeSize
+            c.sources = built.sources
+            c.heights.removeAll()
+            view.attributedText = built.text
+            view.linkTextAttributes = [.foregroundColor: UIColor(HMDesign.link)]
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? UIScreen.main.bounds.width - 32
-        let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: ceil(size.height))
+        let width = (proposal.width ?? UIScreen.main.bounds.width - 32).rounded(.down)
+        // A full text layout per question is expensive (seconds for a very long message), and SwiftUI asks the
+        // same question many times while scrolling. Measure once per width; a text change clears it.
+        let c = context.coordinator
+        if let h = c.heights[width] { return CGSize(width: width, height: h) }
+        let h = ceil(uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        if c.heights.count > 6 { c.heights.removeAll() }
+        c.heights[width] = h
+        return CGSize(width: width, height: h)
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
+        var blocks: [MarkdownBlock]?
+        var typeSize: DynamicTypeSize?
+        var heights: [CGFloat: CGFloat] = [:]
         var openURL: OpenURLAction?
         var onQuote: ((String) -> Void)?
         /// Each block's character range in the text view and its Markdown source, for Copy as Markdown.
