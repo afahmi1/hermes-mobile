@@ -204,15 +204,32 @@ def _uploaded(item):
     return clean_name(item["filename"]), meta["sha256"], path, item["mime"]
 
 
-@lru_cache(maxsize=1)
+_SUPPORTED = []  # the settled answer, once there is one
+
+
 def supported():
-    try:
-        from gateway.session_ingress_media import admit_attachments
-        from gateway.platforms.base import get_image_cache_dir
-        from PIL import Image
-        return callable(admit_attachments) and callable(get_image_cache_dir) and callable(Image.open)
-    except ImportError:
+    """Whether Hermes can take native image attachments. Asked by /m/health, /m/capabilities and every photo send.
+    A missing module is a settled no. Anything else the first import raises (a KeyError surfaced as a 500 on the
+    first /m/health after two bridge restarts, while other request threads were importing Hermes too) is
+    answered no for now and asked again next time, never raised into the request and never cached."""
+    if _SUPPORTED:
+        return _SUPPORTED[0]
+    for attempt in (1, 2):  # a clash with another thread's import is usually over by the second try
+        try:
+            from gateway.session_ingress_media import admit_attachments
+            from gateway.platforms.base import get_image_cache_dir
+            from PIL import Image
+            answer = callable(admit_attachments) and callable(get_image_cache_dir) and callable(Image.open)
+            break
+        except ImportError:
+            answer = False
+            break
+        except Exception as exc:
+            print("image attachment check failed (try %d): %s" % (attempt, type(exc).__name__), file=sys.stderr)
+    else:
         return False
+    _SUPPORTED[:] = [answer]
+    return answer
 
 
 def _probe_profile(home, root):
