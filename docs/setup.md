@@ -79,9 +79,31 @@ The bridge doesn't reload itself. Every machine that runs one must be restarted 
      one-shot scheduled task (`New-ScheduledTaskPrincipal -LogonType S4U`). It waits until Hermes is idle, swaps the copy
      in, restarts both tasks, checks `/m/ping` (rolling back if the new bridge doesn't answer), runs the doctor, and
      logs to `%LOCALAPPDATA%\hermes\mobile\update.log`.
-3. **Check it's the new code and healthy:** run the doctor (all ✓), then confirm the phone reconnects (the status
-   dot goes green, and a chat loads).
+3. **Check it's the new code, not just that something answers.** `/m/ping` returning 200 only proves *a* bridge is
+   up; the old one answers the same way. Read the version back:
+   * macOS: `readlink ~/.local/share/hermes-mobile/current` and the path in
+     `~/Library/LaunchAgents/local.hermes-mobile.bridge.plist` (`ProgramArguments`) both name the commit you deployed,
+     and `ps` shows the bridge running from that release folder.
+   * Windows: the files in `%LOCALAPPDATA%\HermesMobileCompanion\Bridge` match the commit (a file that commit added
+     exists, or `Get-FileHash` of `hermes_mobile_bridge.py` equals `git show <commit>:Bridge/hermes_mobile_bridge.py`
+     hashed the same way), and `update.log` ends with `done`.
+   * Then run the doctor (all ✓) and confirm the phone reconnects (the status dot goes green, a chat loads, and a
+     feature that needs the new bridge, such as Branch from Here or Settings → Add-ons, shows up).
 4. **Do it on every machine.** A phone signed in to several gateways talks to each machine's own bridge.
+5. **Rolling back.** macOS/Linux: point `current` and the service at the previous folder under
+   `~/.local/share/hermes-mobile/releases/` (or check out the older commit and run `Bridge/install.sh`), then restart
+   the bridge. Windows: the updater keeps the previous copy as `%LOCALAPPDATA%\HermesMobileCompanion.old-<stamp>`
+   and rolls back by itself if the new bridge doesn't answer.
+
+**After a Hermes update** (`hermes update`): run the doctor (it reports the Hermes version), then the Python suite on
+the new Hermes before trusting transcripts, since Hermes moves internal APIs between releases. The launchers pick up
+Hermes's new Python environment on the next start, so restart the bridge after Hermes updates too.
+
+**When the idle wait never ends.** Both `Update-HermesMobile.ps1` and deploy scripts wait for `active_agents == 0`.
+If it stays above 0 while `active_work` is `null` and `platforms.api_server.metrics.active_runs` is 0, nothing is
+actually running and the count is stuck; the updater will wait out its whole deadline and log "Hermes never went
+idle; nothing changed". Restarting the Hermes gateway (by the person, from their own terminal) clears the count; then
+run the update again.
 
 An agent running *inside* Hermes can't restart the bridge or gateway that is carrying its own conversation: Hermes
 blocks it, because the restart would cut that conversation off. Hand the person the command for their own Terminal,
@@ -103,13 +125,18 @@ or update a different machine over SSH.
   `~/.hermes/gateway_state.json` shows `active_agents == 0` first.
 * **Git.** Branch from `main` and open a PR. Never push to `main`.
 * **Python tests.** Use Hermes's Python:
-  `source Bridge/hermes-python.sh && hermes_python && "$PY" -m unittest discover -s Tests -p 'test_*.py'`
+  `source Bridge/hermes-python.sh && hermes_python && cd Tests && "$PY" -m unittest discover -p 'test_*.py'`
+  (run from inside `Tests/`: the modules import `_isolation`, which only resolves there)
 * **Swift tests.** `bash Tests/run-swift.sh <simulator-udid> > build/swift.log; echo $?`. Don't pipe it: piping hides the exit code.
 * **Delivery contract.** [delivery.md](delivery.md) says where every outgoing message lives and what survives what.
   Keep it true. `Tests/test_queue_controls.py` proves the bridge side.
 * **How replies render.** [message-format.md](message-format.md).
-* **TestFlight.**
-  1. Bump `CURRENT_PROJECT_VERSION` in `App/Config/Base.xcconfig`.
-  2. Archive with `-allowProvisioningUpdates` and an App Store Connect API key.
+* **TestFlight.** Builds come from `main` only. The full flow is in the README's
+  [Release flow](../README.md#release-flow-testflight):
+  1. In the PR, bump `CURRENT_PROJECT_VERSION` in `App/Config/Base.xcconfig` and add the build's What's new entry
+     (repairs as `.fix`), then run both suites.
+  2. Merge to `main`, then archive from a checkout where `HEAD` equals `origin/main`, with `-allowProvisioningUpdates`
+     and an App Store Connect API key.
   3. Export with `App/ExportOptions.plist`.
   4. Add the build to every internal tester group. Not all groups get builds automatically.
+  5. Update the bridge on every machine (above).
