@@ -340,7 +340,104 @@ func run() async {
     check(ArtifactPreview.filename(disposition: "attachment; filename=\"..\"", fallback: "") == "artifact", "dots")
 
     await buildFiveTests()
+    await livingProjectTests()
     print("Workspace validation, bots, per-send context, artifacts and model tests passed")
+}
+
+private final class RuleLog: @unchecked Sendable {
+    var saved: [(String, String?)] = [], unlinked: [(String, String)] = [], conflictNext = false
+}
+
+/// Build 59: rules apart from instructions, the project's contents line, "Updated by Hermes" and what a chat made.
+@MainActor
+func livingProjectTests() async {
+    // Rules decode; an older bridge's payload has none (and nothing to edit).
+    let old = try! WorkspaceDetail.decode(dataOf(#"{"instructions":"hi","profiles":["alpha"]}"#))
+    check(!old.supportsRules && old.rules.isEmpty && old.rulesRevision == nil, "no rules from an older bridge")
+    let d59 = try! WorkspaceDetail.decode(dataOf(#"""
+    {"instructions":"- Work in the repo.","rules":"- Never push to main.\n- Always run the tests.","rules_revision":"r9",
+     "files":[{"id":"f1","name":"Context.md","size":3}],"chats":[{"profile":"default","session_id":"s1","title":"A"},
+     {"profile":"default","session_id":"s2","title":"B"}],"profiles":["default"]}
+    """#))
+    check(d59.supportsRules && d59.rulesRevision == "r9", "rules decode")
+    check(WorkspaceText.lines(d59.rules) == ["Never push to main.", "Always run the tests."], "rule lines")
+    check(d59.contentsLine == "2 rules · instructions · 1 file · 2 chats", "contents line: \(d59.contentsLine ?? "nil")")
+    check(WorkspaceDetail(profiles: ["a"]).contentsLine == nil, "an empty project says nothing")
+    check(WorkspaceText.preview("# Rules\n- one\n\n* two\n• three") == "one\ntwo", "preview skips headings and bullets")
+    check(ProjectContext.summary(from: ["project_context": ["rules": true, "instructions": true, "files": 2]])
+          == "Project context accepted: rules + instructions + 2 files", "summary names rules")
+    check(ProjectContext.disclosure.contains("rules"), "disclosure names rules")
+
+    // Editing rules: compare-and-swap like instructions; a conflict keeps the draft.
+    let log = RuleLog()
+    var detail = d59
+    detail.editable = true
+    let snapshot = detail
+    let c = WorkspaceClient(detail: { snapshot }, saveInstructions: { _, _ in nil }, addFile: { _, _ in throw WorkspacesFailure.rejected },
+                            deleteFile: { _ in }, createChat: { _, _ in throw WorkspacesFailure.unavailable },
+                            saveRules: { t, r in
+                                if log.conflictNext { log.conflictNext = false; throw WorkspacesFailure.conflict }
+                                log.saved.append((t, r)); return "r10"
+                            },
+                            unlinkChat: { p, s in log.unlinked.append((p, s)) })
+    let m = WorkspaceProjectModel(client: c)
+    await m.load()
+    check(m.rulesDraft == d59.rules && !m.canSaveRules, "draft starts at the saved rules")
+    m.beginEditRules()
+    check(m.rulesEditing, "editing")
+    m.rulesDraft = "- Never push to main."
+    check(m.canSaveRules, "a changed draft can be saved")
+    await m.saveRules()
+    check(log.saved.count == 1 && log.saved[0].0 == "- Never push to main." && log.saved[0].1 == "r9", "sent with the revision")
+    check(!m.rulesEditing && m.detail.rules == "- Never push to main." && m.notice == "Rules saved.", "saved")
+    m.beginEditRules()
+    m.rulesDraft = "- Other."
+    log.conflictNext = true
+    await m.saveRules()
+    check(m.rulesConflict && m.rulesDraft == "- Other." && m.rulesEditing, "a conflict keeps the draft")
+    m.cancelEditRules()
+    check(!m.rulesConflict && m.rulesDraft == "- Never push to main.", "cancel goes back")
+    m.rulesDraft = String(repeating: "x", count: WorkspaceLimits.ruleBytes + 1)
+    check(m.rulesOverLimit && !m.canSaveRules, "over the limit can't save")
+    await m.unlink(d59.chats[0])
+    check(log.unlinked.count == 1 && log.unlinked[0] == ("default", "s1") && m.detail.chats.map(\.sessionId) == ["s2"], "unlink")
+
+    // An older bridge: rules are read-only (there is nothing to save them to).
+    let mOld = WorkspaceProjectModel(client: WorkspaceClient(detail: { old }, saveInstructions: { _, _ in nil },
+                                                             addFile: { _, _ in throw WorkspacesFailure.rejected }, deleteFile: { _ in },
+                                                             createChat: { _, _ in throw WorkspacesFailure.unavailable }))
+    await mOld.load()
+    mOld.beginEditRules()
+    check(!mOld.rulesEditing && !mOld.canSaveRules, "no rules editing on an older bridge")
+
+    // "Updated by Hermes": decoded from the catalog, worded from fixed text, shown until he opens the project.
+    let mark = try! JSONDecoder().decode(ProjectGrowthMark.self, from: dataOf(#"{"at":100,"chats":2,"files":1,"fields":["rules","context","bogus"]}"#))
+    check(mark.fields == ["rules", "context"], "unknown fields dropped")
+    check(mark.line == "Linked 2 chats, kept 1 file, refreshed rules and Context.md", "growth line: \(mark.line)")
+    check(ProjectGrowthMark(at: 1, fields: ["instructions"]).line == "Refreshed instructions", "one field")
+    check(ProjectGrowthMark(at: 1).line == "Updated from your recent chats", "nothing named")
+    let defaults = UserDefaults(suiteName: "seen-test-\(UUID().uuidString)")!
+    check(ProjectSeen.isUnseen(mark, project: "p", account: "a", defaults: defaults), "new mark unseen")
+    ProjectSeen.markSeen(mark, project: "p", account: "a", defaults: defaults)
+    check(!ProjectSeen.isUnseen(mark, project: "p", account: "a", defaults: defaults), "seen after opening")
+    check(ProjectSeen.isUnseen(mark, project: "p", account: "b", defaults: defaults), "per account")
+    check(ProjectSeen.isUnseen(ProjectGrowthMark(at: 101), project: "p", account: "a", defaults: defaults), "a newer change shows again")
+    check(!ProjectSeen.isUnseen(nil, project: "p", account: "a", defaults: defaults), "no mark, no marker")
+    let catalog = try! ProjectsSnapshot.decode(dataOf(#"""
+    {"schema_version":1,"configured":true,"roots":[],"projects":[{"id":"p","title":"P","updated":{"at":5,"chats":1}},{"id":"q","title":"Q","updated":"x"}]}
+    """#))
+    check(catalog.projects.first { $0.id == "p" }?.updated?.chats == 1, "catalog carries the mark")
+    check(catalog.projects.first { $0.id == "q" }?.updated == nil, "a bad mark is ignored, the project still shows")
+
+    // What "Make a project" filled in.
+    let made = try! JSONDecoder().decode(MadeProject.self, from: dataOf(#"""
+    {"project_id":"grip-rig","action":"created","title":"Grip rig","chats":2,"files":3,"instructions":true,"rules":true,"context":true}
+    """#))
+    check(made.id == "grip-rig" && made.headline == "Made from your chat", "made decodes")
+    check(made.line == "Hermes filled in rules, instructions, Context.md and 3 files, and linked 2 chats.", "made line: \(made.line)")
+    let exists = try! JSONDecoder().decode(MadeProject.self, from: dataOf(#"{"project_id":"x","title":"X","action":"exists"}"#))
+    check(exists.headline == "Already a project" && exists.line == "This chat is already in this project.", "exists")
+    check(MadeProject(id: "y", title: "Y", action: "updated", chats: 1).line == "Hermes linked 1 chat.", "linked only")
 }
 
 @main

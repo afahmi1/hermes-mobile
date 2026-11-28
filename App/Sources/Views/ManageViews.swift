@@ -86,9 +86,12 @@ struct ArchiveConfirmSheet: View {
 
 // MARK: - Projects
 
-/// Adds the '+' (add project) and Archived buttons to the Projects list and reloads it after changes.
+/// Adds the '+' (add project, or make one from a chat) and Archived buttons to the Projects list and reloads it
+/// after changes.
 struct ManageProjectsToolbar: ViewModifier {
     let reload: @MainActor () async -> Void
+    /// Build 59: "New project from a chat". Nil hides it (a bridge without auto-projects).
+    var fromChat: (() -> Void)? = nil
     @State private var adding = false
     @State private var showArchived = false
 
@@ -102,10 +105,22 @@ struct ManageProjectsToolbar: ViewModifier {
                         .accessibilityHint("Shows archived items you can restore")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { adding = true } label: { Image(systemName: "plus") }
-                        .accessibilityIdentifier("manage.addProject")
-                        .accessibilityLabel("Add project")
-                        .accessibilityHint("Creates a new project")
+                    if let fromChat {
+                        Menu {
+                            Button { adding = true } label: { Label("New project", systemImage: "folder.badge.plus") }
+                                .accessibilityIdentifier("manage.addProject")
+                            Button(action: fromChat) { Label("New project from a chat", systemImage: "bubble.left.and.text.bubble.right") }
+                                .accessibilityIdentifier("manage.projectFromChat")
+                        } label: { Image(systemName: "plus") }
+                            .accessibilityIdentifier("manage.addMenu")
+                            .accessibilityLabel("Add project")
+                            .accessibilityHint("Make a new project, or let Hermes make one from a chat")
+                    } else {
+                        Button { adding = true } label: { Image(systemName: "plus") }
+                            .accessibilityIdentifier("manage.addProject")
+                            .accessibilityLabel("Add project")
+                            .accessibilityHint("Creates a new project")
+                    }
                 }
             }
             .sheet(isPresented: $adding) { AddProjectView(onCreated: { announceChange() }) }

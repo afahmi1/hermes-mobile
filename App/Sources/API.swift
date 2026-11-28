@@ -457,6 +457,27 @@ final class API: @unchecked Sendable {
         }
     }
 
+    /// Build 59: a project's rules (hard do's and don'ts), same contract as instructions. Returns the new revision.
+    func saveWorkspaceRules(project: String, text: String, revision: String?) async throws -> String? {
+        try WorkspaceValidation.checkRules(text)
+        return try await workspaceCall {
+            var b: [String: Any] = ["rules": text]
+            if let revision { b["revision"] = revision }
+            let o = try await workspaceJSON("/m/workspaces/\(Self.esc(project))/rules", method: "PUT", body: b)
+            guard o["ok"] as? Bool == true else { throw APIError.badResponse }
+            return o["revision"] as? String
+        }
+    }
+
+    /// Build 59: take a chat out of a project. The Mac remembers it, so Hermes never links it there again.
+    func unlinkWorkspaceChat(project: String, profile: String, session: String) async throws {
+        try await workspaceCall {
+            let o = try await workspaceJSON("/m/workspaces/\(Self.esc(project))/chats", method: "DELETE",
+                                            body: ["profile": profile, "session_id": session])
+            guard o["ok"] as? Bool == true else { throw APIError.badResponse }
+        }
+    }
+
     func saveWorkspaceAssignment(project: String, profiles: [String], revision: Int) async throws -> WorkspaceAssignment {
         try await workspaceCall {
             let data = try await workspaceWrite("/m/workspaces/\(Self.esc(project))/assignment", method: "PUT",
@@ -766,12 +787,7 @@ final class API: @unchecked Sendable {
         let state: String
         let error: String?
         let code: String?
-        let result: AutoProjectResult?
-        struct AutoProjectResult: Decodable {
-            let projectId: String
-            let title: String
-            enum CodingKeys: String, CodingKey { case projectId = "project_id", title }
-        }
+        let result: MadeProject?
     }
 
     private func autoProjectCall(_ path: String, method: String = "GET", body: Any? = nil) async throws -> Data {
@@ -788,8 +804,8 @@ final class API: @unchecked Sendable {
         catch { throw AutoProjectFailure.failed }
     }
 
-    /// Start "make this chat a project" and wait for it, then return the new project id and title.
-    func makeProject(profile: String, session: String) async throws -> (id: String, title: String) {
+    /// Start "make this chat a project" and wait for it, then return what Hermes made (or updated).
+    func makeProject(profile: String, session: String) async throws -> MadeProject {
         let started = try await autoProjectCall("/m/autoprojects/from-chat", method: "POST",
                                                 body: ["profile": profile, "session_id": session])
         guard let startObj = try? JSONSerialization.jsonObject(with: started) as? [String: Any],
@@ -801,7 +817,7 @@ final class API: @unchecked Sendable {
             switch job.state {
             case "done":
                 guard let result = job.result else { throw AutoProjectFailure.malformed }
-                return (result.projectId, result.title)
+                return result
             case "failed":
                 if job.code == "draft_failed" { throw AutoProjectFailure.draftFailed }
                 throw AutoProjectFailure.failed
@@ -1225,7 +1241,9 @@ extension WorkspaceClient {
             createChat: { try await api.createWorkspaceChat(project: project, profile: $0, title: $1) },
             saveAssignment: { try await api.saveWorkspaceAssignment(project: project, profiles: $0, revision: $1) },
             fileContent: { try await api.workspaceFileContent(project: project, id: $0) },
-            saveFile: { try await api.saveWorkspaceFile(project: project, id: $0, content: $1, sha: $2) })
+            saveFile: { try await api.saveWorkspaceFile(project: project, id: $0, content: $1, sha: $2) },
+            saveRules: { try await api.saveWorkspaceRules(project: project, text: $0, revision: $1) },
+            unlinkChat: { try await api.unlinkWorkspaceChat(project: project, profile: $0, session: $1) })
     }
 }
 extension API {

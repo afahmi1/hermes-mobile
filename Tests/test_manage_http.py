@@ -327,6 +327,17 @@ class ProjectTests(Base):
         cat = json.loads(Path(os.environ["HERMES_MOBILE_PROJECTS_CATALOG"]).read_text())
         self.assertEqual(cat, CATALOG)  # catalog file never written
 
+    def test_projects_hermes_grew_carry_an_updated_mark(self):
+        st, p = self.srv.req("POST", "/m/manage/projects", {"title": "Grip rig"})
+        self.assertEqual(st, 201)
+        doc = self.srv.req("GET", "/m/projects")[1]
+        self.assertFalse(any("updated" in x for x in doc["projects"]))
+        bridge.manage_overlay().mark_grown(p["id"], {"chats": 2, "files": 1, "fields": ["rules", "context"]}, 1795000000.0)
+        doc = self.srv.req("GET", "/m/projects")[1]
+        marked = {x["id"]: x.get("updated") for x in doc["projects"]}
+        self.assertEqual(marked[p["id"]], {"at": 1795000000.0, "chats": 2, "files": 1, "fields": ["rules", "context"]})
+        self.assertIsNone(marked["alpha"])
+
     def test_validation_and_uniqueness(self):
         def req(b):
             return self.srv.req("POST", "/m/manage/projects", b)

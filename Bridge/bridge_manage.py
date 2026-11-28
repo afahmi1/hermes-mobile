@@ -33,7 +33,12 @@ CREATE TABLE IF NOT EXISTS project_meta(id TEXT PRIMARY KEY, origin TEXT NOT NUL
     days INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS dismissed_topics(fp TEXT PRIMARY KEY, terms TEXT NOT NULL, chats TEXT NOT NULL, ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS detector_state(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS project_growth(id TEXT PRIMARY KEY, refreshed REAL NOT NULL DEFAULT 0,
+    changes TEXT NOT NULL DEFAULT '{}', unlinked TEXT NOT NULL DEFAULT '[]', pending TEXT NOT NULL DEFAULT '[]');
 """
+# Projects that grow (Build 59), Hermes-made or not: when Hermes last changed one on its own (`refreshed`, and what
+# changed), chats he took out of it (never linked again), and chats linked by the quick check that still wait for
+# the next pass to refresh the project from them.
 # Projects Hermes made itself (bridge_autoprojects): origin "chat" (asked for) or "spotted" (noticed). A spotted one
 # stays "spotted" until kept or dismissed; dismissing archives it and remembers its topic so it never comes back.
 AUTO_ORIGINS = ("chat", "spotted")
@@ -69,10 +74,16 @@ def slug(title):
 
 
 def _loads(raw, default):
+    """JSON of the default's kind, else the default. A number is a number (a float time stored where the default
+    is 0 used to read back as 0, so the detector never knew it had just run); no default takes any value."""
     try:
         value = json.loads(raw)
     except (TypeError, ValueError):
         return default
+    if default is None:
+        return value
+    if isinstance(default, (int, float)) and not isinstance(default, bool):
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else default
     return value if isinstance(value, type(default)) else default
 
 
@@ -237,6 +248,71 @@ class Manage:
     def detector_set(self, key, value):
         with self.lock, self._db() as db:
             db.execute("INSERT OR REPLACE INTO detector_state VALUES(?,?)", (key, json.dumps(value, sort_keys=True)))
+
+    # ---- projects that grow (bridge_autoprojects, Build 59) ----
+    @staticmethod
+    def _keys(raw):
+        return {tuple(c) for c in _loads(raw, []) if isinstance(c, list) and len(c) == 2}
+
+    def _growth(self, r):
+        return {"id": r["id"], "refreshed": r["refreshed"], "changes": _loads(r["changes"], {}),
+                "unlinked": self._keys(r["unlinked"]), "pending": self._keys(r["pending"])}
+
+    def growth(self, pid):
+        with self._db() as db:
+            r = db.execute("SELECT * FROM project_growth WHERE id=?", (pid,)).fetchone()
+            return self._growth(r) if r else {"id": pid, "refreshed": 0, "changes": {}, "unlinked": set(), "pending": set()}
+
+    def all_growth(self):
+        with self._db() as db:
+            return {r["id"]: self._growth(r) for r in db.execute("SELECT * FROM project_growth")}
+
+    def _growth_row(self, db, pid):
+        db.execute("INSERT OR IGNORE INTO project_growth(id) VALUES(?)", (pid,))
+        return self._growth(db.execute("SELECT * FROM project_growth WHERE id=?", (pid,)).fetchone())
+
+    def mark_grown(self, pid, changes, now=None):
+        """Hermes just changed this project on its own: the phone shows "Updated by Hermes" until he opens it."""
+        now = time.time() if now is None else now
+        with self.lock, self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._growth_row(db, pid)
+            db.execute("UPDATE project_growth SET refreshed=?, changes=? WHERE id=?",
+                       (now, json.dumps(dict(changes, at=now), sort_keys=True), pid))
+
+    def add_pending(self, pid, keys):
+        with self.lock, self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            g = self._growth_row(db, pid)
+            db.execute("UPDATE project_growth SET pending=? WHERE id=?",
+                       (json.dumps(sorted(g["pending"] | {tuple(k) for k in keys})), pid))
+
+    def clear_pending(self, pid):
+        with self.lock, self._db() as db:
+            db.execute("UPDATE project_growth SET pending='[]' WHERE id=?", (pid,))
+
+    def add_unlinked(self, pid, key):
+        """He took this chat out of the project: never link it to this project again."""
+        with self.lock, self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            g = self._growth_row(db, pid)
+            db.execute("UPDATE project_growth SET unlinked=?, pending=? WHERE id=?",
+                       (json.dumps(sorted(g["unlinked"] | {tuple(key)})), json.dumps(sorted(g["pending"] - {tuple(key)})),
+                        pid))
+            r = db.execute("SELECT chats FROM project_meta WHERE id=?", (pid,)).fetchone()
+            if r is not None:
+                left = sorted(self._keys(r["chats"]) - {tuple(key)})
+                db.execute("UPDATE project_meta SET chats=?, updated=? WHERE id=?", (json.dumps(left), time.time(), pid))
+
+    def growth_marks(self):
+        """{project id: {"at", "chats", "fields", "files"}} for every project Hermes changed on its own."""
+        out = {}
+        for pid, g in self.all_growth().items():
+            if g["refreshed"] > 0:
+                c = g["changes"]
+                out[pid] = {"at": g["refreshed"], "chats": int(c.get("chats") or 0), "files": int(c.get("files") or 0),
+                            "fields": [f for f in c.get("fields") or [] if isinstance(f, str)][:6]}
+        return out
 
     # ---- live bots (tombstones only) ----
     def archived_bots(self):

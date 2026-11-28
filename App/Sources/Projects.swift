@@ -45,9 +45,11 @@ struct Project: Decodable, Hashable, Identifiable {
     let hermes: HermesProjectInfo?
     /// Set for projects Hermes made itself (Build 54): origin "chat" (asked for) or "spotted" (noticed).
     let auto: AutoProjectInfo?
+    /// Build 59: when (and how) Hermes last grew this project on its own. Shown as "Updated by Hermes" until he opens it.
+    let updated: ProjectGrowthMark?
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, summary, sources, managed, hermes, auto
+        case id, title, summary, sources, managed, hermes, auto, updated
         case botIds = "bot_ids", relatedFiles = "related_files"
     }
     init(from decoder: Decoder) throws {
@@ -61,6 +63,128 @@ struct Project: Decodable, Hashable, Identifiable {
         managed = (try? c.decodeIfPresent(Bool.self, forKey: .managed)) ?? false
         hermes = try? c.decodeIfPresent(HermesProjectInfo.self, forKey: .hermes)
         auto = try? c.decodeIfPresent(AutoProjectInfo.self, forKey: .auto)
+        updated = try? c.decodeIfPresent(ProjectGrowthMark.self, forKey: .updated)
+    }
+}
+
+/// What Hermes changed in a project on its own (chats it linked, files it kept, fields it refreshed), and when.
+struct ProjectGrowthMark: Decodable, Hashable {
+    let at: Double
+    let chats: Int
+    let files: Int
+    let fields: [String]
+
+    private enum CodingKeys: String, CodingKey { case at, chats, files, fields }
+    init(at: Double, chats: Int = 0, files: Int = 0, fields: [String] = []) {
+        self.at = at; self.chats = chats; self.files = files; self.fields = fields
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        at = try c.decode(Double.self, forKey: .at)
+        chats = max(0, (try? c.decodeIfPresent(Int.self, forKey: .chats)) ?? 0)
+        files = max(0, (try? c.decodeIfPresent(Int.self, forKey: .files)) ?? 0)
+        fields = ((try? c.decodeIfPresent([String].self, forKey: .fields)) ?? []).filter { Self.names[$0] != nil }
+    }
+
+    private static let names = ["rules": "rules", "instructions": "instructions", "context": "Context.md",
+                                "title": "title", "summary": "summary"]
+
+    /// "Linked 2 chats, kept 1 file, refreshed rules and Context.md". Fixed words only.
+    var line: String {
+        var parts: [String] = []
+        if chats > 0 { parts.append(chats == 1 ? "linked 1 chat" : "linked \(chats) chats") }
+        if files > 0 { parts.append(files == 1 ? "kept 1 file" : "kept \(files) files") }
+        let refreshed = fields.compactMap { Self.names[$0] }
+        if !refreshed.isEmpty {
+            let list = refreshed.count == 1 ? refreshed[0]
+                : refreshed.dropLast().joined(separator: ", ") + " and " + refreshed[refreshed.count - 1]
+            parts.append("refreshed " + list)
+        }
+        guard let first = parts.first else { return "Updated from your recent chats" }
+        let joined = ([first.prefix(1).uppercased() + first.dropFirst()] + parts.dropFirst()).joined(separator: ", ")
+        return joined
+    }
+}
+
+/// When he last opened each project on this phone, so "Updated by Hermes" shows only for changes he hasn't seen.
+enum ProjectSeen {
+    static let key = "hm.projects.seenGrowth"
+
+    private static func id(_ project: String, account: String?) -> String { (account ?? "-") + "|" + project }
+
+    static func isUnseen(_ mark: ProjectGrowthMark?, project: String, account: String?, defaults: UserDefaults = .standard) -> Bool {
+        guard let mark else { return false }
+        let seen = (defaults.dictionary(forKey: key) as? [String: Double]) ?? [:]
+        return mark.at > (seen[id(project, account: account)] ?? 0)
+    }
+
+    static func markSeen(_ mark: ProjectGrowthMark?, project: String, account: String?, defaults: UserDefaults = .standard) {
+        guard let mark else { return }
+        var seen = (defaults.dictionary(forKey: key) as? [String: Double]) ?? [:]
+        let k = id(project, account: account)
+        guard mark.at > (seen[k] ?? 0) else { return }
+        seen[k] = mark.at
+        if seen.count > 400 {  // old accounts and projects: keep the newest
+            seen = Dictionary(uniqueKeysWithValues: seen.sorted { $0.value > $1.value }.prefix(300).map { ($0.key, $0.value) })
+        }
+        defaults.set(seen, forKey: key)
+    }
+}
+
+/// What "Make a project" made or updated: the bridge's job result.
+struct MadeProject: Decodable, Hashable {
+    let id: String
+    let title: String
+    /// created, updated, linked or exists
+    let action: String
+    let chats: Int
+    let files: Int
+    let rules: Bool
+    let instructions: Bool
+    let context: Bool
+
+    private enum CodingKeys: String, CodingKey { case id = "project_id", title, action, chats, files, rules, instructions, context }
+    init(id: String, title: String, action: String = "created", chats: Int = 0, files: Int = 0,
+         rules: Bool = false, instructions: Bool = false, context: Bool = false) {
+        self.id = id; self.title = title; self.action = action; self.chats = chats; self.files = files
+        self.rules = rules; self.instructions = instructions; self.context = context
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        action = (try? c.decodeIfPresent(String.self, forKey: .action)) ?? "created"
+        chats = max(0, (try? c.decodeIfPresent(Int.self, forKey: .chats)) ?? 0)
+        files = max(0, (try? c.decodeIfPresent(Int.self, forKey: .files)) ?? 0)
+        rules = (try? c.decodeIfPresent(Bool.self, forKey: .rules)) ?? false
+        instructions = (try? c.decodeIfPresent(Bool.self, forKey: .instructions)) ?? false
+        context = (try? c.decodeIfPresent(Bool.self, forKey: .context)) ?? false
+    }
+
+    var headline: String {
+        switch action {
+        case "created": "Made from your chat"
+        case "exists": "Already a project"
+        default: "Updated from your chat"
+        }
+    }
+
+    /// "Hermes filled in rules, instructions, Context.md and 3 files, and linked 2 chats." Fixed words only.
+    var line: String {
+        var filled: [String] = []
+        if rules { filled.append("rules") }
+        if instructions { filled.append("instructions") }
+        if context { filled.append("Context.md") }
+        if files > 0 { filled.append(files == 1 ? "1 file" : "\(files) files") }
+        let list = filled.count <= 1 ? filled.joined()
+            : filled.dropLast().joined(separator: ", ") + " and " + filled[filled.count - 1]
+        let linked = chats > 0 ? (chats == 1 ? "linked 1 chat" : "linked \(chats) chats") : ""
+        switch (list.isEmpty, linked.isEmpty) {
+        case (false, false): return "Hermes filled in \(list), and \(linked)."
+        case (false, true): return "Hermes filled in \(list)."
+        case (true, false): return "Hermes " + linked + "."
+        case (true, true): return action == "exists" ? "This chat is already in this project." : "Hermes made this project from your chat."
+        }
     }
 }
 

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""`hm-project`: let Hermes make a project from a chat, from inside a chat.
+"""`hm-project`: let Hermes make a project from a chat, from inside a chat, and keep it growing.
 
-    hm-project create --profile default --session <sid> [--json]
+    hm-project create --profile default --session <sid> [--rules "Never ..."]... [--json]
+    hm-project refresh <project id> [--json]  # link the chats that belong and refresh its page now
     hm-project detect [--live] [--json]
-    hm-project detect --dry-run [--json]      # default; prints what it would make, makes nothing
+    hm-project detect --dry-run [--json]      # default; prints what it would make or grow, changes nothing
 
-The `create` command is what Hermes runs when he's asked to "make this a project" in words. It talks to the
-bridge on 127.0.0.1 over the bridge's own local-only path, signed with a key derived from the bridge secret,
-so it needs no API key, PIN or bearer token and works from any bot's terminal. It returns the new project id
-(and title) and polls until the draft is done.
+The `create` command is what Hermes runs when he's asked to "make this a project" in words. `--rules` (one rule
+each, repeatable) adds rules he stated in words to the drafted ones. It talks to the bridge on 127.0.0.1 over the
+bridge's own local-only path, signed with a key derived from the bridge secret, so it needs no API key, PIN or
+bearer token and works from any bot's terminal. It returns the project id (and title) and polls until the draft
+is done.
 
 Stdlib only. Installed by Bridge/install.sh into ~/.local/bin.
 """
@@ -66,15 +68,43 @@ def _request(path, body, state_dir, port, method="POST"):
     req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), data=data, method=method)
     req.add_header("Content-Type", "application/json")
     req.add_header(bridge_autoprojects.LOCAL_HEADER, header)
-    with urllib.request.urlopen(req, timeout=300) as resp:
-        raw = resp.read()
-    return resp.status, json.loads(raw) if raw else None
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            raw, status = resp.read(), resp.status
+    except urllib.error.HTTPError as e:  # a refusal (403, 404, 409...) carries its reason in the body
+        raw, status = e.read(), e.code
+    try:
+        return status, json.loads(raw) if raw else None
+    except ValueError:
+        return status, None
+
+
+def _rules_text(rules):
+    lines = []
+    for raw in rules or []:
+        for line in str(raw).splitlines():
+            line = line.strip().lstrip("-*• ").strip()
+            if line:
+                lines.append("- " + line)
+    return "\n".join(lines)
 
 
 def cmd_create(args):
     state_dir, port = _state_dir(), _port()
-    status, job = _request("/m/local/autoprojects/from-chat",
-                           {"profile": args.profile, "session_id": args.session}, state_dir, port)
+    body = {"profile": args.profile, "session_id": args.session}
+    if args.rules:
+        body["rules"] = _rules_text(args.rules)
+    status, job = _request("/m/local/autoprojects/from-chat", body, state_dir, port)
+    return _wait(status, job, state_dir, port, args)
+
+
+def cmd_refresh(args):
+    state_dir, port = _state_dir(), _port()
+    status, job = _request("/m/local/autoprojects/refresh", {"project": args.project}, state_dir, port)
+    return _wait(status, job, state_dir, port, args)
+
+
+def _wait(status, job, state_dir, port, args):
     if status != 202 or not isinstance(job, dict):
         print("The bridge couldn't start this (HTTP %d)." % status, file=sys.stderr)
         if isinstance(job, dict) and job.get("error"):
@@ -92,7 +122,9 @@ def cmd_create(args):
             print(json.dumps(result, ensure_ascii=False))
         else:
             print("Project %s: %s" % (result.get("project_id"), result.get("title")))
-            print("  chats linked: %d, files kept: %d" % (result.get("chats"), result.get("files")))
+            filled = [k for k in ("rules", "instructions", "context") if result.get(k)]
+            print("  chats linked: %d, files kept: %d%s" % (result.get("chats") or 0, result.get("files") or 0,
+                                                            (", wrote " + ", ".join(filled)) if filled else ""))
         return 0
     print("Making the project failed: %s" % (cur.get("error") or "unknown error"), file=sys.stderr)
     return 1
@@ -120,22 +152,54 @@ def cmd_detect(args):
         print("Would make:" if report.get("would_create") else "Made:")
         for p in made:
             print("  - %s" % p.get("title"))
+    grown = report.get("would_grow") or report.get("grown") or []
+    if grown:
+        print("Would grow:" if report.get("would_grow") else "Grew:")
+        for p in grown:
+            print("  - %s (+%d chats)" % (p.get("title"), p.get("chats") or 0))
     return 0
 
 
+def current_chat(environ=None):
+    """The bot and chat this command runs inside, from the env Hermes gives every tool call.
+
+    HERMES_SESSION_ID is the state.db id of the live chat. The bot is HERMES_SESSION_PROFILE when set, else the
+    profile named by HERMES_HOME (~/.hermes is "default", ~/.hermes/profiles/<name> is <name>)."""
+    env = os.environ if environ is None else environ
+    session = (env.get("HERMES_SESSION_ID") or "").strip() or None
+    profile = (env.get("HERMES_SESSION_PROFILE") or "").strip() or None
+    if not profile:
+        home = (env.get("HERMES_HOME") or "").rstrip("/")
+        parts = home.split("/")
+        profile = parts[-1] if len(parts) >= 2 and parts[-2] == "profiles" and parts[-1] else "default"
+    return profile, session
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="hm-project", description="Let Hermes make a project from a chat.")
+    parser = argparse.ArgumentParser(prog="hm-project", description="Let Hermes make a project from a chat, and grow it.")
     sub = parser.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create", help="make the project for one chat")
-    c.add_argument("--profile", required=True, help="the bot's profile id (default for the main one)")
-    c.add_argument("--session", required=True, help="the chat's session id")
+    c.add_argument("--profile", help="the bot's profile id; defaults to the bot this runs inside")
+    c.add_argument("--session", help="the chat's session id; defaults to the chat this runs inside")
+    c.add_argument("--rules", action="append", metavar="RULE",
+                   help="a rule he stated for this project (repeat for more); kept in the project's Rules")
     c.add_argument("--json", action="store_true")
     c.set_defaults(fn=cmd_create)
+    r = sub.add_parser("refresh", help="link the chats that belong to a project and refresh its page now")
+    r.add_argument("project", help="the project id, as the Projects tab or `detect` shows it")
+    r.add_argument("--json", action="store_true")
+    r.set_defaults(fn=cmd_refresh)
     d = sub.add_parser("detect", help="scan recent chats for a recurring topic")
     d.add_argument("--live", action="store_true", help="really make a spotted project (default: dry-run)")
     d.add_argument("--json", action="store_true")
     d.set_defaults(fn=cmd_detect)
     args = parser.parse_args(argv)
+    if args.cmd == "create":
+        profile, session = current_chat()
+        args.profile = args.profile or profile
+        args.session = args.session or session
+        if not args.session:
+            parser.error("no chat to use: pass --session, or run this from inside a Hermes chat")
     return args.fn(args)
 
 

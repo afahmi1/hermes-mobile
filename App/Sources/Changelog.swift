@@ -32,6 +32,12 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 59, items: [
+            WhatsNewItem(symbol: "checkmark.shield", text: "Projects have Rules: hard do's and don'ts Hermes follows"),
+            WhatsNewItem(symbol: "arrow.triangle.2.circlepath", text: "Projects keep growing as you come back to the same work"),
+            WhatsNewItem(symbol: "bubble.left.and.text.bubble.right", text: "Projects tab: make a new project from any recent chat"),
+            WhatsNewItem(symbol: "doc.text", text: "Hermes fills in Context.md, repo docs and the files you edited"),
+        ]),
         WhatsNewRelease(build: 58, items: [
             WhatsNewItem(symbol: "clock", text: "Hold Send to schedule a message for later or at reset"),
             WhatsNewItem(symbol: "bubble.left.and.bubble.right", text: "Status: chat names, models, and each subagent’s parent"),

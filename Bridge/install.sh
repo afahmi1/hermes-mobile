@@ -67,6 +67,9 @@ while IFS= read -r -d '' _name && IFS= read -r -d '' _val; do
   MOBILE_NAMES+=("$_name")
 done < <("$PY" "$HERE/install_env.py" "${EXISTING_FLAG[@]}")
 PORT="${HERMES_MOBILE_PORT:-9131}"
+# install_env.py leaves a temporary HERMES_MOBILE_STATE_DIR (a test's) out of the service; drop it here too, so the
+# doctor below checks the state the service will really use.
+if [[ " ${MOBILE_NAMES[*]-} " != *" HERMES_MOBILE_STATE_DIR "* ]]; then unset HERMES_MOBILE_STATE_DIR; fi
 
 # Run from a private copy, not from the clone: macOS refuses launch agents access to ~/Desktop, ~/Documents and
 # ~/Downloads (where people clone things), and a copy keeps running while you edit or pull the repo.
