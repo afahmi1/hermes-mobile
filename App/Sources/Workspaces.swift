@@ -7,6 +7,8 @@ import Observation
 
 enum WorkspaceLimits {
     static let instructionBytes = 4096
+    /// Build 59: a project's rules (hard do's and don'ts), stored apart from its instructions.
+    static let ruleBytes = 4096
     static let fileBytes = 8192
     static let maxFiles = 4
     static let artifactDownloadBytes = 8 * 1024 * 1024
@@ -221,10 +223,14 @@ struct WorkspaceDetail: Decodable, Equatable {
     var assignment: WorkspaceAssignment? = nil
     var hiddenChats: Int = 0
     var editable = true
+    /// Build 59. Empty, and `supportsRules` false, from an older bridge (which has no rules to edit).
+    var rules: String = ""
+    var rulesRevision: String? = nil
+    var supportsRules = false
 
     private enum CodingKeys: String, CodingKey {
-        case instructions, files, chats, artifacts, profiles, mode, assignment, editable
-        case instructionsRevision = "instructions_revision", hiddenChats = "hidden_chats"
+        case instructions, files, chats, artifacts, profiles, mode, assignment, editable, rules
+        case instructionsRevision = "instructions_revision", hiddenChats = "hidden_chats", rulesRevision = "rules_revision"
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -238,13 +244,30 @@ struct WorkspaceDetail: Decodable, Equatable {
         instructionsRevision = (try? c.decodeIfPresent(String.self, forKey: .instructionsRevision)) ?? nil
         assignment = (try? c.decodeIfPresent(WorkspaceAssignment.self, forKey: .assignment)) ?? nil
         hiddenChats = max(0, (try? c.decodeIfPresent(Int.self, forKey: .hiddenChats)) ?? 0)
+        supportsRules = c.contains(.rules)
+        rules = (try? c.decodeIfPresent(String.self, forKey: .rules)) ?? ""
+        rulesRevision = (try? c.decodeIfPresent(String.self, forKey: .rulesRevision)) ?? nil
     }
     init(instructions: String = "", files: [WorkspaceFile] = [], chats: [WorkspaceChat] = [],
          artifacts: [WorkspaceArtifact] = [], profiles: [String] = [], mode: String? = nil,
-         instructionsRevision: String? = nil, assignment: WorkspaceAssignment? = nil, hiddenChats: Int = 0) {
+         instructionsRevision: String? = nil, assignment: WorkspaceAssignment? = nil, hiddenChats: Int = 0,
+         rules: String = "", rulesRevision: String? = nil, supportsRules: Bool = false) {
         self.instructions = instructions; self.files = files; self.chats = chats
         self.artifacts = artifacts; self.profiles = profiles; self.mode = mode
         self.instructionsRevision = instructionsRevision; self.assignment = assignment; self.hiddenChats = hiddenChats
+        self.rules = rules; self.rulesRevision = rulesRevision; self.supportsRules = supportsRules || !rules.isEmpty
+    }
+
+    /// One line on what the project holds, for the project screen: "2 rules · 3 files · 4 chats". Empty parts are
+    /// left out; nil when it holds nothing yet.
+    var contentsLine: String? {
+        var parts: [String] = []
+        let rules = WorkspaceText.lines(rules).count
+        if rules > 0 { parts.append(rules == 1 ? "1 rule" : "\(rules) rules") }
+        if !instructions.isEmpty { parts.append("instructions") }
+        if !files.isEmpty { parts.append(files.count == 1 ? "1 file" : "\(files.count) files") }
+        if !chats.isEmpty { parts.append(chats.count == 1 ? "1 chat" : "\(chats.count) chats") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     static func decode(_ data: Data) throws -> WorkspaceDetail {
@@ -258,15 +281,33 @@ struct WorkspaceDetail: Decodable, Equatable {
     }
 }
 
+/// Rules and instructions as the person reads them: one line per item, bullets and blank lines dropped.
+enum WorkspaceText {
+    static func lines(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).map { line in
+            var s = line.trimmingCharacters(in: .whitespaces)
+            while let first = s.first, "-*•".contains(first) { s.removeFirst(); s = s.trimmingCharacters(in: .whitespaces) }
+            return s
+        }.filter { !$0.isEmpty && !$0.hasPrefix("#") }
+    }
+
+    /// The first `count` items joined for a two-line preview (the text itself when it has no items).
+    static func preview(_ text: String, count: Int = 2) -> String {
+        let shown = lines(text).prefix(count).joined(separator: "\n")
+        return shown.isEmpty ? text.trimmingCharacters(in: .whitespacesAndNewlines) : shown
+    }
+}
+
 // MARK: validation
 
 enum WorkspaceValidation {
     enum Problem: Error, Equatable {
-        case instructionsTooLong, unsupportedType, fileTooLarge, notUTF8, badName, tooManyFiles, empty
+        case instructionsTooLong, unsupportedType, fileTooLarge, notUTF8, badName, tooManyFiles, empty, rulesTooLong
 
         var message: String {
             switch self {
             case .instructionsTooLong: "Instructions are limited to 4096 bytes."
+            case .rulesTooLong: "Rules are limited to 4096 bytes."
             case .unsupportedType: "Only .txt, .md, .csv and .json files can be added."
             case .fileTooLarge: "Reference files are limited to 8192 bytes."
             case .notUTF8: "That file isn't UTF-8 text."
@@ -281,6 +322,10 @@ enum WorkspaceValidation {
 
     static func checkInstructions(_ s: String) throws {
         guard s.utf8.count <= WorkspaceLimits.instructionBytes else { throw Problem.instructionsTooLong }
+    }
+
+    static func checkRules(_ s: String) throws {
+        guard s.utf8.count <= WorkspaceLimits.ruleBytes else { throw Problem.rulesTooLong }
     }
 
     /// Returns the name to send. The extension is checked, the name is never rewritten.
@@ -335,7 +380,7 @@ enum ProjectContext {
     /// The project to attach for this send: only from a project scope and only when the person switched it on.
     static func chosen(scope: String?, optedIn: Bool) -> String? { optedIn ? scope : nil }
 
-    static let disclosure = "Saved project instructions and UTF-8 reference files are sent to this bot with this message, and may remain in the chat and provider history."
+    static let disclosure = "Saved project rules, instructions and UTF-8 reference files are sent to this bot with this message, and may remain in the chat and provider history."
 
     /// Text for the accepted-context summary from `run.started`; nil if the event carries none.
     static func summary(from raw: [String: Any]) -> String? {
@@ -343,6 +388,7 @@ enum ProjectContext {
         if let b = value as? Bool { return b ? "Project context accepted" : nil }
         guard let d = value as? [String: Any] else { return nil }
         var parts: [String] = []
+        if let r = d["rules"] as? Bool, r { parts.append("rules") }
         if let i = d["instructions"] as? Bool, i { parts.append("instructions") }
         if let n = d["instructions_bytes"] as? Int, n > 0, parts.isEmpty { parts.append("instructions") }
         if let n = d["files"] as? Int, n > 0 { parts.append("\(n) file\(n == 1 ? "" : "s")") }
@@ -414,6 +460,11 @@ struct WorkspaceClient {
     var fileContent: (String) async throws -> WorkspaceFileContent = { _ in throw WorkspacesFailure.disabled }
     /// (file id, content, expected sha)
     var saveFile: (String, String, String) async throws -> WorkspaceFileMeta = { _, _, _ in throw WorkspacesFailure.disabled }
+    // Build 59
+    /// (text, expected revision or nil) -> new revision
+    var saveRules: (String, String?) async throws -> String? = { _, _ in throw WorkspacesFailure.disabled }
+    /// (profile, session id): take a chat out of the project. Hermes never links it to this project again.
+    var unlinkChat: (String, String) async throws -> Void = { _, _ in throw WorkspacesFailure.disabled }
 }
 
 @MainActor @Observable
@@ -434,8 +485,18 @@ final class WorkspaceProjectModel {
     @ObservationIgnored private var instructionsRevision: String?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var savedInstructions = ""
+    // Build 59: rules, edited exactly like instructions.
+    var rulesDraft = ""
+    private(set) var rulesEditing = false
+    private(set) var rulesConflict = false
+    @ObservationIgnored private var rulesRevision: String?
+    @ObservationIgnored private var savedRules = ""
 
     init(client: WorkspaceClient) { self.client = client }
+
+    var ruleBytes: Int { rulesDraft.utf8.count }
+    var rulesOverLimit: Bool { ruleBytes > WorkspaceLimits.ruleBytes }
+    var canSaveRules: Bool { detail.editable && detail.supportsRules && !busy && !rulesOverLimit && rulesDraft != savedRules }
 
     var instructionBytes: Int { instructionsDraft.utf8.count }
     var instructionsOverLimit: Bool { instructionBytes > WorkspaceLimits.instructionBytes }
@@ -455,6 +516,9 @@ final class WorkspaceProjectModel {
             if instructionsDraft == savedInstructions { instructionsDraft = d.instructions }
             savedInstructions = d.instructions
             if !instructionsConflict { instructionsRevision = d.instructionsRevision }
+            if rulesDraft == savedRules { rulesDraft = d.rules }
+            savedRules = d.rules
+            if !rulesConflict { rulesRevision = d.rulesRevision }
             if let s = selectedBot, !d.profiles.contains(s) { selectedBot = nil }
             phase = .loaded
         } catch {
@@ -504,6 +568,58 @@ final class WorkspaceProjectModel {
             instructionsRevision = d.instructionsRevision
             instructionsDraft = d.instructions
             instructionsConflict = false
+        } catch { notice = (error as? WorkspacesFailure ?? .network).message }
+    }
+
+    func beginEditRules() { rulesEditing = detail.editable && detail.supportsRules }
+
+    func cancelEditRules() {
+        rulesDraft = savedRules
+        rulesEditing = false
+        rulesConflict = false
+    }
+
+    func saveRules() async {
+        guard detail.editable, detail.supportsRules else { return }
+        do { try WorkspaceValidation.checkRules(rulesDraft) }
+        catch { notice = (error as? WorkspaceValidation.Problem)?.message; return }
+        guard !busy else { return }
+        busy = true; defer { busy = false }
+        let text = rulesDraft
+        do {
+            let rev = try await client.saveRules(text, rulesRevision)
+            savedRules = text
+            rulesRevision = rev ?? rulesRevision
+            detail.rules = text
+            detail.rulesRevision = rulesRevision
+            rulesEditing = false
+            rulesConflict = false
+            notice = "Rules saved."
+        } catch WorkspacesFailure.conflict {
+            rulesConflict = true   // keep the draft; the person decides
+        } catch { notice = (error as? WorkspacesFailure ?? .network).message }
+    }
+
+    /// Replaces the draft with the Mac's current rules. Only ever called by an explicit tap.
+    func reloadLatestRules() async {
+        do {
+            let d = try await client.detail()
+            detail = d
+            savedRules = d.rules
+            rulesRevision = d.rulesRevision
+            rulesDraft = d.rules
+            rulesConflict = false
+        } catch { notice = (error as? WorkspacesFailure ?? .network).message }
+    }
+
+    /// Take a chat out of this project (one Hermes linked by mistake). It is never linked here again.
+    func unlink(_ chat: WorkspaceChat) async {
+        guard detail.editable, !busy else { return }
+        busy = true; defer { busy = false }
+        do {
+            try await client.unlinkChat(chat.profile, chat.sessionId)
+            detail.chats.removeAll { $0.id == chat.id }
+            notice = "Removed from this project. Hermes won't add it back."
         } catch { notice = (error as? WorkspacesFailure ?? .network).message }
     }
 

@@ -7,6 +7,8 @@ import Foundation
 ///
 /// - `-HMOpenChat default/demo-thermocline` opens the demo conversation (existing DEBUG hook).
 /// - `-HMDemoDraft 1` puts a draft in that chat's composer, so the send button shows its live state.
+/// - With `-HMTab 2` (Projects): `-HMOpenProject birds` opens that project, `-HMOpenWorkspace context|chats` its
+///   workspace on that section, and `-HMOpenNewFromChat 1` the "New project from a chat" sheet.
 /// - `-HMDemoFallback 1` makes a different model the last to answer, so the chat header names both models.
 /// - `-HMDemoLive 1` makes that chat's reply still running on the "Mac": a live tool row and the stop button.
 /// - `-HMDemoKaomoji 1` (with Live) adds a Hermes-style status for checking the Kawaii faces switch.
@@ -136,18 +138,24 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", ["projects"]): body = DemoFixtures.projects
         case ("GET", ["workspaces"]): body = DemoFixtures.workspaceIndex
         case ("GET", let p) where p.count == 2 && p[0] == "workspaces": body = DemoFixtures.workspace(p[1])
+        case ("PUT", let p) where p.count == 3 && p[0] == "workspaces" && ["rules", "instructions"].contains(p[2]):
+            let text = jsonBody()[p[2]] as? String ?? ""
+            body = ["ok": true, "revision": DemoFixtures.revision(text)]
+        case ("DELETE", let p) where p.count == 3 && p[0] == "workspaces" && p[2] == "chats": body = ["ok": true]
         case ("GET", let p) where p.first == "workspace-artifacts": body = ["artifacts": [Any]()]
         case ("GET", ["manage", "bots"]): body = DemoFixtures.manageBots
         case ("GET", ["manage", "archived"]): body = ["projects": [Any](), "bots": [Any]()]
         case ("GET", ["manage", "pin"]): body = ["configured": true]
         case ("GET", ["capabilities"]):
-            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "addons_v1", "schedule_v1"], "device_id": "dev_demo",
+            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "project_rules_v1", "addons_v1", "schedule_v1"],
+                    "device_id": "dev_demo",
                     "manage_devices": true, "can_restart": true, "can_manage_addons": true]
         case ("POST", ["autoprojects", "from-chat"]):
             body = ["id": "apj_demo", "state": "queued", "result": NSNull()]
         case ("GET", ["autoprojects", "jobs", "apj_demo"]):
             body = ["id": "apj_demo", "state": "done", "error": NSNull(), "code": NSNull(),
-                    "result": ["project_id": "birds", "title": "Local birds"]]
+                    "result": ["project_id": "birds", "title": "Local birds", "action": "created", "chats": 3, "files": 3,
+                               "rules": true, "instructions": true, "context": true]]
         case ("POST", ["autoprojects", "birds"]): body = ["ok": true, "id": "birds", "action": "keep"]
         case ("POST", ["restart"]):
             body = ["ok": true, "target": "hermes", "mode": "when_idle",
@@ -599,6 +607,7 @@ enum DemoFixtures {
         "projects": [
             ["id": "prometheus", "title": "Prometheus", "summary": "Native iPhone remote for Hermes. Build 33 ships Thermocline.",
              "bot_ids": ["default"], "sources": [["provider": "github", "source": "afahmi1/hermes-mobile"]],
+             "updated": ["at": Date().timeIntervalSince1970 - 2 * 3600, "chats": 2, "files": 1, "fields": ["rules", "context"]],
              "related_files": [["root": "repos", "path": "hermes-mobile/DESIGN.md"],
                                ["root": "repos", "path": "hermes-mobile/App/Sources/Views/DesignSystem.swift"]]],
             ["id": "thermocline", "title": "Thermocline",
@@ -617,18 +626,48 @@ enum DemoFixtures {
     ]
 
     static let workspaceIndex: [String: Any] = [
-        "projects": ["prometheus", "thermocline"], "profiles": ["default", "research"], "mode": "owner",
+        "projects": ["prometheus", "thermocline", "birds"], "profiles": ["default", "research"], "mode": "owner",
         "workspaces": [["id": "prometheus", "assigned": ["default"], "eligible": ["default", "research"]],
-                       ["id": "thermocline", "assigned": ["default"], "eligible": ["default"]]],
+                       ["id": "thermocline", "assigned": ["default"], "eligible": ["default"]],
+                       ["id": "birds", "assigned": ["research"], "eligible": ["default", "research"]]],
     ]
 
+    /// Stands in for the bridge's sha256 revision: any stable string works for the app.
+    static func revision(_ text: String) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01B3 }
+        return String(hash, radix: 16)
+    }
+
     static func workspace(_ id: String) -> [String: Any] {
-        [
-            "instructions": "Keep the native layout. Thermocline colors, type and motion only.",
-            "files": [["id": "f1", "name": "palette.md", "size": 2140, "sha": "a1", "editable": true]],
-            "chats": [["profile": "default", "session_id": DemoMode.chatID, "title": "Thermocline polish for Prometheus"]],
-            "artifacts": [Any](), "profiles": ["default", "research"], "mode": "owner", "editable": true,
-            "assignment": ["editable": true, "revision": 1, "assigned": ["default"], "inactive": [Any](),
+        let rules: String, instructions: String, files: [[String: Any]], chats: [[String: Any]], artifacts: [[String: Any]]
+        switch id {
+        case "birds":
+            // A project Hermes made from three chats: what the project screen shows it filled in.
+            rules = "- Never post exact nest locations.\n- Credit every photo to its photographer.\n- Only birds seen in Santa Clara County."
+            instructions = "- Field notes live in the vault under topics/birds.\n- Draft one species page per bird in the site repo."
+            files = [["id": "fb1", "name": "Context.md", "size": 2310, "sha": "b1", "editable": true],
+                     ["id": "fb2", "name": "field-notes.md", "size": 1840, "sha": "b2", "editable": true],
+                     ["id": "fb3", "name": "README.md", "size": 960, "sha": "b3", "editable": true]]
+            chats = [["profile": "research", "session_id": "demo-birds-1", "title": "Bird ID from the Alviso marsh photos"],
+                     ["profile": "research", "session_id": "demo-birds-2", "title": "Species pages for the personal site"],
+                     ["profile": "default", "session_id": "demo-birds-3", "title": "Crop and caption the egret shots"]]
+            artifacts = [["id": "art_b1d5b1d5b1d5b1d5b1d5b1d5b1d5b1d5", "name": "species-list.csv", "size": 742, "project_id": "birds",
+                          "profile": "research", "session_id": "demo-birds-2", "mime": "text/csv"]]
+        default:
+            rules = "- Never edit ~/HermesMobile: the live bridge runs from it.\n- Run Tests/run-swift.sh before every upload."
+            instructions = "Keep the native layout. Thermocline colors, type and motion only."
+            files = [["id": "f0", "name": "Context.md", "size": 3120, "sha": "a0", "editable": true],
+                     ["id": "f1", "name": "palette.md", "size": 2140, "sha": "a1", "editable": true]]
+            chats = [["profile": "default", "session_id": DemoMode.chatID, "title": "Thermocline polish for Prometheus"]]
+            artifacts = []
+        }
+        return [
+            "instructions": instructions, "instructions_revision": revision(instructions),
+            "rules": rules, "rules_revision": revision(rules),
+            "files": files, "chats": chats, "artifacts": artifacts,
+            "profiles": ["default", "research"], "mode": "owner", "editable": true,
+            "assignment": ["editable": true, "revision": 1, "assigned": [id == "birds" ? "research" : "default"], "inactive": [Any](),
                            "eligible": ["default", "research"]],
         ]
     }

@@ -796,6 +796,8 @@ struct BridgeCapabilities: Decodable {
     /// The owner phone on a bridge with the Add-ons routes.
     var canManageAddons: Bool? = nil
     var addons: Bool { features.contains("addons_v1") && canManageAddons == true }
+    /// The bridge makes projects from chats (and on its own).
+    var autoProjects: Bool { features.contains("auto_projects_v1") }
     enum CodingKeys: String, CodingKey {
         case features, deviceID = "device_id", manageDevices = "manage_devices", canRestart = "can_restart"
         case canManageAddons = "can_manage_addons"

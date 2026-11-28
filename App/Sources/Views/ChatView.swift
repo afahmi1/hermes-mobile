@@ -9,9 +9,10 @@ extension Notification.Name {
     static let openAutoProject = Notification.Name("hermes.autoProject.open")
 }
 
-/// The project a chat just became, carried by the `.openAutoProject` notification.
+/// The project a chat just became, carried by the `.openAutoProject` notification, with what Hermes filled in.
 struct AutoProjectOpen {
     let id: String
+    var made: MadeProject? = nil
 }
 
 struct ChatView: View {
@@ -114,7 +115,7 @@ struct ChatScreen: View {
         defer { makingProject = false }
         do {
             let made = try await API.shared.makeProject(profile: chat.profile, session: sid)
-            NotificationCenter.default.post(name: .openAutoProject, object: AutoProjectOpen(id: made.id))
+            NotificationCenter.default.post(name: .openAutoProject, object: AutoProjectOpen(id: made.id, made: made))
         } catch let f as API.AutoProjectFailure {
             makeProjectError = f.message
         } catch {

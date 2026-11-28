@@ -341,6 +341,18 @@ def run(hermes_home: Path, port: int, profiles, profile_home, state_dir: Path | 
            "The bridge answers on 127.0.0.1:%d." % port if alive else "Nothing answers on 127.0.0.1:%d." % port,
            "" if alive else "Install or restart the service: " + service_fix)
 
+    # 5b. Where the service keeps its state. A temporary folder (a test's, adopted by an install run from the
+    # test's shell) means a new signing secret and empty devices and projects, gone when the folder is pruned.
+    try:
+        import install_env
+        svc_state = _service_env().get("HERMES_MOBILE_STATE_DIR")
+        if svc_state and install_env.transient(svc_state):
+            _check(r, "state", FAIL, "The bridge service keeps its state in a temporary folder, so phones are signed "
+                   "out and projects vanish when it is cleaned up.",
+                   "Reinstall without it: env -u HERMES_MOBILE_STATE_DIR Bridge/install.sh")
+    except Exception:
+        pass
+
     # 6. Reachable from the phone: a Tailscale Serve route to that port.
     ts = _tailscale()
     if not ts:

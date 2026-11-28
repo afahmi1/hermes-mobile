@@ -389,6 +389,79 @@ class EditTests(Base):
         self.assertEqual(self.srv.req("PUT", "/m/workspaces/alpha/instructions", {"instructions": "v4", "revision": 5})[0], 400)
 
 
+class RulesAndUnlinkTests(Base):
+    """Build 59: a project's rules (apart from its instructions) and taking a chat Hermes linked back out."""
+
+    def test_rules_put_revision_detail_and_injection(self):
+        d = self.detail("alpha")
+        self.assertEqual((d["rules"], d["rules_revision"]), ("", sha("")))
+        st, out = self.srv.req("PUT", "/m/workspaces/alpha/rules", {"rules": "- Never push to main.", "revision": sha("")})
+        self.assertEqual((st, out), (200, {"ok": True, "revision": sha("- Never push to main.")}))
+        st, out = self.srv.req("PUT", "/m/workspaces/alpha/rules", {"rules": "- Other.", "revision": sha("")})
+        self.assertEqual((st, out["code"], out["revision"]), (409, "stale", sha("- Never push to main.")))
+        self.assertEqual(self.srv.req("PUT", "/m/workspaces/alpha/rules", {"rules": 5})[0], 400)
+        self.assertEqual(self.srv.req("PUT", "/m/workspaces/alpha/rules", {"rules": "x" * 4097})[0], 413)
+        self.assertEqual(self.srv.req("GET", "/m/workspaces/alpha/rules")[0], 405)
+        self.srv.req("PUT", "/m/workspaces/alpha/instructions", {"instructions": "Be brief."})
+        d = self.detail("alpha")
+        self.assertEqual((d["rules"], d["instructions"]), ("- Never push to main.", "Be brief."))
+        self.assertEqual(d["rules_revision"], sha("- Never push to main."))
+        # Rules ride with the project context exactly like instructions (the same opt-in per send).
+        self.put_assign("alpha", ["bot-a"], 0)
+        self.store.link_chat("alpha", "bot-a", "s3", "Chat")
+        scope = bridge.prepare_workspace_turn("bot-a", "s3", {"project_context": "alpha"})
+        self.assertIn("Never push to main.", scope["suffix"])
+        self.assertIn("hard constraints", scope["suffix"])
+        self.assertIn("Be brief.", scope["suffix"])
+        self.assertEqual((scope["summary"]["rules"], scope["summary"]["instructions"]), (True, True))
+        self.store.discard_output(scope["output_dir"])
+        plain = bridge.prepare_workspace_turn("bot-a", "s3", {})  # no opt-in: nothing rides along
+        self.assertNotIn("Never push to main.", plain["suffix"])
+        self.store.discard_output(plain["output_dir"])
+
+    def test_unlink_a_chat_and_never_link_it_again(self):
+        self.put_assign("alpha", ["bot-a"], 0)
+        self.store.link_chat("alpha", "bot-a", "s4", "Chat")
+        st, out = self.srv.req("DELETE", "/m/workspaces/alpha/chats", {"profile": "bot-a", "session_id": "s4"})
+        self.assertEqual((st, out), (200, {"ok": True}))
+        self.assertIsNone(self.store.project_for("bot-a", "s4"))
+        self.assertIn(("bot-a", "s4"), bridge.manage_overlay().growth("alpha")["unlinked"])
+        self.assertEqual(self.srv.req("DELETE", "/m/workspaces/alpha/chats", {"profile": "bot-a", "session_id": "s4"})[0], 404)
+        self.assertEqual(self.srv.req("DELETE", "/m/workspaces/alpha/chats", {"profile": "bot-a"})[0], 400)
+        self.assertEqual(self.srv.req("DELETE", "/m/workspaces/alpha/chats", {"profile": "../x", "session_id": "s4"})[0], 400)
+
+    def test_a_finished_reply_queues_one_quick_project_check(self):
+        calls, done = [], threading.Event()
+
+        def quick(env, profile, sid):
+            calls.append((profile, sid))
+            done.set()
+
+        class Turn:
+            profile, sid = "bot-a", "s9"
+
+        class BadPusher:
+            def notify(self, *a):
+                raise RuntimeError("push down")
+
+        bridge._QUICK.clear()
+        with patch.object(bridge.autoprojects, "QUICK_DELAY", 0.05), patch.object(bridge.autoprojects, "quick_link", quick), \
+                patch.object(bridge, "autoprojects_profiles", lambda: ["bot-a"]), patch.object(bridge, "pusher", BadPusher):
+            for name in ("run.completed",     # the push fails; the check is still queued
+                         "run.completed",     # a second reply right away: one check is enough
+                         "approval.request"):  # not a finished reply
+                with self.assertRaises(RuntimeError):
+                    bridge._turn_event(Turn, name, {})
+            self.assertTrue(done.wait(3))
+            threading.Event().wait(0.2)
+        self.assertEqual(calls, [("bot-a", "s9")])
+
+    def test_capabilities_name_the_rules_routes(self):
+        st, d = self.srv.req("GET", "/m/capabilities")
+        if st == 200:
+            self.assertIn("project_rules_v1", d.get("features") or [])
+
+
 class OperatorModeTests(Base):
     env = {}
     legacy = {"alpha": ["bot-a"]}
