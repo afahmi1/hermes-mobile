@@ -1227,29 +1227,29 @@ struct CostSummary: Codable, Hashable {
         return usd.formatted(.currency(code: "USD").precision(.fractionLength(usd < 1 ? 3 : 2)))
     }
 
-    /// On a chat row: "$1.24", "Plan", "$0.40 + plan". Nil when nothing is priced or included.
+    /// On a chat row: "$1.24", "Sub", "$0.40 + sub" (sub = covered by a subscription, as OMP labels it). Nil when nothing is priced or included.
     var rowLabel: String? {
         let paid = usd >= 0.0005
-        if paid && included { return Self.money(usd) + " + plan" }
+        if paid && included { return Self.money(usd) + " + sub" }
         if paid { return Self.money(usd) }
-        if included { return "Plan" }
+        if included { return "Sub" }
         return nil
     }
 
     var spokenLabel: String? {
         let paid = usd >= 0.0005
-        if paid && included { return "Cost \(Self.money(usd)), plus usage included in a plan" }
+        if paid && included { return "Cost \(Self.money(usd)), plus usage covered by a subscription" }
         if paid { return "Cost \(Self.money(usd))" }
-        if included { return "Included in a plan" }
+        if included { return "Covered by a subscription" }
         return nil
     }
 
-    /// Under one reply: "$0.042", "Included in plan", "$0.03 + plan". Nil when nothing is priced or included.
+    /// Under one reply: "$0.042", "Included in sub", "$0.03 + sub". Nil when nothing is priced or included.
     var replyLabel: String? {
         let paid = usd >= 0.0005
-        if paid && included { return Self.money(usd) + " + plan" }
+        if paid && included { return Self.money(usd) + " + sub" }
         if paid { return Self.money(usd) }
-        if included { return "Included in plan" }
+        if included { return "Included in sub" }
         return nil
     }
 }

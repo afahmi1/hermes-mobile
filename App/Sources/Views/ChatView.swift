@@ -490,11 +490,11 @@ struct ChatScreen: View {
         }
         var parts = [who]
         if let effort = c.effort.flatMap({ Effort(rawValue: $0)?.label }) { parts.append(effort) }
-        // What was actually charged, plus "+ plan" when a subscription covered the rest, so the label changes
+        // What was actually charged, plus "+ sub" when a subscription covered the rest, so the label changes
         // as plan usage grows instead of looking frozen (the model sheet shows the API-price equivalent).
         if let cost = chat.served?.cost {
-            if cost.usd >= 0.01 { parts.append(CostSummary.money(cost.usd) + (cost.included ? " + plan" : "")) }
-            else if cost.included, cost.includedApiUsd >= 0.01 { parts.append("Plan") }
+            if cost.usd >= 0.01 { parts.append(CostSummary.money(cost.usd) + (cost.included ? " + sub" : "")) }
+            else if cost.included, cost.includedApiUsd >= 0.01 { parts.append("Sub") }
         }
         return parts.joined(separator: " · ")
     }
