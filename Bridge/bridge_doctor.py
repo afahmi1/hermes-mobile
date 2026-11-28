@@ -196,11 +196,27 @@ def _service_env(home: Path | None = None) -> dict:
     """The installed service's environment (launch agent plist or systemd unit), for settings the shell lacks."""
     home = home or Path.home()
     out: dict = {}
+    # Only a launch agent that runs the bridge, and only the one on this port when there are several. Merging every
+    # hermes-mobile plist also took the status server's and a leftover test install's (another label and port,
+    # sorting after the real one), whose temporary HERMES_MOBILE_STATE_DIR then sent --doctor, --push-test and
+    # hm-project to the wrong state.
+    port = os.environ.get("HERMES_MOBILE_PORT") or "9131"
     try:
         import plistlib
+        found = []
         for plist in sorted((home / "Library" / "LaunchAgents").glob("*hermes-mobile*.plist")):
-            with plist.open("rb") as f:
-                out.update({k: str(v) for k, v in (plistlib.load(f).get("EnvironmentVariables") or {}).items()})
+            try:
+                with plist.open("rb") as f:
+                    doc = plistlib.load(f)
+            except Exception:
+                continue
+            args = " ".join(str(a) for a in doc.get("ProgramArguments") or [])
+            if args and not ("run-bridge.sh" in args or "hermes_mobile_bridge.py" in args):
+                continue  # the status server or another tool
+            found.append({k: str(v) for k, v in (doc.get("EnvironmentVariables") or {}).items()})
+        same_port = [env for env in found if env.get("HERMES_MOBILE_PORT", "9131") == port]
+        for env in same_port or found:
+            out.update(env)
     except Exception:
         pass
     try:

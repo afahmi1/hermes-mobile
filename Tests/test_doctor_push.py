@@ -14,6 +14,7 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "Bridge"))
 import bridge_devices  # noqa: E402
@@ -125,6 +126,30 @@ class DoctorPushTest(unittest.TestCase):
         (units / "hermes-mobile-bridge.service").write_text(
             "[Service]\nEnvironment=HERMES_MOBILE_APNS_TEAM_ID=%s\n" % SECRET_TEAM)
         self.assertEqual(bridge_doctor._service_env(self.root)["HERMES_MOBILE_APNS_TEAM_ID"], SECRET_TEAM)
+
+    def test_service_env_is_the_bridge_on_this_port_not_every_hermes_mobile_agent(self):
+        """A leftover test install (another label and port, sorting after the real one) and the status server's agent
+        must not leak into the bridge's settings: the test's temporary state dir sent hm-project astray."""
+        agents = self.root / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        def agent(label, program, env):
+            with (agents / (label + ".plist")).open("wb") as f:
+                plistlib.dump({"Label": label, "ProgramArguments": ["/bin/bash", program],
+                               "EnvironmentVariables": env}, f)
+        agent("local.hermes-mobile.bridge", "/r/a/Bridge/run-bridge.sh",
+              {"HERMES_MOBILE_PORT": "9131", "HERMES_MOBILE_APNS_KEY_ID": SECRET_ID})
+        agent("local.hermes-mobile.status", "/r/a/Status/hermes_status_server.py", {"PATH": "/opt/odd/bin"})
+        agent("local.hermes-mobile.test", "/tmp/t/Bridge/run-bridge.sh",
+              {"HERMES_MOBILE_PORT": "9142", "HERMES_MOBILE_STATE_DIR": "/tmp/hermes-mobile-test-state-x"})
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HERMES_MOBILE_PORT", None)
+            env = bridge_doctor._service_env(self.root)
+        self.assertEqual(env.get("HERMES_MOBILE_APNS_KEY_ID"), SECRET_ID)
+        self.assertNotIn("HERMES_MOBILE_STATE_DIR", env)
+        self.assertNotIn("PATH", env)
+        with patch.dict(os.environ, {"HERMES_MOBILE_PORT": "9142"}):
+            self.assertEqual(bridge_doctor._service_env(self.root)["HERMES_MOBILE_STATE_DIR"],
+                             "/tmp/hermes-mobile-test-state-x")
 
     def test_last_apns_answer_is_reported_with_its_fix(self):
         state = self.root / "state"
