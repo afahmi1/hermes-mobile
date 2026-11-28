@@ -67,6 +67,7 @@ struct ChatScreen: View {
     @State private var landTick = 0
     @State private var landing: Task<Void, Never>?
     @State private var staleNote = false
+    @State private var latestJump = 0
     @State private var pathPreview: URL?
     @State private var revealTimes = false
     @State private var showPicker = false
@@ -213,11 +214,17 @@ struct ChatScreen: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .modifier(ReadingPosition(followLatest: $followLatest, away: $awayFromLatest, threshold: latestThreshold,
-                                      pastEnd: { land(proxy) }))
+                                      jumpTick: latestJump, pastEnd: { land(proxy) }))
             .modifier(LatestControl(away: awayFromLatest, count: chat.items.count,
                                     unseen: $unseenSinceAway) {
                 followLatest = true
-                withAnimation(HMMotion.standard) { proxy.scrollTo("bottom", anchor: .bottom) }
+                if #available(iOS 18.0, *) {
+                    // Works mid-flick: setting the scroll position stops the momentum, where scrollTo(id) during a
+                    // deceleration was overridden by the fling (the button only worked once the list stood still).
+                    latestJump &+= 1
+                } else {
+                    withAnimation(HMMotion.standard) { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
             })
             .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { drag in
                 // Swipe left, like iMessage, to see every message's time.
@@ -3510,6 +3517,8 @@ struct ReadingPosition: ViewModifier {
     /// flips, never per frame: every write re-renders the chat screen.
     @Binding var away: Bool
     var threshold: CGFloat = 600
+    /// Bumped by the Latest button.
+    var jumpTick = 0
     /// The list parked itself past its last row (a blank screen): land again.
     var pastEnd: () -> Void = {}
     /// True while your finger or a flick is moving the list. Growing content alone never stops following.
@@ -3525,7 +3534,7 @@ struct ReadingPosition: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content
-                .modifier(SnapToEnd(trigger: snapToEnd))
+                .modifier(SnapToEnd(trigger: snapToEnd, jump: jumpTick))
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 // Following the newest message, content that changes size (the saved copy replaced by the fresh page,
                 // the message box growing with a long draft) keeps the BOTTOM in place. Anchoring the top there is
@@ -3592,12 +3601,14 @@ struct ReadingPosition: ViewModifier {
 @available(iOS 18.0, *)
 private struct SnapToEnd: ViewModifier {
     var trigger: Bool
+    var jump: Int = 0
     @State private var position = ScrollPosition(edge: .bottom)
 
     func body(content: Content) -> some View {
         content
             .scrollPosition($position)
             .onChange(of: trigger) { _, _ in position.scrollTo(edge: .bottom) }
+            .onChange(of: jump) { _, _ in withAnimation(HMMotion.standard) { position.scrollTo(edge: .bottom) } }
     }
 }
 

@@ -193,12 +193,18 @@ struct SessionSummary: Codable, Identifiable, Hashable {
     var pinCount: Int?
     /// What Hermes recorded this chat cost, classified like the chat header. Absent when nothing is priced.
     var cost: CostSummary?
+    /// The model that wrote the latest reply (newer bridges). Differs from `model`, the saved setting, when another
+    /// client (the desktop app, Telegram) answered with its own pick.
+    var answeredModel: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, profile, source, model, title, preview, pinned, archived, createdVia = "created_via"
         case startedAt = "started_at", lastActive = "last_active", messageCount = "message_count", endedAt = "ended_at"
-        case pinCount = "pin_count", cost
+        case pinCount = "pin_count", cost, answeredModel = "answered_model"
     }
+
+    /// What the inbox shows: who actually answered last, else the setting.
+    var shownModel: String? { (answeredModel?.isEmpty == false ? answeredModel : nil) ?? model }
 
     var pinnedMessages: Int { max(0, pinCount ?? 0) }
 

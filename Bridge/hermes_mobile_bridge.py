@@ -737,6 +737,40 @@ def gw(method, pid, path, body=None, timeout=20):
         c.close()
 
 
+def with_answered_models(rows):
+    """Add `answered_model`: the model that wrote each chat's latest reply (not background review or compression).
+
+    `model` is the chat's saved setting. A chat used from several places (desktop, phone, Telegram) can be answered by
+    another model, and the inbox showing only the setting read as "this chat runs Fable" while Opus was answering."""
+    by_profile = {}
+    for r in rows:
+        if r.get("id"):
+            by_profile.setdefault(r.get("profile") or "default", []).append(r)
+    for pid, items in by_profile.items():
+        try:
+            con = _ro(pid)
+        except (OSError, sqlite3.Error):
+            continue
+        if con is None:
+            continue
+        try:
+            ids = [r["id"] for r in items][:200]
+            found = {}
+            for row in con.execute(
+                    "SELECT session_id, model, MAX(last_seen) AS at FROM session_model_usage WHERE session_id IN (%s) "
+                    "AND coalesce(task,'')='' AND coalesce(model,'')<>'' GROUP BY session_id" % ",".join("?" for _ in ids),
+                    ids).fetchall():
+                found[row["session_id"]] = row["model"]
+            for r in items:
+                if r["id"] in found:
+                    r["answered_model"] = found[r["id"]]
+        except sqlite3.Error:
+            pass
+        finally:
+            con.close()
+    return rows
+
+
 def _ro(pid):
     db = profile_home(pid) / "state.db"
     if not db.exists():
@@ -1022,6 +1056,7 @@ def all_sessions(limit, cursor, only=None, exclude=(), telegram=False, compact=F
             uniq.append(r)
     if native:
         offsets["_native"] = 1
+    with_answered_models(uniq)
     return {"data": with_mobile_origins(uniq), "reset": reset, "next": _cursor_encode(offsets) if more_left else None, "errors": errors}
 
 
