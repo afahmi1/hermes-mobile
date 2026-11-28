@@ -141,9 +141,7 @@ final class AppModel {
         }
         #endif
         savedGateways = accounts.servers
-        #if DEBUG
         if DemoMode.isOn { return }
-        #endif
         DevicePreferences.migrate(account: inboxAccount)
     }
 
@@ -371,7 +369,20 @@ final class AppModel {
         _ = await revoke
     }
 
+    /// Try the whole app on sample chats, with no Mac. Nothing is sent anywhere.
+    func enterSample() {
+        UserDefaults.standard.set(true, forKey: DemoMode.sampleKey)
+        changeGateway(DemoMode.login)
+    }
+
+    /// Back to the sign-in screen (or the saved Mac, if one is signed in).
+    func leaveSample() {
+        UserDefaults.standard.set(false, forKey: DemoMode.sampleKey)
+        changeGateway(accounts.restore())
+    }
+
     func signOut() {
+        if DemoMode.sample { return leaveSample() }
         if let server = API.shared.baseURL { _ = accounts.forget(server) }
         if let account = inboxAccount {
             Task { await InboxDisk.shared.forget(account) }

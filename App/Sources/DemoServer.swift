@@ -1,4 +1,3 @@
-#if DEBUG
 import Foundation
 
 /// Screenshot QA (debug builds only). `-HMDemo 1` signs in to a fixture gateway that lives in this file:
@@ -20,7 +19,17 @@ enum DemoMode {
     static let chatID = "demo-thermocline"
     static let runID = "turn_demo0000000000000000000000000001"
 
-    static var isOn: Bool { flag("HMDemo") }
+    /// Sample mode: "Explore a sample" on the sign-in screen. The whole app runs on these fixtures, nothing leaves
+    /// the phone, so App Review (and anyone without a Mac) can try every screen. Debug builds also take `-HMDemo 1`.
+    static let sampleKey = "hm.sampleMode"
+    static var login: GatewayLogin { GatewayLogin(server: origin, token: "demo") }
+    static var sample: Bool { UserDefaults.standard.bool(forKey: sampleKey) }
+    static var isOn: Bool {
+        #if DEBUG
+        if flag("HMDemo") { return true }
+        #endif
+        return sample
+    }
     static var live: Bool { flag("HMDemoLive") }
     static var approval: Bool { flag("HMDemoApproval") }
     static var draft: Bool { flag("HMDemoDraft") }
@@ -49,6 +58,11 @@ final class DemoURLProtocol: URLProtocol {
     private static let stateLock = NSLock()
     nonisolated(unsafe) private static var schedules: [String: [[String: Any]]] = [:]
     nonisolated(unsafe) private static var draftSessions: [String: String] = [:]
+    /// Messages sent in sample mode and their replies, per chat, so they stay in the transcript after reloads.
+    nonisolated(unsafe) static var sentRows: [String: [[String: Any]]] = [:]
+    /// Sample turns waiting for their event stream: turn id -> (chat, reply).
+    nonisolated(unsafe) private static var sampleTurns: [String: (session: String, reply: String)] = [:]
+    private var sampleTimers: [Timer] = []
 
     override class func canInit(with request: URLRequest) -> Bool { DemoMode.isOn }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -61,6 +75,8 @@ final class DemoURLProtocol: URLProtocol {
         let method = request.httpMethod ?? "GET"
 
         if method == "GET", path.hasPrefix("/m/turns/"), path.hasSuffix("/events") {
+            let id = path.split(separator: "/").dropLast().last.map(String.init) ?? ""
+            if let turn = Self.stateLock.withLock({ Self.sampleTurns[id] }) { return sampleStream(id, turn) }
             return stream(after: request.value(forHTTPHeaderField: "Last-Event-ID").flatMap(Int.init))
         }
         let parts = path.split(separator: "/").map(String.init)
@@ -110,6 +126,17 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", let p) where p.count == 3 && p[0] == "chat" && p[2] == "media-capabilities":
             body = ["images": true, "files": true, "video": false, "max_file_bytes": 31_457_280, "max_video_bytes": 8_388_608]
         case ("GET", let p) where p.count == 4 && p[0] == "chat" && p[3] == "queue": body = ["pending": [Any](), "paused": false]
+        case ("POST", let p) where p.count == 4 && p[0] == "chat" && ["send", "send-once"].contains(p[3]):
+            let text = (jsonBody()["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let id = "turn_sample" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            let now = Date().timeIntervalSince1970
+            Self.stateLock.withLock {
+                var rows = Self.sentRows[p[2], default: []]
+                rows.append(["id": 9000 + rows.count, "role": "user", "content": text, "timestamp": now])
+                Self.sentRows[p[2]] = rows
+                Self.sampleTurns[id] = (p[2], DemoFixtures.sampleReply(to: text))
+            }
+            return respond(202, ["turn_id": id, "status": "started"])
         case ("POST", let p) where p.count == 3 && p[0] == "chat" && p[2] == "new":
             let draft = jsonBody()["request_id"] as? String ?? UUID().uuidString
             let session = Self.stateLock.withLock {
@@ -233,6 +260,7 @@ final class DemoURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {
+        sampleTimers.forEach { $0.invalidate() }
         heartbeat?.invalidate()
         heartbeat = nil
     }
@@ -280,6 +308,42 @@ final class DemoURLProtocol: URLProtocol {
             }
             RunLoop.current.add(finish, forMode: .common)
         }
+    }
+
+    /// A sample reply: started, a short think, the answer typed out in pieces, then done.
+    static func sentRowsFor(_ session: String) -> [[String: Any]] { stateLock.withLock { sentRows[session] ?? [] } }
+
+    private func sampleStream(_ id: String, _ turn: (session: String, reply: String)) {
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                             headerFields: ["Content-Type": "text/event-stream",
+                                                            "X-Hermes-Replay-Epoch": "sample"]) else { return fail() }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        var events: [[String: Any]] = [["event": "run.started", "turn_id": id]]
+        let words = turn.reply.split(separator: " ", omittingEmptySubsequences: false)
+        stride(from: 0, to: words.count, by: 4).forEach { start in
+            let piece = words[start..<min(start + 4, words.count)].joined(separator: " ")
+            events.append(["event": "message.delta", "delta": (start == 0 ? "" : " ") + piece])
+        }
+        for (n, event) in events.enumerated() {
+            var e = event; e["seq"] = n
+            let timer = Timer(timeInterval: 0.6 + Double(n) * 0.08, repeats: false) { [weak self] _ in self?.send(e) }
+            RunLoop.current.add(timer, forMode: .common); sampleTimers.append(timer)
+        }
+        let end = Timer(timeInterval: 0.8 + Double(events.count) * 0.08, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            Self.stateLock.withLock {
+                var rows = Self.sentRows[turn.session, default: []]
+                rows.append(["id": 9000 + rows.count, "role": "assistant", "content": turn.reply,
+                             "timestamp": Date().timeIntervalSince1970])
+                Self.sentRows[turn.session] = rows
+                Self.sampleTurns[id] = nil
+            }
+            self.send(["event": "run.completed", "seq": events.count, "turn_id": id, "session_id": turn.session,
+                       "output": turn.reply, "runtime": ["model": "sample", "provider": "Prometheus"]])
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        RunLoop.current.add(end, forMode: .common); sampleTimers.append(end)
     }
 
     private func send(_ event: [String: Any]) {
@@ -416,7 +480,22 @@ enum DemoFixtures {
     """
 
     static func transcript(session: String) -> [[String: Any]] {
+        let sent = DemoURLProtocol.sentRowsFor(session)
+        return baseTranscript(session: session) + sent
+    }
+
+    /// What a message sent in sample mode gets back: honest about being a sample, and points at the real thing.
+    static func sampleReply(to text: String) -> String {
+        let quoted = text.count > 80 ? String(text.prefix(80)) + "…" : text
+        return "This is sample mode, so this reply is written by Prometheus itself, not an AI. "
+            + (quoted.isEmpty ? "" : "With Hermes connected, your agent would now work on \"\(quoted)\": ")
+            + "reading files, running tools on your Mac and streaming its progress here, with approvals for anything risky. "
+            + "To connect your own Hermes, open Settings and tap Leave Sample Mode, then sign in with your Mac's address."
+    }
+
+    private static func baseTranscript(session: String) -> [[String: Any]] {
         let t0 = now - 46 * 60
+        if session.hasPrefix("demo-new-") { return [] }
         guard session == DemoMode.chatID else {
             let row = sessions(profile: nil, exclude: nil, source: nil).first { $0["id"] as? String == session }
             return [
@@ -697,4 +776,3 @@ enum DemoFixtures {
         "manageable": ["3d-printing", "sandbox"],
     ]
 }
-#endif

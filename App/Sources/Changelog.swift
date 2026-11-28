@@ -42,6 +42,11 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 64, items: [
+            WhatsNewItem(symbol: "sparkles.rectangle.stack", text: "Explore a Sample: try the app with no Mac, nothing sent"),
+            WhatsNewItem(symbol: "hand.raised", text: "A clear note on where your messages go before you sign in"),
+            WhatsNewItem(symbol: "lock.doc", text: "Privacy Policy and Help links in Settings"),
+        ]),
         WhatsNewRelease(build: 63, items: [
             WhatsNewItem(symbol: "fish", text: "Subagents get their own sprite: a rainbow trout by default"),
             WhatsNewItem(symbol: "list.bullet.indent", text: "Patch notes show new features and repairs in separate lists"),

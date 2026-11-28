@@ -1,0 +1,50 @@
+# Prometheus privacy policy
+
+Last updated: November 28, 2026
+
+Prometheus is an iPhone app for talking to Hermes Agent, an AI agent you run on your own computer. This policy explains what the app does with your information.
+
+## The short version
+
+- Prometheus has no servers of its own. It collects no analytics, no advertising data and no tracking data.
+- The app talks only to the Hermes gateway you sign in to, usually your own Mac or PC.
+- Your Hermes sends your messages to the AI model provider you chose in Hermes (for example Anthropic, OpenAI, DeepSeek or a local model). That provider's own privacy policy covers what it does with them.
+
+## What the app sends, and where
+
+When you sign in to your gateway, Prometheus sends it:
+
+- the messages you type, and any photos, files or videos you attach
+- your choices in the app, such as which model or chat to use
+- a device name and a sign-in token so the gateway knows it is your phone
+- if you allow notifications, a push token so your gateway can tell you when a reply is ready
+
+Everything goes over an encrypted HTTPS connection to the address you enter. Prometheus asks you to agree to this before you first sign in.
+
+Your Hermes gateway then decides what to send to AI model providers. That is set up in Hermes, on your computer, not in this app.
+
+## What stays on your iPhone
+
+Prometheus keeps a cached copy of recent chats, your drafts and messages waiting to send, so the app works smoothly and nothing you type is lost. Sign-in tokens are stored in the iOS Keychain. Cached chats are protected with iOS Data Protection and are excluded from backups. Signing out of a gateway removes its saved chats and drafts from the phone, and deleting the app removes everything.
+
+## Sample mode
+
+"Explore a Sample" shows built-in example chats. In sample mode nothing you type leaves your iPhone, and replies are written by the app, not by an AI.
+
+## Permissions
+
+- Camera: only when you take a photo to attach to a message. Photos you pick from your library are shared with the app one at a time by iOS, without library access.
+- Local network: to reach a gateway on your home network.
+- Notifications: to tell you when a reply is ready or Hermes needs your approval.
+
+You can turn any of these off in iOS Settings.
+
+## Children
+
+Prometheus is not directed at children under 13 and does not knowingly collect their information.
+
+## Contact
+
+Questions or requests: open an issue at https://github.com/afahmi1/hermes-mobile/issues or email zaydkhan03@gmail.com.
+
+Changes to this policy will be posted on this page with a new date.
