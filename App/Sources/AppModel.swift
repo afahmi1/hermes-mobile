@@ -116,8 +116,26 @@ final class AppModel {
         // `-HMOpenChat <bot>/<session id>` opens that chat at launch, for screenshot QA with no taps.
         if signedIn, let open = env["HMOpenChat"] ?? d.string(forKey: "HMOpenChat"),
            let slash = open.firstIndex(of: "/") {
-            inboxPath = [ChatRef(profile: String(open[..<slash]), sessionId: String(open[open.index(after: slash)...]))]
-            if DemoMode.isOn, let ref = inboxPath.first {
+            let ref = ChatRef(profile: String(open[..<slash]), sessionId: String(open[open.index(after: slash)...]))
+            // `-HMOpenChatAfter <ms>`: show the inbox first, then push the chat, the way a tap opens it.
+            let after = d.integer(forKey: "HMOpenChatAfter")
+            if after > 0 {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(after))
+                    self?.inboxPath = [ref]
+                    // `-HMShrinkAfter <ms>`: once the chat has landed, shrink its last 25 messages in place (same ids),
+                    // the way a fresh page or measured rows come in shorter than the first layout. A list anchored
+                    // wrong is left parked below its content.
+                    let shrink = d.integer(forKey: "HMShrinkAfter")
+                    guard shrink > 0, let self else { return }
+                    try? await Task.sleep(for: .milliseconds(shrink))
+                    let chat = self.chat(for: ref)
+                    for i in chat.items.indices.suffix(25) where !chat.items[i].text.isEmpty { chat.items[i].text = "ok" }
+                }
+            } else {
+                inboxPath = [ref]
+            }
+            if DemoMode.isOn {
                 chat(for: ref).draft = DemoMode.draft ? "The layout looks good on paper." : ""
             }
         }
@@ -247,7 +265,9 @@ final class AppModel {
         visibleChats.setObject(chat, forKey: key as NSString)
         if recentChatKeys.count > 12 {
             for old in Array(recentChatKeys.dropLast(12)) {
-                guard let candidate = chats[old], !candidate.isRunning, candidate.canEvictDraft else { continue }
+                guard let candidate = chats[old], !candidate.isRunning else { continue }
+                candidate.flushDraft()   // a draft waiting on its typing-pause save is written before the chat leaves memory
+                guard candidate.canEvictDraft else { continue }
                 chats.removeValue(forKey: old)
                 recentChatKeys.removeAll { $0 == old }
             }

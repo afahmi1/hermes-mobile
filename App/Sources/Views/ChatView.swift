@@ -44,12 +44,12 @@ struct ChatScreen: View {
     @State private var markCache = MarkCache()
     final class MarkCache {
         private var key: (Int, String?, String?)?
-        private var value: (days: [String: Date], times: Set<String>) = ([:], [])
-        @MainActor func marks(for items: [ChatItem]) -> (days: [String: Date], times: Set<String>) {
+        private var value: (days: [String: Date], times: Set<String>, turnEnds: Set<String>) = ([:], [], [])
+        @MainActor func marks(for items: [ChatItem]) -> (days: [String: Date], times: Set<String>, turnEnds: Set<String>) {
             let k = (items.count, items.first?.id, items.last?.id)
             if let key, key == k, items.last?.streaming != true { return value }
             key = k
-            value = (ChatScreen.dayStarts(items), ChatScreen.timeMarks(items))
+            value = (ChatScreen.dayStarts(items), ChatScreen.timeMarks(items), ChatScreen.turnEnds(items))
             return value
         }
     }
@@ -66,6 +66,7 @@ struct ChatScreen: View {
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var landTick = 0
     @State private var landing: Task<Void, Never>?
+    @State private var staleNote = false
     @State private var pathPreview: URL?
     @State private var revealTimes = false
     @State private var showPicker = false
@@ -147,7 +148,9 @@ struct ChatScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: HMDesign.medium) {
-                    if let saved = chat.cachedAt {
+                    if staleNote, let saved = chat.cachedAt {
+                        // Only when the Mac is slow to answer: a note that showed for the split second before every
+                        // fresh page arrived was part of the flash when opening a chat.
                         Text("Saved on this iPhone \(saved, style: .relative) ago")
                             .font(.footnote).foregroundStyle(HMDesign.text2)
                     }
@@ -176,7 +179,9 @@ struct ChatScreen: View {
                                    onPin: chat.pinsAvailable && chat.sessionId != nil && MessagePin.messageID(for: item) != nil
                                         ? { Task { await chat.togglePin(item) } } : nil,
                                    onCompose: { text, replace in compose(text, replace: replace) },
-                                   showActions: item.kind == .assistant && !item.streaming,  // every finished reply, like T3
+                                   // Once per turn, under its last reply: a row under every partial reply stacked
+                                   // up as empty bands between tool steps.
+                                   showActions: item.kind == .assistant && !item.streaming && marks.turnEnds.contains(item.id),
                                    chat: chat,
                                    showTime: revealTimes || timeMarks.contains(item.id))
                             // Rows compare by what they show, not by their (always new) closures: without this,
@@ -196,10 +201,12 @@ struct ChatScreen: View {
                         .padding(.horizontal, 12)
                     }
                     if let s = chat.status {
+                        // Tucked under the reply it belongs to, and the list's own spacing isn't added again below
+                        // it: the thinking line sits right above the message box.
                         ThinkingStatus(chat: chat, status: s)
-                        .padding(.horizontal, 16).id("status")
+                        .padding(.horizontal, 16).padding(.top, -6).id("status")
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: 1).padding(.top, -HMDesign.medium).id("bottom")
                 }
                 // Tight at the bottom: the newest line (or the thinking row) sits just above the composer.
                 .padding(.top, 12).padding(.bottom, 4)
@@ -228,6 +235,12 @@ struct ChatScreen: View {
             // Land on the newest message after a reload, and when coming back to the chat. A lazy list that
             // gets a whole transcript at once can otherwise sit past its content: a blank screen until you scroll.
             .onChange(of: landTick) { _, _ in land(proxy) }
+            .task(id: chat.cachedAt) {
+                staleNote = false
+                guard chat.cachedAt != nil else { return }
+                try? await Task.sleep(for: .seconds(2))
+                staleNote = chat.cachedAt != nil
+            }
             #if DEBUG
             .task {
                 let kb = UserDefaults.standard.integer(forKey: "HMDemoDraft")
@@ -239,7 +252,11 @@ struct ChatScreen: View {
                 if followLatest { land(proxy) }
                 if let sid = chat.sessionId { ChatSeen.mark(chat.profile + "|" + sid) }
             }
-            .onDisappear { if let sid = chat.sessionId { ChatSeen.mark(chat.profile + "|" + sid) } }
+            .onDisappear {
+                chat.flushDraft()
+                if let sid = chat.sessionId { ChatSeen.mark(chat.profile + "|" + sid) }
+            }
+            .onChange(of: scenePhase) { _, phase in if phase != .active { chat.flushDraft() } }
             // A long transcript arriving all at once can leave a lazy list parked below its content (a blank
             // screen until you scroll). Land on the newest message once a page is in, then again after the rows
             // have measured themselves. Keyed on the newest row, not on "empty": the cached copy shown at open is
@@ -436,9 +453,11 @@ struct ChatScreen: View {
         VStack(spacing: 1) {
             Text(bot?.name ?? chat.profile).font(.headline).lineLimit(1)
             HStack(spacing: 3) {
-                if chat.served?.fallbackActive == true || answeredByOther != nil {
+                // Only a real fallback (your pick couldn't answer) is a warning. "Opus answered · Fable next" after
+                // you switch is just the order of events, not a problem, so it gets no orange sign.
+                if chat.served?.fallbackActive == true {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(HMDesign.caution)
-                        .accessibilityLabel("The last reply came from a different model than the one picked")
+                        .accessibilityLabel("Your pick couldn't answer, so a fallback model did")
                 }
                 Text(runtimeLabel).lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).imageScale(.small).accessibilityHidden(true)
@@ -900,6 +919,24 @@ struct ChatScreen: View {
     }
 
     /// The first item of each calendar day, so the transcript can say "Today", "Yesterday" or the date.
+    /// The last reply with text before the next message from you (or the end): where a turn's actions go.
+    static func turnEnds(_ items: [ChatItem]) -> Set<String> {
+        var out = Set<String>()
+        var last: String?
+        for item in items {
+            switch item.kind {
+            case .user:
+                if let last { out.insert(last) }
+                last = nil
+            case .assistant where !item.text.isEmpty:
+                last = item.id
+            default: break
+            }
+        }
+        if let last { out.insert(last) }
+        return out
+    }
+
     static func dayStarts(_ items: [ChatItem]) -> [String: Date] {
         var out: [String: Date] = [:]
         var last: Date?
@@ -1990,6 +2027,9 @@ struct MessageRow: View {
                                     Text(Date(timeIntervalSince1970: ts), style: .time).hmTime(classic: HMDesign.text3)
                                 }
                             }
+                            // The buttons keep their 44 pt tap area, but the row only takes the icons' height in the
+                            // layout: the empty band above and below every reply's actions is gone.
+                            .padding(.vertical, -10)
                         }
                         if let f = item.footer {
                             Label(f, systemImage: "cpu").font(HMTheme.isThermocline ? HMType.meta : .caption).foregroundStyle(HMDesign.text2)
@@ -3480,13 +3520,32 @@ struct ReadingPosition: ViewModifier {
     @State private var track = Track()
     final class Track { var gap: CGFloat = 0; var rescueQueued = false }
 
+    @State private var snapToEnd = false
+
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content
+                .modifier(SnapToEnd(trigger: snapToEnd))
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.top, for: .sizeChanges)
+                // Following the newest message, content that changes size (the saved copy replaced by the fresh page,
+                // the message box growing with a long draft) keeps the BOTTOM in place. Anchoring the top there is
+                // what left chats parked below their last message, looking blank until you scrolled up.
+                .defaultScrollAnchor(followLatest ? .bottom : .top, for: .sizeChanges)
+                // Distance from the bottom of what you can see (the top of the message box) to the end of the content:
+                // 0 at the bottom, negative when parked below the last message.
                 .onScrollGeometryChange(for: CGFloat.self) { geo in
-                    geo.contentSize.height - (geo.contentOffset.y + geo.containerSize.height)
+                    #if DEBUG
+                    if UserDefaults.standard.bool(forKey: "HMLogGeo") {
+                        NSLog("HMGEO content=%.0f offset=%.0f container=%.0f insetTop=%.0f insetBottom=%.0f visible=%.0f/%.0f",
+                              geo.contentSize.height, geo.contentOffset.y, geo.containerSize.height, geo.contentInsets.top,
+                              geo.contentInsets.bottom, geo.visibleRect.minY, geo.visibleRect.maxY)
+                    }
+                    #endif
+                    // containerSize is the visible band between the header and the message box; contentOffset is
+                    // measured from under the header. So the content's end is at offset + top inset + container.
+                    // (Leaving out the top inset skewed every threshold by the header and pinned banner's height,
+                    // ~170 pt: the blank-below-the-chat rescue only fired ~290 pt into empty space.)
+                    return geo.contentSize.height - (geo.contentOffset.y + geo.contentInsets.top + geo.containerSize.height)
                 } action: { _, gap in
                     let far = gap > threshold
                     if far != away { away = far }
@@ -3496,6 +3555,12 @@ struct ReadingPosition: ViewModifier {
                     else if userScrolling { followLatest = false }
                     // Far below the content with nobody scrolling: a lazy list that measured short. Never a reading spot.
                     track.gap = gap
+                    if gap < -24, !userScrolling, followLatest {
+                        // Parked below the last message (the blank screen on open): go to the real end of the content
+                        // at once. This uses the measured content size, not the lazy list's estimated row heights,
+                        // so it lands even when scrolling to the bottom marker overshot.
+                        snapToEnd.toggle()
+                    }
                     if gap < -120, !userScrolling {
                         if Date().timeIntervalSince(lastRescue) > 1 {
                             lastRescue = Date()
@@ -3523,6 +3588,19 @@ struct ReadingPosition: ViewModifier {
     }
 }
 
+/// Scrolls to the true end of the content whenever `trigger` flips (iOS 18 ScrollPosition, edge based).
+@available(iOS 18.0, *)
+private struct SnapToEnd: ViewModifier {
+    var trigger: Bool
+    @State private var position = ScrollPosition(edge: .bottom)
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onChange(of: trigger) { _, _ in position.scrollTo(edge: .bottom) }
+    }
+}
+
 /// A subagent working for this chat (from Status's running list).
 struct SubagentInfo: Identifiable {
     let sessionID: String?
@@ -3541,12 +3619,17 @@ struct SubagentInfo: Identifiable {
 struct SubagentCard: View {
     let task: SubagentInfo
     @AppStorage(KawaiiFilter.key) private var kawaiiFaces = true
+    @AppStorage(ThinkingStyle.key) private var mainRaw = ThinkingStyle.orbs.rawValue
+    @AppStorage(ThinkingStyle.subagentKey) private var subagentRaw = "auto"
 
     var body: some View {
         let title = task.title.replacingOccurrences(of: "Subagent: ", with: "")
         let card = VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                ThinkingIndicator(size: 14, activity: task.goal ?? task.title)
+                // Helpers get their own sprite (a trout swimming beside your salmon, by default).
+                ThinkingIndicator(size: 14, style: ThinkingStyle.forSubagents(main: ThinkingStyle(rawValue: mainRaw) ?? .orbs,
+                                                                             choice: subagentRaw),
+                                  activity: task.goal ?? task.title)
                 Text(kawaiiFaces ? title : KawaiiFilter.strip(title)).font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
