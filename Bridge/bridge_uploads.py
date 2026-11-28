@@ -95,6 +95,7 @@ def create(root, uid, filename, mime, size, sha256, valid_name, valid_mime):
     if not valid_name(filename) or not valid_mime(mime):
         raise UploadError("Invalid file name or type.", 400)
     meta_path, part, _ = _paths(root, uid)
+    _prune_now_and_then(root)
     with _lock(uid):
         existing = _meta(root, uid)
         if existing:
@@ -165,6 +166,25 @@ def resolve(root, uid):
     return done, meta
 
 
+PRUNE_EVERY = 3600
+_PRUNED: dict[str, float] = {}
+
+
+def _prune_now_and_then(root):
+    """The bridge runs for weeks, so a sweep only at startup let finished uploads (hundreds of MB of videos)
+    pile up past their 24 hours. Every new announcement sweeps, at most once an hour."""
+    key = str(root)
+    now = time.time()
+    with _LOCKS_GUARD:
+        if now - _PRUNED.get(key, 0) < PRUNE_EVERY:
+            return
+        _PRUNED[key] = now
+    try:
+        prune(root)
+    except OSError:
+        pass
+
+
 def prune(root, ttl=TTL):
     d = Path(root)
     if not d.is_dir():
@@ -175,9 +195,10 @@ def prune(root, ttl=TTL):
         if not ID.match(uid):
             continue
         files = [meta_path, d / (uid + ".part"), d / (uid + ".done")]
-        newest = max((f.stat().st_mtime for f in files if f.exists()), default=0)
-        if newest < cutoff:
-            for f in files:
-                f.unlink(missing_ok=True)
-            removed += 1
+        with _lock(uid):  # never under a chunk being written
+            newest = max((f.stat().st_mtime for f in files if f.exists()), default=0)
+            if newest < cutoff:
+                for f in files:
+                    f.unlink(missing_ok=True)
+                removed += 1
     return removed

@@ -4,8 +4,10 @@ import hashlib
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Bridge"))
 import bridge_uploads as up
@@ -105,6 +107,31 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(up.prune(self.root, ttl=-1), 1)
         with self.assertRaises(up.UploadError):
             up.status(self.root, self.uid)
+
+    def age(self, uid, seconds):
+        old = time.time() - seconds
+        for f in self.root.glob(uid + ".*"):
+            os.utime(f, (old, old))
+
+    def test_a_long_running_bridge_still_sweeps_day_old_uploads(self):
+        """The sweep used to run only at bridge start, so on a bridge up for days finished uploads stayed forever.
+        A new announcement sweeps (at most hourly), leaving fresh and in-progress uploads alone."""
+        stale, fresh = "cd" * 16, "ef" * 16
+        for uid in (stale, fresh):
+            up.create(self.root, uid, "clip.mov", "video/quicktime", 10, "0" * 64, ok_name, ok_mime)
+        self.age(stale, up.TTL + 60)
+        up._PRUNED.pop(str(self.root), None)  # the last sweep was over an hour ago
+        self.announce()
+        self.assertFalse(list(self.root.glob(stale + ".*")))
+        self.assertEqual(up.status(self.root, fresh)["offset"], 0)
+        self.assertEqual(up.status(self.root, self.uid)["offset"], 0)
+        # Within the hour a second announcement doesn't sweep again.
+        self.age(fresh, up.TTL + 60)
+        up.create(self.root, "12" * 16, "b.mov", "video/quicktime", 10, "0" * 64, ok_name, ok_mime)
+        self.assertTrue(list(self.root.glob(fresh + ".*")))
+        with patch.object(up, "PRUNE_EVERY", 0):
+            up.create(self.root, "34" * 16, "c.mov", "video/quicktime", 10, "0" * 64, ok_name, ok_mime)
+        self.assertFalse(list(self.root.glob(fresh + ".*")))
 
 
 if __name__ == "__main__":

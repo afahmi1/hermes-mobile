@@ -183,6 +183,26 @@ class RequestTests(unittest.TestCase):
         self.assertTrue(request.close_connection)
         self.assertNotIn(b"boom", request.wfile.getvalue())
 
+    def test_a_handler_fault_logs_where_it_happened(self):
+        """bridge.log said only "Unhandled KeyError on GET /m/health": no line, no key, nothing to fix from."""
+        request = Request("/m/health")
+
+        def health():
+            return {}["phase"]
+
+        with patch.object(bridge, "health", health), patch.object(bridge.H, "authed", return_value=True), \
+                patch.object(bridge, "log") as log:
+            request.device_claims = {"did": "d"}
+            request._guarded()
+        self.assertEqual(request.status(), 500)
+        line = " ".join(str(c.args[0]) for c in log.call_args_list)
+        self.assertIn("Unhandled KeyError on GET /m/health", line)
+        self.assertIn("'phase'", line)
+        self.assertIn("test_hardening.py:", line)
+        self.assertIn("in health", line)
+        self.assertIn("hermes_mobile_bridge.py:", line)  # the bridge frame that called into it
+        self.assertIn("in route", line)
+
     def test_a_fault_after_the_reply_started_writes_nothing_more(self):
         request = Request("/m/sessions")
 

@@ -515,6 +515,19 @@ def token_ok(tok):
     return token_claims(tok) is not None
 
 
+def fault_site(exc):
+    """`file.py:line in function` of the innermost frame an exception came from, plus the innermost bridge frame
+    when that one is in a library, for the log. Locations only, no values."""
+    import traceback
+    frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ else []
+    if not frames:
+        return "unknown"
+    here = Path(__file__).resolve().parent
+    ours = [f for f in frames if Path(f.filename).resolve().parent == here]
+    picked = [frames[-1]] + ([ours[-1]] if ours and ours[-1] is not frames[-1] else [])
+    return " via ".join("%s:%s in %s" % (Path(f.filename).name, f.lineno, f.name) for f in picked)
+
+
 def failure_reply(exc):
     """(status, body) for an unexpected failure: what happened in words, the exception type kept for the log search."""
     import errno
@@ -854,21 +867,82 @@ def _ts(s):
     return s.get("last_active") or s.get("started_at") or 0
 
 
+class StoreReader:
+    """The few read-only ``hermes_state.SessionDB`` calls the bridge makes, over Hermes's storage interface
+    (``persistence_assembly.open_persistence_reader``). SessionDB is a deprecated shim over exactly these
+    calls and Hermes v0.27.0 removes it; without this, that update silently turned off the native inbox,
+    the native transcript pages and every media preview, file link, search and title suggestion that reads
+    a chat's text (``session_bodies``)."""
+
+    def __init__(self, path):
+        from persistence_assembly import open_persistence_reader
+        self._door = open_persistence_reader(Path(path))
+        self._store = self._door.__enter__()
+
+    def close(self):
+        door, self._door = self._door, None
+        if door is not None:
+            door.__exit__(None, None, None)
+
+    def get_session(self, session_id):
+        record = self._store.sessions.get(session_id)
+        return None if record is None else record.as_session_row()
+
+    def get_messages(self, session_id, include_compacted=False, limit=None, offset=0, latest=False,
+                     include_ancestors=False):
+        from persistence.conversation.messages import TranscriptRead, TranscriptView
+        request = TranscriptRead(view=TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE,
+                                 limit=limit, offset=offset, latest=latest, include_lineage=include_ancestors)
+        return [row.as_wire_row() for row in self._store.messages.read_transcript(session_id, request)]
+
+    def list_sessions_rich(self, limit=20, offset=0, exclude_sources=None, order_by_last_active=False,
+                           compact_rows=False, include_pinned=False):
+        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+        query = SessionQuery(exclude_sources=tuple(exclude_sources or ()), include_pinned=include_pinned,
+                             order=SessionOrder.LAST_ACTIVE if order_by_last_active else SessionOrder.STARTED_AT)
+        window = SessionWindow(limit=None if limit is not None and limit < 0 else limit, offset=max(offset, 0))
+        return [entry.as_list_row() for entry in self._store.sessions.list_sessions(query, window,
+                                                                                    compact_rows=compact_rows)]
+
+    def resolve_resume_session_id(self, session_id):
+        return self._store.lineage.resolve_resume_target(session_id)
+
+
+def _store_reader_supported():
+    try:
+        from persistence_assembly import open_persistence_reader  # noqa: F401
+        from persistence.conversation.messages import TranscriptRead, TranscriptView  # noqa: F401
+        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow  # noqa: F401
+        return True
+    except (ImportError, AttributeError):
+        return False
+
+
 # Use Hermes's own visibility, compression lineage and ordering rules. Older
 # installs keep the gateway listing path and its existing cursor format.
+SessionDB = None  # hermes_state's class while Hermes still ships it, else None (StoreReader serves the reads)
 try:
     runtime = HERMES / "hermes-agent"
     if runtime.is_dir() and str(runtime) not in sys.path:
         sys.path.insert(1, str(runtime))
-    from hermes_state import SessionDB
+    from hermes_state import SessionDB as _LegacySessionDB
     from inspect import signature
-    NATIVE_INBOX = ("read_only" in signature(SessionDB).parameters and
-                    {"compact_rows", "include_pinned", "exclude_sources"}.issubset(
-                        signature(SessionDB.list_sessions_rich).parameters))
-    INBOX_FALLBACK = None if NATIVE_INBOX else "Unsupported Hermes listing API"
+    if ("read_only" in signature(_LegacySessionDB).parameters and
+            {"compact_rows", "include_pinned", "exclude_sources"}.issubset(
+                signature(_LegacySessionDB.list_sessions_rich).parameters)):
+        SessionDB = _LegacySessionDB
+    INBOX_FALLBACK = None if SessionDB else "Unsupported Hermes listing API"
 except (ImportError, AttributeError, ValueError, TypeError) as exc:
-    NATIVE_INBOX = False
     INBOX_FALLBACK = type(exc).__name__
+NATIVE_INBOX = SessionDB is not None
+if not NATIVE_INBOX and _store_reader_supported():
+    NATIVE_INBOX, INBOX_FALLBACK = True, None
+
+
+def open_session_db(path):
+    """A read-only handle on a profile's state.db with SessionDB's read methods: SessionDB itself while Hermes
+    ships it, Hermes's storage interface once it doesn't. Close it (``closing``) when done."""
+    return SessionDB(path, read_only=True) if SessionDB is not None else StoreReader(path)
 
 
 def native_inbox_window(pid, offset, limit, exclude, first_page):
@@ -883,7 +957,7 @@ def native_inbox_window(pid, offset, limit, exclude, first_page):
             out["cost"] = cost
         return out
 
-    with closing(SessionDB(profile_home(pid) / "state.db", read_only=True)) as db:
+    with closing(open_session_db(profile_home(pid) / "state.db")) as db:
         options = dict(compact_rows=True, exclude_sources=list(exclude), order_by_last_active=True)
         rows = db.list_sessions_rich(limit=limit + 1, offset=offset, **options)
         pins = db.list_sessions_rich(limit=0, include_pinned=True, **options) if first_page else []
@@ -2117,12 +2191,11 @@ def session_bodies(pid, session_id):
     """Raw transcript text for one chat, so a media digest can be re-derived instead of trusted."""
     if not NATIVE_INBOX or not session_id or any(c in session_id for c in "/\\\x00") or len(session_id) > 200:
         return []
-    from hermes_state import SessionDB
     from gateway.platforms.api_server import APIServerAdapter
     path = profile_home(pid) / "state.db"
     if not path.is_file():
         return []
-    with closing(SessionDB(path, read_only=True)) as db:
+    with closing(open_session_db(path)) as db:
         if not db.get_session(session_id):
             return []
         active = resume_target(db, session_id, path)
@@ -2143,7 +2216,7 @@ def native_timeline_page(pid, session_id, limit, offset, latest):
     path = profile_home(pid) / "state.db"
     if not path.is_file():
         return None
-    with closing(SessionDB(path, read_only=True)) as db:
+    with closing(open_session_db(path)) as db:
         if not db.get_session(session_id):
             return None
         active = resume_target(db, session_id, path)
@@ -3400,7 +3473,7 @@ class H(BaseHTTPRequestHandler):
         except WorkspaceError as e:
             return self.send(e.code, {"error": str(e)})
         except Exception as e:
-            log("chat route %s failed: %s: %s" % (path, type(e).__name__, e))
+            log("chat route %s failed: %s: %s (at %s)" % (path, type(e).__name__, e, fault_site(e)))
             return self.send(*failure_reply(e))
 
     def _schedule(self, pid, sid, action, d):
@@ -3497,7 +3570,10 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except Exception as error:
-            log("Unhandled %s on %s %s" % (type(error).__name__, self.command, urlsplit(self.path).path))
+            # Where it broke, not just its type: "Unhandled KeyError on GET /m/health" alone (bridge.log, twice
+            # after a restart) gave no way to find the line.
+            log("Unhandled %s on %s %s: %s (at %s)" % (type(error).__name__, self.command, urlsplit(self.path).path,
+                                                       str(error)[:200], fault_site(error)))
             self.close_connection = True
             if not self._replied:
                 try:

@@ -18,6 +18,7 @@ the app; the turn keeps going and the phone re-attaches to the buffered event lo
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import inspect
 import functools
@@ -42,8 +43,17 @@ TURNS_LOCK = threading.Lock()
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 
 
-def run(coro, timeout=60):
-    return asyncio.run_coroutine_threadsafe(coro, LOOP).result(timeout)
+def run(coro, timeout=60, cancel=False):
+    """Run `coro` on the turn loop and wait up to `timeout`. A timed-out wait leaves the coroutine running (an
+    admission or slash command may still land); `cancel` is for reads, whose answer nobody waits for any more:
+    without it every timed-out queue poll kept its own gateway connection open on the loop."""
+    future = asyncio.run_coroutine_threadsafe(coro, LOOP)
+    try:
+        return future.result(timeout)
+    except concurrent.futures.TimeoutError:  # the builtin TimeoutError on Python 3.11+
+        if cancel:
+            future.cancel()
+        raise
 
 
 class TurnError(Exception):
@@ -1722,8 +1732,11 @@ async def _queue_state(home, sid):
         return public_pending(await _resume(c, sid))
 
 
+QUEUE_READ_TIMEOUT = 30
+
+
 def queue_state(home, sid):
-    return run(_queue_state(home, sid), timeout=30)
+    return run(_queue_state(home, sid), timeout=QUEUE_READ_TIMEOUT, cancel=True)
 
 
 def _followers(profile, sid, admission):
