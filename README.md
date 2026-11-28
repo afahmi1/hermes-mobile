@@ -1,8 +1,10 @@
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="Hermes Mobile: chats, a reply, bots, status and light mode" width="100%">
+  <img src="docs/screenshots/hero.png" alt="Prometheus: chats, a reply, bots, status and light mode" width="100%">
 </p>
 
-<h1 align="center">Hermes Mobile</h1>
+<h1 align="center">Prometheus</h1>
+
+<p align="center">The iPhone app for <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a>. On the App Store as <b>Prometheus: AI Agent</b>.</p>
 
 <p align="center">
   <b>Your <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a>, in your pocket.</b><br>
@@ -120,7 +122,7 @@ HERMES_BUNDLE_ID = com.yourname.hermesmobile  // any bundle ID you own
 ### 2. Create the app in App Store Connect
 
 In [App Store Connect](https://appstoreconnect.apple.com), go to Apps, then **+**, then New App. Choose platform iOS, any name
-(for example "Hermes Mobile"), and select the same bundle ID as `HERMES_BUNDLE_ID`. If the bundle ID isn't listed yet, register it
+(for example "Prometheus"), and select the same bundle ID as `HERMES_BUNDLE_ID`. If the bundle ID isn't listed yet, register it
 first under Certificates, Identifiers & Profiles, then Identifiers. Xcode can also register it for you on the first archive.
 
 If you want notifications for replies that take longer than half a minute, also turn on **Push Notifications** for this
@@ -211,7 +213,7 @@ Everyone needs their own Mac running Hermes. The app only ever talks to the addr
 ### On your iPhone
 
 1. Install Tailscale, sign in to the same tailnet and keep it connected. You can leave Exit Node set to None. Use the server’s full HTTPS tailnet name and Serve port, even on cellular. The tailnet policy must allow the phone to reach that port.
-2. Open Hermes Mobile and enter your address from step 5. Choose **Password** to use the dashboard credentials from step 3, or **Pairing code** to use a single-use code from the host (`Bridge/run-bridge.sh --pair-code` on macOS/Linux, `Windows\Start-HermesMobile.ps1 -Service Bridge --pair-code` on Windows; it expires after five minutes). Managing devices, restarting Hermes and installing Add-ons need an owner sign-in; see [Device access](docs/device-access.md).
+2. Open Prometheus and enter your address from step 5. Choose **Password** to use the dashboard credentials from step 3, or **Pairing code** to use a single-use code from the host (`Bridge/run-bridge.sh --pair-code` on macOS/Linux, `Windows\Start-HermesMobile.ps1 -Service Bridge --pair-code` on Windows; it expires after five minutes). Managing devices, restarting Hermes and installing Add-ons need an owner sign-in; see [Device access](docs/device-access.md).
 3. To use another gateway, tap the server name in **Chats → Add gateway** or open **Settings → Add Gateway**. From a Tailscale address you can enter just the other machine’s name when its bridge uses the same port. Search across saved gateways from the Chats gateway picker. Once both are signed in, tapping a server under **Gateways** switches chats, status and cached history together. Each gateway has a separate device credential. [Device access and revocation](docs/device-access.md)
 
 That's it. Your chats from the desktop app, iMessage, the terminal and scheduled runs all show up, and new chats you start
