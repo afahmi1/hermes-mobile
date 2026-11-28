@@ -196,6 +196,72 @@ struct InstructionsView: View {
     }
 }
 
+/// A project's rules: hard do's and don'ts Hermes must follow in it (never push to main, what not to touch, how to
+/// verify). Kept apart from the instructions and edited the same way.
+struct RulesView: View {
+    let model: WorkspaceProjectModel
+
+    var body: some View {
+        @Bindable var m = model
+        VStack(alignment: .leading, spacing: 10) {
+            if model.rulesConflict {
+                ConflictBanner(text: "The rules changed on the Mac or another device. Your draft is kept; nothing was overwritten.") {
+                    Task { await model.reloadLatestRules() }
+                }
+            }
+            if model.rulesEditing {
+                TextEditor(text: $m.rulesDraft)
+                    .font(.body)
+                    .padding(6)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(HMDesign.text2.opacity(0.4)))
+                    .accessibilityIdentifier("rules.editor")
+                    .accessibilityLabel("Project rules")
+                    .accessibilityHint("One rule per line, then tap Save")
+                ByteCounter(bytes: model.ruleBytes, limit: WorkspaceLimits.ruleBytes)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: HMDesign.small) {
+                        let lines = WorkspaceText.lines(model.detail.rules)
+                        if lines.isEmpty {
+                            Text(model.detail.editable ? "No rules yet. Tap Edit to add the do's and don'ts Hermes must follow here."
+                                 : "No rules yet.").foregroundStyle(HMDesign.text2)
+                        }
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            Label { Text(verbatim: line).textSelection(.enabled) } icon: {
+                                Image(systemName: "checkmark.shield").foregroundStyle(HMDesign.accent)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityLabel("Project rules")
+                Text("One rule per line. Saved on your Mac and sent with the instructions when you switch project context on for a message.")
+                    .font(.footnote).foregroundStyle(HMDesign.text2)
+            }
+        }
+        .padding()
+        .hmCanvas()
+        .navigationTitle("Rules")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(model.rulesEditing)
+        .toolbar {
+            if model.rulesEditing {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { model.cancelEditRules() }.accessibilityIdentifier("rules.cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { Task { await model.saveRules() } }
+                        .disabled(!model.canSaveRules).accessibilityIdentifier("rules.save")
+                }
+            } else if model.detail.editable && model.detail.supportsRules {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Edit") { model.beginEditRules() }.accessibilityIdentifier("rules.edit")
+                }
+            }
+        }
+    }
+}
+
 // MARK: workspace text file
 
 struct WorkspaceFileView: View {

@@ -70,6 +70,7 @@ import bridge_restart
 import bridge_devices
 import bridge_push
 import bridge_receipts
+from bridge_agent_status import with_phone_turns
 from bridge_process import pid_alive
 import bridge_owner, bridge_manage  # owner PIN/epoch and the managed overlay (stdlib only)
 import bridge_pins  # pinned messages (own SQLite file, stdlib only)
@@ -419,22 +420,7 @@ def status_payload(refresh_providers=False):
         d = json.loads(raw)
     finally:
         c.close()
-    if turns is not None:
-        agents = d.setdefault("agents", [])
-        for t in turns.live_turns():
-            if t["done"]:
-                continue
-            same = next((a for a in agents if a.get("profile") == t["profile"]
-                         and a.get("session_id") == t["session_id"]), None)
-            if same:
-                same["kind"] = "phone"  # the gateway's own lease for this turn
-            else:
-                agents.append({"kind": "phone", "profile": t["profile"], "session_id": t["session_id"],
-                               "title": "Reply started from the phone", "age_s": t["age"]})
-                for b in d.get("bots") or []:
-                    if b.get("id") == t["profile"]:
-                        b["running"] = (b.get("running") or 0) + 1
-    return d
+    return with_phone_turns(d, turns.live_turns(), profile_home) if turns is not None else d
 
 
 # ---------- auth ----------
@@ -499,8 +485,16 @@ def pusher():
     return _pusher(STATE_DIR)
 
 
+def _turn_event(turn, name, fields):
+    try:
+        pusher().notify(turn, name, fields)
+    finally:  # a push problem never skips the project check
+        if name == "run.completed":
+            autoprojects_turn_done(turn.profile, turn.sid)
+
+
 if turns:
-    turns.EVENT_HOOK = lambda turn, name, fields: pusher().notify(turn, name, fields)
+    turns.EVENT_HOOK = _turn_event
 
 
 def make_token(device, owner=False, method="local", pair_code=None):
@@ -659,6 +653,10 @@ def catalog_response():
         doc["configured"] = True
         projects = [dict(p, managed=False) for p in doc.get("projects") or [] if p["id"] not in archived]
         doc["projects"] = projects + [p for p in managed if p["id"] not in archived]
+        marks = m.growth_marks()  # Build 59: "Updated by Hermes" (when, and what changed) for projects it grew
+        for p in doc["projects"]:
+            if p["id"] in marks:
+                p["updated"] = marks[p["id"]]
         return 200, json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     except Exception:  # fail closed: never show a project the owner archived
         return 503, json.dumps(bridge_projects.UNAVAILABLE).encode()
@@ -1730,6 +1728,41 @@ class _AutoEnv:
         return user_media_roots() + assistant_media_roots()
 
     @staticmethod
+    def excluded_roots():
+        """Never a project's files, whatever a chat named: this bridge's own state (its secret, devices and logs),
+        Hermes's scratch and caches, the Mac's Library and Trash, and every private or money bot's home."""
+        out = [STATE_DIR, HERMES / "mobile", HERMES / "cache", HOME / "Library", HOME / ".Trash"]
+        for pid in profile_ids():
+            if pid != "default" and (autoprojects.is_money_bot(pid) or profile_protected(pid)):
+                out.append(profile_home(pid))
+        return [str(p) for p in out]
+
+    @staticmethod
+    def vault_roots():
+        """Obsidian vaults a project may take notes from (read-only): HERMES_MOBILE_VAULT (paths joined by ':'),
+        else the vaults Obsidian itself lists in its obsidian.json, else the palace bot's notes. Inside the home."""
+        raw = os.environ.get("HERMES_MOBILE_VAULT", "").strip()
+        found = [Path(x).expanduser() for x in raw.split(":") if x.strip()] if raw else []
+        if not found:
+            try:
+                doc = json.loads((HOME / "Library" / "Application Support" / "obsidian" / "obsidian.json").read_text())
+                found = [Path(v["path"]) for v in (doc.get("vaults") or {}).values()
+                         if isinstance(v, dict) and isinstance(v.get("path"), str)]
+            except (OSError, ValueError, AttributeError):
+                found = []
+        if not found and (HERMES / "profiles" / "palace" / "notes" / ".obsidian").is_dir():
+            found = [HERMES / "profiles" / "palace" / "notes"]
+        out = []
+        for v in found:
+            try:
+                real = v.resolve()
+            except OSError:
+                continue
+            if real.is_dir() and real.is_relative_to(HOME.resolve()) and not autoprojects.private_path(str(real) + "/x"):
+                out.append(str(real))
+        return out[:4]
+
+    @staticmethod
     def bodies(profile, session_id):
         return session_bodies(profile, session_id)
 
@@ -1770,8 +1803,8 @@ def autoprojects_start(kind, work):
 
 
 def _autoprojects_loop():
-    """Noticed projects: one cheap pass a day (and on bridge start, after a short settle), at most every
-    RUN_EVERY and at most one new suggestion. The loop must never die."""
+    """Noticed and growing projects: a pass shortly after the bridge starts, then every RUN_EVERY (restarts
+    included: detect() skips a pass that ran recently). The loop must never die."""
     if autoprojects is None or not autoprojects_enabled() or not autoprojects_profiles():
         return
     time.sleep(autoprojects.START_DELAY)
@@ -1779,11 +1812,42 @@ def _autoprojects_loop():
         try:
             result = autoprojects.detect(auto_env())
             if result.get("created"):
-                names = ", ".join(c["title"] for c in result["created"])
-                log("autoprojects: made %s" % names)
+                log("autoprojects: made %s" % ", ".join(c["title"] for c in result["created"]))
+            for g in result.get("grown") or []:
+                log("autoprojects: grew %s (+%d chats, %d files)" % (g.get("title"), g.get("chats") or 0, g.get("files") or 0))
         except Exception as exc:  # noqa: BLE001  (the loop must never die)
             log("autoprojects: pass failed (%s)" % type(exc).__name__)
         time.sleep(autoprojects.RUN_EVERY)
+
+
+_QUICK = {}
+_QUICK_LOCK = threading.Lock()
+
+
+def autoprojects_turn_done(profile, sid):
+    """A reply just finished: soon, check whether this chat plainly belongs to an existing project and link it
+    (no LLM call; the next pass refreshes the project). One check per chat at a time, never more than one per
+    QUICK_DELAY. Never raises."""
+    if autoprojects is None or not autoprojects_enabled() or not isinstance(sid, str):
+        return
+    key = (profile, sid)
+    with _QUICK_LOCK:
+        now = time.time()
+        if now - _QUICK.get(key, 0) < autoprojects.QUICK_DELAY:
+            return
+        _QUICK[key] = now
+        for k, t in list(_QUICK.items()):
+            if now - t > 3600:
+                del _QUICK[k]
+
+    def run():
+        time.sleep(autoprojects.QUICK_DELAY)
+        try:
+            if profile in autoprojects_profiles():
+                autoprojects.quick_link(auto_env(), profile, sid)
+        except Exception as exc:  # noqa: BLE001  (a project check must never disturb chats)
+            log("autoprojects: quick check failed (%s)" % type(exc).__name__)
+    threading.Thread(target=run, name="autoprojects-quick", daemon=True).start()
 
 
 def content_disposition(name):
@@ -1836,9 +1900,12 @@ def prepare_workspace_turn(pid, sid, payload):
     out_dir = store.artifact_dir()
     note = ARTIFACT_NOTE % out_dir
     suffix = (suffix + "\n\n" if suffix else "") + note
-    if summary is not None:  # structured only: whether instructions apply and file names, never the text
+    if summary is not None:  # structured only: whether instructions and rules apply and file names, never the text
+        rules = bool(summary.get("rules"))
         summary = {"project": project, "instructions": bool(summary.get("instructions")),
                    "files": [safe_name(n) for n in summary.get("files") or [] if safe_name(n)]}
+        if rules:
+            summary["rules"] = True  # Build 59; older phones read only instructions and files
     return {"store": store, "project": project, "output_dir": out_dir, "suffix": suffix, "summary": summary}
 
 
@@ -1872,14 +1939,11 @@ def _send_scheduled(row):
     pid, sid = row["profile"], row["session"]
     if pid not in profile_ids():
         raise bridge_schedule.ScheduleError("That bot isn't on this Mac anymore.")
-    body = {}
-    turns.start_primary(pid, profile_home(pid), sid, row["text"], body, row["id"], None, admissions_dir(),
-                        lambda: persona_scope(pid, sid, prepare_workspace_turn(pid, sid, body)), restore_send_workspace)
-    log("Sent a scheduled message in %s/%s" % (pid, sid[:12]))
-
-
-def _phone_turn_running(pid, sid):
-    return any(t.get("profile") == pid and t.get("session_id") == sid and not t.get("done") for t in turns.live_turns())
+    body = row["options"]
+    turns.start_primary(pid, profile_home(pid), sid, row["text"], body, row["id"], body.get("project_context"),
+                        admissions_dir(), lambda: persona_scope(pid, sid, prepare_workspace_turn(pid, sid, body)),
+                        restore_send_workspace, allow_queue=True)
+    log("Handed off a scheduled message in %s/%s" % (pid, sid[:12]))
 
 
 def _schedule_loop():
@@ -1892,7 +1956,7 @@ def _schedule_loop():
         if store is None:
             continue
         try:
-            store.tick(_send_scheduled, busy=_phone_turn_running)
+            store.tick(_send_scheduled)
         except Exception as exc:  # noqa: BLE001  (the loop must never die)
             log("Schedule tick failed: %s" % type(exc).__name__)
 
@@ -2238,7 +2302,7 @@ class H(BaseHTTPRequestHandler):
             # Hermes's own `hm-project` CLI on this Mac: loopback only, signed with a key derived from the
             # bridge secret, so no bearer token or PIN is needed and no remote client can reach it.
             return self.auto_local_route()
-        if path in ("/m/local/autoprojects/detect",) and self.command == "POST":
+        if path in ("/m/local/autoprojects/detect", "/m/local/autoprojects/refresh") and self.command == "POST":
             return self.auto_local_route()
         if path.startswith("/m/local/autoprojects/jobs/") and self.command == "GET":
             return self.auto_local_route()
@@ -2264,6 +2328,8 @@ class H(BaseHTTPRequestHandler):
             features.append("addons_v1")  # owner only: GET /m/addons/catalog|detail|scan|action/<id>, POST install|uninstall|enable|update
             if autoprojects_enabled():
                 features.append("auto_projects_v1")  # GET/POST /m/autoprojects, POST /m/autoprojects/from-chat
+            if workspaces_mod is not None:
+                features.append("project_rules_v1")  # PUT /m/workspaces/<p>/rules, DELETE /m/workspaces/<p>/chats
             if autoprojects is not None:
                 features.append("local_cli_v1")  # signed loopback CLI: POST /m/local/autoprojects/from-chat
             owner = self.owner_ok()
@@ -2568,6 +2634,13 @@ class H(BaseHTTPRequestHandler):
             return self.send(401, {"error": "Bad or reused local signature.", "code": "bad_signature"})
         if self.path == "/m/local/autoprojects/from-chat":
             return self._autoprojects_from_chat(allow_local=True)
+        if self.path == "/m/local/autoprojects/refresh":
+            d = self.json_body() or {}
+            pid = d.get("project")
+            if not isinstance(pid, str) or not _WS_ID.match(pid):
+                return self._err(400, "Bad project.", "bad_request")
+            env = auto_env()
+            return self.send(202, autoprojects_start("refresh", lambda stage: autoprojects.refresh_project(env, pid, stage)))
         if self.path == "/m/local/autoprojects/detect":
             d = self.json_body() or {}
             report = autoprojects.detect(auto_env(), dry_run=d.get("dry_run") is not False,
@@ -2628,8 +2701,11 @@ class H(BaseHTTPRequestHandler):
                 return self._err(403, "This bot stays off the projects tab.", "not_eligible")
             if not (profile == "default" or profile in autoprojects_profiles()):
                 return self._err(403, "This bot isn't set up for projects on the Mac.", "not_eligible")
+            rules = d.get("rules") if allow_local else None  # the CLI's --rules: rules he stated for this project
+            if rules is not None and (not isinstance(rules, str) or len(rules.encode("utf-8")) > 4096):
+                return self._err(400, "Bad rules.", "bad_request")
             env = auto_env()
-            job = autoprojects_start("chat", lambda stage: autoprojects.from_chat(env, profile, sid, stage))
+            job = autoprojects_start("chat", lambda stage: autoprojects.from_chat(env, profile, sid, stage, rules=rules or ""))
             return self.send(202, job)
         except autoprojects.AutoError as e:
             return self._err(e.status, str(e), e.code)
@@ -2862,7 +2938,7 @@ class H(BaseHTTPRequestHandler):
                 if self.command != "HEAD":
                     self.wfile.write(data)
                 return
-            m = re.match(r"^/m/workspaces/([^/]+)(?:/(instructions|files|chats|assignment)(?:/([^/]+))?)?$", path)
+            m = re.match(r"^/m/workspaces/([^/]+)(?:/(instructions|rules|files|chats|assignment)(?:/([^/]+))?)?$", path)
             if not m or not _WS_ID.match(m.group(1)):
                 return self.send(404, {"error": "Not found."})
             project, part, item = m.groups()
@@ -2903,21 +2979,24 @@ class H(BaseHTTPRequestHandler):
                         return self.send(409, {"error": str(e), "code": "stale", "assignment": view})
                     raise
                 return self.send(200, {"assignment": self.workspace_assignment(store, project, owner, catalog)})
-            if part == "instructions" and not item:
+            if part in ("instructions", "rules") and not item:
                 if self.command != "PUT":
                     return self.send(405, {"error": "Method not allowed."})
+                if part == "rules" and not hasattr(store, "save_rules"):
+                    return self.send(404, {"error": "Not found."})
                 body = self.json_body()
-                value = body.get("instructions")
+                value = body.get(part)
                 if not isinstance(value, str):
-                    return self.send(400, {"error": "Instructions must be text."})
+                    return self.send(400, {"error": "%s must be text." % part.capitalize()})
+                save = store.save_rules if part == "rules" else store.save_instructions
                 if body.get("revision") is None:
-                    store.save_instructions(project, value)
+                    save(project, value)
                 else:
                     if not isinstance(body["revision"], str):
                         return self.send(400, {"error": "Bad revision."})
-                    store.save_instructions(project, value, body["revision"])
+                    save(project, value, body["revision"])
                 out = {"ok": True}
-                if owner or body.get("revision") is not None:  # operator mode without a revision: build-4 reply
+                if owner or body.get("revision") is not None or part == "rules":  # operator mode, no revision: build-4 reply
                     out["revision"] = hashlib.sha256(value.encode("utf-8")).hexdigest()
                 return self.send(200, out)
             if part == "files" and not item and self.command == "POST":
@@ -2941,6 +3020,23 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True})
             if part == "chats" and not item and self.command == "POST":
                 return self.workspace_new_chat(store, project, allowed)
+            if part == "chats" and not item and self.command == "DELETE":
+                # Take a chat out of this project (Build 59: undo for one Hermes linked by mistake). Owner only;
+                # Hermes never links it to this project again.
+                if not self.owner_ok() and (owner or paired):
+                    return self.send(403, {"error": "Owner sign-in required.", "code": "owner_required"})
+                d = self.json_body()
+                profile, sid = d.get("profile"), d.get("session_id")
+                if (not isinstance(profile, str) or not (profile == "default" or PROFILE_RE.match(profile))
+                        or not isinstance(sid, str) or not _WS_SID.match(sid) or not hasattr(store, "unlink_chat")):
+                    return self.send(400, {"error": "Bad chat."})
+                if not store.unlink_chat(project, profile, sid):
+                    return self.send(404, {"error": "That chat isn't in this project."})
+                try:
+                    manage_overlay().add_unlinked(project, (profile, sid))
+                except Exception as e:  # noqa: BLE001  (the unlink stands; only the memory of it failed)
+                    log("workspace unlink memory failed: %s" % type(e).__name__)
+                return self.send(200, {"ok": True})
             return self.send(405 if part else 404, {"error": "Method not allowed."})
         except WorkspaceError as e:
             body = {"error": str(e)}
@@ -2972,6 +3068,8 @@ class H(BaseHTTPRequestHandler):
         d["profiles"] = sorted(allowed)
         d["mode"] = "owner" if owner else "operator"
         d["instructions_revision"] = hashlib.sha256((d.get("instructions") or "").encode("utf-8")).hexdigest()
+        if "rules" in d:
+            d["rules_revision"] = hashlib.sha256((d.get("rules") or "").encode("utf-8")).hexdigest()
         files = store.files_with_sha(project) if hasattr(store, "files_with_sha") else d.get("files") or []
         editable = self.owner_ok() if owner else self.device_claims.get("method") != "pair"
         d["editable"] = editable
@@ -3182,7 +3280,7 @@ class H(BaseHTTPRequestHandler):
                                        "original_images": True,
                                        # Hermes's native image limit per message; the phone splits bigger batches.
                                        "native_images": turns.bridge_media.native_image_limit()})
-            m = re.match(r"^/m/chat/([^/]+)/(new|[^/]+/(?:send|send-once|send-receipt|runtime))$", path)
+            m = re.match(r"^/m/chat/([^/]+)/(new|[^/]+/(?:send|send-once|send-receipt|runtime|schedule|scheduled|unschedule))$", path)
             if not m or self.command != "POST":
                 return self.send(404, {"error": "not found"})
             pid = m.group(1)
@@ -3276,7 +3374,16 @@ class H(BaseHTTPRequestHandler):
             return self.send(503, {"error": "Scheduling isn't available on this Mac right now."})
         try:
             if action == "schedule":
-                row = store.add(pid, sid, d.get("text"), d.get("at"), reason=d.get("reason"))
+                if d.get("attachments"):
+                    return self.send(400, {"error": "Send later doesn't support attachments."})
+                options = turns.clean_choice(d)
+                if (project := d.get("project_context")) is not None:
+                    if not isinstance(project, str) or not _WS_ID.fullmatch(project):
+                        return self.send(400, {"error": "Bad project."})
+                    if pid not in workspace_grants().get(project, ()) or workspace_store().project_for(pid, sid) != project:
+                        return self.send(403, {"error": "That chat doesn't belong to this project."})
+                    options["project_context"] = project
+                row = store.add(pid, sid, d.get("text"), d.get("at"), reason=d.get("reason"), options=options)
                 return self.send(201, {"scheduled": row, "waiting": store.list(pid, sid)})
             if action == "unschedule":
                 gone = store.cancel(pid, sid, str(d.get("id") or ""))

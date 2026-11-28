@@ -48,7 +48,7 @@ class Base(unittest.TestCase):
 class Instructions(Base):
     def test_default_detail(self):
         d = self.s.detail("beta")
-        self.assertEqual(d, {"instructions": "", "files": [], "chats": [], "artifacts": []})
+        self.assertEqual(d, {"instructions": "", "rules": "", "files": [], "chats": [], "artifacts": []})
 
     def test_save_and_persist(self):
         self.s.save_instructions(P, "Be brief é")
@@ -134,13 +134,13 @@ class Files(Base):
 
 class Context(Base):
     def test_empty(self):
-        self.assertEqual(self.s.context(P), ("", {"instructions": False, "files": []}))
+        self.assertEqual(self.s.context(P), ("", {"instructions": False, "rules": False, "files": []}))
 
     def test_content_in_prompt(self):
         self.s.save_instructions(P, "Use tabs é")
         self.s.add_file(P, "n.md", b64("# Título\nbody"))
         text, summ = self.s.context(P)
-        self.assertEqual(summ, {"instructions": True, "files": ["n.md"]})
+        self.assertEqual(summ, {"instructions": True, "rules": False, "files": ["n.md"]})
         self.assertIn("Use tabs é", text)
         self.assertIn("Título", text)
         self.assertIn("n.md", text)

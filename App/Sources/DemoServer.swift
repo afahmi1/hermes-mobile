@@ -7,6 +7,8 @@ import Foundation
 ///
 /// - `-HMOpenChat default/demo-thermocline` opens the demo conversation (existing DEBUG hook).
 /// - `-HMDemoDraft 1` puts a draft in that chat's composer, so the send button shows its live state.
+/// - With `-HMTab 2` (Projects): `-HMOpenProject birds` opens that project, `-HMOpenWorkspace context|chats` its
+///   workspace on that section, and `-HMOpenNewFromChat 1` the "New project from a chat" sheet.
 /// - `-HMDemoFallback 1` makes a different model the last to answer, so the chat header names both models.
 /// - `-HMDemoLive 1` makes that chat's reply still running on the "Mac": a live tool row and the stop button.
 /// - `-HMDemoKaomoji 1` (with Live) adds a Hermes-style status for checking the Kawaii faces switch.
@@ -44,6 +46,9 @@ enum DemoMode {
 final class DemoURLProtocol: URLProtocol {
     /// Heartbeats for an open event stream, on the loading thread's run loop (where the client must be called).
     private var heartbeat: Timer?
+    private static let stateLock = NSLock()
+    nonisolated(unsafe) private static var schedules: [String: [[String: Any]]] = [:]
+    nonisolated(unsafe) private static var draftSessions: [String: String] = [:]
 
     override class func canInit(with request: URLRequest) -> Bool { DemoMode.isOn }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -87,6 +92,18 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", let p) where p.count == 3 && p[0] == "chat" && p[2] == "media-capabilities":
             body = ["images": true, "files": true, "video": false, "max_file_bytes": 31_457_280, "max_video_bytes": 8_388_608]
         case ("GET", let p) where p.count == 4 && p[0] == "chat" && p[3] == "queue": body = ["pending": [Any](), "paused": false]
+        case ("POST", let p) where p.count == 3 && p[0] == "chat" && p[2] == "new":
+            let draft = jsonBody()["request_id"] as? String ?? UUID().uuidString
+            let session = Self.stateLock.withLock {
+                let key = p[1] + "/" + draft
+                if let s = Self.draftSessions[key] { return s }
+                let s = "demo-new-" + UUID().uuidString
+                Self.draftSessions[key] = s
+                return s
+            }
+            return respond(201, ["session_id": session])
+        case ("POST", let p) where p.count == 4 && p[0] == "chat" && ["schedule", "scheduled", "unschedule"].contains(p[3]):
+            return scheduledRequest(key: p[1] + "/" + p[2], action: p[3])
         case ("GET", ["addons", "catalog"]):
             body = DemoFixtures.addons(kind: q("kind") ?? "skills", query: q("q") ?? "")
         case ("GET", ["addons", "detail"]):
@@ -121,18 +138,24 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", ["projects"]): body = DemoFixtures.projects
         case ("GET", ["workspaces"]): body = DemoFixtures.workspaceIndex
         case ("GET", let p) where p.count == 2 && p[0] == "workspaces": body = DemoFixtures.workspace(p[1])
+        case ("PUT", let p) where p.count == 3 && p[0] == "workspaces" && ["rules", "instructions"].contains(p[2]):
+            let text = jsonBody()[p[2]] as? String ?? ""
+            body = ["ok": true, "revision": DemoFixtures.revision(text)]
+        case ("DELETE", let p) where p.count == 3 && p[0] == "workspaces" && p[2] == "chats": body = ["ok": true]
         case ("GET", let p) where p.first == "workspace-artifacts": body = ["artifacts": [Any]()]
         case ("GET", ["manage", "bots"]): body = DemoFixtures.manageBots
         case ("GET", ["manage", "archived"]): body = ["projects": [Any](), "bots": [Any]()]
         case ("GET", ["manage", "pin"]): body = ["configured": true]
         case ("GET", ["capabilities"]):
-            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "addons_v1"], "device_id": "dev_demo",
+            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "project_rules_v1", "addons_v1", "schedule_v1"],
+                    "device_id": "dev_demo",
                     "manage_devices": true, "can_restart": true, "can_manage_addons": true]
         case ("POST", ["autoprojects", "from-chat"]):
             body = ["id": "apj_demo", "state": "queued", "result": NSNull()]
         case ("GET", ["autoprojects", "jobs", "apj_demo"]):
             body = ["id": "apj_demo", "state": "done", "error": NSNull(), "code": NSNull(),
-                    "result": ["project_id": "birds", "title": "Local birds"]]
+                    "result": ["project_id": "birds", "title": "Local birds", "action": "created", "chats": 3, "files": 3,
+                               "rules": true, "instructions": true, "context": true]]
         case ("POST", ["autoprojects", "birds"]): body = ["ok": true, "id": "birds", "action": "keep"]
         case ("POST", ["restart"]):
             body = ["ok": true, "target": "hermes", "mode": "when_idle",
@@ -145,6 +168,50 @@ final class DemoURLProtocol: URLProtocol {
         }
         guard let body else { return respond(404, ["error": "not found"]) }
         respond(200, body)
+    }
+
+    private func jsonBody() -> [String: Any] {
+        var data = request.httpBody ?? Data()
+        if data.isEmpty, let stream = request.httpBodyStream {
+            let size = 4096
+            var buffer = [UInt8](repeating: 0, count: size)
+            stream.open()
+            defer { stream.close() }
+            while stream.hasBytesAvailable {
+                let n = stream.read(&buffer, maxLength: size)
+                if n <= 0 { break }
+                data.append(contentsOf: buffer.prefix(n))
+            }
+        }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    private func scheduledRequest(key: String, action: String) {
+        let request = jsonBody()
+        let result: (Int, [String: Any]) = Self.stateLock.withLock {
+            var waiting = Self.schedules[key, default: []]
+            if action == "schedule" {
+                guard let text = request["text"] as? String, !text.isEmpty,
+                      let at = request["at"] as? Double, at > Date.now.timeIntervalSince1970 else {
+                    return (400, ["error": "Choose a message and a future time."])
+                }
+                let row: [String: Any] = ["id": UUID().uuidString, "text": text, "due": at,
+                                          "reason": request["reason"] as? String ?? "scheduled"]
+                waiting.append(row)
+                waiting.sort { ($0["due"] as? Double ?? 0) < ($1["due"] as? Double ?? 0) }
+                Self.schedules[key] = waiting
+                return (201, ["scheduled": row, "waiting": waiting])
+            }
+            if action == "unschedule" {
+                guard let id = request["id"] as? String, let i = waiting.firstIndex(where: { $0["id"] as? String == id }) else {
+                    return (404, ["error": "Message isn't waiting."])
+                }
+                waiting.remove(at: i)
+                Self.schedules[key] = waiting
+            }
+            return (200, ["waiting": waiting])
+        }
+        respond(result.0, result.1)
     }
 
     override func stopLoading() {
@@ -502,11 +569,16 @@ enum DemoFixtures {
                                       ["name": "API server", "state": "connected"]]],
             "agents": (DemoMode.live
                 ? [["kind": "phone", "title": "Thermocline polish for Prometheus", "profile": "default",
-                    "model": "claude-opus-5-5", "started_at": iso(-180), "session_id": DemoMode.chatID]] : [])
-                + [["kind": "cron", "title": "Relay drain", "profile": "default", "model": "deepseek-v4-flash",
-                    "started_at": iso(-20)],
+                    "source": "local", "source_label": "Phone", "model": "claude-opus-5-5", "provider": "anthropic",
+                    "started_at": iso(-180), "session_id": DemoMode.chatID]] : [])
+                + [["kind": "chat", "title": "STEM briefing format", "profile": "research",
+                    "source": "desktop", "source_label": "Desktop", "model": "openai/gpt-6.2-sol", "provider": "openai-codex",
+                    "started_at": iso(-120), "session_id": "demo-brief"],
+                   ["kind": "cron", "title": "Relay drain", "profile": "default", "source": "cron", "source_label": "Cron",
+                    "model": "deepseek-v4-flash", "provider": "deepseek", "started_at": iso(-20)],
                    ["kind": "subagent", "title": "Render light and dark contact sheets", "profile": "default",
-                    "model": "deepseek-v4-flash", "started_at": iso(-95), "parent_session_id": "demo-echo"]],
+                    "source": "subagent", "model": "deepseek-v4-flash", "provider": "deepseek", "started_at": iso(-95),
+                    "parent_session_id": DemoMode.chatID, "parent_title": "Thermocline polish for Prometheus"]],
             "jobs": [
                 "jobs": jobs, "recent": recent,
                 "incidents": [["name": "STEM briefing", "state": "open", "profile": "research", "failure_type": "rate limit",
@@ -535,6 +607,7 @@ enum DemoFixtures {
         "projects": [
             ["id": "prometheus", "title": "Prometheus", "summary": "Native iPhone remote for Hermes. Build 33 ships Thermocline.",
              "bot_ids": ["default"], "sources": [["provider": "github", "source": "afahmi1/hermes-mobile"]],
+             "updated": ["at": Date().timeIntervalSince1970 - 2 * 3600, "chats": 2, "files": 1, "fields": ["rules", "context"]],
              "related_files": [["root": "repos", "path": "hermes-mobile/DESIGN.md"],
                                ["root": "repos", "path": "hermes-mobile/App/Sources/Views/DesignSystem.swift"]]],
             ["id": "thermocline", "title": "Thermocline",
@@ -553,18 +626,48 @@ enum DemoFixtures {
     ]
 
     static let workspaceIndex: [String: Any] = [
-        "projects": ["prometheus", "thermocline"], "profiles": ["default", "research"], "mode": "owner",
+        "projects": ["prometheus", "thermocline", "birds"], "profiles": ["default", "research"], "mode": "owner",
         "workspaces": [["id": "prometheus", "assigned": ["default"], "eligible": ["default", "research"]],
-                       ["id": "thermocline", "assigned": ["default"], "eligible": ["default"]]],
+                       ["id": "thermocline", "assigned": ["default"], "eligible": ["default"]],
+                       ["id": "birds", "assigned": ["research"], "eligible": ["default", "research"]]],
     ]
 
+    /// Stands in for the bridge's sha256 revision: any stable string works for the app.
+    static func revision(_ text: String) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01B3 }
+        return String(hash, radix: 16)
+    }
+
     static func workspace(_ id: String) -> [String: Any] {
-        [
-            "instructions": "Keep the native layout. Thermocline colors, type and motion only.",
-            "files": [["id": "f1", "name": "palette.md", "size": 2140, "sha": "a1", "editable": true]],
-            "chats": [["profile": "default", "session_id": DemoMode.chatID, "title": "Thermocline polish for Prometheus"]],
-            "artifacts": [Any](), "profiles": ["default", "research"], "mode": "owner", "editable": true,
-            "assignment": ["editable": true, "revision": 1, "assigned": ["default"], "inactive": [Any](),
+        let rules: String, instructions: String, files: [[String: Any]], chats: [[String: Any]], artifacts: [[String: Any]]
+        switch id {
+        case "birds":
+            // A project Hermes made from three chats: what the project screen shows it filled in.
+            rules = "- Never post exact nest locations.\n- Credit every photo to its photographer.\n- Only birds seen in Santa Clara County."
+            instructions = "- Field notes live in the vault under topics/birds.\n- Draft one species page per bird in the site repo."
+            files = [["id": "fb1", "name": "Context.md", "size": 2310, "sha": "b1", "editable": true],
+                     ["id": "fb2", "name": "field-notes.md", "size": 1840, "sha": "b2", "editable": true],
+                     ["id": "fb3", "name": "README.md", "size": 960, "sha": "b3", "editable": true]]
+            chats = [["profile": "research", "session_id": "demo-birds-1", "title": "Bird ID from the Alviso marsh photos"],
+                     ["profile": "research", "session_id": "demo-birds-2", "title": "Species pages for the personal site"],
+                     ["profile": "default", "session_id": "demo-birds-3", "title": "Crop and caption the egret shots"]]
+            artifacts = [["id": "art_b1d5b1d5b1d5b1d5b1d5b1d5b1d5b1d5", "name": "species-list.csv", "size": 742, "project_id": "birds",
+                          "profile": "research", "session_id": "demo-birds-2", "mime": "text/csv"]]
+        default:
+            rules = "- Never edit ~/HermesMobile: the live bridge runs from it.\n- Run Tests/run-swift.sh before every upload."
+            instructions = "Keep the native layout. Thermocline colors, type and motion only."
+            files = [["id": "f0", "name": "Context.md", "size": 3120, "sha": "a0", "editable": true],
+                     ["id": "f1", "name": "palette.md", "size": 2140, "sha": "a1", "editable": true]]
+            chats = [["profile": "default", "session_id": DemoMode.chatID, "title": "Thermocline polish for Prometheus"]]
+            artifacts = []
+        }
+        return [
+            "instructions": instructions, "instructions_revision": revision(instructions),
+            "rules": rules, "rules_revision": revision(rules),
+            "files": files, "chats": chats, "artifacts": artifacts,
+            "profiles": ["default", "research"], "mode": "owner", "editable": true,
+            "assignment": ["editable": true, "revision": 1, "assigned": [id == "birds" ? "research" : "default"], "inactive": [Any](),
                            "eligible": ["default", "research"]],
         ]
     }

@@ -1,7 +1,11 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct WorkspaceRoute: Hashable { let scope: WorkspaceScope }
+struct WorkspaceRoute: Hashable {
+    let scope: WorkspaceScope
+    /// The section to open on: "context" (default), "chats" or "artifacts".
+    var tab: String? = nil
+}
 struct WorkspaceChatRoute: Hashable { let ref: ChatRef; let scope: WorkspaceScope }
 
 private enum WorkspaceTab: String, CaseIterable, Identifiable {
@@ -21,10 +25,12 @@ struct WorkspaceView: View {
     @State private var newFile = false
     @State private var chatTitle = ""
     @State private var pendingDelete: WorkspaceFile?
+    @State private var pendingUnlink: WorkspaceChat?
 
-    init(scope: WorkspaceScope) {
+    init(scope: WorkspaceScope, tab: String? = nil) {
         self.scope = scope
         _model = State(initialValue: WorkspaceProjectModel(client: .live(project: scope.projectID)))
+        _tab = State(initialValue: tab.flatMap { raw in WorkspaceTab.allCases.first { $0.rawValue.lowercased() == raw } } ?? .context)
     }
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -85,6 +91,12 @@ struct WorkspaceView: View {
                             titleVisibility: .visible, presenting: pendingDelete) { file in
             Button("Remove \(file.name)", role: .destructive) { Task { await model.deleteFile(file) } }
         }
+        .confirmationDialog("Take this chat out of the project?", isPresented: Binding(get: { pendingUnlink != nil }, set: { if !$0 { pendingUnlink = nil } }),
+                            titleVisibility: .visible, presenting: pendingUnlink) { chat in
+            Button("Remove from \(scope.title)", role: .destructive) { Task { await model.unlink(chat) } }
+        } message: { _ in
+            Text("The chat stays in your chat list. Hermes won't add it to this project again.")
+        }
     }
 
     private static let importTypes: [UTType] =
@@ -114,12 +126,26 @@ struct WorkspaceView: View {
     private var contextTab: some View {
         List {
             Section {
+                if model.detail.supportsRules {
+                    NavigationLink { RulesView(model: model) } label: {
+                        VStack(alignment: .leading, spacing: HMDesign.micro) {
+                            Text("Rules").font(HMDesign.rowTitle)
+                            Text(model.detail.rules.isEmpty
+                                 ? (model.detail.editable ? "No rules yet. Open to add the do's and don'ts." : "No rules yet.")
+                                 : WorkspaceText.preview(model.detail.rules))
+                                .font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(2)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                    .accessibilityIdentifier("ws.rules")
+                    .accessibilityHint("Opens the project rules")
+                }
                 NavigationLink { InstructionsView(model: model) } label: {
                     VStack(alignment: .leading, spacing: HMDesign.micro) {
                         Text("Instructions").font(HMDesign.rowTitle)
                         Text(model.detail.instructions.isEmpty
                              ? (model.detail.editable ? "No instructions yet. Open to add them." : "No instructions yet.")
-                             : model.detail.instructions)
+                             : WorkspaceText.preview(model.detail.instructions))
                             .font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(2)
                     }
                     .accessibilityElement(children: .combine)
@@ -193,6 +219,12 @@ struct WorkspaceView: View {
                     }
                     .disabled(!usable)
                     .accessibilityHint(usable ? "Resumes this chat" : "This bot isn't available right now")
+                    .swipeActions {
+                        // Build 59: Hermes links chats on its own; this is the undo.
+                        if model.detail.editable && model.detail.supportsRules {
+                            Button("Remove", role: .destructive) { pendingUnlink = chat }
+                        }
+                    }
                 }
             }.hmRows()
         }
