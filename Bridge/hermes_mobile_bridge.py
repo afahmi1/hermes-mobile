@@ -515,6 +515,19 @@ def token_ok(tok):
     return token_claims(tok) is not None
 
 
+def fault_site(exc):
+    """`file.py:line in function` of the innermost frame an exception came from, plus the innermost bridge frame
+    when that one is in a library, for the log. Locations only, no values."""
+    import traceback
+    frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ else []
+    if not frames:
+        return "unknown"
+    here = Path(__file__).resolve().parent
+    ours = [f for f in frames if Path(f.filename).resolve().parent == here]
+    picked = [frames[-1]] + ([ours[-1]] if ours and ours[-1] is not frames[-1] else [])
+    return " via ".join("%s:%s in %s" % (Path(f.filename).name, f.lineno, f.name) for f in picked)
+
+
 def failure_reply(exc):
     """(status, body) for an unexpected failure: what happened in words, the exception type kept for the log search."""
     import errno
@@ -3460,7 +3473,7 @@ class H(BaseHTTPRequestHandler):
         except WorkspaceError as e:
             return self.send(e.code, {"error": str(e)})
         except Exception as e:
-            log("chat route %s failed: %s: %s" % (path, type(e).__name__, e))
+            log("chat route %s failed: %s: %s (at %s)" % (path, type(e).__name__, e, fault_site(e)))
             return self.send(*failure_reply(e))
 
     def _schedule(self, pid, sid, action, d):
@@ -3557,7 +3570,10 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
         except Exception as error:
-            log("Unhandled %s on %s %s" % (type(error).__name__, self.command, urlsplit(self.path).path))
+            # Where it broke, not just its type: "Unhandled KeyError on GET /m/health" alone (bridge.log, twice
+            # after a restart) gave no way to find the line.
+            log("Unhandled %s on %s %s: %s (at %s)" % (type(error).__name__, self.command, urlsplit(self.path).path,
+                                                       str(error)[:200], fault_site(error)))
             self.close_connection = True
             if not self._replied:
                 try:
