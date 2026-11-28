@@ -42,6 +42,9 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 68, items: [
+            WhatsNewItem(symbol: "flame", text: "A new Prometheus mark: fire from the gods, held out to you"),
+        ]),
         WhatsNewRelease(build: 67, items: [
             WhatsNewItem(symbol: "creditcard", text: "Subscription usage reads \"+ sub\", not \"plan\""),
         ]),
