@@ -160,12 +160,27 @@ def cmd_detect(args):
     return 0
 
 
+def current_chat(environ=None):
+    """The bot and chat this command runs inside, from the env Hermes gives every tool call.
+
+    HERMES_SESSION_ID is the state.db id of the live chat. The bot is HERMES_SESSION_PROFILE when set, else the
+    profile named by HERMES_HOME (~/.hermes is "default", ~/.hermes/profiles/<name> is <name>)."""
+    env = os.environ if environ is None else environ
+    session = (env.get("HERMES_SESSION_ID") or "").strip() or None
+    profile = (env.get("HERMES_SESSION_PROFILE") or "").strip() or None
+    if not profile:
+        home = (env.get("HERMES_HOME") or "").rstrip("/")
+        parts = home.split("/")
+        profile = parts[-1] if len(parts) >= 2 and parts[-2] == "profiles" and parts[-1] else "default"
+    return profile, session
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="hm-project", description="Let Hermes make a project from a chat, and grow it.")
     sub = parser.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create", help="make the project for one chat")
-    c.add_argument("--profile", required=True, help="the bot's profile id (default for the main one)")
-    c.add_argument("--session", required=True, help="the chat's session id")
+    c.add_argument("--profile", help="the bot's profile id; defaults to the bot this runs inside")
+    c.add_argument("--session", help="the chat's session id; defaults to the chat this runs inside")
     c.add_argument("--rules", action="append", metavar="RULE",
                    help="a rule he stated for this project (repeat for more); kept in the project's Rules")
     c.add_argument("--json", action="store_true")
@@ -179,6 +194,12 @@ def main(argv=None):
     d.add_argument("--json", action="store_true")
     d.set_defaults(fn=cmd_detect)
     args = parser.parse_args(argv)
+    if args.cmd == "create":
+        profile, session = current_chat()
+        args.profile = args.profile or profile
+        args.session = args.session or session
+        if not args.session:
+            parser.error("no chat to use: pass --session, or run this from inside a Hermes chat")
     return args.fn(args)
 
 
