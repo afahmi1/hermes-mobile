@@ -39,11 +39,18 @@ checks every step and prints the exact fix for anything missing.
 <tr><td><b>Images where Hermes put them</b></td><td>A file path or <code>MEDIA:</code> tag in a reply turns into the picture, right under that line. Several become a swipeable row. Documents, audio, video and 3D open in Quick Look.</td></tr>
 <tr><td><b>Model, effort and cost, honestly</b></td><td>Switch per chat from the header or with <code>/model</code> and <code>/effort</code>. The model sheet shows what you paid, what your plan covered (at API prices), each model's own share, and who wrote the last reply. After a fallback the header says so: <i>Grok 4.7 answered · Opus 5.5 next</i>.</td></tr>
 <tr><td><b>Fallbacks you can see</b></td><td>Each bot's fallback chain, in order, tagged <b>Plan</b>, <b>Free</b> or <b>Paid per use</b>, so a plan running out never quietly bills an API key.</td></tr>
-<tr><td><b>Messages that can't get lost</b></td><td>Send next and Guide this reply are saved on the phone first and keep one ID across retries. Take a message back (images included), guide the running reply, or retry a failed one when limits reset.</td></tr>
-<tr><td><b>Watch it work</b></td><td>Playful thinking lines (tap to read the real thinking), a timestamp and duration on every tool step, and subagent cards with their goal, model, provider and steps.</td></tr>
-<tr><td><b>Status, from anywhere</b></td><td>What's running, cron jobs, incidents, provider usage and resets. Restart Hermes or the bridge from the phone, now or when replies finish.</td></tr>
+<tr><td><b>Messages that can't get lost</b></td><td>Send next and Guide this reply are saved on the phone first and keep one ID across retries, and stay visible in the chat (tagged) until Hermes shows them. Take a message back (images included), guide the running reply, or retry a failed one when limits reset.</td></tr>
+<tr><td><b>Send later</b></td><td>Touch and hold Send: <b>Send at…</b> a time you pick, or <b>Send at next reset</b> when a plan's limit refills. The Mac holds and sends it, so the phone can be closed.</td></tr>
+<tr><td><b>Branch from any message</b></td><td>Touch and hold a stored message, then <b>Branch from Here</b>: a new chat with the history up to that message, made with Hermes's own branch so it nests under the original on the desktop too.</td></tr>
+<tr><td><b>Find in a chat</b></td><td>Chat ⋯ menu, <b>Search in chat</b>: searches the whole stored history (not only what's loaded), steps between matches and jumps to any of them.</td></tr>
+<tr><td><b>Explore a Sample</b></td><td>No computer with Hermes yet? <b>Explore a Sample</b> on the sign-in screen opens the whole app on built-in sample chats. Nothing leaves the phone, and a message you send gets a sample reply. Leave it from Settings. Before your first real sign-in the app tells you where your messages go and asks you to agree. See the <a href="PRIVACY.md">privacy policy</a>.</td></tr>
+<tr><td><b>Add-ons</b></td><td>Browse and install skills (Skills Hub), plugins and MCP servers from <b>Settings → Add-ons</b> or a bot's page. Owner phone only. Hermes scans every skill and shows what a plugin or server can reach before you approve.</td></tr>
+<tr><td><b>Watch it work</b></td><td>A one-line thinking row with a pixel sprite and playful lines (tap to read the real thinking), a timestamp and duration on every tool step, and subagent cards with their goal, model, provider and steps. Subagents get their own sprite (a rainbow trout by default).</td></tr>
+<tr><td><b>Status, from anywhere</b></td><td>What's running (with each chat's real name, model, and a Subagent label), cron jobs, incidents, provider usage and resets. Restart Hermes or the bridge from the phone, now or when replies finish.</td></tr>
+<tr><td><b>Living projects</b></td><td>Projects that make themselves from chats, with Rules Hermes follows, real files (Context.md, repo docs, what you edited) and growth as you come back to the same work.</td></tr>
+<tr><td><b>Fast in long chats</b></td><td>Each message is laid out once and cached, read-only text uses TextKit 1, and ProMotion phones scroll at 120 Hz. Huge drafts don't slow typing or opening a chat.</td></tr>
 <tr><td><b>Notifications</b></td><td>A reply in another chat notifies even while the app is open; long-press to answer from the notification. With an APNs key on your computer, the bridge pushes when a reply is ready or Hermes needs an approval. No reply text leaves your machine.</td></tr>
-<tr><td><b>Made to be lived in</b></td><td>Thermocline (true black or ash) and Classic themes, Liquid Glass, seven sprites including a swimming salmon and a flapping macaw, optional kawaii faces, and a What's new changelog once per build.</td></tr>
+<tr><td><b>Made to be lived in</b></td><td>Thermocline (true black or ash) and Classic themes, Liquid Glass, pixel sprites including a swimming salmon, a flapping macaw and a rainbow trout, optional kawaii faces, and a What's new sheet once per build that lists <b>New</b> and <b>Fixed</b> separately.</td></tr>
 </table>
 
 ## Screenshots
@@ -73,6 +80,8 @@ Chats are built for lifting the useful part out of a reply. The full contract, i
 - **Replies** run full width with real Markdown: headings, lists and checkboxes, quotes, GitHub-style callouts, tables, and code blocks with a file or language label, Wrap and Copy. Tapping `inline code` copies it. Long-press any message for Copy, Copy as Markdown, Select Text, Copy Code, Reply with Quote, Edit as New Message, Pin and Share. The left-edge swipe always goes back.
 - **Files** a reply hands over with `MEDIA:/path`, or a plain path to a file in an allowed folder, show inline or open in Quick Look (documents, code, audio, video, 3D and AR). Credentials and Hermes config are never served.
 - **Background work** shows as readable cards ("build.py --mesh in plate B", "2 subagent tasks finished · 1 failed"), with the exact command and output a tap away. A finished subagent shows the tokens Hermes recorded for it ("34 calls · 3.7M tokens in · 25k out · 37m03s").
+- **Branching.** Touch and hold any stored message, then **Branch from Here**. The bridge calls Hermes's `session.mutate` branch with `through_message_id` (`POST /m/chat/<bot>/<sid>/branch`), so the new chat is a real Hermes child session. Live-stream rows can't be branched until the transcript reloads and they have Hermes ids.
+- **Find in chat** uses the bridge's `GET /m/chat/<bot>/<sid>/search?q=`, which searches the shown text of the whole stored history (case and accent folded) and jumps through the same load-older path as pins.
 - **Pinned messages** work like Telegram: a pinned bar, a list of every pin, and a chat with pins asks before it is archived.
 - **Send next and Guide never get lost.** They're saved on the phone before they're sent, and keep one ID across retries so a resend never duplicates. A tray above the composer shows where each one is. Tap to edit it while it waits in Hermes's queue; touch and hold to guide the current reply now (even once it's on your Mac), move it back to the message box, or remove it.
 - **The composer** stays small: `+` attaches files (also while a reply runs), ⌘ lists every command and skill, and typing `/` filters them inline. Switch model mid-chat by tapping the model chip, or type `/model`, `/model <provider>:<name>`, `/model reset` or `/effort <level>`. These never reach the agent; if a reply is running, the change applies to the next message.
@@ -195,10 +204,14 @@ Everyone needs their own Mac running Hermes. The app only ever talks to the addr
 
    Your address is then `https://<your-mac>.<your-tailnet>.ts.net:10001` (run `tailscale serve status` to see it).
 
+6. **Keeping it current.** The bridge doesn't reload itself. After pulling new code, wait until no reply is running (`active_agents` is 0 in `~/.hermes/gateway_state.json`), then run `Bridge/install.sh` again. It copies the code to `~/.local/share/hermes-mobile/releases/<commit>`, points `current` at it and restarts only the bridge. To roll back, point the service at an older release folder. Do this on every machine your phone signs in to; the full checklist, including Windows, is in [docs/setup.md](docs/setup.md#after-updating-new-code-a-hermes-update-a-pulled-pr).
+
+   New phone features that need new bridge routes (Branch from Here, Add-ons, Find in chat, Send later) stay hidden until that machine's bridge is updated, even on the newest TestFlight build.
+
 ### On your iPhone
 
 1. Install Tailscale, sign in to the same tailnet and keep it connected. You can leave Exit Node set to None. Use the server’s full HTTPS tailnet name and Serve port, even on cellular. The tailnet policy must allow the phone to reach that port.
-2. Open Hermes Mobile and enter your address from step 5. Choose **Password** to use the dashboard credentials from step 3, or **Pairing code** to use a single-use code from the host.
+2. Open Hermes Mobile and enter your address from step 5. Choose **Password** to use the dashboard credentials from step 3, or **Pairing code** to use a single-use code from the host (`Bridge/run-bridge.sh --pair-code` on macOS/Linux, `Windows\Start-HermesMobile.ps1 -Service Bridge --pair-code` on Windows; it expires after five minutes). Managing devices, restarting Hermes and installing Add-ons need an owner sign-in; see [Device access](docs/device-access.md).
 3. To use another gateway, tap the server name in **Chats → Add gateway** or open **Settings → Add Gateway**. From a Tailscale address you can enter just the other machine’s name when its bridge uses the same port. Search across saved gateways from the Chats gateway picker. Once both are signed in, tapping a server under **Gateways** switches chats, status and cached history together. Each gateway has a separate device credential. [Device access and revocation](docs/device-access.md)
 
 That's it. Your chats from the desktop app, iMessage, the terminal and scheduled runs all show up, and new chats you start
@@ -291,7 +304,7 @@ Tokens APNs reports as invalid (410, `BadDeviceToken`, `Unregistered`) are delet
 
 ### Slash commands and skills
 
-Type `/`, or tap the `/` button, and the composer lists the commands Hermes can run from a chat (`/learn`, `/status`, `/agents`, `/compress`, and the rest that are not desktop-only). Picking one inserts it. Sending `/learn how I name plates` runs that command on the Mac; it is not handed to the model as a normal message. On a bot, **Teach a skill** writes a new skill, and tapping a skill appends a note, then Hermes rescans its skill folders.
+Type `/`, or tap ⌘ (a **Saved | Commands | Skills** sheet), and the composer lists the commands Hermes can run from a chat (`/learn`, `/status`, `/agents`, `/compress`, and the rest that are not desktop-only). Picking one inserts it. Sending `/learn how I name plates` runs that command on the Mac; it is not handed to the model as a normal message. On a bot, **Teach a skill** writes a new skill, and tapping a skill appends a note, then Hermes rescans its skill folders.
 
 ### Finding and organising chats
 
@@ -314,7 +327,13 @@ parallel and reports any row it could not change.
 | `Bridge/hermes_mobile_bridge.py` | The bridge: login tokens, merged session list across profiles, read-only state.db queries, pass-through to the gateway. |
 | `Bridge/bridge_turns.py` | Runs chat turns through Hermes's gateway session protocol (the desktop app's), so any chat can be continued and model/effort switches are saved on the session. |
 | `Bridge/bridge_push.py` | APNs push: decides when the phone needs telling, builds the generic payload and sends it over HTTP/2 with a cached ES256 token. Off until the APNs variables are set. |
-| `Bridge/install.sh` | Installs the bridge as a launch agent. |
+| `Bridge/bridge_addons.py` | Add-ons (`/m/addons/*`, owner only): Skills Hub, plugins and MCP catalog. Hermes library calls run in a child process with the bot's `HERMES_HOME`, never in the bridge process. |
+| `Bridge/bridge_schedule.py` | Send later and retry-at-reset, held and sent on the Mac. |
+| `Bridge/bridge_transcript.py`, `bridge_media.py`, `bridge_uploads.py` | Transcript projection, media serving and resumable uploads. |
+| `Bridge/run-bridge.sh` | Starts the bridge on Hermes's current Python (looked up on every start). `--doctor`, `--pair-code`, `--issue-token` live here. |
+| `Bridge/install.sh` | Installs the bridge as a launch agent (macOS) or systemd user unit (Linux). |
+| `Windows/` | `Install-`, `Start-` and `Update-HermesMobile.ps1`: the Windows scheduled tasks and the idle-gated updater. |
+| `Tests/` | `test_*.py` (bridge, about 700 tests) and `*Tests.swift` suites (`run-swift.sh`), plus `render-snapshots.sh`. |
 | `Status/hermes_status_server.py`, `Status/dashboard.html` | The status dashboard: gateway, bots, cron jobs, running agents, incidents, provider usage, and what's new. It is read-only toward Hermes; its only state is `~/Library/Application Support/hermes-status/seen.json` (what it has seen, for the "new" badges). |
 | `Status/install.sh` | Installs the dashboard as a launch agent on port 9230. The bridge's `/m/status` reads it (`HERMES_STATUS_URL` overrides the address). |
 
@@ -329,23 +348,74 @@ network, so screenshots never show real chats. Launch arguments:
 | `-HMTab 0` … `4` | Opens Chats, Bots, Projects, Status or Settings. |
 | `-HMOpenChat default/demo-thermocline` | Opens the demo conversation. |
 | `-HMDemoLive 1` · `-HMDemoApproval 1` · `-HMDemoDraft 1` | A reply streaming, an approval waiting, a draft in the box. |
-| `-HMDemoEmpty 1` · `-HMDemoError 1` | The empty and gateway-down states. |
+| `-HMDemoEmpty 1` · `-HMDemoError 1` · `-HMDemoFallback 1` | The empty and gateway-down states; a reply from a fallback model. |
+| `-HMDemoFind <query>` · `-HMOpenAddons 1` | Find in chat with a query; Add-ons (with `-HMTab 4`). |
+| `-HMNoWhatsNew 1` | Never show What's new (it reopens whenever the changelog changes). Use for every screenshot. |
+| `-HMSpriteFrames salmon\|macaw\|trout` | A strip of one sprite's frames, for checking pixel art. |
+
+Debug flags for reproducing layout and performance bugs (all DEBUG-only):
+
+| Argument | Does |
+|---|---|
+| `-HMOpenChat <bot>/<sid>` | Opens that chat at launch (demo or real). |
+| `-HMOpenChatAfter <ms>` | Shows the chat list first, then pushes the chat, like a real tap. |
+| `-HMDemoFile <path.json>` | Serves a real transcript page exported from the Mac as the demo chat. Demo rows are short and uniform and hide layout bugs. |
+| `-HMDemoDelay <ms>` | Delays the demo transcript, so the saved copy shows first and the fresh page replaces it. |
+| `-HMDemoLong <N>` | Prepends N long Markdown replies to the demo chat. |
+| `-HMDemoDraft <KB>` | Puts a draft of that size in the composer. |
+| `-HMPerfScroll 1` | Scrolls the chat top to bottom and back, recording every frame to `Documents/perf.json`. Use with `-HMDemoLong 300`. |
+| `-HMShrinkAfter <ms>` | After landing, shrinks the last 25 messages in place, to test that the list never parks below its content. |
+| `-HMLogGeo 1` | Logs the real scroll geometry (`HMGEO content=… offset=… insetTop=…`). Check that your math reads 0 at the bottom. |
 
 To retake the README set on a booted simulator:
 
 ```bash
-xcrun simctl status_bar booted override --time 9:41 --batteryState charged --batteryLevel 100
-xcrun simctl launch booted <bundle id> -HMDemo 1 -HMTab 0
-xcrun simctl io booted screenshot docs/screenshots/chats.png
+xcrun simctl status_bar <udid> override --time 9:41 --batteryState charged --batteryLevel 100
+xcrun simctl launch <udid> <bundle id> -HMDemo 1 -HMNoWhatsNew 1 -HMTab 0
+xcrun simctl io <udid> screenshot docs/screenshots/chats.png
 ```
+
+Pass the simulator's UDID rather than `booted` when other simulators are running.
 
 ### Development tips
 
 - Debug builds accept `-HMServer http://127.0.0.1:9131 -HMToken <token>` as launch arguments to skip the sign-in screen in the
-  Simulator. Get a token with `~/.hermes/hermes-agent/.venv/bin/python Bridge/hermes_mobile_bridge.py --issue-token sim`.
-- The bridge keeps nothing but a signing secret (`~/.hermes/mobile/secret`) and its log (`~/.hermes/mobile/bridge.log`).
-  Every chat and setting lives in Hermes's own `state.db`.
+  Simulator. Get a token with `Bridge/run-bridge.sh --issue-token sim` (and revoke it afterwards with `--revoke-device`).
+- Chats live in Hermes's own `state.db`, which the bridge only reads. The bridge's own state (device grants, the
+  admissions journal, pins, schedules, Add-on action logs, `bridge.log`) lives under `~/.hermes/mobile/`.
+- Never run a second bridge against the real `~/.hermes/mobile`: at startup it recovers the shared admissions journal and
+  could replay phone sends. Test with a sandbox `HERMES_HOME` on a spare port.
 
-- Tests: `Tests/run-swift.sh <simulator id>` runs the Swift suites; `python -m unittest discover -s Tests -p 'test_*.py'` runs the bridge suite.
+### Tests
+
+Run both suites before every merge, and after the changelog entry and version bump, never before them.
+
+```bash
+# Bridge (Python, about 700 tests), on Hermes's own Python, from inside Tests/
+source Bridge/hermes-python.sh && hermes_python && cd Tests && "$PY" -m unittest discover -p 'test_*.py'
+
+# App (Swift suites linked against the non-view sources); don't pipe it, or the exit code is lost
+bash Tests/run-swift.sh <simulator-udid> > build/swift.log; echo "exit=$?"
+```
+
+`Tests/ChangelogTests.swift` enforces the What's new rules: one short line per change (64 characters at most), and from
+build 63 on, any line that describes a repair ("no longer", "freeze", "crash", "again", "blank"…) must be a
+`WhatsNewItem.fix`, so it lists under **Fixed** rather than **New**.
+
+### Release flow (TestFlight)
+
+TestFlight builds come from `main` and nothing else, so `main` is exactly what testers have.
+
+1. Work on a branch and open a PR against `main`. Never push to `main`.
+2. In the PR: bump `CURRENT_PROJECT_VERSION` in `App/Config/Base.xcconfig` past the highest build on App Store Connect,
+   and add a `WhatsNewRelease(build: N, …)` at the top of `App/Sources/Changelog.swift` (new features as items, repairs
+   as `.fix`). Then run both suites.
+3. Merge the PR.
+4. In a checkout of `main` where `git rev-parse HEAD` equals `origin/main`, run `xcodegen generate` in `App/` if files
+   were added, archive and upload (Part 1, step 3).
+5. When the build is processed, add it to every internal tester group; not all groups get new builds automatically.
+6. Update the bridge on every machine the phone uses (Part 2, step 6). Bridge-side fixes don't arrive with the app.
+
+[docs/LESSONS.md](docs/LESSONS.md) collects what builds 56 to 63 taught about scrolling, landing and releases.
 
 The [mobile engine and beta plan](docs/mobile-engine.md) covers native Windows setup, Telegram history, gateway compatibility, recovery tests and the proposed Rust transport evaluation.
