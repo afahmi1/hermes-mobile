@@ -15,9 +15,17 @@ struct WhatsNewSheet: View {
             List {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, r in
                     if i == 0 {
-                        Section {
-                            ForEach(r.items) { WhatsNewRow(item: $0) }
-                        } header: { HMHeader("Build \(r.build)") }
+                        let new = r.items.filter { !$0.isFix }, fixed = r.items.filter(\.isFix)
+                        if !new.isEmpty {
+                            Section {
+                                ForEach(new) { WhatsNewRow(item: $0) }
+                            } header: { HMHeader("Build \(r.build) · New") }
+                        }
+                        if !fixed.isEmpty {
+                            Section {
+                                ForEach(fixed) { WhatsNewRow(item: $0) }
+                            } header: { HMHeader(new.isEmpty ? "Build \(r.build) · Fixed" : "Fixed") }
+                        }
                     } else {
                         Section {
                             DisclosureGroup(isExpanded: Binding(
@@ -51,8 +59,9 @@ private struct WhatsNewRow: View {
     var body: some View {
         Label {
             Text(item.text).font(.subheadline)
+                .accessibilityLabel(item.isFix ? "Fixed: " + item.text : item.text)
         } icon: {
-            Image(systemName: item.symbol).foregroundStyle(HMDesign.accent)
+            Image(systemName: item.symbol).foregroundStyle(item.isFix ? HMDesign.text2 : HMDesign.accent)
         }
     }
 }

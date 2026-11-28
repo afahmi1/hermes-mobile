@@ -88,6 +88,19 @@ final class DemoURLProtocol: URLProtocol {
             #if DEBUG
             let long = UserDefaults.standard.integer(forKey: "HMDemoLong")
             if long > 0, p[4] == DemoMode.chatID { rows = PerfHarness.longRows(long, from: Date().timeIntervalSince1970 - Double(long) * 60 - 7200) + rows }
+            // Like the real Mac: the saved copy shows first, the fresh page lands a beat later and replaces it.
+            let delay = UserDefaults.standard.integer(forKey: "HMDemoDelay")
+            if delay > 0 { Thread.sleep(forTimeInterval: Double(delay) / 1000) }
+            #endif
+            #if DEBUG
+            // A real chat's page exported from the Mac (-HMDemoFile /path.json), to reproduce layout bugs that the
+            // short uniform demo rows never trigger.
+            if let file = UserDefaults.standard.string(forKey: "HMDemoFile"), p[4] == DemoMode.chatID,
+               let data = FileManager.default.contents(atPath: file),
+               let real = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                body = real
+                break
+            }
             #endif
             body = ["data": rows, "has_more": false, "next_offset": 100]
         case ("GET", let p) where p.count == 5 && p[0] == "p" && p[2] == "api" && p[3] == "model" && p[4] == "options":

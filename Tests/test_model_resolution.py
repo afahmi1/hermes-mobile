@@ -17,6 +17,7 @@ import sqlite3
 import sys
 import threading
 import unittest
+import time
 import uuid
 from contextlib import asynccontextmanager, closing
 from http.server import ThreadingHTTPServer
@@ -317,6 +318,26 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         submit = await self.queue(("gpt-6.2-astra", "openai-codex", "high"), dict(PICK, model="gpt-6.1-sol"))
         self.assertEqual(submit["model_override"], {"model": "gpt-6.1-sol", "provider": "openai-codex", "reasoning": "high"})
         self.assertEqual((await self.queue(None, PICK))["model_override"]["model"], "gpt-6.2-Astra")
+
+
+class PickedAfterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_message_queued_before_a_switch_does_not_undo_it(self):
+        home = Path(self.enterContext(TemporaryDirectory()))
+        turn = engine.Turn("trading", home, "chat", "older message", dict(PICK))
+        turn.started = time.time() - 60
+        applied = []
+
+        async def apply(c, sid, change, ask=False):
+            applied.append(change)
+            return {"model": {"status": "applied"}}
+        with patch.object(engine, "_session_setting", lambda *a: {"model": "other", "provider": "p", "effort": "low"}), \
+                patch.object(engine, "_apply", apply):
+            engine._PICKED_AT[(str(home), "chat")] = time.time()
+            self.assertEqual(await engine._prepare_pick(object(), turn), {})
+            self.assertEqual(applied, [], "the newer picker choice stays")
+            engine._PICKED_AT.pop((str(home), "chat"))
+            await engine._prepare_pick(object(), turn)
+            self.assertEqual(len(applied), 1, "with no newer pick, the message's own pick applies as before")
 
 
 class RuntimeRouteTests(unittest.TestCase):

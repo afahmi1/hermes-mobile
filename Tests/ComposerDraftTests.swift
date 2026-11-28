@@ -21,6 +21,7 @@ struct ComposerDraftTests {
             let pending = app.chat(for: new)
             pending.draft = "unsent first message"
             precondition(app.chat(for: ChatRef(profile: "main", sessionId: nil)) === pending)
+            a.flushDraft(); pending.flushDraft()   // what the app does on leaving the foreground
             precondition(a.error == nil && pending.error == nil, [a.error, pending.error].compactMap { $0 }.joined(separator: " | "))
             print("Saved composer to protected storage")
             return

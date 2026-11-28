@@ -187,7 +187,32 @@ final class ChatModel {
     /// The Hermes project this new chat starts in (its folder on the Mac). Nil for ordinary chats.
     let startIn: String?
     @ObservationIgnored private var restoringComposer = false
-    var draft = "" { didSet { if oldValue != draft { persist(.text) } } }
+    /// A long draft (8 KB+) is saved once typing pauses (300 ms), not on every keystroke: each save wrote the whole
+    /// draft to disk on the main thread, hundreds of KB per key press. Flushed at once before a send and when the
+    /// chat closes or the app leaves the foreground.
+    var draft = "" { didSet { if oldValue != draft { scheduleDraftSave() } } }
+    @ObservationIgnored private var draftSave: Task<Void, Never>?
+
+    private func scheduleDraftSave() {
+        if restoringComposer { return }
+        draftSave?.cancel()
+        // A normal draft is saved the instant it changes; only a long one (where each write costs real time)
+        // waits for a pause in typing.
+        if draft.utf8.count < 8_192 { draftSave = nil; persist(.text); return }
+        draftSave = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self else { return }
+            self.draftSave = nil
+            self.persist(.text)
+        }
+    }
+
+    func flushDraft() {
+        guard let pending = draftSave else { return }
+        pending.cancel()
+        draftSave = nil
+        persist(.text)
+    }
     var draftAttachments: [SendAttachment] = [] { didSet { if oldValue != draftAttachments { persist(.media) } } }
     /// Large pastes (T3-style): kept out of the composer, sent with the next message.
     var pastedTexts: [PastedText] = [] { didSet { if oldValue != pastedTexts { persist(.pastes) } } }
@@ -693,6 +718,13 @@ final class ChatModel {
             choice = new
             picked = !new.isDefault
             app?.saveChoice(new, profile: profile, session: sid)
+            // Messages still waiting on this phone go with the new pick, not the one they were queued under.
+            var repicked = false
+            for i in outgoing.indices where outgoing[i].mode == "queue" && outgoing[i].attempts == 0 && outgoing[i].admission == nil {
+                outgoing[i].choice = new.isDefault ? .botDefault : new
+                repicked = true
+            }
+            if repicked { await persistOutgoing() }
             RecentModels.record(new, profile: profile)
             if !items.isEmpty {
                 // Local marker only: not sent to Hermes, and it may vanish when history reloads.
@@ -700,7 +732,8 @@ final class ChatModel {
                 items.append(ChatItem(id: "n-switch-\(UUID().uuidString)", kind: .notice, text: text))
             }
             if deferred || isRunning {
-                runtimeNotice = "Saved for the next message"
+                // Hermes parks a switch while a reply runs and applies it when that reply ends.
+                runtimeNotice = "Switches after this reply"
             } else {
                 runtimeNotice = nil
                 if new.isDefault { lastPolicy = nil }
@@ -913,6 +946,7 @@ final class ChatModel {
 
     func send(_ raw: String, projectContext: String? = nil, attachments: [SendAttachment] = [], shown: String? = nil,
               id: UUID = UUID(), fromQueue: Bool = false) async {
+        flushDraft()
         if needsDraftRestore && !fromQueue {
             retryDraftStorage()
             // A restore can merge a previously hidden paste or attachment. Review before sending.
@@ -1366,6 +1400,7 @@ final class ChatModel {
 
     /// Queue (Send next) or steer (Guide this reply). Returns true once it is safely on disk.
     func enqueue(_ raw: String, mode: String, attachments: [SendAttachment]) async -> Bool {
+        flushDraft()
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return false }
         // Hermes is waiting on a question: what you send is the answer, as in any conversation.

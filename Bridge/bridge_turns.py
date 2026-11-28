@@ -245,6 +245,14 @@ async def _prepare_pick(c, turn):
     resolve right now doesn't block the message either: it goes out on the chat's current setting with a quiet
     note, and the phone's next send tries the pick again."""
     setting = await asyncio.to_thread(_session_setting, turn.home, turn.canonical_sid, turn.sid)
+    print("pick %s: turn %s asks %s (chat runs %s)%s" % (turn.sid[:24], turn.id[-8:], (turn.choice or {}).get("model") or "-",
+          (setting or {}).get("model") or "-", " -> newer picker choice wins" if picked_after(turn) else ""),
+          file=sys.stderr, flush=True)
+    if picked_after(turn):
+        # Switched in the picker after this message was queued: the newer pick (already on the chat, or deferred
+        # until now) wins. Re-applying this message's older pick is what kept turning Fable back into Opus.
+        turn.runtime = {}
+        return {}
     change = _real_change(turn.choice, setting)
     try:
         applied = await _apply(c, turn.sid, change) if change else {}
@@ -378,6 +386,15 @@ async def _set_runtime(home, sid, choice, ask):
             return {"model": {"status": "next_send"}}
 
 
+# (home, chat) -> when the person last changed the chat's model or effort from the picker. A message queued
+# before that carries the old pick; re-applying it when its turn starts silently undid the switch.
+_PICKED_AT: dict = {}
+
+
+def picked_after(turn) -> bool:
+    return _PICKED_AT.get((str(turn.home), turn.sid), 0) > turn.started
+
+
 def set_runtime(home, sid, choice):
     """Change a chat's model/effort from the picker. A guarded model is not applied until the phone shows
     Hermes's warning and the person confirms (`confirm: true` on the retry)."""
@@ -385,7 +402,15 @@ def set_runtime(home, sid, choice):
     choice = clean_choice(choice)
     if not choice:
         raise TurnError("Nothing to change.")
-    return run(_set_runtime(home, sid, choice, ask))
+    out = run(_set_runtime(home, sid, choice, ask))
+    status = (out.get("model") or {}).get("status") if isinstance(out, dict) else None
+    if status != "confirmation_required":
+        _PICKED_AT[(str(home), sid)] = time.time()
+    # Which model was asked for and what Hermes did with it (applied / deferred until the reply ends /
+    # confirmation_required / next_send). Without this a switch that didn't stick left no trace.
+    print("runtime %s: asked %s/%s effort=%s -> %s" % (sid[:24], choice.get("provider") or "-", choice.get("model") or "-",
+          choice.get("effort") or "-", status or ("no change" if not out else "applied")), file=sys.stderr, flush=True)
+    return out
 
 
 async def _branch(home, sid, message_id, title):

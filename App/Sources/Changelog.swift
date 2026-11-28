@@ -10,7 +10,7 @@ struct WhatsNewRelease: Identifiable, Equatable {
     var fingerprint: String {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for item in items {
-            for byte in (item.symbol + "\u{1F}" + item.text + "\u{1E}").utf8 {
+            for byte in (item.symbol + "\u{1F}" + item.text + (item.isFix ? "\u{1D}fix" : "") + "\u{1E}").utf8 {
                 hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01B3
             }
         }
@@ -18,11 +18,21 @@ struct WhatsNewRelease: Identifiable, Equatable {
     }
 }
 
-/// A change: an SF Symbol and one short line.
+/// A change: an SF Symbol and one short line. A fix (`.fix("...")`) is listed under Fixed, never dressed up as a
+/// new feature: "Long chats scroll smoothly again" is a repair, and the notes should say so.
 struct WhatsNewItem: Identifiable, Equatable {
     let symbol: String
     let text: String
+    var isFix = false
     var id: String { text }
+
+    static func fix(_ text: String) -> WhatsNewItem { WhatsNewItem(symbol: "wrench.and.screwdriver", text: text, isFix: true) }
+
+    /// Words that mean "something was broken". A line using them must be a `.fix`, so the test suite catches a repair
+    /// written up as a feature.
+    static let repairWords = ["fixed", "fixes", "no longer", "crash", "freeze", "froze", "lag", "again", "never lost",
+                              "bug", "broken", "stuck", "blank"]
+    var readsLikeRepair: Bool { let t = text.lowercased(); return Self.repairWords.contains { t.contains($0) } }
 }
 
 /// The changelog. Shows once, over the chat list, on the first open of a newer build; always reachable from Settings.
@@ -32,18 +42,31 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 63, items: [
+            WhatsNewItem(symbol: "fish", text: "Subagents get their own sprite: a rainbow trout by default"),
+            WhatsNewItem(symbol: "list.bullet.indent", text: "Patch notes show new features and repairs in separate lists"),
+            .fix("Chats open on their last message, never on blank space"),
+            .fix("Bottom-of-chat math counted the header, stranding chats"),
+            .fix("Typing in a very long draft no longer writes it all per key"),
+            .fix("No flash when a chat opens"),
+            .fix("A model switch made mid-reply sticks; queued ones can't undo it"),
+            .fix("Orange warning only when a fallback model really answered"),
+            .fix("Thinking line sits right above the message box"),
+            .fix("One tight action row per turn instead of under every reply"),
+            .fix("Crisper message bubbles: the glow stays outside the edge"),
+        ]),
         WhatsNewRelease(build: 62, items: [
-            WhatsNewItem(symbol: "bolt", text: "A long draft no longer slows chats down or freezes them"),
-            WhatsNewItem(symbol: "arrow.up.left.and.arrow.down.right", text: "The full editor opens at once, however long the draft"),
+            .fix("A long draft no longer slows chats down or freezes them"),
+            .fix("The full editor opens at once, however long the draft"),
             WhatsNewItem(symbol: "speedometer", text: "120 Hz scrolling on ProMotion iPhones"),
         ]),
         WhatsNewRelease(build: 61, items: [
-            WhatsNewItem(symbol: "hare", text: "Long chats scroll at full speed: each message is laid out once"),
-            WhatsNewItem(symbol: "checkmark.seal", text: "Fixes the freezes and crashes from your hang reports"),
+            .fix("Long chats scroll at full speed: each message is laid out once"),
+            .fix("The freezes and crashes from your hang reports"),
         ]),
         WhatsNewRelease(build: 60, items: [
-            WhatsNewItem(symbol: "gauge.with.dots.needle.67percent", text: "Long chats scroll smoothly again"),
-            WhatsNewItem(symbol: "exclamationmark.triangle", text: "Fixed a freeze (and crash) in chats with very long messages"),
+            .fix("Long chats scroll smoothly again"),
+            .fix("A freeze (and crash) in chats with very long messages"),
         ]),
         WhatsNewRelease(build: 59, items: [
             WhatsNewItem(symbol: "checkmark.shield", text: "Projects have Rules: hard do's and don'ts Hermes follows"),
@@ -59,14 +82,14 @@ enum WhatsNew {
             WhatsNewItem(symbol: "arrow.triangle.branch", text: "Branch from any message: hold it, then Branch from Here"),
             WhatsNewItem(symbol: "puzzlepiece.extension", text: "Add-ons: browse and install skills, plugins and MCP servers"),
             WhatsNewItem(symbol: "checkmark.shield", text: "Hermes scans every skill before it installs; you approve"),
-            WhatsNewItem(symbol: "bubble.left.and.text.bubble.right", text: "Queued and guiding messages stay in the chat until sent"),
-            WhatsNewItem(symbol: "bolt.horizontal.circle", text: "A blip on the Mac no longer freezes a reply in progress"),
+            .fix("Queued and guiding messages stay in the chat until sent"),
+            .fix("A blip on the Mac no longer freezes a reply in progress"),
         ]),
         WhatsNewRelease(build: 56, items: [
             WhatsNewItem(symbol: "magnifyingglass", text: "Search inside any chat: whole history, jump between matches"),
             WhatsNewItem(symbol: "arrow.down.circle", text: "Latest button: small, see-through, only when you've scrolled up"),
             WhatsNewItem(symbol: "text.line.first.and.arrowtriangle.forward", text: "Thinking line is one clean line; the sprite keeps its size"),
-            WhatsNewItem(symbol: "exclamationmark.arrow.circlepath", text: "A message moved from the queue to guide is never lost"),
+            .fix("A message moved from the queue to guide is never lost"),
             WhatsNewItem(symbol: "book.closed", text: "Skill edits show what changed in the tool cards"),
         ]),
         WhatsNewRelease(build: 55, items: [

@@ -495,6 +495,7 @@ struct AppearanceSection: View {
     @AppStorage(HMTheme.thermoclineAccentKey) private var thermoclineAccentRaw = Thermocline.Accent.crown.rawValue
     @AppStorage(HMGlass.key) private var glass = true
     @AppStorage(ThinkingStyle.key) private var thinkingRaw = ThinkingStyle.orbs.rawValue
+    @AppStorage(ThinkingStyle.subagentKey) private var subagentSpriteRaw = "auto"
     @AppStorage(ThinkingWords.key) private var wordsRaw = ThinkingWords.playful.rawValue
     @AppStorage(ThinkingWords.streamKey) private var streamThinking = false
     @AppStorage(KawaiiFilter.key) private var kawaiiFaces = true
@@ -627,6 +628,17 @@ struct AppearanceSection: View {
             }
             .padding(.vertical, 4)
             .id("hm.settings.thinking")
+            Picker(selection: $subagentSpriteRaw) {
+                let main = ThinkingStyle(rawValue: thinkingRaw) ?? .orbs
+                Text("Match: " + ThinkingStyle.forSubagents(main: main, choice: "auto").title).tag("auto")
+                ForEach(ThinkingStyle.allCases) { Text($0.title).tag($0.rawValue) }
+            } label: {
+                HStack(spacing: 8) {
+                    ThinkingIndicator(size: 14, style: ThinkingStyle.forSubagents(main: ThinkingStyle(rawValue: thinkingRaw) ?? .orbs,
+                                                                                 choice: subagentSpriteRaw))
+                    Text("Subagents")
+                }
+            }
             Picker("While Hermes works", selection: $wordsRaw) {
                 ForEach(ThinkingWords.allCases) { Text($0.title).tag($0.rawValue) }
             }

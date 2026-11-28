@@ -25,6 +25,12 @@ struct ChangelogTests {
         // Releases newest first, one short line each.
         precondition(WhatsNew.releases.map(\.build) == WhatsNew.releases.map(\.build).sorted(by: >))
         precondition(WhatsNew.releases.allSatisfy { $0.items.allSatisfy { $0.text.count <= 64 } }, "keep each line short")
+        // A repair is listed as a fix, not dressed up as a feature (lesson from builds 58 to 62).
+        for r in WhatsNew.releases where r.build >= 63 {
+            for item in r.items where item.readsLikeRepair && !item.isFix {
+                preconditionFailure("Build \(r.build): \"\(item.text)\" reads like a repair; list it with .fix(...)")
+            }
+        }
         print("What's new shows once per build, never on back-navigation, changelog ordered and short")
     }
 }

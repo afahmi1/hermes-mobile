@@ -6,8 +6,9 @@ import SwiftUI
 /// Macaw (Thermocline sampling/consensus.json and tokens): W/B/T wing shadow/deep blue/sky-lit,
 /// C blue-green back, G green crown, P pale cheek, Y/D gold/shade, I throat and bill, K bill edge, E eye.
 /// A dot leaves the layer beneath it unchanged. Frames read left to right in playback order.
+/// Rainbow trout: the salmon's frames recolored (olive back, silver flank, pink band) with black speckles (S).
 enum SpriteArt: String {
-    case salmon, macaw
+    case salmon, macaw, trout
 
     private static let salmonInk: [Character: UInt32] = [
         "D": 0x813032, "M": 0xAB3F42, "R": 0xC55050,
@@ -22,9 +23,33 @@ enum SpriteArt: String {
         "K": 0x515760,
     ]
 
-    var ink: [Character: UInt32] { self == .salmon ? Self.salmonInk : Self.macawInk }
-    var halo: Color { Color(uiColor: UIColor(hex: self == .salmon ? 0xC55050 : 0x4899AC)) }
-    var frames: [[[Character]]] { self == .salmon ? Self.swim : Self.flap }
+    /// Rainbow trout (Oncorhynchus mykiss): dark olive edge, silver-olive flank, the pink-magenta lateral band where
+    /// the salmon's flank highlight sits, an olive-green head, and black spots over the back and tail.
+    private static let troutInk: [Character: UInt32] = [
+        "D": 0x34452B, "G": 0x5F7A43, "R": 0xE07A96, "M": 0xC9CDB6,
+        "J": 0x3F5A2E, "O": 0x5E7D3E, "L": 0x93B25E, "X": 0x1B2313, "S": 0x1C2216,
+    ]
+
+    var ink: [Character: UInt32] {
+        switch self {
+        case .salmon: Self.salmonInk
+        case .macaw: Self.macawInk
+        case .trout: Self.troutInk
+        }
+    }
+    var halo: Color {
+        let hex: UInt32 = switch self { case .salmon: 0xC55050; case .macaw: 0x4899AC; case .trout: 0xD9728E }
+        return Color(uiColor: UIColor(hex: hex))
+    }
+    var frames: [[[Character]]] {
+        switch self {
+        case .salmon: Self.swim
+        case .macaw: Self.flap
+        case .trout: Self.troutSwim
+        }
+    }
+    /// Swims like the salmon (it shares its frames), so the current behind it flows too.
+    var swims: Bool { self != .macaw }
 
     static let width = 16
     static let height = 12
@@ -65,6 +90,20 @@ enum SpriteArt: String {
         ]
         return strokes.map { compose($0, body) }
     }()
+
+    /// The salmon's strokes, recolored by row: olive back (G), the pink band along the side (R), a silvery belly (M),
+    /// and black speckles over the back and the tail.
+    private static let troutSwim: [[[Character]]] = swim.map { grid in
+        var g = grid
+        for y in 0..<height {
+            for x in 0..<width where g[y][x] == "M" || g[y][x] == "R" {
+                let tail = x >= 11
+                g[y][x] = y <= 4 ? "G" : (y <= 6 && !tail ? "R" : (tail ? "G" : "M"))
+                if (g[y][x] == "G") && (x * 2 + y) % 4 == 0 { g[y][x] = "S" }
+            }
+        }
+        return g
+    }
 
     private static let flap: [[[Character]]] = {
         let body = Layer(1, 1, [
@@ -126,7 +165,7 @@ private struct SpriteFrame: View {
 
     var body: some View {
         ZStack {
-            if art == .salmon {
+            if art.swims {
                 Canvas { ctx, size in
                     // Rightward flow (the fish faces left); 2 pixels per frame, 16 pixels per loop.
                     for (row, start, length) in [(1, 1, 4), (10, 7, 4), (11, 2, 2)] {
@@ -168,7 +207,7 @@ struct SpriteFrameStrip: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text(art == .salmon ? "Salmon · upstream" : "Macaw · wingbeat").font(.title2.bold())
+                Text(art == .macaw ? "Macaw · wingbeat" : art == .trout ? "Rainbow trout · upstream" : "Salmon · upstream").font(.title2.bold())
                 Text("Eight frames · 16 × 12 pixels · 9 fps").font(HMType.data).foregroundStyle(HMDesign.text2)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 2), spacing: 18) {
                     ForEach(art.frames.indices, id: \.self) { frame in

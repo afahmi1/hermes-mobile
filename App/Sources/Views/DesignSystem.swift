@@ -668,10 +668,16 @@ private struct HMBubbleFill<S: Shape>: View {
 
     var body: some View {
         let accent = HMTheme.thermoclineAccent
+        let glow = scheme == .dark && !insideGlow
         Group {
             if accent == .silver { HMSilverSheen(shape: shape) } else { shape.fill(HMDesign.bubbleFill) }
         }
-        .hmHalo(accent.haloColor, active: scheme == .dark && !insideGlow)
+        // A crisp edge: the glow radiates out from a sharp bubble instead of smudging its outline.
+        .overlay { if glow { shape.stroke(Color.black.opacity(0.28), lineWidth: 0.75) } }
+        // The tight inner layer at about half strength (it hugged the edge in the bubble's own color, which read
+        // as fuzz); the wide outer bloom is unchanged, so the glow still carries.
+        .shadow(color: accent.haloColor.opacity(glow ? HMGlow.coreOpacity * 0.5 : 0), radius: HMGlow.coreRadius * 0.8)
+        .shadow(color: accent.haloColor.opacity(glow ? HMGlow.bloomOpacity : 0), radius: HMGlow.bloomRadius)
     }
 }
 
@@ -1257,8 +1263,21 @@ struct ThinkingOrb: View {
 
 /// How "Hermes is working" looks. Crisp pixels by default: they stay sharp at 16 pt, where a blurred orb smears.
 enum ThinkingStyle: String, CaseIterable, Identifiable {
-    case orbs, matrix, sprite, braille, orb, salmon, macaw
+    case orbs, matrix, sprite, braille, orb, salmon, macaw, trout
     static let key = "hm.thinking"
+    /// What subagent cards show: "auto" (a companion fish for the salmon or trout, otherwise your main style) or a style.
+    static let subagentKey = "hm.thinking.subagents"
+
+    /// The subagents' sprite: chosen, or a companion to the main one so helpers read apart from Hermes itself.
+    static func forSubagents(main: ThinkingStyle, choice: String) -> ThinkingStyle {
+        if let picked = ThinkingStyle(rawValue: choice) { return picked }
+        switch main {
+        case .salmon: return .trout
+        case .trout: return .salmon
+        case .macaw: return .trout
+        default: return main
+        }
+    }
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -1269,6 +1288,7 @@ enum ThinkingStyle: String, CaseIterable, Identifiable {
         case .orb: "Color orb"
         case .salmon: "Salmon"
         case .macaw: "Macaw"
+        case .trout: "Trout"
         }
     }
 }
@@ -1292,6 +1312,7 @@ struct ThinkingIndicator: View {
         case .orb: ThinkingOrb(size: size)
         case .salmon: PixelSprite(art: .salmon, size: size + 6, current: tint ?? HMDesign.accent, thermocline: tint != nil)
         case .macaw: PixelSprite(art: .macaw, size: size + 6, current: .clear, thermocline: tint != nil)
+        case .trout: PixelSprite(art: .trout, size: size + 6, current: tint ?? HMDesign.accent, thermocline: tint != nil)
         }
     }
 }
