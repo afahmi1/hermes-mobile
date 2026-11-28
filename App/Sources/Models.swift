@@ -890,6 +890,7 @@ struct SavedGateways {
     }
 
     static func displayName(_ url: URL) -> String {
+        if url == DemoMode.origin { return "Sample" }
         guard let host = url.host else { return url.absoluteString }
         if host.hasSuffix(".ts.net"), let first = host.split(separator: ".").first { return String(first) }
         return host

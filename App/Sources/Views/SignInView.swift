@@ -16,6 +16,9 @@ struct SignInView: View {
     @State private var code = ""
     @State private var busy = false
     @State private var error: String?
+    /// Agreed once to the data-flow notice (App Review 5.1.2(i): say where data goes, and ask first).
+    @AppStorage("hm.dataConsent") private var consented = false
+    @State private var askingConsent = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var focus: Field?
     private enum Field { case server, user, pass }
@@ -101,7 +104,7 @@ struct SignInView: View {
                 }
                 Section {
                     Button {
-                        Task { await signIn() }
+                        if consented { Task { await signIn() } } else { askingConsent = true }
                     } label: {
                         Group {
                             if busy { ProgressView(pairing ? "Pairing…" : "Signing in…") } else { Text("Sign In").font(.headline) }
@@ -114,6 +117,28 @@ struct SignInView: View {
                 }
                 .listRowBackground(HMTheme.isThermocline ? Color.clear : nil)
                 .listRowInsets(HMTheme.isThermocline ? EdgeInsets() : nil)
+                if !adding {
+                    Section {
+                        Button {
+                            app.enterSample()
+                        } label: {
+                            Label("Explore a Sample", systemImage: "sparkles.rectangle.stack")
+                                .frame(maxWidth: .infinity, minHeight: HMDesign.touch)
+                        }
+                        .accessibilityHint("Opens sample chats on this iPhone. Nothing is sent anywhere.")
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("No Mac with Hermes yet? Look around with sample chats. They stay on this iPhone and nothing is sent anywhere.")
+                            Link("Privacy Policy", destination: Legal.privacy)
+                        }
+                    }.hmRows()
+                }
+            }
+            .alert("Where your messages go", isPresented: $askingConsent) {
+                Button("Agree and Continue") { consented = true; Task { await signIn() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(Legal.dataFlow)
             }
             .hmCanvas()
             .navigationBarTitleDisplayMode(.inline)
@@ -167,4 +192,17 @@ struct SignInView: View {
             self.error = error.localizedDescription
         }
     }
+}
+
+/// The app's privacy facts in one place, shown before the first sign-in and in Settings.
+enum Legal {
+    static let privacy = URL(string: "https://github.com/afahmi1/hermes-mobile/blob/main/PRIVACY.md")!
+    static let support = URL(string: "https://github.com/afahmi1/hermes-mobile/issues")!
+
+    static let dataFlow = """
+    Prometheus connects only to the Hermes gateway you sign in to, usually your own computer. Messages, photos, \
+    files and voice text you send go there. Hermes then sends them to the AI model provider you set up in Hermes \
+    (for example Anthropic, OpenAI or a local model) to write replies and run tasks. Prometheus has no servers of its \
+    own and collects no analytics. You can sign out at any time in Settings.
+    """
 }

@@ -4,9 +4,7 @@ private final class NotificationDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, willFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // Before launch finishes, so a tap that launched the app still reaches the delegate.
         ReplyNotifier.shared.install()
-        #if DEBUG
         if DemoMode.isOn { return true }  // fixtures: banners and taps work, nothing registers with APNs
-        #endif
         ReplyNotifier.shared.registerIfAuthorized()
         return true
     }

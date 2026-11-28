@@ -32,9 +32,18 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if DemoMode.sample {
+                    Section {
+                        Button("Leave Sample Mode") { app.leaveSample() }
+                    } header: { HMHeader("Sample mode") } footer: {
+                        Text("These chats are samples stored on this iPhone. Leave to sign in to Hermes on your Mac.")
+                    }.hmRows()
+                }
                 // Where this phone is connected, as one card. Other gateways live one tap in.
                 Section {
                     Button("What's new") { showWhatsNew = true }
+                    Link("Privacy Policy", destination: Legal.privacy)
+                    Link("Help and Feedback", destination: Legal.support)
                 }.hmRows()
                 Section {
                     NavigationLink {
