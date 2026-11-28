@@ -94,7 +94,7 @@ struct SettingsView: View {
                 Section {
                     Button("Sign Out", role: .destructive) { confirmSignOut = true }
                 } footer: {
-                    Text("Hermes Mobile \(appVersion)")
+                    Text("Prometheus \(appVersion)")
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.top, 8)
