@@ -78,6 +78,7 @@ import bridge_uploads  # resumable uploads for big files (stdlib only)
 import bridge_titles  # title suggestions from Hermes's own generator
 import bridge_schedule  # "try again when limits reset": sends at a set time, from the Mac (stdlib only)
 import bridge_addons  # owner-only Skills Hub, plugin and MCP catalogs (Hermes calls run in a child process)
+import bridge_drafts  # composer drafts mirrored from the phone (stdlib only)
 try:
     import bridge_turns as turns  # needs Hermes's venv (hermes_cli.gateway_client)
     TURNS_ERROR = None
@@ -495,6 +496,8 @@ def _turn_event(turn, name, fields):
 
 if turns:
     turns.EVENT_HOOK = _turn_event
+    # The phone-turn marker names the phone that sent the turn (bridge_phone_context).
+    turns.phone_context.DEVICE_NAME = lambda did: next((d["name"] for d in devices().active() if d["id"] == did), None)
 
 
 def make_token(device, owner=False, method="local", pair_code=None):
@@ -591,6 +594,43 @@ def manage_overlay():
 
 
 _PINS = {}
+_DRAFTS = {}
+
+
+def draft_store():
+    """The mirrored-draft store, or None when it cannot open (the phone keeps its own copy either way)."""
+    key = str(STATE_DIR)
+    with _MANAGE_LOCK:
+        if key not in _DRAFTS:
+            try:
+                _DRAFTS[key] = bridge_drafts.Drafts(STATE_DIR)
+            except OSError as exc:
+                log("Draft backup unavailable: %s" % type(exc).__name__)
+                return None
+        return _DRAFTS[key]
+
+
+def bridge_id():
+    """A random id for this bridge install, kept in STATE_DIR. It names the gateway for the phone independently of
+    the URL and of any sign-in, so drafts and caches can follow the same Mac across re-pairing. Not a secret."""
+    path = STATE_DIR / "bridge_id"
+    try:
+        value = path.read_text().strip()
+        if re.fullmatch(r"[0-9a-f]{32}", value):
+            return value
+    except OSError:
+        pass
+    value = secrets.token_hex(16)
+    try:
+        STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(str(path) + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(value)
+        os.replace(str(path) + ".tmp", path)
+    except OSError as exc:
+        log("bridge id not saved: %s" % type(exc).__name__)
+        return None
+    return value
 
 
 def pin_store():
@@ -2433,6 +2473,7 @@ class H(BaseHTTPRequestHandler):
                 features.append("clarify_v1")
                 features.append("schedule_v1")  # POST /m/chat/<bot>/<chat>/schedule|scheduled|unschedule  # Hermes's questions answered from the phone: POST /m/turns/<id>/clarify  # POST /m/uploads, GET/PATCH /m/uploads/<id>  # GET/POST /m/chat/<bot>/<chat>/queue
             features.append("restart_v1")  # POST /m/restart {target: hermes|bridge, now}
+            features.append("drafts_v1")  # GET/PUT/DELETE /m/drafts: the phone's unsent drafts, backed up here
             features.append("addons_v1")  # owner only: GET /m/addons/catalog|detail|scan|action/<id>, POST install|uninstall|enable|update
             if autoprojects_enabled():
                 features.append("auto_projects_v1")  # GET/POST /m/autoprojects, POST /m/autoprojects/from-chat
@@ -2443,7 +2484,7 @@ class H(BaseHTTPRequestHandler):
             owner = self.owner_ok()
             return self.send(200, {"protocol": 2, "features": features,
                                    "device_id": self.device_claims["did"], "manage_devices": owner,
-                                   "can_restart": owner, "can_manage_addons": owner})
+                                   "can_restart": owner, "can_manage_addons": owner, "bridge_id": bridge_id()})
         if path == "/m/restart" and self.command == "POST":
             return self.restart_route()
         if path.startswith("/m/addons/"):
@@ -2467,6 +2508,8 @@ class H(BaseHTTPRequestHandler):
             return self.session_flags()
         if path.startswith("/m/pins/"):
             return self.pins_route(path)
+        if path == "/m/drafts":
+            return self.drafts_route(q)
         if self.command == "GET":
             if path == "/m/health":
                 return self.send(200, health())
@@ -2686,6 +2729,40 @@ class H(BaseHTTPRequestHandler):
         except sqlite3.Error as e:
             log("pins failed: %s" % type(e).__name__)
             return self.send(503, {"error": "Pinned messages are unavailable right now.", "code": "unavailable"})
+
+    def drafts_route(self, q):
+        """The phone's unsent drafts, mirrored. GET ?scope= one draft (404 when none), GET with no scope lists them,
+        PUT {scope, text, pastes, attachments, edited} saves one, DELETE ?scope=&before= removes one. Each phone sees
+        only its own bucket (see bridge_drafts.bucket)."""
+        store = draft_store()
+        if store is None:
+            return self.send(503, {"error": "Draft backup is unavailable on this Mac.", "code": "unavailable"})
+        try:
+            owner_bucket = bridge_drafts.bucket(self.device_claims, self.owner_ok(), self.headers.get("X-HM-Install"))
+            if self.command == "GET":
+                if "scope" not in q:
+                    return self.send(200, {"drafts": store.list(owner_bucket)})
+                record = store.get(owner_bucket, q["scope"])
+                if record is None:
+                    return self.send(404, {"error": "No saved draft.", "code": "not_found"})
+                return self.send(200, {"draft": record})
+            if self.command == "PUT":
+                record, stale = store.put(owner_bucket, self.json_body(), device=self.device_claims.get("did"))
+                return self.send(200, {"saved": not stale, "stale": stale, "updated": record["updated"],
+                                       "edited": record["edited"]})
+            if self.command == "DELETE":
+                before = q.get("before")
+                try:
+                    before = float(before) if before is not None else None
+                except ValueError:
+                    return self.send(400, {"error": "Bad time.", "code": "bad_before"})
+                return self.send(200, {"removed": store.delete(owner_bucket, q.get("scope"), before)})
+            return self.send(405, {"error": "Method not allowed."})
+        except bridge_drafts.DraftError as e:
+            return self.send(e.status, {"error": str(e), "code": e.code})
+        except OSError as e:
+            log("drafts failed: %s" % type(e).__name__)
+            return self.send(*failure_reply(e))
 
     def hermes_project_chats(self, slug):
         """GET: the chats Hermes files under one of its Projects (working directory inside the project's

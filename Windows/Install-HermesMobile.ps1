@@ -74,6 +74,8 @@ foreach ($service in 'Bridge','Status') {
     if ($killed) { Write-Host "Stopped leftover $service processes: $($killed -join ', ')" }
     Start-ScheduledTask -TaskName "HermesMobile$service"
 }
+# The prometheus-phone Hermes plugin tells the agent when a message came from the phone. Never fails the install.
+& powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $launcher -Service PhoneNote install
 Start-Sleep -Seconds 3
 Write-Host "`nChecking everything the phone needs:"
 & powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $launcher -Service Bridge --doctor

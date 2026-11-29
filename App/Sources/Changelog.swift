@@ -42,6 +42,14 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 70, items: [
+            .fix("Unsent drafts survive signing out and back in"),
+            .fix("Re-pairing with a new code keeps your drafts"),
+            .fix("Drafts save while the phone is locked"),
+            .fix("Edit as New Message keeps your old draft one Undo away"),
+            WhatsNewItem(symbol: "externaldrive.badge.icloud", text: "Your Mac keeps a backup of each unsent draft"),
+            WhatsNewItem(symbol: "tray.and.arrow.down", text: "Settings › Drafts: recover drafts from an earlier sign-in"),
+        ]),
         WhatsNewRelease(build: 69, items: [
             WhatsNewItem(symbol: "fish", text: "The trout is silver now, with a pink band down its side"),
         ]),

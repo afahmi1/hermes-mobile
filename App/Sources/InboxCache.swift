@@ -450,25 +450,77 @@ actor InboxDisk {
 
 // Drafts are user-authored data. Each committed edit replaces one protected row;
 // typing never re-encodes or rewrites the files attached to the same draft.
+//
+// Folders are keyed by the gateway (its normalized address), never by the sign-in token: signing out, an expired
+// login or re-pairing with a new token all find the same drafts again. Only an explicit delete removes them.
+// Builds before 70 keyed folders by SHA256(server|token); `adopt` merges those into the gateway they belong to.
 @MainActor
 final class ComposerDisk {
     static let shared = ComposerDisk()
-    enum Part: String { case text, pastes, media }
+    enum Part: String, CaseIterable { case text, pastes, media }
     struct Snapshot {
         var id: UUID?
         var text = ""
         var pastes: [PastedText] = []
         var media: [SendAttachment] = []
+        var isEmpty: Bool { text.isEmpty && pastes.isEmpty && media.isEmpty }
+    }
+    /// A gateway this phone knows: its draft key, address, and the token-keyed folder names older builds used.
+    struct Gateway {
+        let key: String
+        let server: URL
+        var legacyKeys: Set<String> = []
+    }
+    /// Drafts from an earlier sign-in that can't be matched to a gateway by themselves (several gateways saved).
+    struct Orphan: Identifiable, Equatable {
+        let id: String
+        let drafts: Int
+        let preview: String
     }
     private var databases: [String: OpaquePointer] = [:]
-    private let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("HermesComposer")
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    /// Still encrypted at rest, and writable while the phone is locked once it has been unlocked after a restart.
+    /// `.complete` (older builds) refused every save made with the screen locked.
+    #if !os(macOS)
+    private static let protection = FileProtectionType.completeUntilFirstUserAuthentication
+    #endif
+    private var servers: [String: URL] = [:]
+    private var bridges: [String: String] = [:]
+    private struct PendingKey: Hashable { let account: String; let scope: String; let part: Part }
+    /// Edits that could not be written yet (storage unavailable). Kept for the life of the process, retried on every
+    /// foreground, unlock and sign-in, and shown to readers so a chat reopened in the meantime still has them.
+    private var unsaved: [PendingKey: (data: Data?, id: UUID)] = [:]
+    private(set) var orphans: [Orphan] = []
+
+    /// The draft folder for a gateway. Independent of the token, so a new sign-in finds the same drafts.
+    nonisolated static func key(for server: URL) -> String {
+        let origin = SavedGateways.origin(server) ?? server
+        return "gw-" + SHA256.hash(data: Data(("gateway|" + origin.absoluteString).utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Same as `key(for:)`, and remembers the address so the folder records which gateway it belongs to.
+    func key(for server: URL) -> String {
+        let key = Self.key(for: server)
+        if servers[key] == nil {
+            servers[key] = SavedGateways.origin(server) ?? server
+            if let db = databases[key] { stampMeta(key, db) }
+        }
+        return key
+    }
+
+    /// The bridge's own id (`bridge_id` from /m/capabilities). Returns true when it was new for this gateway, so a
+    /// folder from the same Mac under another address can be adopted.
+    @discardableResult
+    func noteBridge(_ id: String, for key: String) -> Bool {
+        guard !id.isEmpty, bridges[key] != id else { return false }
+        bridges[key] = id
+        if let db = databases[key] { stampMeta(key, db) }
+        return true
+    }
 
     private func open(_ account: String, create: Bool) throws -> OpaquePointer? {
-        #if os(iOS)
-        guard UIApplication.shared.isProtectedDataAvailable else { throw CocoaError(.fileReadNoPermission) }
-        #endif
         if let db = databases[account] { return db }
         var folder = root.appendingPathComponent(account)
         let file = folder.appendingPathComponent("drafts.sqlite")
@@ -476,9 +528,12 @@ final class ComposerDisk {
         #if os(macOS)
         let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         #else
-        let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]
+        let attributes: [FileAttributeKey: Any] = [.protectionKey: Self.protection]
         #endif
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: attributes)
+        #if !os(macOS)
+        try? FileManager.default.setAttributes([.protectionKey: Self.protection], ofItemAtPath: folder.path)
+        #endif
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try folder.setResourceValues(values)
@@ -492,13 +547,41 @@ final class ComposerDisk {
             CREATE TABLE IF NOT EXISTS returned_sends(scope TEXT PRIMARY KEY, submission TEXT NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS drafts(scope TEXT, part TEXT, id TEXT NOT NULL, value BLOB NOT NULL,
                 PRIMARY KEY(scope, part)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
             """
         guard sqlite3_exec(db, schema, nil, nil, nil) == SQLITE_OK else {
             sqlite3_close(db)
             throw CocoaError(.fileWriteUnknown)
         }
+        #if !os(macOS)
+        // Files made by older builds keep their class until changed: move them to the lock-friendly one too.
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.setAttributes([.protectionKey: Self.protection], ofItemAtPath: file.path + suffix)
+        }
+        #endif
         databases[account] = db
+        stampMeta(account, db)
         return db
+    }
+
+    /// Records which gateway a folder belongs to, so it can always be matched again whatever the token was.
+    private func stampMeta(_ account: String, _ db: OpaquePointer) {
+        var pairs: [(String, String)] = []
+        if let server = servers[account] { pairs.append(("server", server.absoluteString)) }
+        if let bridge = bridges[account] { pairs.append(("bridge", bridge)) }
+        for (key, value) in pairs {
+            _ = try? withStatement(db, "INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", [key, value]) { sqlite3_step($0) }
+        }
+    }
+
+    private func meta(_ db: OpaquePointer) throws -> [String: String] {
+        try withStatement(db, "SELECT key,value FROM meta", []) { stmt in
+            var out: [String: String] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                out[String(cString: sqlite3_column_text(stmt, 0))] = String(cString: sqlite3_column_text(stmt, 1))
+            }
+            return out
+        }
     }
 
     private func withStatement<T>(_ db: OpaquePointer, _ sql: String, _ strings: [String],
@@ -513,6 +596,23 @@ final class ComposerDisk {
     }
 
     func read(_ account: String, scope: String) throws -> Snapshot {
+        var snapshot = try readDisk(account, scope: scope)
+        for (key, value) in unsaved where key.account == account && key.scope == scope {
+            Self.apply(value.data, part: key.part, to: &snapshot)
+            snapshot.id = snapshot.id ?? value.id
+        }
+        return snapshot
+    }
+
+    private static func apply(_ data: Data?, part: Part, to snapshot: inout Snapshot) {
+        switch part {
+        case .text: snapshot.text = data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        case .pastes: snapshot.pastes = data.flatMap { try? JSONDecoder().decode([PastedText].self, from: $0) } ?? []
+        case .media: snapshot.media = data.flatMap { try? JSONDecoder().decode([SendAttachment].self, from: $0) } ?? []
+        }
+    }
+
+    private func readDisk(_ account: String, scope: String) throws -> Snapshot {
         var snapshot = Snapshot()
         guard let db = try open(account, create: false) else { return snapshot }
         return try withStatement(db, "SELECT part,id,value FROM drafts WHERE scope=?", [scope]) { stmt in
@@ -534,7 +634,39 @@ final class ComposerDisk {
         }
     }
 
+    /// Save one part. If storage refuses, the edit is kept in memory and written by the next `retryUnsaved()`;
+    /// the error still reaches the caller so it can say so.
     func write(_ data: Data?, part: Part, account: String, scope: String, id: UUID) throws {
+        let key = PendingKey(account: account, scope: scope, part: part)
+        do {
+            try store(data, part: part, account: account, scope: scope, id: id)
+            unsaved.removeValue(forKey: key)
+        } catch {
+            unsaved[key] = (data, id)
+            throw error
+        }
+    }
+
+    /// Keep an edit to write once storage can be read again (a draft that couldn't be opened yet).
+    func stash(_ data: Data?, part: Part, account: String, scope: String, id: UUID) {
+        unsaved[PendingKey(account: account, scope: scope, part: part)] = (data, id)
+    }
+
+    var hasUnsaved: Bool { !unsaved.isEmpty }
+
+    /// Write every edit that failed earlier. Returns true when nothing is left waiting.
+    @discardableResult
+    func retryUnsaved() -> Bool {
+        for (key, value) in unsaved {
+            do {
+                try store(value.data, part: key.part, account: key.account, scope: key.scope, id: value.id)
+                unsaved.removeValue(forKey: key)
+            } catch { continue }
+        }
+        return unsaved.isEmpty
+    }
+
+    private func store(_ data: Data?, part: Part, account: String, scope: String, id: UUID) throws {
         guard let db = try open(account, create: data != nil) else { return }
         let sql = data == nil ? "DELETE FROM drafts WHERE scope=? AND part=?" :
             "INSERT OR REPLACE INTO drafts(scope,part,id,value) VALUES(?,?,?,?)"
@@ -545,6 +677,12 @@ final class ComposerDisk {
             }
             guard sqlite3_step(stmt) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
         }
+    }
+
+    private func save(_ snapshot: Snapshot, account: String, scope: String, id: UUID) throws {
+        try store(snapshot.text.isEmpty ? nil : Data(snapshot.text.utf8), part: .text, account: account, scope: scope, id: id)
+        try store(snapshot.pastes.isEmpty ? nil : JSONEncoder().encode(snapshot.pastes), part: .pastes, account: account, scope: scope, id: id)
+        try store(snapshot.media.isEmpty ? nil : JSONEncoder().encode(snapshot.media), part: .media, account: account, scope: scope, id: id)
     }
 
     /// The return receipt commits in the same transaction as the restored draft. If the phone
@@ -572,30 +710,37 @@ final class ComposerDisk {
             if let files = send.attachments {
                 snapshot.media = files + snapshot.media.filter { !files.contains($0) }
             }
-            let draft = snapshot.id ?? id
-            try write(snapshot.text.isEmpty ? nil : Data(snapshot.text.utf8), part: .text, account: account, scope: scope, id: draft)
-            try write(snapshot.pastes.isEmpty ? nil : JSONEncoder().encode(snapshot.pastes), part: .pastes, account: account, scope: scope, id: draft)
-            try write(snapshot.media.isEmpty ? nil : JSONEncoder().encode(snapshot.media), part: .media, account: account, scope: scope, id: draft)
+            try save(snapshot, account: account, scope: scope, id: snapshot.id ?? id)
             try withStatement(db, "INSERT OR REPLACE INTO returned_sends(scope,submission) VALUES(?,?)", [scope, send.id.uuidString]) {
                 guard sqlite3_step($0) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
             }
         }
         guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        for part in Part.allCases { unsaved.removeValue(forKey: PendingKey(account: account, scope: scope, part: part)) }
         return snapshot
+    }
+
+    private func folders() -> [String]? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: root.path) else { return [] }
+        guard let urls = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return nil }
+        return urls.filter { url in
+            var isFolder: ObjCBool = false
+            return fm.fileExists(atPath: url.path, isDirectory: &isFolder) && isFolder.boolValue
+        }.map(\.lastPathComponent).sorted()
     }
 
     /// Upload-folder files any saved draft (every account) still shows as an attachment. Nil when a draft
     /// database can't be read: the caller must then keep every file rather than guess.
     func referencedUploads() -> Set<String>? {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: root.path) else { return [] }
-        guard let folders = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return nil }
+        guard let folders = folders() else { return nil }
         var names = Set<String>()
+        for (_, value) in unsaved where value.data != nil {
+            names.formUnion(UploadFiles.names(value.data.flatMap { try? JSONDecoder().decode([SendAttachment].self, from: $0) } ?? []))
+        }
         for folder in folders {
-            var isFolder: ObjCBool = false
-            guard fm.fileExists(atPath: folder.path, isDirectory: &isFolder), isFolder.boolValue else { continue }
             do {
-                guard let db = try open(folder.lastPathComponent, create: false) else { continue }
+                guard let db = try open(folder, create: false) else { continue }
                 let found = try withStatement(db, "SELECT value FROM drafts WHERE part=?", [Part.media.rawValue]) { stmt -> Set<String> in
                     var found = Set<String>()
                     var status = sqlite3_step(stmt)
@@ -617,25 +762,186 @@ final class ComposerDisk {
 
     /// Every scope ("bot|session/id") holding unsent text, pastes or files, for the inbox marker.
     func scopes(_ account: String) -> Set<String> {
-        guard let db = try? open(account, create: false) else { return [] }
+        var scopes = Set(unsaved.filter { $0.key.account == account && $0.value.data != nil }.map(\.key.scope))
+        guard let db = try? open(account, create: false) else { return scopes }
         let found = try? withStatement(db, "SELECT DISTINCT scope FROM drafts", []) { stmt -> Set<String> in
             var scopes = Set<String>()
             while sqlite3_step(stmt) == SQLITE_ROW { scopes.insert(String(cString: sqlite3_column_text(stmt, 0))) }
             return scopes
         }
-        return found ?? []
+        scopes.formUnion(found ?? [])
+        return scopes
     }
 
     func move(_ account: String, from: String, to: String, id: UUID) throws {
+        for part in Part.allCases {
+            if let value = unsaved.removeValue(forKey: PendingKey(account: account, scope: from, part: part)) {
+                unsaved[PendingKey(account: account, scope: to, part: part)] = value
+            }
+        }
         guard let db = try open(account, create: false) else { return }
         try withStatement(db, "UPDATE drafts SET scope=? WHERE scope=? AND id=?", [to, from, id.uuidString]) { stmt in
             guard sqlite3_step(stmt) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
         }
     }
 
-    func forget(_ account: String) {
+    private func close(_ account: String) {
         if let db = databases.removeValue(forKey: account) { sqlite3_close(db) }
+    }
+
+    /// Delete every draft saved for one folder. Only an explicit choice in Settings calls this: signing out,
+    /// removing a gateway or a new token never deletes drafts.
+    func deleteAll(_ account: String) {
+        close(account)
+        unsaved = unsaved.filter { $0.key.account != account }
         try? FileManager.default.removeItem(at: root.appendingPathComponent(account))
+        orphans.removeAll { $0.id == account }
+    }
+
+    // MARK: adoption of folders from older builds and other sign-ins
+
+    private struct Row { let scope: String; let part: Part; let id: UUID?; let value: Data }
+
+    private func rows(_ db: OpaquePointer) throws -> [Row] {
+        try withStatement(db, "SELECT scope,part,id,value FROM drafts", []) { stmt in
+            var out: [Row] = []
+            var status = sqlite3_step(stmt)
+            while status == SQLITE_ROW {
+                if let part = Part(rawValue: String(cString: sqlite3_column_text(stmt, 1))) {
+                    out.append(Row(scope: String(cString: sqlite3_column_text(stmt, 0)), part: part,
+                                   id: UUID(uuidString: String(cString: sqlite3_column_text(stmt, 2))),
+                                   value: Data(bytes: sqlite3_column_blob(stmt, 3), count: Int(sqlite3_column_bytes(stmt, 3)))))
+                }
+                status = sqlite3_step(stmt)
+            }
+            guard status == SQLITE_DONE else { throw CocoaError(.fileReadUnknown) }
+            return out
+        }
+    }
+
+    /// When the folder last changed: the newer of two conflicting drafts stays in the message box.
+    private func touched(_ account: String) -> Date {
+        let folder = root.appendingPathComponent(account)
+        let names = ["drafts.sqlite", "drafts.sqlite-wal"]
+        return names.compactMap {
+            (try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent($0).path))?[.modificationDate] as? Date
+        }.max() ?? .distantPast
+    }
+
+    /// Two drafts for the same chat: nothing is dropped. The newer text stays in the box, the other becomes a pasted
+    /// chunk above it; pasted chunks and attachments from both are kept once each.
+    static func combine(newer: Snapshot, older: Snapshot) -> Snapshot {
+        var out = newer
+        if out.text.isEmpty { out.text = older.text }
+        else if !older.text.isEmpty, older.text != out.text, !out.pastes.contains(where: { $0.text == older.text }) {
+            out.pastes.insert(PastedText(text: older.text), at: 0)
+        }
+        let ids = Set(out.pastes.map(\.id))
+        out.pastes += older.pastes.filter { p in !ids.contains(p.id) && !out.pastes.contains { $0.text == p.text && $0.quote == p.quote && $0.answer == p.answer } }
+        out.media += older.media.filter { !out.media.contains($0) }
+        out.id = newer.id ?? older.id
+        return out
+    }
+
+    /// Move every draft in `source` into `target`, merging per chat, then remove `source`. All or nothing: if any
+    /// step fails, both folders stay as they were and the next attempt starts over.
+    func merge(_ source: String, into target: String) throws {
+        guard source != target, let src = try open(source, create: false) else { return }
+        let incoming = try rows(src)
+        let receipts = try withStatement(src, "SELECT scope,submission FROM returned_sends", []) { stmt in
+            var out: [(String, String)] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                out.append((String(cString: sqlite3_column_text(stmt, 0)), String(cString: sqlite3_column_text(stmt, 1))))
+            }
+            return out
+        }
+        if !incoming.isEmpty || !receipts.isEmpty {
+            let sourceNewer = touched(source) > touched(target)
+            guard let dst = try open(target, create: true),
+                  sqlite3_exec(dst, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+            defer { if sqlite3_get_autocommit(dst) == 0 { sqlite3_exec(dst, "ROLLBACK", nil, nil, nil) } }
+            for (scope, list) in Dictionary(grouping: incoming, by: \.scope) {
+                var theirs = Snapshot()
+                for row in list {
+                    Self.apply(row.value, part: row.part, to: &theirs)
+                    theirs.id = theirs.id ?? row.id
+                }
+                let ours = try readDisk(target, scope: scope)
+                let merged = ours.isEmpty ? theirs
+                    : sourceNewer ? Self.combine(newer: theirs, older: ours) : Self.combine(newer: ours, older: theirs)
+                try save(merged, account: target, scope: scope, id: (ours.isEmpty ? theirs.id : ours.id) ?? UUID())
+            }
+            for (scope, submission) in receipts {
+                try withStatement(dst, "INSERT OR IGNORE INTO returned_sends(scope,submission) VALUES(?,?)", [scope, submission]) {
+                    guard sqlite3_step($0) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
+                }
+            }
+            guard sqlite3_exec(dst, "COMMIT", nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        }
+        for (key, value) in unsaved where key.account == source {
+            unsaved.removeValue(forKey: key)
+            unsaved[PendingKey(account: target, scope: key.scope, part: key.part)] = value
+        }
+        close(source)
+        try? FileManager.default.removeItem(at: root.appendingPathComponent(source))
+    }
+
+    /// Look at every folder of drafts on this phone and move each into the gateway it belongs to:
+    ///  - a folder an older build keyed by a saved sign-in's token goes to that gateway;
+    ///  - a folder whose recorded server or bridge id matches a known gateway under another key goes there;
+    ///  - an older build's folder whose token is gone goes to the gateway signed in now when it is the only one
+    ///    the phone knows; otherwise it is listed in `orphans` for the person to place (Settings), never deleted.
+    /// A folder that can't be read yet (phone locked) is left for the next try. Returns the keys that gained drafts.
+    @discardableResult
+    func adopt(_ gateways: [Gateway], current: String?) -> Set<String> {
+        var known: [String: Gateway] = [:]
+        for g in gateways {
+            if var seen = known[g.key] { seen.legacyKeys.formUnion(g.legacyKeys); known[g.key] = seen } else { known[g.key] = g }
+            if servers[g.key] == nil { servers[g.key] = g.server }
+        }
+        var changed = Set<String>()
+        var left: [Orphan] = []
+        for name in folders() ?? [] where known[name] == nil {
+            var target: String?
+            if let g = known.values.first(where: { $0.legacyKeys.contains(name) }) { target = g.key }
+            let info: [String: String]
+            let drafts: [Row]
+            do {
+                guard let db = try open(name, create: false) else { continue }
+                info = (try? meta(db)) ?? [:]
+                drafts = try rows(db)
+            } catch { continue }
+            if target == nil, let bridge = info["bridge"] {
+                target = known.keys.sorted().first { bridges[$0] == bridge }
+            }
+            if target == nil, let server = info["server"].flatMap(URL.init(string:)) {
+                let home = Self.key(for: server)
+                if home == name { continue }   // a gateway that isn't signed in now keeps its drafts for later
+                target = known[home] != nil ? home : nil
+            }
+            if target == nil, name.hasPrefix("gw-") { continue }
+            if target == nil, drafts.isEmpty {
+                close(name)
+                try? FileManager.default.removeItem(at: root.appendingPathComponent(name))
+                continue
+            }
+            if target == nil, known.count == 1, let current, known[current] != nil { target = current }
+            if let target {
+                do { try merge(name, into: target); changed.insert(target) } catch { continue }
+            } else {
+                left.append(Self.orphan(name, drafts))
+            }
+        }
+        orphans = left
+        return changed
+    }
+
+    private static func orphan(_ name: String, _ rows: [Row]) -> Orphan {
+        let text = rows.first { $0.part == .text }.map { String(decoding: $0.value, as: UTF8.self) }
+            ?? rows.first { $0.part == .pastes }.flatMap { (try? JSONDecoder().decode([PastedText].self, from: $0.value))?.first?.text }
+            ?? "Attachments"
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        return Orphan(id: name, drafts: Set(rows.map(\.scope)).count, preview: String(line.prefix(80)))
     }
 }
 

@@ -17,6 +17,12 @@ if not os.environ.get("HERMES_MOBILE_STATE_DIR"):
     os.environ["HERMES_MOBILE_STATE_DIR"] = _tmp
     atexit.register(shutil.rmtree, _tmp, ignore_errors=True)
 
+# Phone-turn markers (bridge_phone_context) go to a private folder too, never a Hermes home's mobile folder.
+if not os.environ.get("HM_PHONE_TURNS_DIR"):
+    _markers = tempfile.mkdtemp(prefix="hermes-mobile-test-markers-")
+    os.environ["HM_PHONE_TURNS_DIR"] = _markers
+    atexit.register(shutil.rmtree, _markers, ignore_errors=True)
+
 
 def inside_real_state(path) -> bool:
     p = Path(path).resolve()

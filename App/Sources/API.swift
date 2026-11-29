@@ -289,6 +289,61 @@ final class API: @unchecked Sendable {
         try await get("/m/capabilities", as: BridgeCapabilities.self)
     }
 
+    // MARK: draft backup (bridge `drafts_v1`)
+
+    /// Only this gateway's own client may touch its drafts: a request for another address means the person
+    /// switched gateways, and the copy waits until they are back.
+    private func draftRequest(_ path: String, method: String, body: Any? = nil, server: URL, install: String) throws -> URLRequest {
+        guard let base = baseURL, ComposerDisk.key(for: base) == ComposerDisk.key(for: server) else { throw APIError.notSignedIn }
+        var r = try request(path, method: method, body: body)
+        r.setValue(install, forHTTPHeaderField: "X-HM-Install")
+        r.timeoutInterval = 20
+        return r
+    }
+
+    private static func draftQuery(_ scope: String) -> String {
+        "scope=" + (scope.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? scope)
+    }
+
+    func putDraft(_ draft: DraftMirror.Draft, scope: String, server: URL, install: String) async throws {
+        var body: [String: Any] = ["scope": scope, "text": draft.text, "edited": draft.edited]
+        body["pastes"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft.pastes))
+        body["attachments"] = draft.attachments.map { a -> [String: Any] in
+            var ref: [String: Any] = ["filename": a.filename, "mime": a.mime]
+            if let f = a.localFile { ref["localFile"] = f }
+            if let h = a.sha256 { ref["sha256"] = h }
+            if let n = a.size { ref["size"] = n }
+            return ref
+        }
+        _ = try await send(try draftRequest("/m/drafts", method: "PUT", body: body, server: server, install: install))
+    }
+
+    /// The bridge's copy of a draft, or nil when it has none.
+    func getDraft(scope: String, server: URL, install: String) async throws -> DraftMirror.Draft? {
+        do {
+            let data = try await send(try draftRequest("/m/drafts?" + Self.draftQuery(scope), method: "GET", server: server, install: install))
+            struct Wire: Decodable {
+                struct Ref: Decodable { let filename: String?; let mime: String?; let localFile: String?; let sha256: String?; let size: Int? }
+                let text: String?; let pastes: [PastedText]?; let attachments: [Ref]?; let edited: Double?
+            }
+            struct Response: Decodable { let draft: Wire }
+            let wire = try JSONDecoder().decode(Response.self, from: data).draft
+            let files = (wire.attachments ?? []).compactMap { r -> SendAttachment? in
+                guard let name = r.localFile else { return nil }
+                return SendAttachment(mime: r.mime ?? "application/octet-stream", filename: r.filename ?? name, base64: "",
+                                      localFile: name, sha256: r.sha256, size: r.size)
+            }
+            return DraftMirror.Draft(text: wire.text ?? "", pastes: wire.pastes ?? [], attachments: files, edited: wire.edited ?? 0)
+        } catch APIError.http(404, _) {
+            return nil
+        }
+    }
+
+    func deleteDraft(scope: String, before: Double, server: URL, install: String) async throws {
+        let path = "/m/drafts?" + Self.draftQuery(scope) + "&before=" + String(format: "%.3f", before)
+        _ = try await send(try draftRequest(path, method: "DELETE", server: server, install: install))
+    }
+
     /// `target` is "hermes" (the gateway) or "bridge" (this phone's connection on the Mac). For Hermes, `now`
     /// interrupts running replies; otherwise it restarts once nothing is running.
     func restart(_ target: String, now: Bool = false) async throws -> RestartResult {

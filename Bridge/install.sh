@@ -119,6 +119,9 @@ if [[ -f "$SKILL_SRC" ]]; then
   cp "$SKILL_SRC" "$SKILL_DST/SKILL.md"
   echo "Installed the prometheus-projects skill into $SKILL_DST"
 fi
+# The prometheus-phone Hermes plugin tells the agent when a message came from the phone, so it writes the reply for
+# one. Copied into every bot's plugins folder and enabled with `hermes plugins enable`; never fails the install.
+"$PY" "$HERE/bridge_phone_context.py" install --home "$HERMES_HOME" || true
 # Keep the three newest releases; older copies are dead weight. Never remove one a service still runs from.
 in_use="$(cat "$HOME"/Library/LaunchAgents/*hermes-mobile*.plist "$HOME"/.config/systemd/user/hermes-mobile*.service 2>/dev/null || true)"
 ls -1dt "$SHARE/releases"/*/ 2>/dev/null | tail -n +4 | while read -r old; do

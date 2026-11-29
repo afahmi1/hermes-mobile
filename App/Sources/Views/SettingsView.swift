@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var debugAddons = UserDefaults.standard.bool(forKey: "HMOpenAddons")
     #endif
     @State private var forgetting: URL?
+    @State private var confirmDeleteDrafts = false
 
     private var appVersion: String {
         let info = Bundle.main.infoDictionary
@@ -91,6 +92,7 @@ struct SettingsView: View {
                         .accessibilityHint("Choose or change the PIN that protects archiving projects and bots")
                 }.hmRows()
                 ProviderUsageSection()
+                DraftsSection(confirmDelete: $confirmDeleteDrafts)
                 Section {
                     Button("Sign Out", role: .destructive) { confirmSignOut = true }
                 } footer: {
@@ -133,7 +135,12 @@ struct SettingsView: View {
                     Task { await app.forgetGateway(url) }
                 }
             } message: { _ in
-                Text("Its saved sign-in, cached chats and drafts are deleted from this phone. Chats stay on the gateway.")
+                Text("Its saved sign-in and cached chats are deleted from this phone. Unsent drafts stay and come back when you sign in to it again.")
+            }
+            .confirmationDialog("Delete unsent drafts on this phone?", isPresented: $confirmDeleteDrafts, titleVisibility: .visible) {
+                Button("Delete Drafts", role: .destructive) { app.deleteDraftsOnThisPhone() }
+            } message: {
+                Text("Every unsent draft for this Mac is removed from this phone. Copies backed up on the Mac stay until you send or clear them there.")
             }
             .confirmationDialog("Sign out of this server?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Sign Out", role: .destructive) {
@@ -157,6 +164,36 @@ struct SettingsView: View {
             } message: {
                 Text("Signing out here clears this phone. You can revoke its grant later on the host.")
             }
+        }
+    }
+}
+
+/// Unsent drafts: drafts from an earlier sign-in that couldn't be matched to one Mac, and the explicit delete.
+/// Signing out never deletes drafts; this is the only place that does.
+private struct DraftsSection: View {
+    @Environment(AppModel.self) private var app
+    @Binding var confirmDelete: Bool
+
+    var body: some View {
+        if app.signedIn && !DemoMode.isOn {
+            Section {
+                ForEach(app.recoverableDrafts) { orphan in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(orphan.drafts == 1 ? "1 draft from an earlier sign-in" : "\(orphan.drafts) drafts from an earlier sign-in")
+                        Text(orphan.preview).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                        HStack {
+                            Button("Move to This Mac") { app.adoptRecoverableDrafts(orphan.id) }
+                            Spacer()
+                            Button("Delete", role: .destructive) { app.deleteRecoverableDrafts(orphan.id) }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.vertical, 2)
+                }
+                Button("Delete Drafts on This Phone", role: .destructive) { confirmDelete = true }
+            } header: { HMHeader("Drafts") } footer: {
+                Text("Unsent drafts stay when you sign out and come back when you sign in again.")
+            }.hmRows()
         }
     }
 }

@@ -1,0 +1,11 @@
+name: "prometheus-phone"
+version: "1.0.0"
+description: "Tells the agent when a message came from the Prometheus iPhone app, so it writes the reply for a phone."
+author: "Hermes Mobile"
+manifest_version: 1
+kind: "standalone"
+provides_tools: []
+provides_hooks:
+  - pre_llm_call
+provides_middleware: []
+requires_env: []

@@ -1,10 +1,11 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('Bridge','Status','Idle')][string]$Service,
+    [Parameter(Mandatory)][ValidateSet('Bridge','Status','Idle','PhoneNote')][string]$Service,
     [Parameter(ValueFromRemainingArguments)][string[]]$Rest
 )
 # Runs one companion service on Hermes's Python. The scheduled tasks start it with Windows PowerShell 5.1
 # (powershell.exe), so everything here must work there as well as in PowerShell 7.
 # -Service Idle runs Bridge/gateway_idle.py (is the gateway idle?), which the updater uses.
+# -Service PhoneNote install copies and enables the prometheus-phone Hermes plugin (Bridge/bridge_phone_context.py).
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if (-not $env:HERMES_HOME) { $env:HERMES_HOME = Join-Path $env:LOCALAPPDATA 'hermes' }
@@ -59,6 +60,7 @@ $env:HERMES_STATUS_STATE = Join-Path $env:HERMES_HOME 'mobile/seen.json'
 # Loopback only (Tailscale Serve publishes it) and no automatic API keys, whatever the user variables say.
 $env:HERMES_MOBILE_BIND = '127.0.0.1'
 $env:HERMES_MOBILE_AUTO_KEYS = '0'
-$script = @{ Bridge = 'Bridge/hermes_mobile_bridge.py'; Status = 'Status/hermes_status_server.py'; Idle = 'Bridge/gateway_idle.py' }[$Service]
+$script = @{ Bridge = 'Bridge/hermes_mobile_bridge.py'; Status = 'Status/hermes_status_server.py'; Idle = 'Bridge/gateway_idle.py'
+            PhoneNote = 'Bridge/bridge_phone_context.py' }[$Service]
 & $python (Join-Path $root $script) @Rest
 exit $LASTEXITCODE

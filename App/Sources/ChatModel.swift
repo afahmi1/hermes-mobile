@@ -155,7 +155,7 @@ final class ChatModel {
     private var confirmedPrimary = false
     private var outboxRevision = UUID()
     private var returningSend = false
-    private var pendingSend: PendingSend?
+    private var pendingSend: PendingSend? { didSet { if pendingSend == nil, oldValue != nil { settleMirror() } } }
     private var sendKey: String? {
         sessionId.flatMap { app?.inboxKey(profile: profile, filter: "outbox/" + $0) }
     }
@@ -225,15 +225,27 @@ final class ChatModel {
     }
 
     private func persist(_ part: ComposerDisk.Part) {
-        guard !restoringComposer, let account = composerAccount, account == app?.inboxAccount else { return }
-        if needsDraftRestore { failedDraftWrites.insert(part); return }
+        guard !restoringComposer, let account = composerAccount, account == app?.draftAccount else { return }
+        let data: Data?
         do {
-            let data: Data?
             switch part {
             case .text: data = draft.isEmpty ? nil : Data(draft.utf8)
             case .pastes: data = pastedTexts.isEmpty ? nil : try JSONEncoder().encode(pastedTexts)
             case .media: data = draftAttachments.isEmpty ? nil : try JSONEncoder().encode(draftAttachments)
             }
+        } catch {
+            failedDraftWrites.insert(part)
+            reportDraftProblem("This draft could not be saved on this device. " + error.localizedDescription)
+            return
+        }
+        if needsDraftRestore {
+            // The saved copy couldn't be read yet (phone not unlocked since a restart). Keep this edit with the
+            // store, which writes it as soon as storage opens, even if this chat is closed by then.
+            failedDraftWrites.insert(part)
+            ComposerDisk.shared.stash(data, part: part, account: account, scope: composerScope, id: draftID)
+            return
+        }
+        do {
             try ComposerDisk.shared.write(data, part: part, account: account, scope: composerScope, id: draftID)
             failedDraftWrites.remove(part)
             clearDraftProblemIfRecovered()
@@ -241,6 +253,91 @@ final class ChatModel {
             failedDraftWrites.insert(part)
             reportDraftProblem("This draft could not be saved on this device. " + error.localizedDescription)
         }
+        mirrorDraft()
+    }
+
+    // MARK: the Mac's backup copy (DraftMirror)
+
+    /// The Mac may hold a copy of this chat's draft that should go once the composer is empty.
+    @ObservationIgnored private var mirrorDirty = false
+    @ObservationIgnored private var mirrorAsked: (scope: String, at: Date)?
+    var composerIsEmpty: Bool { draft.isEmpty && pastedTexts.isEmpty && draftAttachments.isEmpty }
+    /// Something sent from the composer that the Mac hasn't confirmed: its backup copy stays until it has.
+    private var awaitingConfirmation: Bool { pendingSend != nil || outgoing.contains { !$0.onMac } }
+    /// The draft folder this chat writes to (the gateway's key).
+    var draftKey: String? { composerAccount }
+
+    private func mirrorDraft() {
+        guard !restoringComposer, !needsDraftRestore, let server = api.baseURL,
+              let account = composerAccount, account == app?.draftAccount else { return }
+        if !composerIsEmpty {
+            mirrorDirty = true
+            DraftMirror.shared.save(server: server, scope: composerScope, text: draft, pastes: pastedTexts, attachments: draftAttachments)
+        } else if awaitingConfirmation {
+            DraftMirror.shared.pushNow(server: server, scope: composerScope)
+        } else if mirrorDirty {
+            mirrorDirty = false
+            DraftMirror.shared.clear(server: server, scope: composerScope)
+        }
+    }
+
+    /// A send was confirmed (or returned): if the composer is empty now, the Mac's copy can go.
+    private func settleMirror() {
+        guard mirrorDirty, composerIsEmpty, !awaitingConfirmation else { return }
+        mirrorDraft()
+    }
+
+    /// Opening a chat whose composer is empty: bring back the Mac's copy of an unsent draft (written on a phone
+    /// that was reset or replaced, or before this one lost its local copy). Never overwrites anything typed here.
+    func restoreMirroredDraft() async {
+        guard let server = api.baseURL, let account = composerAccount, account == app?.draftAccount,
+              !needsDraftRestore, composerIsEmpty, pendingSend == nil else { return }
+        let scope = composerScope
+        // Asked at most once a minute per chat: quiet reloads run often.
+        if let last = mirrorAsked, last.scope == scope, Date().timeIntervalSince(last.at) < 60 { return }
+        mirrorAsked = (scope, Date())
+        guard let found = await DraftMirror.shared.fetch(server: server, scope: scope) else { return }
+        guard composerIsEmpty, scope == composerScope, pendingSend == nil, !needsDraftRestore,
+              account == app?.draftAccount else { return }
+        // Already sent (a delete that never reached the Mac): bringing it back would invite a duplicate.
+        let words = Self.squash(found.text)
+        let sent = items.contains { $0.kind == .user && Self.squash($0.text) == words }
+            || outgoing.contains { Self.squash($0.text) == words }
+        if found.pastes.isEmpty, found.attachments.isEmpty, sent {
+            DraftMirror.shared.clear(server: server, scope: scope)
+            return
+        }
+        mirrorDirty = true
+        draft = found.text
+        pastedTexts = found.pastes
+        draftAttachments = found.attachments.filter { UploadFiles.missing([$0]).isEmpty }
+        flushDraft()
+    }
+
+    private static func squash(_ s: String) -> String {
+        s.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    }
+
+    /// Another sign-in's drafts were merged into this chat's folder: show the merged copy. Anything typed here was
+    /// already written, so the merge includes it.
+    func reloadDraftFromDisk() {
+        flushDraft()
+        guard failedDraftWrites.isEmpty else { return }
+        needsDraftRestore = true
+        retryDraftStorage()
+    }
+
+    /// Settings deleted this gateway's drafts on the phone.
+    func discardDraftLocally() {
+        draftSave?.cancel()
+        draftSave = nil
+        restoringComposer = true
+        draft = ""
+        pastedTexts = []
+        draftAttachments = []
+        restoringComposer = false
+        failedDraftWrites.removeAll()
+        needsDraftRestore = false
     }
 
     private func reportDraftProblem(_ message: String) {
@@ -255,7 +352,7 @@ final class ChatModel {
     }
 
     func retryDraftStorage() {
-        guard let account = composerAccount, account == app?.inboxAccount else { return }
+        guard let account = composerAccount, account == app?.draftAccount else { return }
         if needsDraftRestore {
             do {
                 let saved = try ComposerDisk.shared.read(account, scope: composerScope)
@@ -266,6 +363,7 @@ final class ChatModel {
                 if !failedDraftWrites.contains(.media) { draftAttachments = saved.media }
                 restoringComposer = false
                 needsDraftRestore = false
+                if !composerIsEmpty { mirrorDirty = true }
             } catch {
                 reportDraftProblem("Couldn’t open the saved draft. " + error.localizedDescription)
                 return
@@ -340,10 +438,49 @@ final class ChatModel {
         }
     }
 
+    /// What the composer held before something replaced it (Edit as New Message, a command picked from the
+    /// sheet). Kept until the next replace, so "Draft replaced · Undo" and the edit menu's Undo can bring it back.
+    struct ReplacedDraft: Equatable {
+        let text: String
+        let pastes: [PastedText]
+        let at: Date
+    }
+    private(set) var replacedDraft: ReplacedDraft?
+
+    /// Put `text` in the message box. A non-empty draft is never silently lost: it is kept for `undoReplace()`.
+    func replaceDraft(with text: String) {
+        rememberReplaced()
+        draft = text
+    }
+
+    private func rememberReplaced() {
+        let hasWords = !draftIsBlank
+        replacedDraft = hasWords ? ReplacedDraft(text: draft, pastes: pastedTexts, at: Date()) : nil
+    }
+
+    /// Bring back the draft a replace overwrote. What replaced it is kept as a pasted chunk, so Undo loses nothing
+    /// either. Saving the restored text also restores the Mac's backup copy.
+    func undoReplace() {
+        guard let old = replacedDraft else { return }
+        replacedDraft = nil
+        let replacement = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        var pastes = old.pastes
+        if !replacement.isEmpty, replacement != old.text.trimmingCharacters(in: .whitespacesAndNewlines),
+           !pastes.contains(where: { $0.text == draft }) {
+            pastes.append(PastedText(text: draft))
+        }
+        pastedTexts = pastes
+        draft = old.text
+        flushDraft()
+    }
+
+    func dismissReplaced() { replacedDraft = nil }
+
     /// "Edit as New Message" on a reply to several messages: every quote back as a pill with its words.
     func restoreReplies(from text: String) -> Bool {
         let segs = ReplyQuote.segments(text)
         guard segs.contains(where: { $0.quote != nil }) else { return false }
+        rememberReplaced()
         pastedTexts.removeAll(where: \.isQuote)
         var restored: [PastedText] = []
         for (i, seg) in segs.enumerated() {
@@ -372,7 +509,7 @@ final class ChatModel {
     private var resolvedApprovals = Set<String>()
 
     init(profile: String, sessionId: String?, app: AppModel, draftID: UUID = UUID(), startIn: String? = nil) {
-        let account = app.inboxAccount
+        let account = app.draftAccount
         self.composerAccount = account
         self.startIn = sessionId == nil ? startIn : nil
         let scope = Self.scope(profile, sessionId, self.startIn)
@@ -391,6 +528,7 @@ final class ChatModel {
             draftAttachments = snapshot.media
         }
         restoringComposer = false
+        mirrorDirty = !composerIsEmpty
         if let restoreError {
             needsDraftRestore = true
             reportDraftProblem("Couldn’t open the saved draft. " + restoreError.localizedDescription)
@@ -405,6 +543,7 @@ final class ChatModel {
 
     func load(quiet: Bool = false, resumeLive: Bool = true) async {
         if outgoingLoadedFor != sendKey { Task { await loadOutgoing() } }
+        if sessionId == nil { await restoreMirroredDraft() }
         if loadingTranscript, !isRunning { loadAgain = true; return }
         guard let sid = sessionId, !isRunning, !loadingTranscript, !loadingOlder else { return }
         loadingTranscript = true
@@ -486,6 +625,7 @@ final class ChatModel {
                 return
             }
         }
+        await restoreMirroredDraft()
         await fillScreen()
         let runtimeDue = !quiet || lastRuntimeRead.map { Date().timeIntervalSince($0) >= 30 } != false
         async let runtime: Void = runtimeDue ? refreshServed() : ()
@@ -936,7 +1076,15 @@ final class ChatModel {
         if let sessionId { return sessionId }
         let sid = try await api.createSession(profile: profile, draftID: draftID, project: startIn)
         guard account == app?.inboxAccount else { throw APIError.notSignedIn }
-        try ComposerDisk.shared.move(account, from: composerScope, to: profile + "|session/" + sid, id: draftID)
+        let newScope = profile + "|session/" + sid
+        if let drafts = composerAccount {
+            try ComposerDisk.shared.move(drafts, from: composerScope, to: newScope, id: draftID)
+            if let server = api.baseURL, mirrorDirty {
+                let copy = DraftMirror.Draft(text: draft, pastes: pastedTexts, attachments: draftAttachments.filter(\.isUpload),
+                                             edited: Date().timeIntervalSince1970)
+                DraftMirror.shared.moved(server: server, from: composerScope, to: newScope, draft: copy)
+            }
+        }
         sessionId = sid
         if !choice.isDefault { app?.saveChoice(choice, profile: profile, session: sid) }
         // Anything queued during these first seconds can be saved to disk now that the chat has an id.
@@ -1170,7 +1318,7 @@ final class ChatModel {
     // MARK: Outbox: Send next and Guide, durable on this phone until Hermes has them
 
     /// Messages waiting to go, oldest first. Saved to disk before any network call.
-    private(set) var outgoing: [Outgoing] = []
+    private(set) var outgoing: [Outgoing] = [] { didSet { if oldValue != outgoing { settleMirror() } } }
     /// The chat's queue as Hermes holds it on the Mac. Nil until read, or from an older bridge.
     private(set) var queue: QueueState?
     private(set) var queueControls = true

@@ -7,12 +7,12 @@ struct ComposerDraftTests {
         API.activate(account)
         let app = AppModel()
         let disk = ComposerDisk.shared
-        let key = app.inboxAccount!
+        let key = app.draftAccount!
         let existing = ChatRef(profile: "main", sessionId: "chat-123")
         let new = ChatRef(profile: "main", sessionId: nil)
         let image = SendAttachment(mime: "image/jpeg", filename: "swatch.jpg", base64: "YWJj")
         if CommandLine.arguments.contains("--write") {
-            disk.forget(key)
+            disk.deleteAll(key)
             let a = app.chat(for: existing)
             a.draft = "finish this later"
             a.absorbPaste("long block")
@@ -54,15 +54,15 @@ struct ComposerDraftTests {
         a.draft = "stale view"
         let stale = try disk.read(key, scope: "main|session/chat-123")
         precondition(stale.text.isEmpty)
-        disk.forget(key)
+        disk.deleteAll(key)
         let cleared = try disk.read(key, scope: "main|session/chat-123")
         precondition(cleared.pastes.isEmpty && cleared.media.isEmpty)
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("HermesComposer")
         let recoveryHost = AppModel()
-        let recoveryKey = recoveryHost.inboxAccount!
+        let recoveryKey = recoveryHost.draftAccount!
         let directory = root.appendingPathComponent(recoveryKey)
-        disk.forget(recoveryKey)
+        disk.deleteAll(recoveryKey)
         // A file in place of our synthetic account directory makes the first write fail.
         try Data().write(to: directory)
         let retry = recoveryHost.chat(for: existing)
@@ -72,9 +72,10 @@ struct ComposerDraftTests {
         recoveryHost.retryDraftStorage()
         let recovered = try disk.read(recoveryKey, scope: "main|session/chat-123")
         precondition(retry.canEvictDraft && retry.error == nil && recovered.text == "keep this edit")
-        disk.forget(recoveryKey)
-        // Re-pairing the same URL can grant access to a different identity. Exercise the
-        // production sign-in/expiry paths against an isolated credential store.
+        disk.deleteAll(recoveryKey)
+        // Drafts belong to the gateway, not to one sign-in: an expired login, signing out and re-pairing with a new
+        // token all find the same unsent draft. Exercised through the production sign-in paths with an isolated
+        // credential store.
         let suite = "composer-isolation-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -85,39 +86,45 @@ struct ComposerDraftTests {
         let host = AppModel(accounts: vault)
         let firstLogin = GatewayLogin(server: account.server, token: UUID().uuidString)
         let nextLogin = GatewayLogin(server: account.server, token: UUID().uuidString)
-        let firstKey = API.accountID(for: firstLogin)
-        let nextKey = API.accountID(for: nextLogin)
-        defer { disk.forget(firstKey); disk.forget(nextKey) }
+        let gateway = ComposerDisk.key(for: account.server)
+        defer { disk.deleteAll(gateway) }
         try host.connect(firstLogin)
+        precondition(host.draftAccount == gateway)
         let original = host.chat(for: existing)
-        original.draft = "private from first account"
+        original.draft = "written before the gateway update"
         original.draftAttachments = [image]
-        precondition(disk.scopes(firstKey) == ["main|session/chat-123"])
+        precondition(disk.scopes(gateway) == ["main|session/chat-123"])
         let alias = URL(string: "https://DRAFT-TEST.invalid:443/")!
         await host.forgetGateway(alias)
-        precondition(host.signedIn && vault.credential(alias) == firstLogin && !disk.scopes(firstKey).isEmpty)
+        precondition(host.signedIn && vault.credential(alias) == firstLogin && !disk.scopes(gateway).isEmpty)
         // One 401 only starts a re-check; a Mac that can't be reached (this fixture's host never resolves) is not
         // proof the login is gone, so nothing is forgotten.
         host.sessionExpired()
         try await Task.sleep(for: .seconds(3))
         precondition(host.signedIn && vault.credential(alias) == firstLogin, "a single 401 forgot the saved login")
-        // Signing in again (the confirmed path) forgets the login but keeps the account's drafts.
+        // Signing in again (the confirmed path) forgets the login but keeps the gateway's drafts.
         host.signInAgain()
-        precondition(!host.signedIn && vault.credential(account.server) == nil)
+        precondition(!host.signedIn && vault.credential(account.server) == nil && !disk.scopes(gateway).isEmpty)
+        // A new token for the same gateway (re-pairing) finds the same draft.
         try host.connect(nextLogin)
         let replacement = host.chat(for: existing)
-        precondition(replacement.combinedDraft.isEmpty && replacement.draftAttachments.isEmpty && disk.scopes(nextKey).isEmpty)
-        replacement.draft = "private from second account"
+        precondition(replacement.draft == "written before the gateway update" && replacement.draftAttachments == [image],
+                     "re-pairing lost the draft")
+        replacement.draft = "edited under the new token"
+        // Signing out keeps it on the phone; signing back in brings it back.
+        host.signOut()
+        precondition(!host.signedIn && disk.scopes(gateway) == ["main|session/chat-123"], "sign-out deleted the draft")
         try host.connect(firstLogin)
-        let restored = host.chat(for: existing)
-        precondition(restored.draft == "private from first account" && restored.draftAttachments == [image])
+        precondition(host.chat(for: existing).draft == "edited under the new token")
+        // No folder is ever keyed by a token again.
+        for login in [firstLogin, nextLogin] {
+            precondition(!FileManager.default.fileExists(atPath: root.appendingPathComponent(API.accountID(for: login)).path))
+        }
+        // Only the explicit delete in Settings removes them.
+        host.deleteDraftsOnThisPhone()
+        precondition(disk.scopes(gateway).isEmpty && host.chat(for: existing).composerIsEmpty)
         host.signOut()
-        precondition(disk.scopes(firstKey).isEmpty && disk.scopes(nextKey) == ["main|session/chat-123"])
-        try host.connect(nextLogin)
-        precondition(host.chat(for: existing).draft == "private from second account")
-        host.signOut()
-        precondition(disk.scopes(nextKey).isEmpty)
-        print("Verified same-origin grant isolation, protected drafts after expiry, and scoped sign-out.")
+        print("Verified drafts survive expiry, sign-out and re-pairing, and only an explicit delete removes them.")
         print("Verified cold-process composer restoration, draft adoption, isolation, selective clearing and sign-out cleanup")
     }
 }

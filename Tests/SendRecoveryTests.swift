@@ -6,7 +6,7 @@ import Foundation
         let scope = "default|session/disconnected"
         let key = account + "|outbox/disconnected"
         let disk = ComposerDisk.shared
-        defer { disk.forget(account) }
+        defer { disk.deleteAll(account) }
         let submission = UUID(), draft = UUID()
         let file = SendAttachment(mime: "text/plain", filename: "words.txt", base64: "aGk=")
         let paste = PastedText(text: "saved paste")
