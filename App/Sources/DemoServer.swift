@@ -527,6 +527,16 @@ enum DemoFixtures {
              "content": "All **412** Python tests pass under both interpreters. The Swift suites take about four minutes.",
              "timestamp": now - 12 * 60 - 30],
         ]
+        #if DEBUG
+        // `-HMDemoShort 1` (with Live): only the running turn's message, shorter than the screen, the way a fresh
+        // chat looks while its first reply works.
+        if DemoMode.live, UserDefaults.standard.bool(forKey: "HMDemoShort") {
+            return [["id": 111, "role": "user", "timestamp": now - 3 * 60, "content":
+                "https://x.com/mithril_mex/status/2126933381762138568\n\nNew 3D printing research: figure out how this "
+                + "guy is doing all this multicolor printing. Scroll through his posts; we must learn from him and the "
+                + "niche 3D printing community."]]
+        }
+        #endif
         if DemoMode.live {
             rows.append(["id": 111, "role": "user", "content": "Run the Swift suites, then push if they pass.",
                          "timestamp": now - 3 * 60])

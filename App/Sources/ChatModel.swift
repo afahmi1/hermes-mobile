@@ -1340,6 +1340,14 @@ final class ChatModel {
         let fresh = outgoing.filter { o in !saved.contains { $0.id == o.id } }
         // A crash between handing a queued message to the send path and dropping it here leaves it in both places.
         outgoing = (saved + fresh).filter { $0.id != pendingSend?.id }
+        #if DEBUG
+        // `-HMDemoQueued 1`: a message already waiting in the Mac's queue, so the tray card shows above the composer.
+        if DemoMode.isOn, UserDefaults.standard.bool(forKey: "HMDemoQueued"), outgoing.isEmpty {
+            outgoing = [Outgoing(id: UUID(uuidString: "00000000-0000-4000-8000-0000000000AA")!, mode: "queue",
+                                 text: "https://x.com/takakka_mk3/status/2126250072543543635?a=WJALFSJDCWQ",
+                                 created: Date(), admission: "demo-admission")]
+        }
+        #endif
         outgoingFiles = UploadFiles.names(saved.flatMap { $0.attachments ?? [] })
         if !fresh.isEmpty { await persistOutgoing() }
         if !outgoing.isEmpty { await pump() }

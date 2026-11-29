@@ -42,6 +42,11 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 71, items: [
+            WhatsNewItem(symbol: "fish", text: "Hermes's working indicator now sits above the message box"),
+            .fix("Opening a chat lands on the last message"),
+            .fix("The last lines stay clear of a queued message card"),
+        ]),
         WhatsNewRelease(build: 70, items: [
             .fix("Unsent drafts survive signing out and back in"),
             .fix("Re-pairing with a new code keeps your drafts"),
