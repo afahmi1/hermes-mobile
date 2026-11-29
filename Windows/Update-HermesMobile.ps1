@@ -151,8 +151,12 @@ Say "bridge answers"
 try { [void](Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$StatusPort/" -TimeoutSec 5) }
 catch { Say "warning: the status page on port $StatusPort didn't answer yet ($($_.Exception.Message))" }
 
-Say "doctor:"
 $ErrorActionPreference = 'Continue'
+# Keep the prometheus-phone Hermes plugin current (it tells the agent a message came from the phone).
+$note = & (Join-Path $live 'Windows\Start-HermesMobile.ps1') -Service PhoneNote install 2>&1 | Out-String
+[IO.File]::AppendAllText($log, $note, $utf8)
+Write-Output $note
+Say "doctor:"
 $doctor = & (Join-Path $live 'Windows\Start-HermesMobile.ps1') -Service Bridge --doctor 2>&1 | Out-String
 $ErrorActionPreference = 'Stop'
 [IO.File]::AppendAllText($log, $doctor, $utf8)

@@ -409,6 +409,14 @@ def run(hermes_home: Path, port: int, profiles, profile_home, state_dir: Path | 
         _check(r, "gateway", FAIL, "No running Hermes gateway found (%s)." % type(exc).__name__,
                "Start it: hermes gateway run   (or the Hermes desktop app)")
 
+    # 3b. Hermes knows when a message comes from the phone (the prometheus-phone plugin, for every bot).
+    try:
+        import bridge_phone_context
+        _check(r, "phone-note", *bridge_phone_context.doctor_check(hermes_home, profiles, profile_home))
+    except Exception as exc:
+        _check(r, "phone-note", WARN, "Couldn't check the phone note plugin (%s)." % type(exc).__name__,
+               "Run Bridge/install.sh again (Windows: Windows\\Install-HermesMobile.ps1).")
+
     # 4. A way to sign in from the phone.
     try:
         import yaml  # Hermes ships PyYAML
