@@ -39,7 +39,18 @@ def valid_pin(pin):
 
 # ---------- safe file plumbing ----------
 def _flags():
-    return os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    # O_NOFOLLOW and O_CLOEXEC are POSIX-only; Windows relies on the per-user %LOCALAPPDATA% ACL.
+    return getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+
+
+def _same_owner(st):
+    """POSIX compares the owner uid. Windows has no geteuid; its ACLs are not represented in stat()."""
+    return os.name != "posix" or st.st_uid == os.geteuid()
+
+
+def _private_mode(st):
+    """POSIX checks group/other bits. Windows reports 0666 for every file and enforces ACLs instead."""
+    return os.name != "posix" or not (st.st_mode & 0o077)
 
 
 def _check_dir(d, create=False):
@@ -48,9 +59,9 @@ def _check_dir(d, create=False):
     if create:
         os.makedirs(d, 0o700, exist_ok=True)
     st = os.lstat(d)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+    if not stat.S_ISDIR(st.st_mode) or not _same_owner(st):
         raise OwnerError("pin_unset", 503)
-    if st.st_mode & 0o077:
+    if os.name == "posix" and st.st_mode & 0o077:
         if create:
             os.chmod(d, 0o700)
         else:
@@ -64,8 +75,8 @@ def _read_private(d, name):
     fd = os.open(path, os.O_RDONLY | _flags())
     try:
         st = os.fstat(fd)
-        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.geteuid()
-                or st.st_mode & 0o077 or st.st_size > 4096):
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not _same_owner(st)
+                or not _private_mode(st) or st.st_size > 4096):
             raise OwnerError("pin_unset", 503)
         return os.read(fd, 4097)
     finally:
@@ -78,7 +89,7 @@ def _write_private(d, name, data):
     final = os.path.join(str(d), name)
     try:  # refuse to replace something that is not a plain file of ours
         st = os.lstat(final)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.geteuid():
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not _same_owner(st):
             raise OwnerError("pin_unset", 503)
     except FileNotFoundError:
         pass

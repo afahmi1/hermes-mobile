@@ -52,6 +52,51 @@ iPhone app (App/)  ──HTTPS over Tailscale──▶  bridge (Bridge/, port 91
    Never paste a code or password into a chat log.
 5. **Done** when the doctor exits 0 and the phone lists the person's chats.
 
+<a id="owner-mode"></a>
+## Owner mode (Add-ons, Devices, Restart)
+
+Add-ons (Skills Hub, plugins and MCP), **Settings → Devices**, and **Restart** are owner-only. The bridge advertises
+`can_manage_addons` only for a device whose token has owner scope. A pairing code never grants owner scope, and owner
+mode is off by default because it is meant for a single-owner bridge.
+
+Set these three variables on the bridge host, then restart the bridge. `HERMES_MOBILE_OWNER_LOGIN` is the tailnet
+login Tailscale Serve reports (`tailscale status --json`, or `tailscale whois` on a tailnet address); the bridge
+compares it case-insensitively.
+
+macOS / Linux:
+
+```sh
+HERMES_MOBILE_OWNER_MANAGED=1 \
+HERMES_MOBILE_OWNER_LOGIN="you@example.com" \
+HERMES_MOBILE_TRUST_TAILSCALE_SERVE=1 \
+Bridge/install.sh
+```
+
+Windows (PowerShell; the launcher reads these from the User registry at every start):
+
+```powershell
+[Environment]::SetEnvironmentVariable('HERMES_MOBILE_OWNER_MANAGED','1','User')
+[Environment]::SetEnvironmentVariable('HERMES_MOBILE_OWNER_LOGIN','you@example.com','User')
+[Environment]::SetEnvironmentVariable('HERMES_MOBILE_TRUST_TAILSCALE_SERVE','1','User')
+powershell -ExecutionPolicy Bypass -File Windows\Install-HermesMobile.ps1
+```
+
+Also set `dashboard.basic_auth.username` and `dashboard.basic_auth.password` in `$HERMES_HOME/config.yaml`
+(`hermes config set dashboard.basic_auth.username …` and `hermes config set dashboard.basic_auth.password …`).
+Without a password the app can still pair with a code, but it cannot sign in as owner.
+
+Then, on the phone: **Settings → Sign Out**, enter the same Tailscale Serve address, choose **Password** (not
+**Pairing code**) and sign in. Tailscale Serve supplies the `Tailscale-User-Login` header; the bridge elevates a
+password login only when it arrives through Serve from the configured login, with no Funnel marker. Owner tokens
+minted before owner mode was enabled are not upgraded — sign in again.
+
+Verify: `Bridge/run-bridge.sh --doctor` (or the Windows doctor), then `GET /m/capabilities` with the phone's token
+should say `can_manage_addons: true`, and **Settings → Add-ons** shows **Skills**, **Plugins** and **MCP**.
+`Bridge/run-bridge.sh --issue-token NAME --owner` is a local-only fallback for automation; the app has no token field.
+
+Do not enable owner mode on a shared bridge: one owner then controls Add-ons, devices and restarts for every phone
+on it.
+
 **Reinstalling keeps your settings.** `install.sh` writes every `HERMES_MOBILE_*` variable in its environment
 (`OWNER_LOGIN`, `OWNER_MANAGED`, `TRUST_TAILSCALE_SERVE`, `WORKSPACE_BOTS`, `PERSONA_HOSTS`, `MANAGEABLE_BOTS`, the push
 settings and so on) into the service, except the installer-only `HERMES_MOBILE_LABEL`. If a service with the same label

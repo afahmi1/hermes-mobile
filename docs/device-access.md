@@ -2,6 +2,15 @@
 
 Each Hermes Mobile sign-in receives a revocable 180-day device grant. The bridge shares its configured bots, conversations, tools and approval prompts with every paired phone. Only pair a phone you trust with that access. Pairing requires the bridge’s tailnet HTTPS address and a single-use code that expires in five minutes. Google OAuth authenticates the Tailscale connection.
 
+## Owner sign-in (Add-ons, Devices, Restart)
+
+Add-ons, device management and Hermes restarts need an **owner token**, not just a paired phone. On the bridge host,
+set `HERMES_MOBILE_OWNER_MANAGED=1`, `HERMES_MOBILE_OWNER_LOGIN=<your tailnet login>` and
+`HERMES_MOBILE_TRUST_TAILSCALE_SERVE=1`, make sure `dashboard.basic_auth` has a username and password, then restart
+the bridge. On the phone, sign in with **Password** over the Tailscale Serve address; a pairing code never grants
+owner scope. The full macOS and Windows commands and the single-owner warning are in
+[Setup → Owner mode](setup.md#owner-mode).
+
 ## Pair a phone
 
 On the bridge host, using the same Hermes home and Python as the service, run the following command. Copy the displayed code into **Pairing code** on the phone. An owner-signed-in phone can also create a code under **Settings → Device access**. The bridge stores a digest of each code.
@@ -10,7 +19,7 @@ On the bridge host, using the same Hermes home and Python as the service, run th
 python3 Bridge/hermes_mobile_bridge.py --pair-code
 ```
 
-A paired phone can chat, queue work and approve tools. Changing project instructions, files and assignments requires an authorized operator or owner grant. Managing devices from the app requires the existing verified owner sign-in. The local host commands work in either workspace mode.
+A paired phone can chat, queue work and approve tools. Changing project instructions, files and assignments requires an authorized operator or owner grant. Managing devices from the app requires the [owner sign-in](#owner-sign-in-add-ons-devices-restart) above. The local host commands work in either workspace mode.
 
 ## Revoke a device
 

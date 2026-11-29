@@ -149,6 +149,15 @@ class OwnerPinTests(unittest.TestCase):
         self.assertFalse(bo.claims_are_owner({"own": 1, "iat": int(e)}, self.dir))
         self.assertTrue(bo.claims_are_owner({"own": 1, "iat": new}, self.dir))
 
+    def test_windows_owner_state_without_geteuid(self):
+        # Windows has no os.geteuid/O_NOFOLLOW and reports 0666 in stat(); the platform checks must not
+        # reject its per-user %LOCALAPPDATA% state. Simulate that branch on POSIX.
+        with patch.object(bo.os, "name", "nt"):
+            e = bo.epoch(self.dir)
+            self.assertTrue(bo.claims_are_owner({"own": 1, "iat": int(e)}, self.dir))
+            bo.set_pin(self.dir, PIN)
+            self.assertIsNone(bo.check_pin(self.dir, PIN))
+
     def test_clear_pin(self):
         bo.set_pin(self.dir, PIN)
         bo.clear_pin(self.dir)
