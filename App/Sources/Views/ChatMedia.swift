@@ -239,8 +239,8 @@ enum AttachmentSelection {
             return "These photos are over the \(limit) your Mac takes in one message. Send them in two messages."
         }
         if assets.count > ChatMedia.maxAttachments { return "Choose up to \(ChatMedia.maxAttachments) attachments for one message." }
-        let hasVideo = assets.contains { $0.mime == "video/mp4" }
-        if hasVideo && assets.count != 1 { return "Send a video on its own, or choose still frames." }
+        // Only an analysis clip has to travel alone; video files go with anything else.
+        if assets.contains(where: \.isClip) && assets.count != 1 { return "Send a video clip on its own." }
         // Uploaded files each have their own (much larger) limit; only inline bytes share the message budget.
         if assets.contains(where: \.isUpload) && uploadLimit == nil {
             return "This Mac's bridge can't take big files. Update it, or remove the large attachment."
@@ -248,7 +248,7 @@ enum AttachmentSelection {
         if let uploadLimit, assets.contains(where: { $0.isUpload && $0.byteCount > uploadLimit }) {
             return "A file is larger than \(ByteCountFormatter.string(fromByteCount: Int64(uploadLimit), countStyle: .file)), the most this Mac takes."
         }
-        let limit = hasVideo ? videoLimit : fileLimit
+        let limit = assets.contains(where: \.isClip) ? videoLimit : fileLimit
         if assets.filter({ !$0.isUpload }).reduce(0, { $0 + $1.byteCount }) > limit {
             return "The attachments exceed this bot’s limit. Remove an attachment and try again."
         }
@@ -471,10 +471,12 @@ enum ChatMedia {
                 guard exportedDuration.isFinite, abs(exportedDuration - duration) <= min(0.25, duration * 0.02) else { continue }
                 let filename = "Video-" + UUID().uuidString.prefix(6) + ".mp4"
                 if uploadMax != nil, size > UploadFiles.inlineLimit {
-                    return try UploadFiles.adopt(target, filename: filename, mime: "video/mp4", move: true)
+                    var clip = try UploadFiles.adopt(target, filename: filename, mime: "video/mp4", move: true)
+                    clip.clip = true
+                    return clip
                 }
                 return SendAttachment(mime: "video/mp4", filename: filename,
-                                      base64: try Data(contentsOf: target).base64EncodedString())
+                                      base64: try Data(contentsOf: target).base64EncodedString(), clip: true)
             }
         }
         throw Failure.tooLarge

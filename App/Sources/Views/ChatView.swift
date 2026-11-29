@@ -1186,7 +1186,7 @@ struct ChatScreen: View {
                     return
                 }
                 pickedVideo = file
-                chooseVideo = true
+                offerVideo()
             } else {
                 let data = try await MediaImport.imageData(from: item)
                 try Task.checkCancellation()
@@ -1287,7 +1287,7 @@ struct ChatScreen: View {
                     guard !Task.isCancelled, account == app.inboxAccount else { try? FileManager.default.removeItem(at: snapshot); return }
                     discardVideo()
                     pickedVideo = snapshot
-                    chooseVideo = true
+                    offerVideo()
                 } catch {
                     if !(error is CancellationError) { chat.error = display(url) + ": " + error.localizedDescription }
                 }
@@ -1382,6 +1382,13 @@ struct ChatScreen: View {
                 appendMedia([clip], account: account)
             } catch { chat.error = error.localizedDescription }
         }
+    }
+
+    /// A picked video goes up as the original file, like T3: the agent decides how to watch it. Only an older Mac,
+    /// which can't take video files, still gets the clip / frames choice.
+    private func offerVideo() {
+        if mediaCapabilities?.videoFiles == true, mediaCapabilities?.maxUploadBytes != nil { prepareOriginal() }
+        else { chooseVideo = true }
     }
 
     /// The video as recorded, uploaded in resumable chunks. Hermes gets the real file and decides how to use it.

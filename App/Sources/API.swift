@@ -14,6 +14,8 @@ struct MediaCapabilities: Decodable {
     var maxMessageBytes: Int = 128 * 1024 * 1024
     /// The Mac takes photos as their original files (HEIC, PNG, ...), not only JPEG.
     var originalImages = false
+    /// The Mac hands any video file to the agent by path (newer bridges), so a picked video goes up as it is.
+    var videoFiles = false
     /// Hermes's native image limit per message (newer bridges). Bigger batches go as several messages.
     var nativeImages: Int? = nil
     /// Optional, from bridges that state them: the inline image cap, and the largest request body it reads.
@@ -27,6 +29,7 @@ struct MediaCapabilities: Decodable {
         case maxUploadBytes = "max_upload_bytes"
         case maxMessageBytes = "max_message_bytes"
         case originalImages = "original_images"
+        case videoFiles = "video_files"
         case nativeImages = "native_images"
         case maxImageBytes = "max_image_bytes"
         case maxBodyBytes = "max_body_bytes"
@@ -58,6 +61,7 @@ struct MediaCapabilities: Decodable {
         let message = try c.decodeIfPresent(Int.self, forKey: .maxMessageBytes) ?? 0
         if message > 0 { maxMessageBytes = message }
         originalImages = try c.decodeIfPresent(Bool.self, forKey: .originalImages) ?? false
+        videoFiles = try c.decodeIfPresent(Bool.self, forKey: .videoFiles) ?? false
         nativeImages = try c.decodeIfPresent(Int.self, forKey: .nativeImages)
         maxImageBytes = (try? c.decodeIfPresent(Int.self, forKey: .maxImageBytes)).flatMap { $0 > 0 ? $0 : nil }
         maxBodyBytes = (try? c.decodeIfPresent(Int.self, forKey: .maxBodyBytes)).flatMap { $0 > 0 ? $0 : nil }
@@ -1061,7 +1065,7 @@ final class API: @unchecked Sendable {
         }
         if !attachments.isEmpty {
             guard submission != nil else { throw APIError.badResponse }
-            if attachments.contains(where: { $0.mime == "video/mp4" }) { body["video_analysis_consent"] = true }
+            if attachments.contains(where: \.isClip) { body["video_analysis_consent"] = true }
             body["attachments"] = try await wire(attachments, progress: progress)
         }
         let action = submission == nil ? "send" : "send-once"
