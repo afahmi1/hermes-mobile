@@ -45,6 +45,7 @@ enum WhatsNew {
         WhatsNewRelease(build: 72, items: [
             WhatsNewItem(symbol: "doc.on.clipboard", text: "Pasted text opens to read first, with Copy"),
             WhatsNewItem(symbol: "photo.on.rectangle", text: "Photos upload at full size, exactly as taken"),
+            WhatsNewItem(symbol: "video", text: "Send any video or audio file; the agent watches it"),
             .fix("Opening a huge paste no longer freezes the app"),
         ]),
         WhatsNewRelease(build: 71, items: [
