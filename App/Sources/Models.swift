@@ -804,9 +804,13 @@ struct BridgeCapabilities: Decodable {
     var addons: Bool { features.contains("addons_v1") && canManageAddons == true }
     /// The bridge makes projects from chats (and on its own).
     var autoProjects: Bool { features.contains("auto_projects_v1") }
+    /// The bridge keeps a backup of unsent drafts (`/m/drafts`).
+    var drafts: Bool { features.contains("drafts_v1") }
+    /// This bridge install's own id: the same Mac whatever address or sign-in reaches it. Older bridges don't send it.
+    var bridgeID: String? = nil
     enum CodingKeys: String, CodingKey {
         case features, deviceID = "device_id", manageDevices = "manage_devices", canRestart = "can_restart"
-        case canManageAddons = "can_manage_addons"
+        case canManageAddons = "can_manage_addons", bridgeID = "bridge_id"
     }
 }
 

@@ -118,7 +118,7 @@ struct ChatListView: View {
                 .task(id: scenePhase) { if scenePhase == .active { await watchActivity() } }
                 // Returning from a chat is when a draft may have appeared or been sent.
                 .task(id: [String(navigation.wrappedValue.count), app.inboxAccount ?? ""]) {
-                    draftScopes = app.inboxAccount.map(ComposerDisk.shared.scopes) ?? []
+                    draftScopes = app.draftAccount.map(ComposerDisk.shared.scopes) ?? []
                 }
                 .confirmationDialog(pinGuard?.title ?? "", isPresented: Binding(get: { pinGuard != nil }, set: { if !$0 { pinGuard = nil } }),
                                     titleVisibility: .visible, presenting: pinGuard) { guarded in

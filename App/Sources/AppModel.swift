@@ -77,6 +77,12 @@ final class AppModel {
     @ObservationIgnored var inboxes: [String: InboxSnapshot] = [:]
     var inboxAccount: String? { Self.currentAccount }
     static var currentAccount: String? { API.shared.accountID }
+    /// Where this gateway's unsent drafts live. Keyed by the gateway's address, not the sign-in: signing out and in
+    /// again, an expired login or re-pairing with a new token all find the same drafts.
+    var draftAccount: String? { API.shared.baseURL.map { ComposerDisk.shared.key(for: $0) } }
+    /// Drafts an older build saved under a sign-in that can't be matched to one Mac (several gateways saved).
+    /// Settings offers to move them into the current gateway or delete them.
+    private(set) var recoverableDrafts: [ComposerDisk.Orphan] = []
 
     func inboxKey(profile: String?, filter: String) -> String? {
         inboxAccount.map { [$0, profile ?? "*", filter].joined(separator: "|") }
@@ -143,6 +149,9 @@ final class AppModel {
         savedGateways = accounts.servers
         if DemoMode.isOn { return }
         DevicePreferences.migrate(account: inboxAccount)
+        // Drafts older builds saved under a token (or any other sign-in) join this gateway's before a chat opens.
+        adoptDrafts()
+        if signedIn { Task { await learnBridge() } }
     }
 
     /// `prometheus://` links, so dictation keyboards (Hex, Zone) can bounce back here after recording and
@@ -283,8 +292,77 @@ final class AppModel {
         visibleChats.setObject(chat, forKey: draftKey as NSString)
     }
 
+    /// Retry every draft save that failed (phone locked, storage busy), then adopt any draft folder from another
+    /// sign-in, then send the Mac's backup copies. Runs on foreground, unlock, network change and sign-in.
     func retryDraftStorage() {
-        for chat in chats.values { chat.retryDraftStorage() }
+        ComposerDisk.shared.retryUnsaved()
+        for chat in Array(chats.values) + Array(newChats.values) { chat.retryDraftStorage() }
+        adoptDrafts()
+        DraftMirror.shared.flushAll()
+    }
+
+    /// Every gateway this phone knows, with the token-keyed folder names older builds used for it.
+    private var knownGateways: [ComposerDisk.Gateway] {
+        let disk = ComposerDisk.shared
+        var out = accounts.servers.map { url in
+            ComposerDisk.Gateway(key: disk.key(for: url), server: url,
+                                 legacyKeys: accounts.credential(url).map { [API.accountID(for: $0)] } ?? [])
+        }
+        if let server = API.shared.baseURL, let legacy = API.shared.accountID {
+            out.append(ComposerDisk.Gateway(key: disk.key(for: server), server: server, legacyKeys: [legacy]))
+        }
+        return out
+    }
+
+    /// Scan every draft folder on the phone and move each into the gateway it belongs to (see `ComposerDisk.adopt`).
+    /// Open chats whose drafts gained something reload them from disk, so nothing typed is overwritten.
+    func adoptDrafts() {
+        guard !DemoMode.isOn else { return }
+        let changed = ComposerDisk.shared.adopt(knownGateways, current: draftAccount)
+        recoverableDrafts = ComposerDisk.shared.orphans
+        guard !changed.isEmpty else { return }
+        for chat in Array(chats.values) + Array(newChats.values) where changed.contains(chat.draftKey ?? "") {
+            chat.reloadDraftFromDisk()
+        }
+    }
+
+    /// Move drafts from an earlier sign-in into the gateway signed in now (Settings).
+    func adoptRecoverableDrafts(_ id: String) {
+        guard let target = draftAccount else { return }
+        for chat in Array(chats.values) + Array(newChats.values) { chat.flushDraft() }
+        do { try ComposerDisk.shared.merge(id, into: target) } catch { return }
+        adoptDrafts()
+        for chat in Array(chats.values) + Array(newChats.values) { chat.reloadDraftFromDisk() }
+    }
+
+    func deleteRecoverableDrafts(_ id: String) {
+        ComposerDisk.shared.deleteAll(id)
+        recoverableDrafts = ComposerDisk.shared.orphans
+    }
+
+    /// Settings: "Delete Drafts on This Phone" for the gateway signed in now. The Mac's backup copies stay until
+    /// each chat's draft is sent or discarded there.
+    func deleteDraftsOnThisPhone() {
+        guard let account = draftAccount else { return }
+        ComposerDisk.shared.deleteAll(account)
+        for chat in Array(chats.values) + Array(newChats.values) { chat.discardDraftLocally() }
+    }
+
+    /// Ask the bridge for its id and whether it keeps draft backups. A folder from the same Mac under another
+    /// address is adopted once the id is known.
+    func learnBridge() async {
+        let api = API.shared
+        guard !DemoMode.isOn, let server = api.baseURL, let caps = try? await api.capabilities(), API.shared === api else { return }
+        DraftMirror.shared.setSupported(caps.drafts, server: server)
+        if let id = caps.bridgeID, ComposerDisk.shared.noteBridge(id, for: ComposerDisk.shared.key(for: server)) { adoptDrafts() }
+        DraftMirror.shared.flushAll()
+    }
+
+    /// Write every open chat's draft now (a long draft waits for a typing pause) and send backups to the Mac.
+    /// Before the app leaves the foreground and before the signed-in gateway changes.
+    func parkDrafts() {
+        for chat in Array(chats.values) + Array(newChats.values) { chat.flushDraft() }
+        DraftMirror.shared.flushAll()
     }
 
     var hasLiveRuns: Bool { chats.values.contains { $0.isRunning } || newChats.values.contains { $0.isRunning } }
@@ -307,8 +385,8 @@ final class AppModel {
         guard accounts.remember(canonical) else {
             throw APIError.http(0, "Unable to save this device’s sign-in in Keychain.")
         }
-        // The bridge issues opaque device grants. Only the identical origin and grant may
-        // reopen saved drafts or unconfirmed sends, even when two grants use the same URL.
+        // Unconfirmed sends and caches stay with the exact grant. Unsent drafts belong to the gateway: a new
+        // grant for the same address (re-pairing, signing in again) finds them.
         changeGateway(canonical)
     }
 
@@ -361,7 +439,7 @@ final class AppModel {
         let account = API.accountID(for: login)
         _ = accounts.forget(login.server)
         savedGateways = accounts.servers
-        ComposerDisk.shared.forget(account)
+        // Unsent drafts stay on this phone, keyed by the gateway, and come back on the next sign-in to it.
         DevicePreferences.forget(account)
         let client = API.shared
         async let revoke: Void? = try? client.revokeSavedDevice(login)
@@ -384,15 +462,17 @@ final class AppModel {
     func signOut() {
         if DemoMode.sample { return leaveSample() }
         if let server = API.shared.baseURL { _ = accounts.forget(server) }
+        // Unsent drafts are NOT deleted: they stay on this phone (and on the Mac's backup) keyed by the gateway,
+        // and reappear on the next sign-in to it. Deleting them is a separate choice in Settings.
         if let account = inboxAccount {
             Task { await InboxDisk.shared.forget(account) }
-            ComposerDisk.shared.forget(account)
             DevicePreferences.forget(account)
         }
         changeGateway(nil)
     }
 
     private func changeGateway(_ login: GatewayLogin?) {
+        parkDrafts()
         inboxPath.removeAll()
         for chat in chats.values { chat.cancelLocalFollow() }
         inboxes.removeAll()
@@ -416,6 +496,11 @@ final class AppModel {
         recentChatKeys.removeAll()
         visibleChats.removeAllObjects()
         catalogStore.reset()
+        // A new sign-in may be the same gateway as drafts saved under an older token: adopt them before any chat
+        // opens, then retry saves that failed while signed out, and learn the bridge's id.
+        ComposerDisk.shared.retryUnsaved()
+        adoptDrafts()
+        if login != nil { Task { await learnBridge() } }
     }
 
     // MARK: per-chat runtime choice (device-local mirror of the session lock in state.db)

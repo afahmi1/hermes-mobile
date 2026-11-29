@@ -67,6 +67,7 @@ struct HermesMobileApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .hermesNetworkChanged)) { _ in
                     // New network path: old sockets are bound to the old interface. Reconnect and send what's waiting.
+                    app.retryDraftStorage()
                     Task {
                         await API.shared.refreshConnections()
                         ActionQueue.shared.wake()
@@ -108,6 +109,10 @@ struct HermesMobileApp: App {
                 }
         }
         .onChange(of: phase) { old, now in
+            if now != .active {
+                // Every open chat's draft is written now and its backup sent to the Mac before iOS suspends us.
+                app.parkDrafts()
+            }
             if now == .background {
                 backgroundedAt = Date()
                 // Ask iOS for a little time so a live reply or an unsent message can finish going out.

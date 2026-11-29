@@ -23,6 +23,7 @@
 		38D5ABE86429FF25D8801AE5 /* ManagementAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7064B9C91B578271B8CD8CC /* ManagementAPI.swift */; };
 		3BBF682D7E5335FF09BD3930 /* Changelog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14ABEDE9E3F12DE6866644A0 /* Changelog.swift */; };
 		3BCA6C3D1DD5C5F3F281F37E /* AddonsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D71F10B6E419CFE471B991D0 /* AddonsView.swift */; };
+		4444E1982C8B43E18B697C3B /* DraftMirror.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14C08B6A83BC8185DDA27B07 /* DraftMirror.swift */; };
 		482564AE7EB3587E51D1112B /* WhatsNew.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66ACD344C8D0AAB1D4095EB2 /* WhatsNew.swift */; };
 		495F4675347EA814030B392F /* PerfHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF42159AB4F7119E82E66236 /* PerfHarness.swift */; };
 		4F01CC9DBF27354A9230DABF /* StatusModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 785C4DB8C31E64EB728F4674 /* StatusModel.swift */; };
@@ -64,6 +65,7 @@
 		1476455C52D00777817E0CF2 /* API.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = API.swift; sourceTree = "<group>"; };
 		149305800C6FA857809273F1 /* DeletionPinView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeletionPinView.swift; sourceTree = "<group>"; };
 		14ABEDE9E3F12DE6866644A0 /* Changelog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Changelog.swift; sourceTree = "<group>"; };
+		14C08B6A83BC8185DDA27B07 /* DraftMirror.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DraftMirror.swift; sourceTree = "<group>"; };
 		14C8B1B8E8B3163B6AA3C3AC /* WorkspaceEditorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceEditorViews.swift; sourceTree = "<group>"; };
 		253437064A2D952503C4677C /* ChatModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModel.swift; sourceTree = "<group>"; };
 		2C32D8FB93B9E6002372A230 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -133,6 +135,7 @@
 				253437064A2D952503C4677C /* ChatModel.swift */,
 				58F51569AD63B884F3438036 /* DemoServer.swift */,
 				A65F9AB1D73559C3D9D97606 /* DesignReview.swift */,
+				14C08B6A83BC8185DDA27B07 /* DraftMirror.swift */,
 				6686DC90CF4C5218AD9EE3C5 /* HermesMobileApp.swift */,
 				44E6169EEAB809871675DAC1 /* InboxCache.swift */,
 				70C90914453A6156397C039F /* KawaiiFilter.swift */,
@@ -311,6 +314,7 @@
 				D89CC64A6860A59B692B8DC3 /* DemoServer.swift in Sources */,
 				EEC89AC641DCF06A776F598D /* DesignReview.swift in Sources */,
 				08ED71C62E2C7AC742848AF9 /* DesignSystem.swift in Sources */,
+				4444E1982C8B43E18B697C3B /* DraftMirror.swift in Sources */,
 				8A4E00281757A01511A1DDD4 /* GodfireMark.swift in Sources */,
 				569136F100411902E2211011 /* HermesMobileApp.swift in Sources */,
 				F25287E5F6EA9306198EADD7 /* InboxCache.swift in Sources */,
