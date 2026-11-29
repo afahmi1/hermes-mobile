@@ -874,12 +874,20 @@ def transcribe_media(media, home, timeout=180):
     return media
 
 
+def _video_files(media):
+    """Mark staged MP4s as plain video files (no analysis consent), so the note hands them over by path."""
+    for item in media:
+        if item.get("mime") == bridge_media.MP4:
+            item["file"] = True
+    return media
+
+
 def _media_notes(media, images_by_path=False):
     """Text that hands staged files to the model by local path. Native image attachments need no note,
     except on a steer: Hermes's session.steer takes text only, so images are described by path too."""
     text = ""
     for item in media:
-        if item["mime"] == bridge_media.MP4:
+        if item["mime"] == bridge_media.MP4 and not item.get("file"):
             text += ("\n\nThe user attached a video clip and consented to auxiliary video processing. "
                      "Use video_analyze with video_url set to the following local file path to answer their question. "
                      "If analysis fails, explain the limitation. Local file path: " + json.dumps(item["path"]))
@@ -912,6 +920,12 @@ def _media_notes(media, images_by_path=False):
             if images_by_path or not item.get("native", True):
                 text += ("\n\nThe user attached an image named %s. It is saved at the following local path. "
                          "Use vision_analyze on it to see it. Local file path: %s" % (json.dumps(name), json.dumps(item["path"])))
+            continue
+        if str(item.get("mime") or "").startswith("video/"):
+            text += ("\n\nThe user attached a video named %s (%s, %s bytes, the original file). It is saved at the "
+                     "following local path. Watch it with video_analyze (video_url set to this path) if you have it, "
+                     "otherwise pull frames and the audio track with ffmpeg and look at those. Do not execute it. "
+                     "Local file path: %s" % (json.dumps(name), item["mime"], item.get("size", "?"), json.dumps(item["path"])))
             continue
         text += "\n\n" + _document_note(item, name)
     return text
@@ -983,16 +997,14 @@ def _document_note(item, name):
 
 
 def _follow_up_frames(attachments):
-    """Decoded follow-up attachments. Clips need the consent flow of a new message, so they are refused here."""
+    """Decoded follow-up attachments. A follow-up never carries video-analysis consent, so an MP4 here is an ordinary
+    video file handed over by path, like any other video."""
     if not attachments:
         return []
     try:
-        frames = bridge_media.decode(attachments)
+        return bridge_media.decode(attachments, clips=False)
     except bridge_media.MediaError as exc:
         raise TurnError(str(exc)) from None
-    if any(frame[3] == bridge_media.MP4 for frame in frames):
-        raise TurnError("Send a video clip as a new message so you can choose how Hermes processes it.")
-    return frames
 
 
 def _frames_digest(frames):
@@ -1323,13 +1335,15 @@ def start_primary(profile, home, sid, text, choice, submission, project, directo
     except (TypeError, ValueError):
         raise TurnError("A stable submission UUID is required.")
     choice = clean_choice(choice)
+    # An MP4 is a video-analysis clip only when the phone asked for one (video_consent). Otherwise it is a plain
+    # video file, like a .mov, and the agent decides how to watch it. Refusing it because this bot's model has no
+    # native video meant screen recordings could not be sent at all.
+    consented = video_consent is True
     try:
-        frames = bridge_media.decode(attachments)
+        frames = bridge_media.decode(attachments, clips=consented)
     except bridge_media.MediaError as exc:
         raise TurnError(str(exc)) from None
-    clip = bool(frames and frames[0][3] == bridge_media.MP4)
-    if clip and video_consent is not True:
-        raise TurnError("Select the clip option to allow auxiliary video processing.")
+    clip = bool(consented and frames and frames[0][3] == bridge_media.MP4)
     digest = bridge_receipts.fingerprint(profile, sid, text, choice, project, frames)
     journal = primary_journal(directory)
     # Probe outside the global admission lock. A retry of an existing request
@@ -1357,7 +1371,7 @@ def start_primary(profile, home, sid, text, choice, submission, project, directo
         turn.id, turn.submission, turn.journal = id, id[5:], journal
         turn.device_id = device_id  # before it runs: a reply that ends at once still pushes only to its sender
         try:
-            turn.media = transcribe_media(bridge_media.stage(frames, home), home)
+            turn.media = transcribe_media(bridge_media.stage(frames, home) if clip else _video_files(bridge_media.stage(frames, home)), home)
             journal.create(turn, digest, _turn_text(turn))
         except BaseException:
             bridge_media.discard(turn.media)
@@ -1513,7 +1527,7 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
                 # A lost steer acknowledgment must never allow mixed project output to be captured.
                 await asyncio.to_thread(turn.journal.suppress_capture, turn)
                 turn.steered = True
-            staged = await asyncio.to_thread(lambda: transcribe_media(bridge_media.stage(frames, turn.home), turn.home)) if frames else []
+            staged = await asyncio.to_thread(lambda: transcribe_media(_video_files(bridge_media.stage(frames, turn.home)), turn.home)) if frames else []
             try:
                 result = await _rpc(client, "session.steer", session_id=turn.canonical_sid,
                                     text=(text + _media_notes(staged, images_by_path=True)).strip(),
@@ -1542,7 +1556,7 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
         delivery.add_done_callback(forget_failure)
         return await asyncio.shield(delivery)
 
-    staged = await asyncio.to_thread(lambda: transcribe_media(bridge_media.stage(frames, turn.home), turn.home)) if frames else []
+    staged = await asyncio.to_thread(lambda: transcribe_media(_video_files(bridge_media.stage(frames, turn.home)), turn.home)) if frames else []
     images = [m for m in staged if m["mime"] == bridge_media.JPEG and m.get("native", True)]
     runtime = _admission_runtime(choice)
     if runtime:

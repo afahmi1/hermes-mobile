@@ -356,7 +356,9 @@ def _validate_clip(raw):
         raise ValueError
 
 
-def decode(items):
+def decode(items, clips=True):
+    """Decode a send's attachments. With clips=False (no video-analysis consent) an MP4 is an ordinary file like any
+    other video: no one-clip rule, no clip validation, handed to the agent by path."""
     if items is None or items == []:
         return []
     if not isinstance(items, list) or not 1 <= len(items) <= MAX_ITEMS:
@@ -368,10 +370,10 @@ def decode(items):
             # Uploaded ahead (bridge_uploads): verified by SHA-256 there, outside the inline budget.
             if not valid_name(item["filename"]) or not valid_mime(item["mime"]):
                 raise MediaError("Invalid attachment name or type.")
-            if item["mime"] == MP4 and len(items) != 1:
+            if clips and item["mime"] == MP4 and len(items) != 1:
                 raise MediaError("Attach one MP4 clip, or up to %d other files." % MAX_ITEMS)
             name, digest, path, mime = _uploaded(item)
-            if mime == MP4:
+            if clips and mime == MP4:
                 import mmap
                 try:
                     with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as view:
@@ -389,7 +391,7 @@ def decode(items):
         name, encoded, mime = item["filename"], item["base64"], item["mime"]
         if not isinstance(mime, str) or not MIME.match(mime):
             raise MediaError("Attach files with a valid media type.")
-        if mime == MP4 and len(items) != 1:
+        if clips and mime == MP4 and len(items) != 1:
             raise MediaError("Attach one MP4 clip, or up to %d other files." % MAX_ITEMS)
         name = clean_name(name)
         if name is None:
@@ -402,7 +404,7 @@ def decode(items):
                 raise ValueError
         except ValueError:
             raise MediaError("Invalid or oversized media data.") from None
-        if mime == MP4:
+        if clips and mime == MP4:
             try:
                 _validate_clip(raw)
             except ValueError:
