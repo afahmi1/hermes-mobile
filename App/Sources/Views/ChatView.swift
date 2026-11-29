@@ -204,15 +204,11 @@ struct ChatScreen: View {
                         }
                         .padding(.horizontal, 12)
                     }
-                    if let s = chat.status {
-                        // Tucked under the reply it belongs to, and the list's own spacing isn't added again below
-                        // it: the thinking line sits right above the message box.
-                        ThinkingStatus(chat: chat, status: s)
-                        .padding(.horizontal, 16).padding(.top, -6).id("status")
-                    }
+                    // The working row (fish and status line) is not in the list: it sits above the message box, like a
+                    // typing indicator, and the box's inset makes room for it. The tool summary stays inline.
                     Color.clear.frame(height: 1).padding(.top, -HMDesign.medium).id("bottom")
                 }
-                // Tight at the bottom: the newest line (or the thinking row) sits just above the composer.
+                // Tight at the bottom: the newest line sits just above the working row or the message box.
                 .padding(.top, 12).padding(.bottom, 4)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -645,6 +641,13 @@ struct ChatScreen: View {
 
     private var composer: some View {
         VStack(spacing: HMDesign.micro) {
+            if let s = chat.status {
+                // Pinned above the queued messages and the field while a reply runs, where a typing indicator
+                // goes. Part of the bottom inset, so the transcript's last line is never under it.
+                ThinkingStatus(chat: chat, status: s)
+                    .padding(.horizontal, 16).padding(.top, 2)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
             if let e = chat.error {
                 HStack(alignment: .top) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(HMDesign.caution).accessibilityHidden(true)
@@ -789,6 +792,7 @@ struct ChatScreen: View {
             }
         }
         .padding(.top, HMDesign.micro)
+        .animation(reduceMotion ? nil : HMMotion.standard, value: chat.status != nil)
         .hmBar(.top)
     }
 

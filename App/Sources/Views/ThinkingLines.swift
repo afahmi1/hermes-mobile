@@ -132,7 +132,7 @@ enum ThinkingLines {
     }
 }
 
-/// The status row under a running reply. Tap it to read Hermes's thinking as it streams.
+/// The working row above the message box while a reply runs. Tap it to read Hermes's thinking as it streams.
 struct ThinkingStatus: View {
     @Bindable var chat: ChatModel
     let status: String
@@ -209,6 +209,12 @@ struct ThinkingStatus: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // One element with a stable name: the rolling phrase changes every few seconds and would otherwise be
+        // read out as a new label each time. What Hermes is doing is the value.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Hermes is working")
+        .accessibilityValue(status)
+        .accessibilityAddTraits(.isButton)
         .accessibilityHint("Shows Hermes's thinking")
         .sheet(isPresented: $showThinking) { ThinkingSheet(chat: chat) }
     }
