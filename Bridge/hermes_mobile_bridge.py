@@ -495,6 +495,8 @@ def _turn_event(turn, name, fields):
 
 if turns:
     turns.EVENT_HOOK = _turn_event
+    # The phone-turn marker names the phone that sent the turn (bridge_phone_context).
+    turns.phone_context.DEVICE_NAME = lambda did: next((d["name"] for d in devices().active() if d["id"] == did), None)
 
 
 def make_token(device, owner=False, method="local", pair_code=None):
