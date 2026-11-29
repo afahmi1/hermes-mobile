@@ -47,6 +47,7 @@ enum WhatsNew {
             WhatsNewItem(symbol: "photo.on.rectangle", text: "Photos upload at full size, exactly as taken"),
             WhatsNewItem(symbol: "video", text: "Send any video or audio file; the agent watches it"),
             .fix("Opening a huge paste no longer freezes the app"),
+            .fix("Chats open on the newest message"),
         ]),
         WhatsNewRelease(build: 71, items: [
             WhatsNewItem(symbol: "fish", text: "Hermes's working indicator now sits above the message box"),
