@@ -107,6 +107,7 @@ enum MediaImportTests {
 
         try fullResolutionPhotos()
         try originalPhotos()
+        try fullSizeBatches()
         try attachmentFixes(directory)
         print("Media import decode, paste split, source types and budget boundaries passed")
     }
@@ -173,6 +174,38 @@ enum MediaImportTests {
         let p = try ChatMedia.original(from: png, uploadMax: 1 << 30, budget: 1 << 30)
         precondition(p.mime == "image/png" && p.filename.hasSuffix(".png"), "a PNG stays a PNG")
         print("Original photos: HEIC and PNG sent as themselves, over-budget falls back to a fitted JPEG")
+    }
+
+    /// A Mac that takes originals stages each uploaded photo by itself and never refuses their total, so every
+    /// photo in a 20-photo batch keeps its full size: no per-photo share, no batch refusal. An older Mac still
+    /// fits photos to Hermes's per-message cap.
+    static func fullSizeBatches() throws {
+        let gb2 = 2 * 1024 * 1024 * 1024, mb128 = 128 * 1024 * 1024
+        // 20 photos: the old share was 128 MB * 0.9 / 20, about 5.8 MB each, so a 48 MP shot or ProRAW was shrunk.
+        precondition(ChatMedia.photoBudget(uploadMax: gb2, messageMax: mb128, inDraft: 0, share: 20, originals: true) == gb2,
+                     "originals: each photo gets the whole upload limit")
+        precondition(ChatMedia.photoBudget(uploadMax: gb2, messageMax: mb128, inDraft: 100 * 1024 * 1024, share: 20,
+                                           originals: true) == gb2, "photos already in the draft don't shrink the next")
+        let old = ChatMedia.photoBudget(uploadMax: gb2, messageMax: mb128, inDraft: 0, share: 20, originals: false)
+        precondition(old == mb128 * 9 / 10 / 20, "an older Mac keeps the shared budget")
+        precondition(ChatMedia.photoBudget(uploadMax: nil, messageMax: mb128, inDraft: 0, share: 1, originals: true) == mb128 * 9 / 10,
+                     "no resumable uploads: originals can't apply")
+        precondition(ChatMedia.photoBudget(uploadMax: gb2, messageMax: mb128, inDraft: mb128, share: 4, originals: false) == 2 * 1024 * 1024,
+                     "the shared budget never drops under 2 MB")
+
+        // Twenty 40 MB uploaded originals (800 MB) pass on a Mac that takes originals, and are refused on one that doesn't.
+        var big: [SendAttachment] = []
+        for i in 0..<20 {
+            var a = SendAttachment(mime: "image/heic", filename: "IMG_\(i).heic", base64: "")
+            a.localFile = "IMG_\(i).heic"; a.size = 40 * 1024 * 1024
+            big.append(a)
+        }
+        precondition(AttachmentSelection.issue(big, fileLimit: 4 << 20, videoLimit: 4 << 20, uploadLimit: gb2,
+                                               messageLimit: mb128, originals: true) == nil,
+                     "originals: 800 MB of uploaded photos is one message")
+        precondition(AttachmentSelection.issue(big, fileLimit: 4 << 20, videoLimit: 4 << 20, uploadLimit: gb2,
+                                               messageLimit: mb128) != nil, "an older Mac still refuses past its cap")
+        print("Full-size batches: 20 originals keep their size on a Mac that takes originals; older Macs share the cap")
     }
 
     /// Limits, names, real types, huge photos, thumbnails from files, and packages from Files.
