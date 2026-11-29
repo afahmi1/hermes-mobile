@@ -143,6 +143,7 @@ struct ChatScreen: View {
     }
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.undoManager) private var undoManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -387,14 +388,18 @@ struct ChatScreen: View {
         } message: { pending in Text(pending.message) }
         .sheet(isPresented: $showCommands) {
             CommandsSheet(commands: chat.slashCommands, skills: chat.skillDetails, pick: { name in
-                chat.draft = "/" + name + " "
+                chat.replaceDraft(with: "/" + name + " ")
+                registerDraftUndo()
             }, usePrompt: { text, now in
                 if now && !chat.isRunning && chat.draftAttachments.isEmpty && chat.draft.isEmpty {
                     chat.draft = text
                     send()
-                } else if now && chat.isRunning {
+                } else if now && chat.isRunning && chat.draftIsBlank && chat.draftAttachments.isEmpty {
                     chat.draft = text
                     followUp("queue")
+                } else if now && chat.isRunning {
+                    // Queue the saved prompt by itself: the message box keeps what you were writing.
+                    Task { _ = await chat.enqueue(text, mode: "queue", attachments: []) }
                 } else {
                     chat.draft = chat.draft.isEmpty ? text : chat.draft + "\n\n" + text
                 }
@@ -676,6 +681,7 @@ struct ChatScreen: View {
             if chat.queue?.paused == true { QueuePausedBanner(chat: chat) }
             if !chat.outgoing.isEmpty { OutboxTray(chat: chat) }
             scheduledTray
+            if let replaced = chat.replacedDraft { ReplacedDraftBar(chat: chat, replaced: replaced) }
             draftShelf
             if chat.isRunning, let notice = chat.runtimeNotice {
                 Text(notice).font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
@@ -888,11 +894,19 @@ struct ChatScreen: View {
         return chat.draft.utf8.lazy.filter { $0 == 10 }.prefix(2).count >= 2
     }
 
+    /// The system Undo brings back a draft that Edit as New Message or a picked command replaced.
+    private func registerDraftUndo() {
+        guard chat.replacedDraft != nil else { return }
+        undoManager?.registerUndo(withTarget: chat) { $0.undoReplace() }
+        undoManager?.setActionName("Replace Draft")
+    }
+
     static func hideKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
-    /// Quote prepends to the draft; Edit replaces it (asking nothing: the old draft is one Undo away in the field).
+    /// Quote prepends to the draft; Edit replaces it. A replaced draft is never lost: it is kept on the chat and
+    /// comes back from the "Draft replaced · Undo" bar or the system Undo (shake, three-finger swipe).
     private func compose(_ text: String, replace: Bool) {
         // A reply quote becomes a compact chip, not raw "> " lines in the box.
         if !replace, text.hasPrefix("> ") {
@@ -904,10 +918,16 @@ struct ChatScreen: View {
         }
         if replace, chat.restoreReplies(from: text) {
             // Editing a sent reply: each quote goes back into a pill with its words, the last words into the box.
+            registerDraftUndo()
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             return
         }
-        chat.draft = replace || chat.draft.isEmpty ? text : text + chat.draft
+        if replace || chat.draft.isEmpty {
+            chat.replaceDraft(with: text)
+            registerDraftUndo()
+        } else {
+            chat.draft = text + chat.draft
+        }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -1533,6 +1553,37 @@ struct ChatScreen: View {
 }
 
 /// A collapsed long paste, editable and removable before send.
+/// "Draft replaced · Undo": shown for a few seconds after something replaced a non-empty draft.
+private struct ReplacedDraftBar: View {
+    let chat: ChatModel
+    let replaced: ChatModel.ReplacedDraft
+    @State private var visible = true
+
+    var body: some View {
+        Group {
+            if visible { bar }
+        }
+        .task(id: replaced.at) {
+            visible = true
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { visible = false }
+        }
+    }
+
+    private var bar: some View {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.uturn.backward.circle").foregroundStyle(HMDesign.accent)
+                Text("Draft replaced").font(.subheadline)
+                Spacer(minLength: 8)
+                Button("Undo") { chat.undoReplace() }.font(.subheadline.weight(.semibold))
+                    .accessibilityHint("Puts back the draft you were writing")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(HMDesign.panel, in: Capsule())
+            .padding(.horizontal, 16)
+    }
+}
+
 struct PasteChip: View {
     @Binding var text: String
     let remove: () -> Void
