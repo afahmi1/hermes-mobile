@@ -38,6 +38,15 @@ iPhone app (App/)  ──HTTPS over Tailscale──▶  bridge (Bridge/, port 91
      changed setting or port, or an unloaded job still does bootout and bootstrap. On Linux it runs `daemon-reload`
      only when the unit changed, and always restarts. The installer prints which path it took.
    * The installer keeps the three newest releases and never deletes one that a service still runs from.
+   * **Phone note plugin.** Both installers (and `Windows\Update-HermesMobile.ps1`) also copy the `prometheus-phone`
+     Hermes plugin (`Bridge/hermes_plugin/prometheus-phone`) into the `plugins/` folder of the Hermes home and of every
+     profile, and enable it with `hermes plugins enable prometheus-phone`. For each turn it submits, the bridge writes a
+     marker to `$HERMES_HOME/mobile/phone-turns/` and removes it when the turn ends; the plugin's `pre_llm_call` hook
+     then adds a short note to that turn's user message (never the system prompt), telling the agent the reply will be
+     read on a phone: show file contents inline instead of bare paths, commands in code blocks, no `::preview`
+     widgets. Desktop turns in the same chat get nothing. Hermes loads a new or changed plugin when the gateway
+     restarts (`hermes plugins enable` asks a running gateway to load a first install at once). The doctor's
+     `phone-note` line says whether every bot has it.
    * Optional: `Status/install.sh` (macOS) adds the status dashboard on port 9230.
 2. **Put it on the tailnet:** `tailscale serve --bg --https=10001 http://127.0.0.1:9131`
 3. **Check everything:** `Bridge/run-bridge.sh --doctor`. On Windows: `Windows\Start-HermesMobile.ps1 -Service Bridge --doctor`.
