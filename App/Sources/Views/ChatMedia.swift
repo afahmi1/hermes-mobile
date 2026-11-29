@@ -509,11 +509,6 @@ enum ChatMedia {
 }
 
 
-/// T3-style long pastes: a paste this big leaves the composer and rides as a removable chip,
-/// sent with the next message instead of flooding the text field.
-enum PasteSplit {
-    static func collapse(_ pasted: String) -> Bool { pasted.count >= 2_000 }
-}
 
 struct CameraPhoto: UIViewControllerRepresentable {
     let picked: (UIImage?) -> Void

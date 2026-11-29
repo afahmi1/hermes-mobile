@@ -42,6 +42,12 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 72, items: [
+            WhatsNewItem(symbol: "doc.on.clipboard", text: "Pasted text opens to read first, with Copy"),
+            WhatsNewItem(symbol: "photo.on.rectangle", text: "Photos upload at full size, exactly as taken"),
+            WhatsNewItem(symbol: "video", text: "Send any video or audio file; the agent watches it"),
+            .fix("Opening a huge paste no longer freezes the app"),
+        ]),
         WhatsNewRelease(build: 71, items: [
             WhatsNewItem(symbol: "fish", text: "Hermes's working indicator now sits above the message box"),
             .fix("Opening a chat lands on the last message"),
