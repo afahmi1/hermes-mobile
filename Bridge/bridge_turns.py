@@ -24,6 +24,7 @@ import inspect
 import functools
 import bridge_receipts
 import bridge_media
+import bridge_phone_context as phone_context
 import json
 import os
 import sys
@@ -594,6 +595,10 @@ class Turn:
         self.watchers = {}
         self.notified = False
         self.alerted = set()
+        # Phone-turn markers (bridge_phone_context): the files that tell Hermes this turn came from the phone.
+        self.phone_key = None
+        self.phone_sids = []
+        self.phone_marks = set()
 
     def attach(self, device):
         with self.cond:
@@ -1023,6 +1028,9 @@ async def _drive_connection(turn: Turn):
         if images:
             params["attachments"] = [{"path": m["path"], "mime": m["mime"]} for m in images]
         params.update(turn.runtime if turn.runtime is not None else _admission_runtime(turn.choice))
+        # Before the submit (or while a queued one waits): Hermes reads this at the turn's start to know it's
+        # writing for a phone. Under every id the turn may run as.
+        await asyncio.to_thread(phone_context.mark, turn, turn.sid, canonical, snapshot.get("stored_session_id"))
         if following_queue:
             if await _recover_gap(c, turn, snapshot):
                 return
@@ -1065,6 +1073,7 @@ async def _drive_connection(turn: Turn):
             except asyncio.TimeoutError:
                 if not following_queue and not turn.journal:
                     raise
+                await asyncio.to_thread(phone_context.refresh, turn)  # a queued turn may wait longer than a marker lives
                 if await _recover_gap(c, turn):
                     return
                 continue
@@ -1203,6 +1212,7 @@ async def _drive(turn: Turn):
                   "%s: %s" % (type(e).__name__, str(e)[:300]))
     finally:
         turn.client = None
+        phone_context.clear(turn)
         ws = turn.workspace
         if ws and not turn.captured:
             turn.captured = True
@@ -1416,7 +1426,9 @@ def purge():
 
 
 def stop(turn: Turn):
-    return run(_interrupt(turn))
+    result = run(_interrupt(turn))
+    phone_context.clear(turn)
+    return result
 
 
 async def _answer(turn, prompt_id, answer, generation):
@@ -1541,17 +1553,24 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
               "submission_id": submission, **runtime}
     if images:
         params["attachments"] = [{"path": m["path"], "mime": m["mime"]} for m in images]
+    # The queued message is a phone turn of its own: mark it before Hermes can start it. Its Turn object only
+    # exists once admitted, so the marker starts on a holder the Turn adopts below.
+    marker = phone_context.Holder(turn.home, turn.device_id, "q_" + submission)
+    await asyncio.to_thread(phone_context.mark, marker, turn.sid, turn.canonical_sid)
     try:
         receipt = await _rpc(client, "prompt.submit", **params)
     except BaseException:
+        phone_context.clear(marker)
         await asyncio.to_thread(bridge_media.discard, staged)
         raise
     admission = receipt.get("admission_id")
     if not admission or receipt.get("status") not in ("queued", "started", "terminal"):
+        phone_context.clear(marker)
         await asyncio.to_thread(bridge_media.discard, staged)
         raise TurnError("Hermes could not confirm admission. Check the chat before retrying.", 409)
     if receipt.get("status") == "terminal" and receipt.get("outcome") and receipt["outcome"] not in _DELIVERED:
         # Hermes's idempotency handed back an earlier, cancelled admission under this id: nothing was queued now.
+        phone_context.clear(marker)
         await asyncio.to_thread(bridge_media.discard, staged)
         raise TurnError("submission_reused: this message was cancelled earlier under the same id. "
                         "Send it again as a new message.", 409)
@@ -1570,10 +1589,13 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
             queued.admission = admission
             queued.submission = submission
             queued.device_id = turn.device_id  # a queued reply's push goes to whoever sent the turn it follows
+            phone_context.adopt(queued, marker)
             if receipt.get("status") == "started":
                 queued.generation = receipt.get("execution_generation")
             TURNS[queued.id] = queued
     if raced:
+        if raced.phone_key != marker.phone_key:
+            phone_context.clear(marker)  # the Turn already following this admission keeps its own marker
         await asyncio.to_thread(bridge_media.discard, [m for m in staged if m not in images])
         return {"status": "queued", "turn_id": raced.id, "attachments": len(raced.media), "admission_id": admission}
     asyncio.create_task(_drive(queued))
@@ -1805,6 +1827,7 @@ async def _queue_action(home, profile, sid, admission, action, text=None, submis
             # Same reply bubble on the phone, now following the edited admission.
             t.admission, t.text, t.submission, t.frozen_text = new, text.strip(), submission, None
         elif action == "cancel" and result.get("status") == "terminal":
+            phone_context.clear(t)
             t.retired = True
             t.push("run.cancelled", output="")
             t.finish()
