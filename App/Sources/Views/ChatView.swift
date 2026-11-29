@@ -68,6 +68,8 @@ struct ChatScreen: View {
     @State private var landing: Task<Void, Never>?
     @State private var staleNote = false
     @State private var latestJump = 0
+    /// Bumped by `land`: an unanimated scroll to the measured end of the content (iOS 18).
+    @State private var landSnap = 0
     @State private var pathPreview: URL?
     @State private var revealTimes = false
     @State private var showPicker = false
@@ -215,7 +217,7 @@ struct ChatScreen: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .modifier(ReadingPosition(followLatest: $followLatest, away: $awayFromLatest, threshold: latestThreshold,
-                                      jumpTick: latestJump, pastEnd: { land(proxy) }))
+                                      jumpTick: latestJump, snapTick: landSnap, pastEnd: { land(proxy) }))
             .modifier(LatestControl(away: awayFromLatest, count: chat.items.count,
                                     unseen: $unseenSinceAway) {
                 followLatest = true
@@ -1000,13 +1002,23 @@ struct ChatScreen: View {
     /// six of them back to back (appear, first page, reload, each with two retries), which the phone's hang
     /// reports showed as the same layout pass running three times in a row. Now: land now, settle once.
     private func land(_ proxy: ScrollViewProxy) {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "HMLogGeo") { NSLog("HMGEO land") }
+        #endif
         followLatest = true
         landing?.cancel()
         proxy.scrollTo("bottom", anchor: .bottom)
         landing = Task {
             try? await Task.sleep(for: .milliseconds(350))   // rows have measured themselves by now
             guard !Task.isCancelled, followLatest else { return }
-            proxy.scrollTo("bottom", anchor: .bottom)
+            if #available(iOS 18.0, *) {
+                // The measured end of the content. Scrolling to the bottom marker again aimed with the message box's
+                // height from before a queued card or the working row appeared, and settled up to 110 pt short:
+                // the last lines sat under the box.
+                landSnap &+= 1
+            } else {
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
         }
     }
 
@@ -3570,6 +3582,8 @@ struct ReadingPosition: ViewModifier {
     var threshold: CGFloat = 600
     /// Bumped by the Latest button.
     var jumpTick = 0
+    /// Bumped by a landing: go to the measured end at once.
+    var snapTick = 0
     /// The list parked itself past its last row (a blank screen): land again.
     var pastEnd: () -> Void = {}
     /// True while your finger or a flick is moving the list. Growing content alone never stops following.
@@ -3578,14 +3592,14 @@ struct ReadingPosition: ViewModifier {
     @State private var lastRescue = Date.distantPast
     /// Scroll bookkeeping that must not re-render anything (a plain reference, not observed state).
     @State private var track = Track()
-    final class Track { var gap: CGFloat = 0; var rescueQueued = false }
+    final class Track { var gap: CGFloat = 0; var rescueQueued = false; var geometry: ChatLanding.Geometry? }
 
     @State private var snapToEnd = false
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content
-                .modifier(SnapToEnd(trigger: snapToEnd, jump: jumpTick))
+                .modifier(SnapToEnd(trigger: snapToEnd, jump: jumpTick, land: snapTick))
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 // Following the newest message, content that changes size (the saved copy replaced by the fresh page,
                 // the message box growing with a long draft) keeps the BOTTOM in place. Anchoring the top there is
@@ -3593,7 +3607,7 @@ struct ReadingPosition: ViewModifier {
                 .defaultScrollAnchor(followLatest ? .bottom : .top, for: .sizeChanges)
                 // Distance from the bottom of what you can see (the top of the message box) to the end of the content:
                 // 0 at the bottom, negative when parked below the last message.
-                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                .onScrollGeometryChange(for: ChatLanding.Geometry.self) { geo in
                     #if DEBUG
                     if UserDefaults.standard.bool(forKey: "HMLogGeo") {
                         NSLog("HMGEO content=%.0f offset=%.0f container=%.0f insetTop=%.0f insetBottom=%.0f visible=%.0f/%.0f",
@@ -3602,26 +3616,31 @@ struct ReadingPosition: ViewModifier {
                     }
                     #endif
                     // containerSize is the visible band between the header and the message box; contentOffset is
-                    // measured from under the header. So the content's end is at offset + top inset + container.
-                    // (Leaving out the top inset skewed every threshold by the header and pinned banner's height,
-                    // ~170 pt: the blank-below-the-chat rescue only fired ~290 pt into empty space.)
-                    return geo.contentSize.height - (geo.contentOffset.y + geo.contentInsets.top + geo.containerSize.height)
-                } action: { _, gap in
+                    // measured from under the header. ChatLanding.gap turns these into the distance to the end.
+                    return ChatLanding.Geometry(content: geo.contentSize.height, offset: geo.contentOffset.y,
+                                                insetTop: geo.contentInsets.top, container: geo.containerSize.height)
+                } action: { _, geometry in
+                    let gap = ChatLanding.gap(geometry)
+                    let step = ChatLanding.step(from: track.geometry, to: geometry, following: followLatest,
+                                                userScrolling: userScrolling)
+                    track.geometry = geometry
                     let far = gap > threshold
                     if far != away { away = far }
-                    let bottom = gap < 80
+                    let bottom = gap < ChatLanding.followZone
                     if bottom != atBottom { atBottom = bottom }
                     if bottom { if !followLatest { followLatest = true } }
                     else if userScrolling { followLatest = false }
-                    // Far below the content with nobody scrolling: a lazy list that measured short. Never a reading spot.
                     track.gap = gap
-                    if gap < -24, !userScrolling, followLatest {
-                        // Parked below the last message (the blank screen on open): go to the real end of the content
-                        // at once. This uses the measured content size, not the lazy list's estimated row heights,
-                        // so it lands even when scrolling to the bottom marker overshot.
+                    if step.snap {
+                        // Parked below the last message (the blank screen on open), or the band above the message
+                        // box changed height (the working row or a queued card): go to the real end of the content.
+                        // This uses the measured content size, not the lazy list's estimated row heights.
+                        #if DEBUG
+                        if UserDefaults.standard.bool(forKey: "HMLogGeo") { NSLog("HMGEO snap gap=%.0f", gap) }
+                        #endif
                         snapToEnd.toggle()
                     }
-                    if gap < -120, !userScrolling {
+                    if step.rescue {
                         if Date().timeIntervalSince(lastRescue) > 1 {
                             lastRescue = Date()
                             pastEnd()
@@ -3632,7 +3651,7 @@ struct ReadingPosition: ViewModifier {
                             Task { @MainActor in
                                 try? await Task.sleep(for: .seconds(1.05))
                                 track.rescueQueued = false
-                                if track.gap < -120, !userScrolling { lastRescue = Date(); pastEnd() }
+                                if track.gap < ChatLanding.rescuePastEnd, !userScrolling { lastRescue = Date(); pastEnd() }
                             }
                         }
                     }
@@ -3653,6 +3672,7 @@ struct ReadingPosition: ViewModifier {
 private struct SnapToEnd: ViewModifier {
     var trigger: Bool
     var jump: Int = 0
+    var land: Int = 0
     @State private var position = ScrollPosition(edge: .bottom)
 
     func body(content: Content) -> some View {
@@ -3660,6 +3680,7 @@ private struct SnapToEnd: ViewModifier {
             .scrollPosition($position)
             .onChange(of: trigger) { _, _ in position.scrollTo(edge: .bottom) }
             .onChange(of: jump) { _, _ in withAnimation(HMMotion.standard) { position.scrollTo(edge: .bottom) } }
+            .onChange(of: land) { _, _ in position.scrollTo(edge: .bottom) }
     }
 }
 
