@@ -258,6 +258,20 @@ struct ChatScreen: View {
             .task {
                 let kb = UserDefaults.standard.integer(forKey: "HMDemoDraft")
                 if kb > 0, chat.draft.isEmpty { chat.draft = PerfHarness.draft(kb: kb) }
+                PasteProbe.startMonitor()
+                let lines = PasteProbe.seedLines
+                NSLog("HMPASTE seed %d (had %d)", lines, chat.pastedTexts.count)
+                if lines > 0, !chat.pastedTexts.contains(where: { !$0.isQuote }) {
+                    chat.pastedTexts.append(PastedText(text: PasteProbe.text(lines: lines)))
+                }
+                let ingest = PasteProbe.ingestLines
+                if ingest > 0 {
+                    let pasted = PasteProbe.text(lines: ingest)
+                    try? await Task.sleep(for: .seconds(2))
+                    PasteProbe.tap()
+                    PasteProbe.time("ingest") { if PasteSplit.collapse(pasted) { chat.absorbPaste(pasted) } }
+                    PasteProbe.markNextFrame("ingest first frame")
+                }
                 await PerfHarness.run(proxy) { chat.items.map(\.id) }
             }
             #endif
@@ -620,10 +634,11 @@ struct ChatScreen: View {
             ScrollView(.horizontal) {
                 HStack {
                     ForEach(chat.pastedTexts.filter { !$0.isQuote }) { chunk in
-                        PasteChip(text: Binding(get: { chat.pastedTexts.first { $0.id == chunk.id }?.text ?? "" },
-                                               set: { value in
-                                if let index = chat.pastedTexts.firstIndex(where: { $0.id == chunk.id }) { chat.pastedTexts[index].text = value }
-                            })) {
+                        // The chip gets the paste by value and saves through a closure: no binding for SwiftUI to
+                        // read (and compare) on every update, and the sheet writes back once, on close.
+                        PasteChip(chunk: chunk, save: { value in
+                            if let index = chat.pastedTexts.firstIndex(where: { $0.id == chunk.id }) { chat.pastedTexts[index].text = value }
+                        }) {
                             chat.removePastedText(chunk.id)
                         }
                     }
@@ -1623,62 +1638,205 @@ private struct ReplacedDraftBar: View {
 }
 
 struct PasteChip: View {
-    @Binding var text: String
+    let chunk: PastedText
+    let save: (String) -> Void
     let remove: () -> Void
-    @State private var editing = false
+    @State private var open = false
 
     var body: some View {
+        // Every number here was counted once, when the paste was made or edited: nothing in this body reads the text.
+        let size = chunk.sizeLabel
         HStack(spacing: 0) {
-            Button { editing = true } label: {
+            Button { open = true } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "doc.on.clipboard").font(.caption)
-                    Text("Pasted text · \(text.count.formatted()) characters").font(.caption2).lineLimit(1)
+                    Text("Pasted text · \(size)").font(.caption2).lineLimit(1)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Edit pasted text, \(text.count) characters")
+            .accessibilityLabel("Pasted text, \(size)")
+            .accessibilityHint("Opens it to read, copy or edit")
             Button(action: remove) {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(HMDesign.text2)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Remove pasted text, \(text.count) characters")
+            .accessibilityLabel("Remove pasted text, \(size)")
         }
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-        .sheet(isPresented: $editing) {
-            PasteEditSheet(text: $text) { remove() }
+        .sheet(isPresented: $open) {
+            PasteSheet(chunk: chunk, save: save, remove: remove)
         }
+        #if DEBUG
+        .task {
+            let after = PasteProbe.openAfter
+            guard after > 0 else { return }
+            try? await Task.sleep(for: .milliseconds(after))
+            PasteProbe.tap()
+            open = true
+        }
+        #endif
     }
 }
 
-/// Edits one collapsed paste in place; the chip and the sendable draft stay bound to the same text.
-struct PasteEditSheet: View {
-    @Binding var text: String
+/// One collapsed paste, opened to read first. The text sits in a UIKit text view (TextKit 2 lays out only what is
+/// on screen) that is not editable and has no keyboard until Edit is tapped, so opening a paste of any size is one
+/// cheap frame. The sheet keeps its own copy: typing never touches the composer, and the text goes back once, on
+/// Done or when the sheet closes. Build 68 opened a focused SwiftUI TextEditor bound to the model instead: every
+/// update wrote and compared the whole text, and a 7,000-line paste froze the app until the watchdog killed it.
+struct PasteSheet: View {
+    let chunk: PastedText
+    let save: (String) -> Void
     let remove: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var focused: Bool
+    @State private var editing = false
+    @State private var copied = false
+    @State private var edit = PasteEdit()
+    @State private var area = PasteTextArea.Handle()
 
     var body: some View {
         NavigationStack {
-            TextEditor(text: $text)
-                .focused($focused)
-                .scrollContentBackground(.hidden)
-                .padding(8)
+            PasteTextArea(text: chunk.text, large: chunk.bytes > 16_384, editing: editing, handle: area, onEdit: edit.noteEdit)
+                .ignoresSafeArea(.container, edges: .bottom)
                 .hmCanvas()
                 .navigationTitle("Pasted text")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Remove", role: .destructive) { remove(); dismiss() }
+                        Button("Remove", role: .destructive) {
+                            edit.discard()
+                            remove()
+                            dismiss()
+                        }
+                        .accessibilityHint("Takes this pasted text out of the message")
+                    }
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 0) {
+                            Text("Pasted text").font(.headline)
+                            Text(chunk.sizeLabel).font(.caption).foregroundStyle(HMDesign.text2)
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { dismiss() }
+                        Button("Done") { finish(); dismiss() }
+                    }
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Button {
+                            UIPasteboard.general.string = area.view?.text ?? chunk.text
+                            copied = true
+                            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+                        } label: {
+                            Label(copied ? "Copied" : "Copy All", systemImage: copied ? "checkmark" : "doc.on.doc")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .accessibilityLabel(copied ? "Copied" : "Copy all pasted text")
+                        Spacer()
+                        if !editing {
+                            Button { startEditing() } label: {
+                                Label("Edit", systemImage: "pencil").labelStyle(.titleAndIcon)
+                            }
+                            .accessibilityHint("Makes the text editable and shows the keyboard")
+                        }
                     }
                 }
         }
-        .onAppear { focused = true }
+        .onAppear {
+            #if DEBUG
+            PasteProbe.mark("sheet appear")
+            PasteProbe.markNextFrame("sheet first frame")
+            let after = PasteProbe.editAfter
+            if after > 0 {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(after))
+                    PasteProbe.mark("edit tap")
+                    startEditing()
+                    PasteProbe.markNextFrame("edit first frame")
+                }
+            }
+            #endif
+        }
+        // Swiped down, or the chat closed under it: an edit still goes back (once).
+        .onDisappear { finish() }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: PasteProbe.close)) { _ in finish(); dismiss() }
+        #endif
+    }
+
+    private func startEditing() {
+        editing = true
+    }
+
+    private func finish() {
+        if let text = edit.finish(current: { area.view?.text ?? chunk.text }) { save(text) }
+    }
+}
+
+/// The paste sheet's text view. Created once with the text; SwiftUI never passes the text again.
+struct PasteTextArea: UIViewRepresentable {
+    let text: String
+    /// Big enough that keyboard services (autocorrection, spelling, smart punctuation, data detectors, writing
+    /// tools) would scan the whole document: they stay off.
+    let large: Bool
+    let editing: Bool
+    let handle: Handle
+    let onEdit: () -> Void
+
+    /// Lets the sheet read the text once (Copy, Done) without a binding.
+    @MainActor final class Handle { weak var view: UITextView? }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onEdit: onEdit) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView(usingTextLayoutManager: true)   // TextKit 2: lays out the visible part only
+        view.delegate = context.coordinator
+        view.isEditable = false
+        view.isSelectable = true
+        view.isFindInteractionEnabled = true
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.backgroundColor = .clear
+        view.textColor = HMTheme.isThermocline ? UIColor(Thermocline.text) : .label
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 24, right: 12)
+        view.alwaysBounceVertical = true
+        view.keyboardDismissMode = .interactive
+        view.dataDetectorTypes = []
+        if large {
+            view.autocorrectionType = .no
+            view.spellCheckingType = .no
+            view.smartQuotesType = .no
+            view.smartDashesType = .no
+            view.smartInsertDeleteType = .no
+            view.autocapitalizationType = .none
+            view.inlinePredictionType = .no
+            if #available(iOS 18.0, *) { view.writingToolsBehavior = .none }
+        }
+        view.text = text
+        view.accessibilityLabel = "Pasted text"
+        handle.view = view
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.onEdit = onEdit
+        guard editing, !view.isEditable else { return }
+        view.isEditable = true
+        // Start at the top of what is on screen, not the end of the text: no scroll through the whole document.
+        if let top = view.textLayoutManager?.textViewportLayoutController.viewportRange?.location,
+           let content = view.textLayoutManager?.textContentManager {
+            let offset = content.offset(from: content.documentRange.location, to: top)
+            view.selectedRange = NSRange(location: offset, length: 0)
+        } else {
+            view.selectedRange = NSRange(location: 0, length: 0)
+        }
+        view.becomeFirstResponder()
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var onEdit: () -> Void
+        init(onEdit: @escaping () -> Void) { self.onEdit = onEdit }
+        func textViewDidChange(_ textView: UITextView) { onEdit() }
     }
 }
 

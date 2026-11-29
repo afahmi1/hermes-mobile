@@ -193,7 +193,27 @@ final class DraftMirror {
         }
     }
 
+    /// Writes of `pending.json`, in order. A big draft (a large paste) is encoded and written here instead of on
+    /// the main thread; small ones wait for it, so a later save never lands before an earlier one.
+    private static let disk = DispatchQueue(label: "wtf.zayd.hermesmobile.draft-mirror", qos: .utility)
+    private static let bigBytes = 64 * 1024
+
     private func persist() {
+        let snapshot = ops, file = file
+        let size = snapshot.values.reduce(0) { sum, op in
+            sum + (op.draft.map { $0.text.utf8.count + $0.pastes.reduce(0) { $0 + $1.bytes } } ?? 0)
+        }
+        if size >= Self.bigBytes {
+            Self.disk.async { Self.write(snapshot, to: file) }
+        } else {
+            Self.disk.sync { Self.write(snapshot, to: file) }
+        }
+    }
+
+    /// Wait for queued writes of `pending.json` (tests).
+    static func settleDisk() { disk.sync {} }
+
+    private nonisolated static func write(_ ops: [String: Op], to file: URL) {
         let fm = FileManager.default
         if ops.isEmpty { try? fm.removeItem(at: file); return }
         var dir = file.deletingLastPathComponent()
@@ -206,7 +226,7 @@ final class DraftMirror {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? dir.setResourceValues(values)
-        guard let data = try? JSONEncoder().encode(ops) else { return }
+        guard let data = try? JSONEncoder().encode(ops) else { return }   // `ops` is the snapshot passed in
         #if os(macOS)
         try? data.write(to: file, options: .atomic)
         #else
