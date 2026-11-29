@@ -3463,6 +3463,7 @@ class H(BaseHTTPRequestHandler):
                                        # Photos and files arrive as their original type (HEIC stays HEIC); the Mac
                                        # makes a JPEG copy only for the model to look at.
                                        "original_images": True,
+                                       "video_files": True,
                                        # Hermes's native image limit per message; the phone splits bigger batches.
                                        "native_images": turns.bridge_media.native_image_limit()})
             m = re.match(r"^/m/chat/([^/]+)/(new|[^/]+/(?:send|send-once|send-receipt|runtime|schedule|scheduled|unschedule))$", path)

@@ -350,8 +350,6 @@ class PrimaryReceipts(unittest.TestCase):
                 bridge_media.decode([wrong])
         with self.assertRaises(bridge_media.MediaError):
             bridge_media.decode([attachment, attachment])
-        with self.assertRaises(engine.TurnError):
-            self.start(attachments=[attachment])
         with patch.object(bridge_media, "video_supported", return_value=False), self.assertRaises(engine.TurnError):
             self.start(attachments=[attachment], video_consent=True)
         with patch.object(bridge_media, "video_supported", return_value=True):
@@ -383,3 +381,28 @@ class PrimaryReceipts(unittest.TestCase):
         if os.name != "nt":
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assert_pruned_after_retention(path)
+
+
+class VideoFileTests(unittest.TestCase):
+    setUp, start = PrimaryReceipts.setUp, PrimaryReceipts.start  # same fixture, without re-running its tests
+    """A video the person didn't send as an analysis clip is an ordinary file: the agent gets it by path whether or
+    not its model can watch video natively, MP4s included (screen recordings are MP4)."""
+
+    def test_mp4_without_clip_consent_goes_to_the_agent_as_a_file(self):
+        import json
+        recording = {"filename": "Screen Recording.mp4", "mime": "video/mp4",
+                     "base64": base64.b64encode(b"not a self-contained clip, just bytes").decode()}
+        song = {"filename": "song.mp3", "mime": "audio/mpeg", "base64": base64.b64encode(b"ID3 audio").decode()}
+        with patch.object(engine.bridge_media, "video_supported", return_value=False), \
+                patch.object(engine, "transcribe_media", side_effect=lambda media, home: media):
+            turn = self.start(attachments=[recording, dict(recording, filename="second.mp4"), song])
+        videos = [m for m in turn.media if m["mime"] == "video/mp4"]
+        self.assertEqual(len(videos), 2, "two videos in one message are fine as files")
+        self.assertTrue(all(v.get("file") for v in videos))
+        note = engine._media_notes(turn.media)
+        self.assertNotIn("consented to auxiliary video processing", note)
+        self.assertIn("ffmpeg", note)
+        for v in videos:
+            self.assertIn(json.dumps(v["path"]), note)
+            self.assertEqual(Path(v["path"]).read_bytes(), b"not a self-contained clip, just bytes")
+        self.assertIn("song.mp3", note)
