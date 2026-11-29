@@ -420,7 +420,9 @@ struct ChatScreen: View {
             .photosPicker(isPresented: $showPicker, selection: $pickerItems,
                       maxSelectionCount: max(1, ChatMedia.maxAttachments - chat.draftAttachments.count),
                       selectionBehavior: .ordered,
-                      matching: imagesAvailable ? .any(of: [.images, .videos]) : .videos)
+                      matching: imagesAvailable ? .any(of: [.images, .videos]) : .videos,
+                      // .current: the photo as the iPhone stored it (HEIC, ProRAW DNG), never a converted copy.
+                      preferredItemEncoding: .current)
             .task(id: pickerItems) { if !pickerItems.isEmpty { await importPicked(pickerItems) } }
             // .package: Pages, Keynote and Numbers documents and .rtfd are folders on disk; they go up zipped.
             .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.data, .package], allowsMultipleSelection: true) { result in
@@ -1061,7 +1063,8 @@ struct ChatScreen: View {
         AttachmentSelection.issue(assets, fileLimit: mediaCapabilities?.maxFileBytes ?? 4 * 1024 * 1024,
                                    videoLimit: mediaCapabilities?.maxVideoBytes ?? 4 * 1024 * 1024,
                                    uploadLimit: mediaCapabilities?.maxUploadBytes,
-                                   messageLimit: mediaCapabilities?.maxMessageBytes)
+                                   messageLimit: mediaCapabilities?.maxMessageBytes,
+                                   originals: mediaCapabilities?.originalImages == true)
     }
 
     /// Add prepared attachments to the draft. False when they can't go in (the chat or account changed, the task
@@ -1109,10 +1112,10 @@ struct ChatScreen: View {
     /// `prefix`: the file's name ("Photo-…", "Camera-…", "Pasted image-…").
     private func photoAttachment(_ data: Data, share: Int = 1, prefix: String = "Photo") async throws -> SendAttachment {
         let uploadMax = mediaCapabilities?.maxUploadBytes
-        let room = (mediaCapabilities?.maxMessageBytes ?? 128 * 1024 * 1024) * 9 / 10
-            - chat.draftAttachments.filter { $0.isUpload && $0.mime.hasPrefix("image/") }.reduce(0) { $0 + $1.byteCount }
-        let budget = max(2 * 1024 * 1024, room / max(1, share))
         let originals = mediaCapabilities?.originalImages == true
+        let inDraft = chat.draftAttachments.filter { $0.isUpload && $0.mime.hasPrefix("image/") }.reduce(0) { $0 + $1.byteCount }
+        let budget = ChatMedia.photoBudget(uploadMax: uploadMax, messageMax: mediaCapabilities?.maxMessageBytes,
+                                           inDraft: inDraft, share: share, originals: originals)
         return try await Task.detached(priority: .userInitiated) {
             if let uploadMax, originals { return try ChatMedia.original(from: data, uploadMax: uploadMax, budget: budget, prefix: prefix) }
             if let uploadMax { return try ChatMedia.fullImage(from: data, uploadMax: uploadMax, budget: budget, name: prefix) }

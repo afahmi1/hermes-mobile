@@ -228,10 +228,12 @@ enum PastedFile {
 /// Shared by all import sources and the final Send check, including drafts restored from disk.
 enum AttachmentSelection {
     static func issue(_ assets: [SendAttachment], fileLimit: Int, videoLimit: Int, uploadLimit: Int? = nil,
-                      messageLimit: Int? = nil) -> String? {
+                      messageLimit: Int? = nil, originals: Bool = false) -> String? {
         // Hermes's per-message cap is for the photos it hands the model natively. Other files are staged on the
-        // Mac one by one and only have the upload limit below.
-        let photoBytes = assets.filter { $0.mime.hasPrefix("image/") }.reduce(0) { $0 + $1.byteCount }
+        // Mac one by one and only have the upload limit below. A Mac that takes originals also stages uploaded
+        // photos one by one (past the cap they reach the model by path), so only inline photos count toward it.
+        let photoBytes = assets.filter { $0.mime.hasPrefix("image/") && !(originals && $0.isUpload) }
+            .reduce(0) { $0 + $1.byteCount }
         if let messageLimit, photoBytes > messageLimit {
             let limit = ByteCountFormatter.string(fromByteCount: Int64(messageLimit), countStyle: .file)
             return "These photos are over the \(limit) your Mac takes in one message. Send them in two messages."
@@ -278,6 +280,16 @@ enum ChatMedia {
     /// `budget` is this photo's share of the message: full resolution first, stepping JPEG quality down, then the
     /// size (6000, 4032, 3024, 2048 px) until it fits. A photo sent smaller always beats a photo left out.
     static let maxPixels = 50_000_000  // matches the bridge (bridge_media.MAX_PIXELS)
+
+    /// How many bytes one picked photo may take. A Mac that takes originals stages every uploaded photo as its own
+    /// file and never refuses a message for their total (photos past Hermes's cap reach the model by path), so each
+    /// photo gets the full upload limit and is sent exactly as stored. An older Mac shares Hermes's per-message cap
+    /// across the batch, so photos there are fitted to their share.
+    static func photoBudget(uploadMax: Int?, messageMax: Int?, inDraft: Int, share: Int, originals: Bool) -> Int {
+        if originals, let uploadMax { return uploadMax }
+        let room = (messageMax ?? 128 * 1024 * 1024) * 9 / 10 - inDraft
+        return max(2 * 1024 * 1024, room / max(1, share))
+    }
 
     static func fullImage(from data: Data, uploadMax: Int, budget: Int = .max, name: String = "Photo") throws -> SendAttachment {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
