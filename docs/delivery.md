@@ -135,6 +135,25 @@ keyed by the schedule row's id, so it can't go twice. If the chat is mid-reply o
 every 2 minutes and gives up 6 hours past its time (the card shows the reason). Cancel removes it while it's waiting.
 Endpoints: `POST /m/chat/<bot>/<chat>/schedule` `{text, at}`, `/scheduled`, `/unschedule` `{id}` (capability `schedule_v1`).
 
+## Unsent drafts
+
+A draft is everything in the message box before Send: text, pasted chunks, reply quotes and staged files.
+
+- **On the phone** (the primary copy): saved as you type, in an encrypted database per gateway (keyed by the
+  gateway's address, never by the sign-in). It stays through signing out, an expired login, re-pairing with a new
+  code, removing the gateway, app updates and the app being closed or killed. It can be written while the phone is
+  locked (any time after the first unlock since a restart); a save that fails is kept in memory and retried on every
+  return to the app, unlock, network change and sign-in.
+- **On the Mac** (the backup): the bridge keeps a copy of each draft (`/m/drafts`), sent about 1.5 s after typing
+  stops and when the app leaves the screen. It is deleted only once the message is sent and the Mac confirmed it, or
+  you clear the box. A chat opened with an empty box gets the Mac's copy back, so a draft also survives a reset or
+  replaced phone. Copies expire after 90 days untouched. Files are listed by reference; the file itself stays on the
+  phone. A slow or missing network never blocks typing.
+- **Deleting**: only Settings › Drafts › Delete Drafts on This Phone, or clearing the box. Drafts an older version
+  saved under a sign-in that can't be matched to one Mac are listed there to move or delete.
+- **Replacing**: Edit as New Message or picking a command never silently drops what you wrote; "Draft replaced ·
+  Undo" brings it back.
+
 ## Bridge API
 
 ```
@@ -148,6 +167,20 @@ POST /m/chat/<bot>/<chat>/queue/<admission>/resolve   (only for the lost row: un
 Each row has `admission_id`, `status` (`queued | started | steering | unknown`), `text`, and
 `can_edit / can_steer / can_cancel`. Refusals come back as plain sentences with HTTP 409 or 404, never raw gateway
 codes.
+
+
+Drafts (`drafts_v1` in `/m/capabilities`, which also returns a stable `bridge_id`). Every call needs the device's
+bearer token; `X-HM-Install` (32 to 64 hex chars, the app install's id) selects the phone's own drafts, owner-scope
+tokens share one owner set, and a client without the header gets its grant's own.
+
+| Call | Body / query | Answer |
+| --- | --- | --- |
+| `PUT /m/drafts` | `{scope, text, pastes, attachments, edited}` | `{saved, stale, updated, edited}`; an older `edited` than the stored one is kept out (`stale`) |
+| `GET /m/drafts?scope=` | | `{draft}` or 404 |
+| `GET /m/drafts` | | `{drafts: [{scope, updated, edited, chars}]}` |
+| `DELETE /m/drafts?scope=&before=` | `before`: edit time | `{removed}`; a draft edited after `before` is kept |
+
+Over 1 MB answers 413. Files are written atomically, 0600, under `~/.hermes/mobile/drafts/`.
 
 ## How to check it yourself
 
