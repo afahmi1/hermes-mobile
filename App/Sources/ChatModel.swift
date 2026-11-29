@@ -52,15 +52,100 @@ struct ApprovalRequest: Identifiable, Hashable {
 
 
 /// One collapsed long paste, shown as a chip in the composer and sent with the next message.
-struct PastedText: Identifiable, Equatable, Codable {
-    var id = UUID()
-    var text: String
+///
+/// A paste can be megabytes, so nothing here may cost O(n) per screen update: the line, character and byte counts
+/// are worked out once when the text is set (and saved with it), and the text is always kept as a native Swift
+/// string. A string handed over by UIKit (`UITextView.text`, the pasteboard) is a bridged NSString, and SwiftUI
+/// compares view inputs with `==` on every update: on a bridged 500 KB string that comparison runs Unicode
+/// normalization character by character, seconds per keystroke. That was the freeze in build 68.
+struct PastedText: Identifiable, Codable {
+    var id: UUID
+    /// Setting the text re-counts it once (stored in `storage`, so counting can't re-enter the setter).
+    var text: String {
+        get { storage }
+        set { storage = newValue; measure() }
+    }
+    private var storage: String
     /// A reply quote: shown as a compact "Replying to" chip, sent as a Markdown quote ahead of the message.
-    var quote: Bool? = nil
+    var quote: Bool?
     /// Replying to several messages: your words for this quote (the newest quote's words are the main box).
     /// A quote whose `text` is empty is a plain segment left behind when its pill was removed.
-    var answer: String? = nil
+    var answer: String?
+    /// Lines in `text` (a last line without a newline counts). Stored, never recounted per render.
+    private(set) var lines = 0
+    /// Characters as a person counts them (grapheme clusters), counted exactly up to `exactLimit` bytes; above it,
+    /// UTF-16 units (the chip shows lines for a paste that size anyway).
+    private(set) var characters = 0
+    /// UTF-8 size. Sizes the save (large pastes are written off the main thread) and makes `==` fail fast.
+    private(set) var bytes = 0
     var isQuote: Bool { quote == true }
+
+    static let exactLimit = 256 * 1024
+
+    init(id: UUID = UUID(), text: String, quote: Bool? = nil, answer: String? = nil) {
+        self.id = id
+        self.storage = text
+        self.quote = quote
+        self.answer = answer
+        measure()
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, text, quote, answer, lines, characters, bytes }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        storage = try c.decode(String.self, forKey: .text)
+        quote = try c.decodeIfPresent(Bool.self, forKey: .quote)
+        answer = try c.decodeIfPresent(String.self, forKey: .answer)
+        // Drafts saved before build 72 carry no counts: work them out once here. Saved counts are trusted only
+        // when the byte size still matches the text.
+        if let l = try c.decodeIfPresent(Int.self, forKey: .lines), let n = try c.decodeIfPresent(Int.self, forKey: .characters),
+           let b = try c.decodeIfPresent(Int.self, forKey: .bytes), b == text.utf8.count {
+            lines = l; characters = n; bytes = b
+        } else {
+            measure()
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(text, forKey: .text)
+        try c.encodeIfPresent(quote, forKey: .quote)
+        try c.encodeIfPresent(answer, forKey: .answer)
+        try c.encode(lines, forKey: .lines)
+        try c.encode(characters, forKey: .characters)
+        try c.encode(bytes, forKey: .bytes)
+    }
+
+    /// One pass over the text: native storage, then the counts.
+    private mutating func measure() {
+        storage.makeContiguousUTF8()     // a bridged NSString becomes a native string once, here
+        bytes = text.utf8.count
+        lines = Self.lineCount(text)
+        characters = bytes <= Self.exactLimit ? text.count : text.utf16.count
+    }
+
+    static func lineCount(_ text: String) -> Int {
+        var newlines = 0
+        var last: UInt8 = 0
+        for byte in text.utf8 { if byte == 10 { newlines += 1 }; last = byte }
+        return text.isEmpty ? 0 : newlines + (last == 10 ? 0 : 1)
+    }
+
+    /// What the composer chip says: lines for a long paste, characters for a short one.
+    var sizeLabel: String {
+        lines >= Self.linesLabelFrom ? "\(lines.formatted()) lines" : "\(characters.formatted()) characters"
+    }
+    static let linesLabelFrom = 50
+}
+
+extension PastedText: Equatable {
+    /// Cheap fields first: two pastes of different sizes never compare their text.
+    static func == (a: PastedText, b: PastedText) -> Bool {
+        a.id == b.id && a.bytes == b.bytes && a.quote == b.quote && a.answer == b.answer && a.storage == b.storage
+    }
 }
 
 /// Reply quotes in sent text: the leading `> ` lines of a message, shown as a small card above it.
@@ -208,6 +293,11 @@ final class ChatModel {
     }
 
     func flushDraft() {
+        if let pending = pasteSave {
+            pending.cancel()
+            pasteSave = nil
+            savePastesInBackground()
+        }
         guard let pending = draftSave else { return }
         pending.cancel()
         draftSave = nil
@@ -215,13 +305,59 @@ final class ChatModel {
     }
     var draftAttachments: [SendAttachment] = [] { didSet { if oldValue != draftAttachments { persist(.media) } } }
     /// Large pastes (T3-style): kept out of the composer, sent with the next message.
-    var pastedTexts: [PastedText] = [] { didSet { if oldValue != pastedTexts { persist(.pastes) } } }
+    var pastedTexts: [PastedText] = [] { didSet { if oldValue != pastedTexts { pastesChanged(from: oldValue) } } }
+    @ObservationIgnored private var pasteSave: Task<Void, Never>?
+    /// Pastes this big (UTF-8 bytes, all chunks) are encoded and written off the main thread.
+    static let bigPasteBytes = 8_192
+
+    /// Small pastes are saved at once, as before. Big ones are encoded and written on the disk's writer queue,
+    /// never on the main thread: a new or removed paste right away (a crash a moment after pasting keeps it),
+    /// an edit inside one after a 300 ms pause. `flushDraft` (send, leaving the chat, scene change, eviction)
+    /// writes a pending one immediately.
+    private func pastesChanged(from old: [PastedText]) {
+        if restoringComposer { return }
+        pasteSave?.cancel()
+        pasteSave = nil
+        let size = pastedTexts.reduce(0) { $0 + $1.bytes + ($1.answer?.utf8.count ?? 0) }
+        if size < Self.bigPasteBytes { persist(.pastes); return }
+        let before = Set(old.map(\.id))
+        if pastedTexts.count != old.count || pastedTexts.contains(where: { !before.contains($0.id) }) {
+            savePastesInBackground()
+            return
+        }
+        pasteSave = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self else { return }
+            self.pasteSave = nil
+            self.savePastesInBackground()
+        }
+    }
+
+    private func savePastesInBackground() {
+        guard !restoringComposer, let account = composerAccount, account == app?.draftAccount else { return }
+        // Storage not readable yet (locked since a restart): the stash keeps the encoded bytes, so this rare case
+        // takes the direct path.
+        if needsDraftRestore { persist(.pastes); return }
+        let pastes = pastedTexts
+        ComposerDisk.shared.writeLater(part: .pastes, account: account, scope: composerScope, id: draftID,
+                                       encode: { pastes.isEmpty ? nil : try JSONEncoder().encode(pastes) }) { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.failedDraftWrites.insert(.pastes)
+                self.reportDraftProblem("This draft could not be saved on this device. " + error.localizedDescription)
+            } else {
+                self.failedDraftWrites.remove(.pastes)
+                self.clearDraftProblemIfRecovered()
+            }
+        }
+        mirrorDraft()
+    }
 
     @ObservationIgnored private var needsDraftRestore = false
     @ObservationIgnored private var draftProblem: String?
     @ObservationIgnored private var failedDraftWrites = Set<ComposerDisk.Part>()
     var canEvictDraft: Bool {
-        !needsDraftRestore && failedDraftWrites.isEmpty && (composerAccount != nil || (draft.isEmpty && pastedTexts.isEmpty && draftAttachments.isEmpty))
+        !needsDraftRestore && failedDraftWrites.isEmpty && pasteSave == nil && (composerAccount != nil || (draft.isEmpty && pastedTexts.isEmpty && draftAttachments.isEmpty))
     }
 
     private func persist(_ part: ComposerDisk.Part) {
@@ -331,6 +467,8 @@ final class ChatModel {
     func discardDraftLocally() {
         draftSave?.cancel()
         draftSave = nil
+        pasteSave?.cancel()
+        pasteSave = nil
         restoringComposer = true
         draft = ""
         pastedTexts = []

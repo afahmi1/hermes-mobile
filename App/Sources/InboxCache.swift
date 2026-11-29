@@ -520,7 +520,56 @@ final class ComposerDisk {
         return true
     }
 
+    /// Large saves (a big paste) are encoded and written here, off the main thread.
+    let writer = ComposerWriter()
+
+    private func file(_ account: String) -> URL { root.appendingPathComponent(account).appendingPathComponent("drafts.sqlite") }
+
+    /// Every read and write on the main thread first waits for the writer queue, so a big paste queued earlier is
+    /// on disk before anything reads it or writes over it: one order for all saves. Costs nothing while idle.
     private func open(_ account: String, create: Bool) throws -> OpaquePointer? {
+        writer.drain()
+        return try openNow(account, create: create)
+    }
+
+    /// Wait until every queued background save has finished (tests, and anything about to read the files).
+    func settleWrites() { writer.drain() }
+
+    /// Encode and save one part on the writer queue. Saves of the same part keep their order and only the newest
+    /// still queued is written (rapid edits cost one write). `done` runs on the main thread with the error, if any;
+    /// a save that failed after encoding is kept like any other failed write and retried by `retryUnsaved()`.
+    func writeLater(part: Part, account: String, scope: String, id: UUID,
+                    encode: @escaping @Sendable () throws -> Data?, done: @escaping @MainActor (Error?) -> Void) {
+        let key = PendingKey(account: account, scope: scope, part: part)
+        do { _ = try openNow(account, create: true) } catch { done(error); return }   // folder and schema exist
+        #if canImport(UIKit) && !os(macOS)
+        // A save started as the app leaves the foreground still finishes before it is suspended.
+        let app = UIApplication.shared
+        var assertion = UIBackgroundTaskIdentifier.invalid
+        assertion = app.beginBackgroundTask(withName: "Save draft") {
+            if assertion != .invalid { app.endBackgroundTask(assertion); assertion = .invalid }
+        }
+        #endif
+        writer.enqueue(file: file(account), key: "\(account)|\(scope)|\(part.rawValue)", scope: scope, part: part.rawValue,
+                       id: id, encode: encode) { outcome in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    switch outcome {
+                    case .written: self.unsaved.removeValue(forKey: key); done(nil)
+                    case .superseded: break
+                    case .failed(let error, let data):
+                        if let data { self.unsaved[key] = (data, id) }
+                        done(error)
+                    }
+                    #if canImport(UIKit) && !os(macOS)
+                    if assertion != .invalid { app.endBackgroundTask(assertion); assertion = .invalid }
+                    #endif
+                }
+            }
+        }
+    }
+
+    private func openNow(_ account: String, create: Bool) throws -> OpaquePointer? {
         if let db = databases[account] { return db }
         var folder = root.appendingPathComponent(account)
         let file = folder.appendingPathComponent("drafts.sqlite")
@@ -540,6 +589,7 @@ final class ComposerDisk {
         var handle: OpaquePointer?
         guard sqlite3_open_v2(file.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK,
               let db = handle else { sqlite3_close(handle); throw CocoaError(.fileWriteUnknown) }
+        sqlite3_busy_timeout(db, 3_000)   // the writer queue has its own connection to the same file
         let schema = """
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL;
@@ -786,6 +836,7 @@ final class ComposerDisk {
     }
 
     private func close(_ account: String) {
+        writer.close(file: file(account))
         if let db = databases.removeValue(forKey: account) { sqlite3_close(db) }
     }
 
@@ -1118,5 +1169,76 @@ final class ActionQueue {
             guard !Task.isCancelled else { return }
             await self?.flush()
         }
+    }
+}
+
+
+/// The composer's background writer: one serial queue with its own SQLite connection per drafts file. Only
+/// `ComposerDisk` uses it, and the main thread drains it before touching the same files.
+final class ComposerWriter: @unchecked Sendable {
+    enum Outcome { case written, superseded, failed(Error, Data?) }
+
+    private let queue = DispatchQueue(label: "wtf.zayd.hermesmobile.composer-writer", qos: .userInitiated)
+    private let lock = NSLock()
+    private var generations: [String: Int] = [:]          // guarded by `lock`
+    private var handles: [String: OpaquePointer] = [:]    // only touched on `queue`
+    private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    /// Blocks until everything queued so far has run. Immediate when the queue is idle.
+    func drain() { queue.sync {} }
+
+    func close(file: URL) {
+        queue.sync { if let db = handles.removeValue(forKey: file.path) { sqlite3_close(db) } }
+    }
+
+    func enqueue(file: URL, key: String, scope: String, part: String, id: UUID,
+                 encode: @escaping @Sendable () throws -> Data?, done: @escaping @Sendable (Outcome) -> Void) {
+        let generation: Int = lock.withLock {
+            let next = (generations[key] ?? 0) + 1
+            generations[key] = next
+            return next
+        }
+        queue.async { [self] in
+            // A newer save of the same part is already queued: it writes the latest state, this one is skipped.
+            if lock.withLock({ generations[key] != generation }) { done(.superseded); return }
+            var data: Data?
+            do { data = try encode() } catch { done(.failed(error, nil)); return }
+            do {
+                try store(data, file: file, scope: scope, part: part, id: id)
+                done(.written)
+            } catch {
+                done(.failed(error, data))
+            }
+        }
+    }
+
+    private func handle(_ file: URL) throws -> OpaquePointer {
+        if let db = handles[file.path] { return db }
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(file.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db = handle else {
+            sqlite3_close(handle); throw CocoaError(.fileWriteUnknown)
+        }
+        sqlite3_busy_timeout(db, 3_000)
+        // Per-connection settings must match the main connection's: freed pages are zeroed, WAL with NORMAL sync.
+        sqlite3_exec(db, "PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;", nil, nil, nil)
+        handles[file.path] = db
+        return db
+    }
+
+    private func store(_ data: Data?, file: URL, scope: String, part: String, id: UUID) throws {
+        let db = try handle(file)
+        let sql = data == nil ? "DELETE FROM drafts WHERE scope=? AND part=?" :
+            "INSERT OR REPLACE INTO drafts(scope,part,id,value) VALUES(?,?,?,?)"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw CocoaError(.fileWriteUnknown) }
+        defer { sqlite3_finalize(stmt) }
+        for (i, value) in ([scope, part] + (data == nil ? [] : [id.uuidString])).enumerated() {
+            guard sqlite3_bind_text(stmt, Int32(i + 1), value, -1, transient) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        }
+        if let data {
+            let status = data.withUnsafeBytes { sqlite3_bind_blob(stmt, 4, $0.baseAddress, Int32($0.count), transient) }
+            guard status == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        }
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
     }
 }
