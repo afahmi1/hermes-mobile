@@ -129,6 +129,22 @@ final class AppModel {
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(after))
                     self?.inboxPath = [ref]
+                    // `-HMOpenSequence <bot>/<sid>,<bot>/<sid>` with `-HMOpenEvery <ms>`: back out to the inbox and open
+                    // each chat in turn (then the first again), the way you hop between chats.
+                    if let seq = d.string(forKey: "HMOpenSequence") {
+                        let every = max(d.integer(forKey: "HMOpenEvery"), 1500)
+                        let refs = seq.split(separator: ",").compactMap { s -> ChatRef? in
+                            guard let i = s.firstIndex(of: "/") else { return nil }
+                            return ChatRef(profile: String(s[..<i]), sessionId: String(s[s.index(after: i)...]))
+                        }
+                        for next in refs + [ref] {
+                            try? await Task.sleep(for: .milliseconds(every))
+                            self?.inboxPath = []
+                            try? await Task.sleep(for: .milliseconds(900))
+                            self?.inboxPath = [next]
+                        }
+                        return
+                    }
                     // `-HMShrinkAfter <ms>`: once the chat has landed, shrink its last 25 messages in place (same ids),
                     // the way a fresh page or measured rows come in shorter than the first layout. A list anchored
                     // wrong is left parked below its content.

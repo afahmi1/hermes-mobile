@@ -66,6 +66,8 @@ struct ChatScreen: View {
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var landTick = 0
     @State private var landing: Task<Void, Never>?
+    /// The UIKit scroll view behind the transcript: landings set its offset from the measured content size.
+    @State private var scroller = ChatScroller()
     @State private var staleNote = false
     @State private var latestJump = 0
     /// Bumped by `land`: an unanimated scroll to the measured end of the content (iOS 18).
@@ -210,14 +212,17 @@ struct ChatScreen: View {
                 }
                 // Tight at the bottom: the newest line sits just above the working row or the message box.
                 .padding(.top, 12).padding(.bottom, 4)
+                .background(ScrollViewFinder(scroller: scroller))
             }
             .scrollDismissesKeyboard(.interactively)
             .modifier(ReadingPosition(followLatest: $followLatest, away: $awayFromLatest, threshold: latestThreshold,
-                                      jumpTick: latestJump, snapTick: landSnap, pastEnd: { land(proxy) }))
+                                      jumpTick: latestJump, snapTick: landSnap, scroller: scroller, pastEnd: { land(proxy) }))
             .modifier(LatestControl(away: awayFromLatest, count: chat.items.count,
                                     unseen: $unseenSinceAway) {
                 followLatest = true
-                if #available(iOS 18.0, *) {
+                if scroller.jump(keepGoing: { followLatest }) {
+                    // UIKit offset from the measured size (see ChatScroller).
+                } else if #available(iOS 18.0, *) {
                     // Works mid-flick: setting the scroll position stops the momentum, where scrollTo(id) during a
                     // deceleration was overridden by the fling (the button only worked once the list stood still).
                     latestJump &+= 1
@@ -232,11 +237,13 @@ struct ChatScreen: View {
             }.onEnded { _ in
                 if revealTimes { withAnimation(HMMotion.standard) { revealTimes = false } }
             })
+            // Following a streaming reply: the measured end, not the bottom marker's estimated place (which parks the
+            // lazy list below its content once the rows near it measure themselves shorter).
             .onChange(of: chat.textRevision) { _, _ in
-                if followLatest { proxy.scrollTo("bottom", anchor: .bottom) }
+                if followLatest, !scroller.snapNow() { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: chat.items.last?.id) { _, _ in
-                if followLatest { proxy.scrollTo("bottom", anchor: .bottom) }
+                if followLatest, !scroller.settle(keepGoing: { followLatest }) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             // Land on the newest message after a reload, and when coming back to the chat. A lazy list that
             // gets a whole transcript at once can otherwise sit past its content: a blank screen until you scroll.
@@ -259,6 +266,7 @@ struct ChatScreen: View {
                 if let sid = chat.sessionId { ChatSeen.mark(chat.profile + "|" + sid) }
             }
             .onDisappear {
+                scroller.cancel()
                 chat.flushDraft()
                 if let sid = chat.sessionId { ChatSeen.mark(chat.profile + "|" + sid) }
             }
@@ -1003,16 +1011,20 @@ struct ChatScreen: View {
         }
     }
 
-    /// Bottom, then again once rows have measured themselves (lazy rows report estimated heights first).
-    /// One landing at a time. Every scrollTo forces SwiftUI to lay the list out again; opening a chat used to fire
-    /// six of them back to back (appear, first page, reload, each with two retries), which the phone's hang
-    /// reports showed as the same layout pass running three times in a row. Now: land now, settle once.
+    /// Lands on the newest message and stays there while the rows measure themselves. One landing at a time: a new
+    /// one replaces the pending one (opening a chat used to fire six stacked scrollTo calls, each a full layout pass).
+    ///
+    /// The landing sets the UIKit offset from the measured content size and re-reads it every 50 ms until two readings
+    /// agree (`ChatScroller.settle`). `proxy.scrollTo("bottom")` is only the fallback before the scroll view is found:
+    /// it aims at the marker's estimated place, which left the list parked below its content, and on iOS 27 nothing
+    /// pulled it back (the blank chat on open, build 71).
     private func land(_ proxy: ScrollViewProxy) {
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "HMLogGeo") { NSLog("HMGEO land") }
         #endif
         followLatest = true
         landing?.cancel()
+        if scroller.settle(keepGoing: { followLatest }) { return }
         proxy.scrollTo("bottom", anchor: .bottom)
         landing = Task {
             try? await Task.sleep(for: .milliseconds(350))   // rows have measured themselves by now
@@ -3591,6 +3603,8 @@ struct ReadingPosition: ViewModifier {
     var jumpTick = 0
     /// Bumped by a landing: go to the measured end at once.
     var snapTick = 0
+    /// Moves the UIKit scroll view to the measured end; the `ScrollPosition` snap is only its fallback.
+    var scroller: ChatScroller?
     /// The list parked itself past its last row (a blank screen): land again.
     var pastEnd: () -> Void = {}
     /// True while your finger or a flick is moving the list. Growing content alone never stops following.
@@ -3645,7 +3659,8 @@ struct ReadingPosition: ViewModifier {
                         #if DEBUG
                         if UserDefaults.standard.bool(forKey: "HMLogGeo") { NSLog("HMGEO snap gap=%.0f", gap) }
                         #endif
-                        snapToEnd.toggle()
+                        let following = $followLatest
+                        if scroller?.settle(keepGoing: { following.wrappedValue }) != true { snapToEnd.toggle() }
                     }
                     if step.rescue {
                         if Date().timeIntervalSince(lastRescue) > 1 {

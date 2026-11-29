@@ -76,6 +76,41 @@ struct LandingMathTests {
         let midJump = G(content: 15071, offset: 13900, insetTop: 172, container: 616)
         check(ChatLanding.step(from: landed, to: midJump, following: true, userScrolling: false) == .init(),
               "an animating jump is not cut short")
+
+        // The UIKit end offset agrees with the gap formula: offset there reads gap 0 (logged on the simulator:
+        // content 3819, bounds 874, insets 172 top / 86 bottom; container = 874 - 172 - 86 = 616).
+        let endY = ChatLanding.endOffset(content: 3819, bounds: 874, insetTop: 172, insetBottom: 86)
+        check(endY == 3031, "end offset 3031, got \(endY)")
+        check(ChatLanding.gap(G(content: 3819, offset: endY, insetTop: 172, container: 616)) == 0, "end offset reads gap 0")
+        // Content shorter than the band rests at the top (under the header), never above it.
+        check(ChatLanding.endOffset(content: 115, bounds: 874, insetTop: 172, insetBottom: 86) == -172, "short chat ends at the top")
+
+        // Settling: the logged swap that parked build 71 (content 4991 -> 1282 with the offset left at 4203).
+        typealias S = ChatLanding.Settler
+        var settle = S()
+        let shrunkEnd = ChatLanding.endOffset(content: 1282, bounds: 874, insetTop: 172, insetBottom: 114)
+        check(settle.observe(content: 1282, offset: 4203, end: shrunkEnd) == .move(shrunkEnd), "parked below: move to the end")
+        // Rows measure themselves again on the next tick (content grows back): move again, not done.
+        let grownEnd = ChatLanding.endOffset(content: 4219, bounds: 874, insetTop: 172, insetBottom: 114)
+        check(settle.observe(content: 4219, offset: shrunkEnd, end: grownEnd) == .move(grownEnd), "content changed: follow it")
+        // At the end with the same content: wait once, then done (two readings in a row agree).
+        check(settle.observe(content: 4219, offset: grownEnd, end: grownEnd) == .wait, "first steady reading waits")
+        check(settle.observe(content: 4219, offset: grownEnd, end: grownEnd) == .done, "second steady reading is done")
+        check(settle.finished, "finished after two steady readings")
+        // A content change between steady readings starts the count over.
+        var restart = S()
+        _ = restart.observe(content: 2000, offset: 1000, end: 1000)
+        _ = restart.observe(content: 2000, offset: 1000, end: 1000)
+        check(restart.observe(content: 2100, offset: 1100, end: 1100) == .wait, "content changed: not yet done")
+        check(!restart.finished, "a change resets the steady count")
+        // Half a pixel off counts as on the end (UIKit rounds offsets).
+        var round = S()
+        check(round.observe(content: 2000, offset: 999.5, end: 1000) == .wait, "within tolerance")
+        // Bounded: a list that never holds still stops after maxTicks, with one last move.
+        var restless = S()
+        var last = S.Action.wait
+        for i in 0..<S.maxTicks { last = restless.observe(content: CGFloat(2000 + i * 10), offset: 0, end: 500) }
+        check(restless.finished && last == .move(500), "gives up after maxTicks with a final move")
         print("LandingMath: all checks passed")
     }
 }
