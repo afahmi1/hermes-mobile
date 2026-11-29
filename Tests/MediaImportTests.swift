@@ -25,7 +25,12 @@ enum MediaImportTests {
         catch ChatMedia.Failure.unreadable {}
 
         let fixture = SendAttachment(mime: "image/jpeg", filename: "a.jpg", base64: "YQ==")
-        let clip = SendAttachment(mime: "video/mp4", filename: "a.mp4", base64: "YWJj")
+        let clip = SendAttachment(mime: "video/mp4", filename: "a.mp4", base64: "YWJj", clip: true)
+        // A plain MP4 (a screen recording sent as a file) is not an analysis clip: it goes with anything else.
+        let recording = SendAttachment(mime: "video/mp4", filename: "rec.mp4", base64: "YWJj")
+        precondition(!recording.isClip && clip.isClip)
+        precondition(AttachmentSelection.issue([fixture, recording, recording], fileLimit: 20, videoLimit: 20) == nil,
+                     "video files travel with photos and other videos")
         precondition(AttachmentSelection.issue([fixture, fixture], fileLimit: 2, videoLimit: 3) == nil)
         precondition(AttachmentSelection.issue([fixture, fixture], fileLimit: 1, videoLimit: 3) != nil)
         precondition(AttachmentSelection.issue([clip], fileLimit: 1, videoLimit: 3) == nil)

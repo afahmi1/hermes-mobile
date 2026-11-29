@@ -160,9 +160,10 @@ class FollowUpMediaTests(unittest.IsolatedAsyncioTestCase):
             await engine._follow_up(turn, "steer", "use this", None, None, frames)
         self.discarded.assert_called_once()
 
-    def test_clips_must_be_a_new_message(self):
-        with self.assertRaises(engine.TurnError):
-            engine._follow_up_frames([item("clip.mp4", "video/mp4")])
+    def test_a_follow_up_video_is_a_file(self):
+        # Queued and steered messages carry videos too: no clip consent, so an MP4 is a file handed over by path.
+        frames = engine._follow_up_frames([item("clip.mp4", "video/mp4"), item("shot.jpg", "image/jpeg")])
+        self.assertEqual([f[3] for f in frames], ["video/mp4", "image/jpeg"])
 
 
 if __name__ == "__main__":

@@ -62,8 +62,12 @@ struct SendAttachment: Codable, Hashable {
     var localFile: String? = nil
     var sha256: String? = nil
     var size: Int? = nil
+    /// Set only on a clip made for Hermes's video analysis (the person chose it). Any other video, MP4 included, is
+    /// an ordinary file the agent watches its own way.
+    var clip: Bool? = nil
 
     var isUpload: Bool { localFile != nil }
+    var isClip: Bool { clip == true }
     var fileURL: URL? { localFile.map { UploadFiles.folder.appendingPathComponent($0) } }
     var byteCount: Int {
         if isUpload { return size ?? 0 }
