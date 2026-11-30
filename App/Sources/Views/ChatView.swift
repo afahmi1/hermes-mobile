@@ -116,7 +116,7 @@ struct ChatScreen: View {
                 Task { await makeProject() }
             } label: {
                 if makingProject { Label("Making a project…", systemImage: "gearshape.2") }
-                else { Label("Make a project", systemImage: "folder.badge.plus") }
+                else { Label("Make a project", menuIcon: .folderPlus) }
             }
             .disabled(makingProject || chat.sessionId == nil)
         } label: {
@@ -661,7 +661,7 @@ struct ChatScreen: View {
                 .font(.subheadline).foregroundStyle(HMDesign.text2).multilineTextAlignment(.center)
             Button { showRuntime = true } label: {
                 VStack(spacing: 2) {
-                    Label(runtimeLabel, systemImage: "cpu").font(HMDesign.metadata)
+                    Label(runtimeLabel, icon: .chip, relativeTo: .footnote).font(HMDesign.metadata)
                     Text("Tap to pick the model and effort").font(.caption2).foregroundStyle(HMDesign.text2)
                 }
                 .frame(minHeight: HMDesign.touch)
@@ -967,11 +967,11 @@ struct ChatScreen: View {
         if let reset = nextUsageReset {
             let relative = reset.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
             Button { scheduleDraft(at: reset, atReset: true) } label: {
-                Label("Send at next reset (\(relative))", systemImage: "clock.arrow.circlepath")
+                Label("Send at next reset (\(relative))", menuIcon: .clockRepeat)
             }
             .disabled(blocker != nil)
         } else {
-            Button("Send at next reset (no reset time)", systemImage: "clock.arrow.circlepath") { }
+            Button { } label: { Label("Send at next reset (no reset time)", menuIcon: .clockRepeat) }
                 .disabled(true)
         }
         if let blocker { Button(blocker) { }.disabled(true) }
@@ -2348,7 +2348,7 @@ struct MessageRow: View {
             } label: { Label("Copy Code", systemImage: "chevron.left.forwardslash.chevron.right") }
         }
         if let onPin {
-            Button(action: onPin) { Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") }
+            Button(action: onPin) { Label(pinned ? "Unpin" : "Pin", menuIcon: pinned ? .pinOff : .pin) }
         }
         if let chat, chat.canBranch(from: item) {
             // A new chat with everything up to here; this one stays as it is.
@@ -2415,7 +2415,7 @@ struct MessageRow: View {
     }
 
     private var pinMark: some View {
-        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(HMDesign.accent)
+        PIcon(.pinFilled, relativeTo: .caption2).foregroundStyle(HMDesign.accent)
             .rotationEffect(.degrees(45))
             .accessibilityLabel("Pinned")
     }
@@ -2507,7 +2507,7 @@ struct MessageRow: View {
                             HStack(spacing: HMDesign.micro) {
                                 ActionIcon(symbol: "doc.on.doc", label: "Copy reply") { Clipboard.copy(MarkdownBlock.plainText(item.text)) }
                                 if let onPin {
-                                    ActionIcon(symbol: pinned ? "pin.slash" : "pin", label: pinned ? "Unpin" : "Pin", action: onPin)
+                                    ActionIcon(symbol: pinned ? PrometheusIcon.pinOff.symbol : PrometheusIcon.pin.symbol, label: pinned ? "Unpin" : "Pin", action: onPin)
                                 }
                                 if let onCompose {
                                     ActionIcon(symbol: "text.quote", label: "Reply with quote") { onCompose(quoted, false) }
@@ -2527,7 +2527,7 @@ struct MessageRow: View {
                             .padding(.vertical, -10)
                         }
                         if let f = item.footer {
-                            Label(f, systemImage: "cpu").font(HMTheme.isThermocline ? HMType.meta : .caption).foregroundStyle(HMDesign.text2)
+                            Label(f, icon: .chip, relativeTo: .caption).font(HMTheme.isThermocline ? HMType.meta : .caption).foregroundStyle(HMDesign.text2)
                                 .accessibilityLabel("Answered by \(f)")
                         }
                     }
@@ -2584,7 +2584,7 @@ struct MessageRow: View {
                         ForEach(item.activities) { row in
                             let label = ToolLanguage.title(row, display: workLabel)
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Image(systemName: row.state == "failed" ? "xmark.circle.fill" : ToolLanguage.icon(row.name))
+                                HMIcon(row.state == "failed" ? "xmark.circle.fill" : ToolLanguage.icon(row.name), relativeTo: .caption)
                                     .font(.caption).frame(width: 16)
                                     .foregroundStyle(row.state == "failed" ? HMDesign.danger : HMDesign.text2)
                                     .symbolEffect(.pulse, isActive: row.state == "running" && !reduceMotion)
@@ -2697,13 +2697,13 @@ private enum ToolLanguage {
         case "search_files", "session_search", "tool_search": "magnifyingglass"
         case "web_search", "web_extract", "x_search": "globe"
         case "patch", "write_file", "skill_manage": "square.and.pencil"
-        case "delegate_task": "person.2"
-        case "skill_view", "skills_list": "book"
+        case "delegate_task": PrometheusIcon.bots.symbol
+        case "skill_view", "skills_list": PrometheusIcon.book.symbol
         case "memory": "brain"
         case "vision_analyze", "image_generate": "photo"
         case "clarify": "questionmark.bubble"
-        case "cronjob", "cronjob_manage": "clock"
-        default: name.hasPrefix("browser") ? "safari" : name.hasPrefix("mcp_") ? "puzzlepiece.extension" : "wrench.and.screwdriver"
+        case "cronjob", "cronjob_manage": PrometheusIcon.clockRepeat.symbol
+        default: name.hasPrefix("browser") ? "safari" : name.hasPrefix("mcp_") ? PrometheusIcon.plug.symbol : "wrench.and.screwdriver"
         }
     }
 
@@ -3144,7 +3144,7 @@ struct PinsSheet: View {
                         Button { jump(pin) } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
-                                    Image(systemName: pin.isMine ? "person.fill" : "sparkles").font(.caption2)
+                                    HMIcon(pin.isMine ? "person.fill" : PrometheusIcon.spark.symbol, relativeTo: .caption2).font(.caption2)
                                     Text(pin.isMine ? "You" : "Hermes").font(.caption.weight(.semibold))
                                     Spacer()
                                     if let at = pin.messageAt {
@@ -3159,17 +3159,17 @@ struct PinsSheet: View {
                         }
                         .contextMenu {
                             Button { UIPasteboard.general.string = pin.text } label: { Label("Copy", systemImage: "doc.on.doc") }
-                            Button(role: .destructive) { Task { await chat.unpin(pin) } } label: { Label("Unpin", systemImage: "pin.slash") }
+                            Button(role: .destructive) { Task { await chat.unpin(pin) } } label: { Label("Unpin", menuIcon: .pinOff) }
                         }
                         .swipeActions {
-                            Button(role: .destructive) { Task { await chat.unpin(pin) } } label: { Label("Unpin", systemImage: "pin.slash") }
+                            Button(role: .destructive) { Task { await chat.unpin(pin) } } label: { Label("Unpin", menuIcon: .pinOff) }
                         }
                     }
                 } footer: {
                     Text("Pins live on your Mac, so every device signed in to it sees them. A chat with pins asks before it is archived, and archiving keeps the pins.")
                 }.hmRows()
             }
-            .overlay { if chat.pins.isEmpty { ContentUnavailableView("No pinned messages", systemImage: "pin", description: Text("Touch and hold a message, then choose Pin.")) } }
+            .overlay { if chat.pins.isEmpty { ContentUnavailableView { Label("No pinned messages", icon: .pin, relativeTo: .largeTitle) } description: { Text("Touch and hold a message, then choose Pin.") } } }
             .hmCanvas()
             .navigationTitle(chat.pins.isEmpty ? "Pinned" : "Pinned · \(chat.pins.count)")
             .navigationBarTitleDisplayMode(.inline)
@@ -3264,7 +3264,7 @@ struct ActivityCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     StatusGlyph(status: entry.status, small: true)
-                    Image(systemName: entry.isProcess ? "terminal" : "person.2").font(.caption2).foregroundStyle(HMDesign.text2)
+                    HMIcon(entry.isProcess ? "terminal" : PrometheusIcon.bots.symbol, relativeTo: .caption2).font(.caption2).foregroundStyle(HMDesign.text2)
                     Text(workLabel(entry.label))
                         .font(entry.isProcess ? .footnote.monospaced() : .footnote)
                         .lineLimit(expanded ? 4 : 1)
@@ -3714,7 +3714,7 @@ struct ActionIcon: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.footnote).hmTouchTarget()
+            HMIcon(symbol, relativeTo: .footnote).font(.footnote).hmTouchTarget()
         }
         .buttonStyle(.plain)
         .foregroundStyle(HMDesign.text2)
@@ -3766,14 +3766,14 @@ struct OutboxTray: View {
             return ("icloud.and.arrow.up", "Saved on this phone · sends when your Mac answers", .secondary)
         case .onPhone:
             if item.mode == "steer" { return ("arrow.turn.up.right", "Will guide this reply", HMDesign.accent) }
-            return ("clock.arrow.circlepath", chat.isRunning ? "Sends after this reply" : "Sending…", HMDesign.accent)
+            return (PrometheusIcon.clockRepeat.symbol, chat.isRunning ? "Sends after this reply" : "Sending…", HMDesign.accent)
         }
     }
 
     @ViewBuilder private func row(_ item: Outgoing, position: Int) -> some View {
         let (icon, caption, tint) = status(item, position: position)
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon).foregroundStyle(tint).frame(width: 18)
+            HMIcon(icon).foregroundStyle(tint).frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.edit ?? item.label).font(.subheadline).lineLimit(2)
                 Text(caption).font(.caption).foregroundStyle(item.problem == nil ? HMDesign.text2 : tint)

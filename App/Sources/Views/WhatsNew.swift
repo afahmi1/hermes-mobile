@@ -61,7 +61,7 @@ private struct WhatsNewRow: View {
             Text(item.text).font(.subheadline)
                 .accessibilityLabel(item.isFix ? "Fixed: " + item.text : item.text)
         } icon: {
-            Image(systemName: item.symbol).foregroundStyle(item.isFix ? HMDesign.text2 : HMDesign.accent)
+            HMIcon(item.symbol, relativeTo: .subheadline).foregroundStyle(item.isFix ? HMDesign.text2 : HMDesign.accent)
         }
     }
 }

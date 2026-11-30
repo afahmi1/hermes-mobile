@@ -160,7 +160,8 @@ struct RuntimeSheet: View {
                     Button {
                         withAnimation(.snappy) { showPicker.toggle() }
                     } label: {
-                        HStack {
+                        HStack(spacing: 12) {
+                            PIcon(.chip).foregroundStyle(HMDesign.accent).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Model").foregroundStyle(HMDesign.ink)
                                 Text([model.map { ModelName.short($0) } ?? bot.map { ModelName.short($0.model) } ?? "Bot default",

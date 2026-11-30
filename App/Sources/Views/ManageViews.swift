@@ -99,7 +99,7 @@ struct ManageProjectsToolbar: ViewModifier {
         content
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { showArchived = true } label: { Label("Archived", systemImage: "archivebox") }
+                    Button { showArchived = true } label: { Label("Archived", icon: .archive) }
                         .accessibilityIdentifier("manage.archived")
                         .accessibilityLabel("Archived projects and bots")
                         .accessibilityHint("Shows archived items you can restore")
@@ -107,7 +107,7 @@ struct ManageProjectsToolbar: ViewModifier {
                 ToolbarItem(placement: .topBarTrailing) {
                     if let fromChat {
                         Menu {
-                            Button { adding = true } label: { Label("New project", systemImage: "folder.badge.plus") }
+                            Button { adding = true } label: { Label("New project", menuIcon: .folderPlus) }
                                 .accessibilityIdentifier("manage.addProject")
                             Button(action: fromChat) { Label("New project from a chat", systemImage: "bubble.left.and.text.bubble.right") }
                                 .accessibilityIdentifier("manage.projectFromChat")
@@ -257,7 +257,7 @@ struct ManageProjectSection: View {
                     .font(.footnote).foregroundStyle(HMDesign.text2)
             }
             Button(role: .destructive) { archiving = true } label: {
-                Label("Archive project", systemImage: "archivebox").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                Label("Archive project", icon: .archive).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .accessibilityIdentifier("manage.archiveProject")
             .accessibilityHint("Asks for your deletion PIN, then hides the project. You can restore it later")
@@ -304,8 +304,11 @@ struct ArchivedView: View {
             }
         case .loaded(let info):
             if info.isEmpty {
-                ContentUnavailableView("Nothing archived", systemImage: "archivebox",
-                                       description: Text("Archived projects and bots show up here, and you can restore them."))
+                ContentUnavailableView {
+                    Label("Nothing archived", icon: .archive, relativeTo: .largeTitle)
+                } description: {
+                    Text("Archived projects and bots show up here, and you can restore them.")
+                }
             } else {
                 List {
                     if let f = model.restoreFailure { Section { ManageErrorLabel(failure: f) }.hmRows() }
@@ -483,7 +486,7 @@ struct PersonaDetailView: View {
             if !persona.persona.isEmpty { Section(header: HMHeader("Persona")) { Text(persona.persona).font(.callout) }.hmRows() }
             Section {
                 Button(role: .destructive) { archiving = true } label: {
-                    Label("Archive bot", systemImage: "archivebox").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    Label("Archive bot", icon: .archive).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("manage.archiveBot")
                 .accessibilityHint("Asks for your deletion PIN, then hides this bot. You can restore it later")
@@ -526,7 +529,7 @@ struct ManageBotSection: View {
         Section {
             if model.canArchive(bot.id) {
                 Button(role: .destructive) { archiving = true } label: {
-                    Label("Archive bot", systemImage: "archivebox").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    Label("Archive bot", icon: .archive).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("manage.archiveBot")
                 .accessibilityHint("Asks for your deletion PIN, then hides this bot. You can restore it later")

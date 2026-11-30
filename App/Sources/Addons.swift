@@ -15,9 +15,9 @@ enum AddonKind: String, CaseIterable, Identifiable, Codable {
     }
     var symbol: String {
         switch self {
-        case .skills: "book.closed"
-        case .plugins: "puzzlepiece.extension"
-        case .mcp: "server.rack"
+        case .skills: "pm.book"
+        case .plugins: "pm.puzzle"
+        case .mcp: "pm.plug"
         }
     }
     /// What the tab is, in one line, under its title.
