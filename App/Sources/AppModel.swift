@@ -137,11 +137,17 @@ final class AppModel {
                             guard let i = s.firstIndex(of: "/") else { return nil }
                             return ChatRef(profile: String(s[..<i]), sessionId: String(s[s.index(after: i)...]))
                         }
-                        for next in refs + [ref] {
+                        for (i, next) in (refs + [ref]).enumerated() {
                             try? await Task.sleep(for: .milliseconds(every))
                             self?.inboxPath = []
                             try? await Task.sleep(for: .milliseconds(900))
                             self?.inboxPath = [next]
+                            #if DEBUG
+                            for wait in [1500, 3500] {
+                                try? await Task.sleep(for: .milliseconds(wait == 1500 ? 1500 : 2000))
+                                DebugShot.window("seq\(i + 2)-\(wait)")
+                            }
+                            #endif
                         }
                         return
                     }

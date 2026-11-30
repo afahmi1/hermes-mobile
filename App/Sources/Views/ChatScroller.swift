@@ -14,6 +14,9 @@ import UIKit
 final class ChatScroller {
     weak var scrollView: UIScrollView? {
         didSet {
+            #if DEBUG
+            if scrollView !== oldValue, let s = scrollView, UserDefaults.standard.bool(forKey: "HMLogGeo") { DebugShot.later(s) }
+            #endif
             guard scrollView !== oldValue, scrollView != nil, let pending else { return }
             self.pending = nil
             settle(keepGoing: pending)
@@ -21,6 +24,12 @@ final class ChatScroller {
     }
     /// A landing asked for before the scroll view was found (the chat's first appearance).
     private var pending: (@MainActor () -> Bool)?
+    /// Scrolls to the end through SwiftUI's own `ScrollPosition` (set by the chat's list). SwiftUI only draws the rows
+    /// for an offset it moved to itself: a `contentOffset` set behind its back left it drawing the top of the chat while
+    /// the view sat at the end (blank, seen on an iOS 27 phone). `contentOffset` stays only as a fallback.
+    var swiftEnd: (() -> Void)?
+    /// Called once a landing has proven the list rests on its end with rows drawn, so the chat can be shown.
+    var onLanded: (() -> Void)?
     private var settling: Task<Void, Never>?
 
     /// A finger on the list, or a flick still moving it. Never fight either.
@@ -42,6 +51,24 @@ final class ChatScroller {
         }
         #endif
         s.setContentOffset(CGPoint(x: s.contentOffset.x, y: y), animated: false)
+    }
+
+    /// Rows the lazy stack has actually drawn inside the visible band. A blank landing reads 0 to 2 (the background and
+    /// the finder view); a real screenful reads 10 or more.
+    private func drawnRows(_ s: UIScrollView) -> Int {
+        let band = CGRect(x: 0, y: s.contentOffset.y + s.adjustedContentInset.top, width: s.bounds.width,
+                          height: max(1, s.bounds.height - s.adjustedContentInset.top - s.adjustedContentInset.bottom))
+        var count = 0
+        func walk(_ v: UIView, depth: Int) {
+            guard depth < 40, count < 12 else { return }
+            for c in v.subviews where !c.isHidden && c.alpha > 0.01 && !(c is ScrollViewFinder.FinderView) {
+                let r = c.convert(c.bounds, to: s)
+                guard r.intersects(band) else { continue }
+                if c.subviews.isEmpty { count += 1 } else { walk(c, depth: depth + 1) }
+            }
+        }
+        walk(s, depth: 0)
+        return count
     }
 
     /// Makes the lazy stack draw the rows in view. When the offset was set in the same pass that swapped the rows (the
@@ -77,18 +104,65 @@ final class ChatScroller {
         }
         settling = Task { @MainActor [weak self] in
             var settler = ChatLanding.Settler()
+            var ticks = 0
+            var unmoved = 0
             while !Task.isCancelled, let self, let s = self.scrollView {
-                if self.touching || !keepGoing() { return }
-                let action = settler.observe(content: s.contentSize.height, offset: s.contentOffset.y, end: self.end(s))
-                if case .move(let y) = action { self.move(s, to: y) }
+                ticks += 1
+                if self.touching || !keepGoing() { self.landed(); return }
+                let end = self.end(s)
+                let action = settler.observe(content: s.contentSize.height, offset: s.contentOffset.y, end: end)
+                if case .move(let y) = action {
+                    if let swiftEnd = self.swiftEnd, unmoved < 3 {
+                        // SwiftUI's own end: it moves and draws together.
+                        let before = s.contentOffset.y
+                        swiftEnd()
+                        unmoved = abs(s.contentOffset.y - before) < 1 ? unmoved + 1 : 0
+                    } else {
+                        self.move(s, to: y)
+                    }
+                }
                 if action == .done || settler.finished {
+                    let content = s.contentSize.height - s.bounds.height + s.adjustedContentInset.top + s.adjustedContentInset.bottom
+                    // Resting on the end is not enough: the rows must be drawn there. If they aren't, ask SwiftUI
+                    // to scroll there itself, which makes it lay out that band.
+                    if content > 40, self.drawnRows(s) < 4, ticks < 60 {
+                        #if DEBUG
+                        if UserDefaults.standard.bool(forKey: "HMLogGeo") { NSLog("HMGEO undrawn at %.0f, rescroll", s.contentOffset.y) }
+                        #endif
+                        self.swiftEnd?()
+                        settler = ChatLanding.Settler()
+                        try? await Task.sleep(for: .milliseconds(50))
+                        continue
+                    }
                     self.realize(s)
+                    self.landed()
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
         return true
+    }
+
+    private func landed() {
+        // Text views in the rows now on screen may not have drawn after the jump (iOS 27): tell them to.
+        if let s = scrollView {
+            let band = s.bounds
+            func visit(_ v: UIView) {
+                if let t = v as? ProseTextView {
+                    if t.convert(t.bounds, to: s).intersects(band) { t.redraw() }
+                    return
+                }
+                v.subviews.forEach(visit)
+            }
+            visit(s)
+        }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "HMLogGeo"), let s = scrollView {
+            NSLog("HMGEO landed offset=%.0f content=%.0f drawn=%d", s.contentOffset.y, s.contentSize.height, drawnRows(s))
+        }
+        #endif
+        onLanded?()
     }
 
     /// The Latest button: an animated move to the measured end (it also stops a flick mid-flight), then a settle once
@@ -161,3 +235,78 @@ struct ScrollViewFinder: UIViewRepresentable {
         }
     }
 }
+
+#if DEBUG
+/// `-HMLogGeo YES`: 0.3 s and 1.5 s after each landing, saves what the window shows to Documents/landing-N-*.png and
+/// logs how many subviews of the scroll view intersect the visible band, so a device run proves whether rows drew.
+@MainActor
+enum DebugShot {
+    static var n = 0
+    static func later(_ s: UIScrollView) {
+        if n == 0 {
+            let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            for f in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where f.hasPrefix("landing-") {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
+            }
+        }
+        n += 1
+        let k = n
+        for (delay, tag) in [(1.0, "a"), (2.5, "b"), (5.0, "c")] {
+            Task { @MainActor [weak s] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard let s, let window = s.window else { return }
+                let band = CGRect(x: 0, y: s.contentOffset.y + s.adjustedContentInset.top, width: s.bounds.width,
+                                  height: s.bounds.height - s.adjustedContentInset.top - s.adjustedContentInset.bottom)
+                let drawn = s.subviews.filter { !$0.isHidden && $0.alpha > 0.01 && $0.frame.intersects(band) }.count
+                let all = s.subviews.count
+                let deep = Self.leafCount(s, band: band)
+                NSLog("HMGEO shot %d%@ offset=%.0f content=%.0f subviews=%d inBand=%d leavesInBand=%d", k, tag,
+                      s.contentOffset.y, s.contentSize.height, all, drawn, deep)
+                let format = UIGraphicsImageRendererFormat(); format.scale = 1
+                let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                let drawn2 = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { ctx in
+                    window.layer.render(in: ctx.cgContext)
+                }
+                try? drawn2.jpegData(compressionQuality: 0.6)?.write(to: dir.appendingPathComponent("landing-\(k)\(tag)-layer.jpg"))
+            }
+        }
+    }
+    /// Saves the key window as Documents/landing-<name>.jpg.
+    static func window(_ name: String) {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
+        else { return }
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { ctx in window.layer.render(in: ctx.cgContext) }
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? image.jpegData(compressionQuality: 0.6)?.write(to: dir.appendingPathComponent("landing-\(name).jpg"))
+        NSLog("HMGEO window shot %@", name)
+        // What is drawn at the middle of the screen, top-most first: every view whose frame covers that point.
+        let pt = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+        var hits: [String] = []
+        func walk(_ v: UIView, depth: Int, chainAlpha: CGFloat) {
+            let a = chainAlpha * (v.isHidden ? 0 : v.alpha) * CGFloat(v.layer.opacity)
+            let r = v.convert(v.bounds, to: window)
+            if r.contains(pt) {
+                let bg = v.backgroundColor.map { c -> String in var w: CGFloat = 0, al: CGFloat = 0; c.getWhite(&w, alpha: &al); return String(format: "bg%.2f/%.2f", w, al) } ?? "-"
+                hits.append(String(format: "%@%@ a=%.2f %@ contents=%@ %@", String(repeating: ".", count: min(depth, 30)),
+                                   String(describing: type(of: v)), a, NSCoder.string(for: r), v.layer.contents == nil ? "n" : "Y", bg))
+            }
+            for c in v.subviews { walk(c, depth: depth + 1, chainAlpha: a) }
+        }
+        walk(window, depth: 0, chainAlpha: 1)
+        for h in hits.suffix(60) { NSLog("HMGEO hit %@", h) }
+    }
+    static func leafCount(_ s: UIScrollView, band: CGRect) -> Int {
+        var count = 0
+        func walk(_ v: UIView) {
+            for c in v.subviews where !c.isHidden && c.alpha > 0.01 {
+                let r = c.convert(c.bounds, to: s)
+                guard r.intersects(band) else { continue }
+                if c.subviews.isEmpty { count += 1 } else { walk(c) }
+            }
+        }
+        walk(s)
+        return count
+    }
+}
+#endif

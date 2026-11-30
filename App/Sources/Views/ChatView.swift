@@ -43,11 +43,12 @@ struct ChatScreen: View {
     /// Day separators and time marks, recomputed only when the messages change (not on every pass of the screen).
     @State private var markCache = MarkCache()
     final class MarkCache {
-        private var key: (Int, String?, String?)?
+        private var key: (Int, String?, String?, Int)?
         private var value: (days: [String: Date], times: Set<String>, turnEnds: Set<String>) = ([:], [], [])
         @MainActor func marks(for items: [ChatItem]) -> (days: [String: Date], times: Set<String>, turnEnds: Set<String>) {
-            let k = (items.count, items.first?.id, items.last?.id)
-            if let key, key == k, items.last?.streaming != true { return value }
+            // Every row asks (one call per row per pass), so the key must cover a streaming reply too.
+            let k = (items.count, items.first?.id, items.last?.id, items.last?.text.utf8.count ?? 0)
+            if let key, key == k { return value }
             key = k
             value = (ChatScreen.dayStarts(items), ChatScreen.timeMarks(items), ChatScreen.turnEnds(items))
             return value
@@ -68,6 +69,9 @@ struct ChatScreen: View {
     @State private var landing: Task<Void, Never>?
     /// The UIKit scroll view behind the transcript: landings set its offset from the measured content size.
     @State private var scroller = ChatScroller()
+    /// The list stays invisible until a landing proves it rests on the newest message with rows drawn (or 1.5 s pass),
+    /// so opening a chat never flashes the top of the chat or a blank band. T3 does the same with its feed.
+    @State private var listShown = false
     @State private var staleNote = false
     @State private var latestJump = 0
     /// Bumped by `land`: an unanimated scroll to the measured end of the content (iOS 18).
@@ -158,6 +162,11 @@ struct ChatScreen: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
+                // Older history is lazy; the newest messages are drawn eagerly. Opening a chat lands on its end, and
+                // on iOS 27 the lazy stack could sit there without drawing anything (SwiftUI still laying out the top
+                // of the chat): a blank chat until you scrolled. Rows that are always drawn can't be missing.
+                let tailStart = max(0, chat.items.count - Self.eagerTail)
+                VStack(spacing: HMDesign.medium) {
                 LazyVStack(spacing: HMDesign.medium) {
                     if staleNote, let saved = chat.cachedAt {
                         // Only when the Mac is slow to answer: a note that showed for the split second before every
@@ -179,27 +188,10 @@ struct ChatScreen: View {
                     if chat.items.isEmpty && !chat.isLoading {
                         emptyState.padding(.vertical, HMDesign.section)
                     }
-                    let marks = markCache.marks(for: chat.items)
-                    let days = marks.days
-                    let timeMarks = marks.times
-                    let lastReply = chat.isRunning ? nil : chat.items.last(where: { $0.kind == .assistant && !$0.streaming })?.id
-                    ForEach(chat.items) { item in
-                        if let day = days[item.id] { DaySeparator(date: day) }
-                        MessageRow(item: item, profile: chat.profile, session: chat.sessionId,
-                                   pinned: chat.isPinned(item), highlighted: highlighted == item.id,
-                                   onPin: chat.pinsAvailable && chat.sessionId != nil && MessagePin.messageID(for: item) != nil
-                                        ? { Task { await chat.togglePin(item) } } : nil,
-                                   onCompose: { text, replace in compose(text, replace: replace) },
-                                   // Once per turn, under its last reply: a row under every partial reply stacked
-                                   // up as empty bands between tool steps.
-                                   showActions: item.kind == .assistant && !item.streaming && marks.turnEnds.contains(item.id),
-                                   chat: chat,
-                                   showTime: revealTimes || timeMarks.contains(item.id))
-                            // Rows compare by what they show, not by their (always new) closures: without this,
-                            // any change to this screen re-rendered every visible message, markdown and all.
-                            .equatable()
-                            .id(item.id)
-                    }
+                    ForEach(chat.items[..<tailStart]) { item in messageRow(item) }
+                }
+                VStack(spacing: HMDesign.medium) {
+                    ForEach(chat.items[tailStart...]) { item in messageRow(item) }
                     if !backgroundTasks.isEmpty {
                         // Like the desktop: each subagent is a card you can open and watch.
                         VStack(alignment: .leading, spacing: 8) {
@@ -215,11 +207,20 @@ struct ChatScreen: View {
                     // typing indicator, and the box's inset makes room for it. The tool summary stays inline.
                     Color.clear.frame(height: 1).padding(.top, -HMDesign.medium).id("bottom")
                 }
+                }
                 // Tight at the bottom: the newest line sits just above the working row or the message box.
                 .padding(.top, 12).padding(.bottom, 4)
                 .background(ScrollViewFinder(scroller: scroller))
             }
             .scrollDismissesKeyboard(.interactively)
+            .opacity(listShown || chat.items.isEmpty ? 1 : 0)
+            .task(id: chat.sessionId) {
+                scroller.onLanded = {
+                    if !listShown { withAnimation(.easeOut(duration: 0.12)) { listShown = true } }
+                }
+                try? await Task.sleep(for: .milliseconds(1500))
+                if !listShown { listShown = true }
+            }
             .modifier(ReadingPosition(followLatest: $followLatest, away: $awayFromLatest, threshold: latestThreshold,
                                       jumpTick: latestJump, snapTick: landSnap, scroller: scroller, pastEnd: { land(proxy) }))
             .modifier(LatestControl(away: awayFromLatest, count: chat.items.count,
@@ -1144,6 +1145,33 @@ struct ChatScreen: View {
         } catch {
             chat.error = "Couldn't open that file: " + error.localizedDescription
         }
+    }
+
+    /// How many of the newest messages are drawn eagerly (see the list): about two screens of a busy chat.
+    static let eagerTail = 30
+
+    @ViewBuilder
+    private func messageRow(_ item: ChatItem) -> some View {
+        // Cached by the item list, so every row reads the same computed marks.
+        let marks = markCache.marks(for: chat.items)
+        let days = marks.days
+        let timeMarks = marks.times
+        if let day = days[item.id] { DaySeparator(date: day) }
+        MessageRow(item: item, profile: chat.profile, session: chat.sessionId,
+                   pinned: chat.isPinned(item), highlighted: highlighted == item.id,
+                   onPin: chat.pinsAvailable && chat.sessionId != nil && MessagePin.messageID(for: item) != nil
+                        ? { Task { await chat.togglePin(item) } } : nil,
+                   onCompose: { text, replace in compose(text, replace: replace) },
+                   // Once per turn, under its last reply: a row under every partial reply stacked
+                   // up as empty bands between tool steps.
+                   showActions: item.kind == .assistant && !item.streaming && marks.turnEnds.contains(item.id),
+                   chat: chat,
+                   showTime: revealTimes || timeMarks.contains(item.id))
+            // Rows compare by what they show, not by their (always new) closures: without this,
+            // any change to this screen re-rendered every visible message, markdown and all.
+            .equatable()
+            .id(item.id)
+
     }
 
     /// Lands on the newest message and stays there while the rows measure themselves. One landing at a time: a new
@@ -4024,7 +4052,7 @@ struct ReadingPosition: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content
-                .modifier(SnapToEnd(trigger: snapToEnd, jump: jumpTick, land: snapTick))
+                .modifier(SnapToEnd(trigger: snapToEnd, jump: jumpTick, land: snapTick, scroller: scroller))
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 // Following the newest message, content that changes size (the saved copy replaced by the fresh page,
                 // the message box growing with a long draft) keeps the BOTTOM in place. Anchoring the top there is
@@ -4099,11 +4127,19 @@ private struct SnapToEnd: ViewModifier {
     var trigger: Bool
     var jump: Int = 0
     var land: Int = 0
+    var scroller: ChatScroller? = nil
     @State private var position = ScrollPosition(edge: .bottom)
 
     func body(content: Content) -> some View {
         content
             .scrollPosition($position)
+            // Every landing move goes through SwiftUI's own position, so the lazy stack knows where it is and draws
+            // those rows. Moving the UIKit scroll view directly left SwiftUI drawing the top of the chat while the
+            // view sat at the bottom: blank on iOS 27 (seen on a phone, chats 2 and 3 of an open sequence).
+            .onAppear {
+                let p = $position
+                scroller?.swiftEnd = { p.wrappedValue.scrollTo(edge: .bottom) }
+            }
             .onChange(of: trigger) { _, _ in position.scrollTo(edge: .bottom) }
             .onChange(of: jump) { _, _ in withAnimation(HMMotion.standard) { position.scrollTo(edge: .bottom) } }
             .onChange(of: land) { _, _ in position.scrollTo(edge: .bottom) }

@@ -464,6 +464,33 @@ private struct SelectableText: UIViewRepresentable {
 
 // MARK: - Native selectable prose
 
+/// A text view that draws whenever it is placed or resized. Inside the chat's scroll view on iOS 27, a text view set up
+/// off screen and then brought into view by a jump (opening a chat lands straight on its end) kept an empty canvas:
+/// the row was there, the text never drew, and the chat looked blank until a scroll made it redraw. Seen on a phone
+/// as `_UITextViewCanvasView` with no contents in the middle of the blank screen.
+final class ProseTextView: UITextView {
+    private var drawnSize: CGSize = .zero
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { redraw() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.size != drawnSize { redraw() }
+    }
+
+    /// Lays the text out and marks this view and its text layers for display.
+    func redraw() {
+        drawnSize = bounds.size
+        layoutManager.ensureLayout(for: textContainer)
+        setNeedsDisplay()
+        func mark(_ v: UIView) { v.setNeedsDisplay(); v.layer.setNeedsDisplay(); v.subviews.forEach(mark) }
+        subviews.forEach(mark)
+    }
+}
+
 /// Paragraphs, headings, lists and quotes as one UITextView: real range selection with handles, the system's
 /// Copy, plus Copy as Markdown and Reply with quote. Links (paths, inline code chips, URLs) still tap through.
 struct ProseText: UIViewRepresentable {
@@ -488,7 +515,7 @@ struct ProseText: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         // TextKit 1: for read-only text it lays out once and is far cheaper than TextKit 2, which recomputed
         // caret and scroll geometry every time SwiftUI set the row's frame (a quarter of all scrolling time).
-        let view = UITextView(usingTextLayoutManager: false)
+        let view = ProseTextView(usingTextLayoutManager: false)
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
