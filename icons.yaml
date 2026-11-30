@@ -1,0 +1,26 @@
+# Prometheus icon DNA for the draw-icons skill.
+# PHASE 1: this holds the recommended candidate (B, Continuous). Zayd picks the final DNA from
+# docs/icons/phase1/comparison.png; the other two candidates are kept beside it:
+#   A Ember       docs/icons/phase1/candidates/a-ember.yaml       circular corners r2/1, stroke 1.5
+#   B Continuous  docs/icons/phase1/candidates/b-continuous.yaml  squircle corners r4/2, stroke 1.5  (this file)
+#   C Bold        docs/icons/phase1/candidates/c-bold.yaml        circular corners r2/1, stroke 2
+# All three share the 24 grid, round caps and joins, and outline style with -filled twins.
+product: Prometheus, a native iPhone remote for Hermes Agent running on your Mac
+personality: [calm, precise, warm]
+sizes: [16, 20, 24]            # caption, footnote and body next to SF Symbols; tab items are redrawn at 31 pt
+dir: App/Icons                 # sources and built SVGs; flattened copies go to App/Resources/Assets.xcassets/Icons
+avoid: [letters or numbers inside icons, generic sparkles for every concept]
+
+dna:
+  style: outline
+  stroke: 1.5                  # SF Symbols regular weight at the sizes this app uses
+  grid: 24
+  padding: 1
+  keylines: { circle: 20, square: 18, portrait: [16, 20], landscape: [20, 16] }
+  corners: { family: squircle, radius: { large: 4, small: 2 }, largeThreshold: 8 }  # echoes RoundedRectangle(style: .continuous)
+  caps: round
+  joins: round
+  angles: [0, 45, 90]
+  detail: low
+  minGap: 2
+  badge: { position: bottom-right, size: 8, gap: 2 }

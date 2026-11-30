@@ -39,7 +39,7 @@ struct ProjectsView: View {
                        let project = snapshot.projects.first(where: { $0.id == selection.id }) {
                         ProjectDetailView(project: project, snapshot: snapshot, workspaces: workspaces, made: justMade[project.id])
                     } else {
-                        ContentUnavailableView("Project unavailable", systemImage: "folder")
+                        ContentUnavailableView { Label("Project unavailable", icon: .folder, relativeTo: .largeTitle) }
                     }
                 }
                 .navigationDestination(for: Bot.self) { BotDetailView(bot: $0) }
@@ -123,7 +123,7 @@ struct ProjectsView: View {
                 Button("Check again") { Task { await model.load() } }.hmButton(.quiet, classic: .bordered)
             }
         case .empty:
-            panel("No projects yet", "folder", canMakeFromChat
+            panel("No projects yet", PrometheusIcon.folder.symbol, canMakeFromChat
                   ? "Let Hermes make one from a chat, or make one in the Hermes desktop app's Projects view. Hermes also makes them on its own when you keep coming back to the same work."
                   : "Make a project in the Hermes desktop app's Projects view, give it a folder, then check again. Chats you run in that folder show up under it here.") {
                 if canMakeFromChat {
@@ -192,7 +192,7 @@ struct ProjectRow: View {
 
     /// One marker at most: a new suggestion first, then news, then where it came from.
     private var badge: (text: String, symbol: String)? {
-        if let auto = project.auto, auto.isSpotted { return ("Spotted by Hermes", "sparkles") }
+        if let auto = project.auto, auto.isSpotted { return ("Spotted by Hermes", PrometheusIcon.spark.symbol) }
         if updated { return ("Updated by Hermes", "arrow.triangle.2.circlepath") }
         if project.auto != nil { return ("Made by Hermes", "wand.and.stars") }
         return nil
@@ -203,7 +203,7 @@ struct ProjectRow: View {
             HStack(spacing: HMDesign.small) {
                 Text(project.title).font(HMDesign.rowTitle)
                 if let badge {
-                    Label(badge.text, systemImage: badge.symbol)
+                    Label { Text(badge.text) } icon: { HMIcon(badge.symbol, relativeTo: .footnote) }
                         .font(HMDesign.data.weight(.semibold))
                         .foregroundStyle(HMDesign.accent)
                         .lineLimit(1)
@@ -214,10 +214,10 @@ struct ProjectRow: View {
                 Text(summary).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(2)
             }
             if let hermes = project.hermes {
-                Label(hermes.line, systemImage: "folder")
+                Label(hermes.line, icon: .folder, relativeTo: .footnote)
                     .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(1)
             } else {
-                Label(botLine, systemImage: project.botIds.isEmpty ? "person.crop.circle.badge.questionmark" : "person.2")
+                Label { Text(botLine) } icon: { HMIcon(project.botIds.isEmpty ? "person.crop.circle.badge.questionmark" : PrometheusIcon.bots.symbol, relativeTo: .footnote) }
                     .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(2)
             }
         }
@@ -287,7 +287,7 @@ struct ProjectDetailView: View {
                             Text(assignment.summary(name: { app.botName($0) }))
                                 .foregroundStyle(HMDesign.text2).multilineTextAlignment(.trailing)
                         } label: {
-                            Label("Assigned bots", systemImage: "person.2")
+                            Label("Assigned bots", icon: .bots)
                         }
                         .accessibilityElement(children: .combine)
                     }
@@ -308,7 +308,7 @@ struct ProjectDetailView: View {
                 }
                 ForEach(links) { link in
                     if let bot = link.bot {
-                        NavigationLink(value: bot) { Label(link.displayName, systemImage: "person.crop.circle") }
+                        NavigationLink(value: bot) { Label(link.displayName, icon: .bot) }
                     } else {
                         Label(link.displayName, systemImage: "person.crop.circle.badge.questionmark")
                             .foregroundStyle(HMDesign.text2)
@@ -530,7 +530,7 @@ struct ProjectContentsRows: View {
             let d = model.detail
             if !d.rules.isEmpty {
                 NavigationLink { RulesView(model: model) } label: {
-                    row("Rules", WorkspaceText.preview(d.rules), "checkmark.shield")
+                    row("Rules", WorkspaceText.preview(d.rules), PrometheusIcon.shieldCheck.symbol)
                 }
                 .accessibilityIdentifier("project.rules")
             }
@@ -568,7 +568,7 @@ struct ProjectContentsRows: View {
                 Text(title).font(HMDesign.rowTitle)
                 Text(detail).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(2)
             }
-        } icon: { Image(systemName: symbol) }
+        } icon: { HMIcon(symbol) }
         .accessibilityElement(children: .combine)
     }
 }

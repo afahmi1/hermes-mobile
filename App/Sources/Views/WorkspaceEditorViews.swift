@@ -53,7 +53,7 @@ struct BotAssignmentView: View {
         if !model.isEditable {
             Section {
                 ForEach(model.assignment?.assigned ?? [], id: \.self) { id in
-                    Label(app.botName(id), systemImage: "person.crop.circle")
+                    Label(app.botName(id), icon: .bot)
                 }
                 if (model.assignment?.assigned ?? []).isEmpty { Text("No bots assigned").foregroundStyle(HMDesign.text2) }
             } footer: { Text("Bot access for this project is set on the Mac.") }.hmRows()
@@ -228,7 +228,7 @@ struct RulesView: View {
                         }
                         ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                             Label { Text(verbatim: line).textSelection(.enabled) } icon: {
-                                Image(systemName: "checkmark.shield").foregroundStyle(HMDesign.accent)
+                                PIcon(.shieldCheck).foregroundStyle(HMDesign.accent)
                             }
                         }
                     }

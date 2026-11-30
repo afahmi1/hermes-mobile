@@ -25,3 +25,6 @@ AuthKey_*.p8
 __pycache__/
 *.pyc
 .DS_Store
+
+# draw-icons sheets and phase 1 screenshots stay out of git (7 MB+); sources and the chosen DNA are in App/Icons and icons.yaml
+docs/icons/

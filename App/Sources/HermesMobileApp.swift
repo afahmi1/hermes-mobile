@@ -214,10 +214,10 @@ struct MainTabs: View {
                 .tabItem { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
                 .tag(0)
             BotsView()
-                .tabItem { Label("Bots", systemImage: "person.2") }
+                .tabItem { Label { Text("Bots") } icon: { Image.prometheusTab(.botFilled) } }
                 .tag(1)
             ProjectsView()
-                .tabItem { Label("Projects", systemImage: "folder") }
+                .tabItem { Label { Text("Projects") } icon: { Image.prometheusTab(.folderFilled) } }
                 .tag(2)
             StatusView()
                 .tabItem { Label("Status", systemImage: "waveform.path.ecg") }
@@ -255,7 +255,7 @@ private struct Announcement: View {
         Group {
             if shown, let text {
                 if HMTheme.isThermocline {
-                    Label(text, systemImage: "sparkles")
+                    Label(text, icon: .spark, relativeTo: .subheadline)
                         .font(.subheadline.weight(.semibold))
                         .labelStyle(HMTintedIconLabel(icon: Thermocline.plum))
                         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -263,7 +263,7 @@ private struct Announcement: View {
                         .transition(.offset(y: -8).combined(with: .opacity))
                         .padding(.top, 4)
                 } else {
-                    Label(text, systemImage: "sparkles")
+                    Label(text, icon: .spark, relativeTo: .subheadline)
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(.regularMaterial, in: Capsule())
@@ -316,7 +316,7 @@ struct ConnectionBadge: View {
     private var state: (label: String, symbol: String, color: Color) {
         guard app.checkedConnection else { return (named("Checking"), "clock.fill", HMDesign.pending) }
         if app.needsLogin { return (named("Sign in"), "lock.fill", HMDesign.warning) }
-        if app.healthFailure != nil { return (named("Unreachable"), "wifi.slash", HMDesign.danger) }
+        if app.healthFailure != nil { return (named("Unreachable"), PrometheusIcon.macOff.symbol, HMDesign.danger) }
         guard let health = app.health else { return (named("Offline"), "xmark.circle.fill", HMDesign.danger) }
         switch health.phase {
         case "starting": return (named("Starting"), "clock.fill", HMDesign.pending)
@@ -352,7 +352,7 @@ struct ConnectionBadge: View {
                         .overlay(Circle().strokeBorder(.background, lineWidth: 1.5))
                         .overlay { if reloading { ProgressView().controlSize(.mini) } }
                 } else {
-                    Image(systemName: state.symbol).foregroundStyle(state.color)
+                    HMIcon(state.symbol, relativeTo: .subheadline).foregroundStyle(state.color)
                     Text(state.label).font(.subheadline.weight(.medium)).foregroundStyle(HMDesign.ink)
                 }
             }

@@ -147,7 +147,7 @@ struct StatusView: View {
             Section(header: HMHeader("Needs attention")) {
                 if let e = status.error {
                     VStack(alignment: .leading, spacing: HMDesign.small) {
-                        Label(e, systemImage: "wifi.exclamationmark")
+                        Label(e, icon: .macOff)
                         if p != nil { Text("Showing the last update.").font(HMDesign.metadata).foregroundStyle(HMDesign.text2) }
                         Button("Try again") { Task { await refreshNow() } }
                             .disabled(status.refreshingProviders)
@@ -173,7 +173,7 @@ struct StatusView: View {
 
     private func tile(_ caption: String, _ value: String, _ symbol: String, _ tint: Color, badge: Bool = false) -> some View {
         VStack(spacing: HMTheme.isThermocline ? 3 : 2) {
-            Image(systemName: symbol).foregroundStyle(tint).imageScale(.medium).frame(height: iconHeight).accessibilityHidden(true)
+            HMIcon(symbol).foregroundStyle(tint).imageScale(.medium).frame(height: iconHeight).accessibilityHidden(true)
             HStack(spacing: 3) {
                 Text(value).font(HMDesign.number(.headline, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.65)
                 if badge { NewBadge() }
@@ -276,11 +276,11 @@ struct StatusView: View {
                     tile("Heartbeat", age == 0 ? "Now" : "\(age)s", hb > 120 ? "clock.badge.exclamationmark" : "clock", hb > 120 ? HMDesign.caution : quiet)
                 }
                 tile("Running", "\(running)", running == 0 ? "moon.zzz" : "play.circle.fill", running == 0 ? quiet : HMDesign.success)
-                tile("Jobs", "\(active)", "calendar.badge.clock", quiet)
+                tile("Jobs", "\(active)", PrometheusIcon.clockRepeat.symbol, quiet)
                 if failing > 0 { tile("Failing", "\(failing)", "exclamationmark.triangle.fill", HMDesign.danger) }
                 tile("Incidents", "\(incidents)", incidents == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
                      incidents == 0 ? HMDesign.success : HMDesign.danger)
-                tile("Bots", "\(p["bots"].array.count)", "person.2.fill", quiet,
+                tile("Bots", "\(p["bots"].array.count)", PrometheusIcon.botFilled.symbol, quiet,
                      badge: p["bots"].array.contains(where: { $0["new"].bool }))
                 tile("Tokens 24h", Self.compact(tokens), "number.circle", quiet)
             }
