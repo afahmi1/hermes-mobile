@@ -2,6 +2,7 @@ import AVFoundation
 import CoreTransferable
 import ImageIO
 import PhotosUI
+import Photos
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -38,6 +39,24 @@ enum MediaImport {
             }
         }
         throw (lastError as? ChatMedia.Failure) ?? ChatMedia.Failure.downloadFailed
+    }
+
+    /// A Live Photo's video half, copied out so it can be sent with the still. Nil for an ordinary photo.
+    static func liveVideo(for item: PhotosPickerItem) async -> URL? {
+        guard let id = item.itemIdentifier else { return nil }
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil)
+        guard let asset = assets.firstObject, asset.mediaSubtypes.contains(.photoLive) else { return nil }
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let video = resources.first(where: { $0.type == .pairedVideo }) else { return nil }
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("live-\(UUID().uuidString).mov")
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                PHAssetResourceManager.default().writeData(for: video, toFile: dest, options: nil) { error in
+                    if let error { cont.resume(throwing: error) } else { cont.resume() }
+                }
+            }
+            return dest
+        } catch { try? FileManager.default.removeItem(at: dest); return nil }
     }
 
     static func videoFile(from item: PhotosPickerItem) async throws -> URL {
@@ -510,21 +529,32 @@ enum ChatMedia {
 
 
 
-struct CameraPhoto: UIViewControllerRepresentable {
-    let picked: (UIImage?) -> Void
+/// The camera, for a photo or a video. A video comes back as the recorded file (the original), a photo as the image.
+struct CameraCapture: UIViewControllerRepresentable {
+    enum Result { case photo(UIImage), video(URL) }
+    let picked: (Result?) -> Void
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-        let picked: (UIImage?) -> Void
-        init(_ picked: @escaping (UIImage?) -> Void) { self.picked = picked }
+        let picked: (Result?) -> Void
+        init(_ picked: @escaping (Result?) -> Void) { self.picked = picked }
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { picked(nil) }
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-            picked(info[.originalImage] as? UIImage)
+            if let url = info[.mediaURL] as? URL { picked(.video(url)); return }
+            if let image = info[.originalImage] as? UIImage { picked(.photo(image)); return }
+            picked(nil)
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator(picked) }
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let camera = UIImagePickerController()
         camera.sourceType = .camera
-        camera.mediaTypes = [UTType.image.identifier]
+        // Photo and video: an iPhone camera does both, so the app does too.
+        var types = [UTType.image.identifier]
+        if UIImagePickerController.isSourceTypeAvailable(.camera),
+           (UIImagePickerController.availableMediaTypes(for: .camera) ?? []).contains(UTType.movie.identifier) {
+            types.append(UTType.movie.identifier)
+        }
+        camera.mediaTypes = types
+        camera.videoQuality = .typeHigh
         camera.delegate = context.coordinator
         return camera
     }
