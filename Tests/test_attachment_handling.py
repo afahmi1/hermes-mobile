@@ -119,7 +119,7 @@ class AttachmentHandlingTest(unittest.TestCase):
 
     def test_archives_and_videos_get_specific_guidance(self):
         staged = media.stage(media.decode([item("site.zip", "application/zip", b"PK\x05\x06" + b"\0" * 18)]), self.home)
-        self.assertIn("list its contents first", self.notes(staged))
+        self.assertIn("do not execute anything from it", self.notes(staged))
         staged = media.stage(media.decode([item("clip.mov", "video/quicktime", b"\0\0\0\x14ftypqt  ")]), self.home)
         self.assertIn("video_analyze", self.notes(staged))
 

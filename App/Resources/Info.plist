@@ -43,7 +43,11 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Take a photo to attach to your Hermes conversation.</string>
+	<string>Take a photo or video to attach to your Hermes conversation.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Send the video half of a Live Photo along with the photo.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record a voice note or video to send to Hermes.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Hermes connects to the Hermes bridge running on your Mac.</string>
 	<key>UIApplicationSceneManifest</key>

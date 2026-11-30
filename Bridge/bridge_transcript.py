@@ -11,7 +11,32 @@ import os
 import re
 from pathlib import Path
 
-IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".heics", ".tif", ".tiff", ".bmp", ".avif", ".dng"}
+_KIND = {"image": IMAGE_EXT,
+         "video": {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".qt"},
+         "audio": {".mp3", ".m4a", ".wav", ".aac", ".caf", ".aiff", ".aif", ".flac", ".ogg", ".opus", ".amr"},
+         "model": {".stl", ".3mf", ".obj", ".usdz", ".glb", ".gltf", ".ply", ".step", ".stp"}}
+
+
+def _kind(path):
+    suffix = Path(path).suffix.lower()
+    for kind, exts in _KIND.items():
+        if suffix in exts:
+            return kind
+    return "file"
+
+
+def _mime(path):
+    import mimetypes
+    extras = {".heic": "image/heic", ".heif": "image/heif", ".heics": "image/heic-sequence", ".avif": "image/avif",
+              ".tif": "image/tiff", ".dng": "image/x-adobe-dng", ".caf": "audio/x-caf", ".webm": "video/webm",
+              ".mkv": "video/x-matroska", ".stl": "model/stl", ".3mf": "model/3mf", ".glb": "model/gltf-binary",
+              ".usdz": "model/vnd.usdz+zip", ".gcode": "text/x-gcode"}
+    for ext, mime in extras.items():
+        mimetypes.add_type(mime, ext)
+    return mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+
+
 # Files a reply can hand to the phone. The phone opens them in Quick Look (documents, code, audio, video,
 # 3D models) and can share or save them from there.
 FILE_EXT = IMAGE_EXT | {
@@ -22,12 +47,16 @@ FILE_EXT = IMAGE_EXT | {
     ".mp3", ".m4a", ".wav", ".aac", ".mp4", ".mov", ".m4v",
     ".stl", ".3mf", ".obj", ".usdz", ".step", ".stp",
 }
-MAX_MEDIA = 32 * 1024 * 1024
+# No extension allowlist and no small cap: a reply can hand the phone any file it names. The real guards are
+# safe_file (a regular file inside an allowed root, already named in this chat) and _sensitive (secrets). The size
+# ceiling is the upload cap, so a render or a recording comes back whole.
+MAX_MEDIA = 2 * 1024 * 1024 * 1024
 # Never hand these to a phone, whatever a message says: credentials, keys and private config.
 _SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud", "keychains", ".password-store",
                 ".netrc", ".config"}
 _SECRET_NAMES = re.compile(r"(?i)(^|[._-])(auth|credential|credentials|secret|secrets|token|tokens|password|passwd|"
-                           r"id_rsa|id_ed25519|id_ecdsa|cookies?|keystore)([._-]|$)|\.(pem|p12|pfx|key|env|db|sqlite3?)$")
+                           r"id_rsa|id_ed25519|id_ecdsa|cookies?|keystore)([._-]|$)"
+                           r"|\.(pem|p12|pfx|key|env|db|sqlite3?|exe|dll|so|dylib|app|command|msi)$")
 _CREATE = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 _SKIP_COMMANDS = {"approve", "deny"}
 _ARG_KEYS = ("command", "code", "query", "search_term", "path", "file", "filepath",
@@ -37,14 +66,9 @@ _IMAGE_AT = re.compile(r"\[Image attached at:\s*([^\]\n]+?)\s*\]")
 # Hermes's own MEDIA tag grammar when it's importable (paths with spaces, `**MEDIA:/x.png**`, quotes, Windows
 # drives); otherwise a close copy. The old one-token pattern dropped every path with a space ("3D Printing/…").
 _MEDIA_FALLBACK = re.compile(
-    r"""[`"'*_]{0,3}MEDIA:\s*(`[^`\n]+?`|"[^"\n]+?"|'[^'\n]+?'|(?:~/|/|[A-Za-z]:[/\\])[^\n]*?\."""
-    r"""(?:png|jpe?g|gif|webp|heic|pdf|mp4|mov|m4a|mp3|wav|txt|md|csv|json|3mf|stl|zip|html?))(?=[\s`"'*_,;:)\]]|MEDIA:|$)[`"'*_]{0,3}""",
+    '[`"\'*_]{0,3}MEDIA:\\s*(`[^`\\n]+?`|"[^"\\n]+?"|\'[^\'\\n]+?\'|(?:~/|/|[A-Za-z]:[/\\\\])[^\\n]*?\\.[A-Za-z0-9]{1,8})(?=[\\s`"\'*_,;:)\\]]|MEDIA:|$)[`"\'*_]{0,3}',
     re.IGNORECASE)
-try:
-    from gateway.platforms.base import MEDIA_TAG_CLEANUP_RE as _HERMES_MEDIA
-except Exception:  # an older Hermes, or the bridge's tests without Hermes on the path
-    _HERMES_MEDIA = None
-_MEDIA = _HERMES_MEDIA or _MEDIA_FALLBACK
+_MEDIA = _MEDIA_FALLBACK  # any extension; safe_file decides what may actually be served
 
 
 def _media_path(m):
@@ -497,7 +521,7 @@ def safe_file(raw, roots):
         size = real.stat().st_size
     except OSError:
         return None
-    if not real.is_file() or real.suffix.lower() not in FILE_EXT or size <= 0 or size > MAX_MEDIA:
+    if not real.is_file() or size <= 0 or size > MAX_MEDIA:
         return None
     for root in roots:
         try:
@@ -569,7 +593,7 @@ def _refs(text, roots, bare=False):
                 # The phone opens it by this name, so the extension must be the file's (a HEIC staged as JPEG).
                 shown = (Path(shown).stem or path.stem) + path.suffix
             found.append({"name": shown.strip()[:120], "digest": _digest(path),
-                          "kind": "image" if path.suffix.lower() in IMAGE_EXT else "file"})
+                          "kind": _kind(path), "mime": _mime(path), "size": path.stat().st_size})
         return gone
 
     def gone_note(m):
@@ -675,7 +699,7 @@ def mentioned_paths(text):
 
 def file_for_path(texts, raw, roots, assistant_roots=()):
     """A file a reply in this chat named by path. Only Hermes's own replies count, and the file must still pass
-    safe_file (inside an allowed root, a known file type, not a credential or dot-folder, under the size cap)."""
+    safe_file (inside an allowed root, not a credential or dot-folder, under the size cap). Any file type."""
     want = (raw or "").strip()
     if want.startswith("~"):
         want = str(Path.home()) + want[1:]

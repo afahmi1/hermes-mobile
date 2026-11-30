@@ -451,21 +451,31 @@ struct ChatScreen: View {
             importFiles(result)
         }
             .sheet(isPresented: $showCamera) {
-            CameraPhoto { image in
+            CameraCapture { shot in
                 showCamera = false
-                guard let image else { return }
+                guard let shot else { return }
                 let account = app.inboxAccount
                 preparingMedia = true
                 Task {
                     defer { preparingMedia = false }
                     do {
-                        // Full resolution like a library photo. Re-encoding from the decoded image carries no
-                        // location or camera metadata.
-                        let data = try await Task.detached(priority: .userInitiated) {
-                            guard let data = image.jpegData(compressionQuality: 0.9) else { throw ChatMedia.Failure.unreadable }
-                            return data
-                        }.value
-                        appendMedia([try await photoAttachment(data, prefix: "Camera")], account: account)
+                        switch shot {
+                        case .photo(let image):
+                            // Full resolution like a library photo. Re-encoding from the decoded image carries no
+                            // location or camera metadata.
+                            let data = try await Task.detached(priority: .userInitiated) {
+                                guard let data = image.jpegData(compressionQuality: 0.9) else { throw ChatMedia.Failure.unreadable }
+                                return data
+                            }.value
+                            appendMedia([try await photoAttachment(data, prefix: "Camera")], account: account)
+                        case .video(let url):
+                            // The recording as the camera wrote it, uploaded as a file. The agent watches it.
+                            let cap = mediaCapabilities?.maxUploadBytes ?? 2 * 1024 * 1024 * 1024
+                            let file = try await Task.detached(priority: .userInitiated) {
+                                try ChatMedia.original(from: url, uploadMax: cap, move: true)
+                            }.value
+                            appendMedia([file], account: account)
+                        }
                     } catch { chat.error = error.localizedDescription }
                 }
             }.ignoresSafeArea()
@@ -1195,7 +1205,7 @@ struct ChatScreen: View {
             let reason = Dictionary(grouping: failed, by: { $0 }).max { $0.value.count < $1.value.count }?.key ?? ""
             notes.append("Added \(fit ? assets.count : 0) of \(photos.count) photos. \(failed.count) couldn't be loaded. \(reason)")
         }
-        if skipped > 0 { notes.append("Videos go one per message, so \(skipped == 1 ? "the video was" : "\(skipped) videos were") left out.") }
+        if skipped > 0 { notes.append("\(skipped) \(skipped == 1 ? "video was" : "videos were") left out of this batch. Send \(skipped == 1 ? "it" : "them") on \(skipped == 1 ? "its" : "their") own.") }
         if !notes.isEmpty { chat.error = notes.joined(separator: " ") }
     }
 
@@ -1212,14 +1222,28 @@ struct ChatScreen: View {
                     if Task.isCancelled { chat.error = "Adding the video stopped before it finished. Choose it again." }
                     return
                 }
-                pickedVideo = file
-                offerVideo()
+                let staged = file
+                let cap = mediaCapabilities?.maxUploadBytes ?? 2 * 1024 * 1024 * 1024
+                let sent = try await Task.detached(priority: .userInitiated) {
+                    try ChatMedia.original(from: staged, uploadMax: cap, move: true)
+                }.value
+                appendMedia([sent], account: account)
             } else {
                 let data = try await MediaImport.imageData(from: item)
                 try Task.checkCancellation()
-                let asset = try await photoAttachment(data)
-                // Cancelled: appendMedia deletes the copy instead of adding it.
-                if !appendMedia([asset], account: account), Task.isCancelled { throw CancellationError() }
+                var assets = [try await photoAttachment(data)]
+                // A Live Photo is the still plus its video. Both go, labelled, so nothing is silently dropped.
+                if let live = await MediaImport.liveVideo(for: item) {
+                    let cap = mediaCapabilities?.maxUploadBytes ?? 2 * 1024 * 1024 * 1024
+                    let video = try await Task.detached(priority: .userInitiated) {
+                        var v = try ChatMedia.original(from: live, uploadMax: cap, move: true)
+                        v = SendAttachment(mime: v.mime, filename: "Live Photo.mov", base64: v.base64,
+                                           localFile: v.localFile, sha256: v.sha256, size: v.size)
+                        return v
+                    }.value
+                    assets.append(video)
+                }
+                if !appendMedia(assets, account: account), Task.isCancelled { throw CancellationError() }
             }
         } catch {
             chat.error = Task.isCancelled || error is CancellationError
@@ -2631,7 +2655,11 @@ private struct TranscriptImages: View {
                         .overlay { uploadVeil }
                 }
                 ForEach(files, id: \.digest) { ref in
-                    TranscriptFile(ref: ref, profile: profile, session: session ?? "")
+                    if ref.kind == "video" || ref.kind == "audio", let session, let request = try? API.shared.mediaRequest(profile: profile, session: session, digest: ref.digest) {
+                        InlinePlayer(request: request, name: ref.name, video: ref.kind == "video")
+                    } else {
+                        TranscriptFile(ref: ref, profile: profile, session: session ?? "")
+                    }
                 }
             }
             .animation(HMMotion.standard, value: upload == nil)
@@ -3069,9 +3097,10 @@ struct TranscriptFile: View {
         case "json", "yaml", "yml", "toml", "xml", "py", "js", "ts", "tsx", "swift", "sh", "rb", "go", "rs", "c", "h",
              "cpp", "java", "kt", "sql", "ipynb", "html", "htm": "chevron.left.forwardslash.chevron.right"
         case "zip": "doc.zipper"
-        case "mp3", "m4a", "wav", "aac": "waveform"
-        case "mp4", "mov", "m4v": "film"
-        case "stl", "3mf", "obj", "usdz", "step", "stp": "cube"
+        case "mp3", "m4a", "wav", "aac", "caf", "aiff", "aif", "flac", "ogg", "opus", "amr": "waveform"
+        case "mp4", "mov", "m4v", "webm", "mkv", "avi", "3gp": "film"
+        case "heic", "heif", "heics", "dng", "tiff", "tif", "avif", "jxl": "photo"
+        case "stl", "3mf", "obj", "usdz", "step", "stp", "glb", "gltf", "ply", "gcode", "scad": "cube"
         case "docx", "pages": "doc.text.fill"
         case "pptx", "keynote": "rectangle.on.rectangle"
         case "svg": "photo"

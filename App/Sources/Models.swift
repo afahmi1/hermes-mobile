@@ -172,6 +172,9 @@ struct ChatMediaRef: Codable, Hashable {
     let name: String
     let digest: String
     let kind: String
+    /// Newer bridges: the real type and size, so video and audio can stream and scrub instead of downloading whole.
+    var mime: String? = nil
+    var size: Int? = nil
 }
 
 /// A session row as the gateway lists it (plus `profile`, added by the bridge).

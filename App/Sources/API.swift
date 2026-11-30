@@ -792,6 +792,11 @@ final class API: @unchecked Sendable {
         try await send(try request("/m/chat/\(Self.esc(profile))/\(Self.esc(session))/media/\(Self.esc(digest))"))
     }
 
+    /// A request the player can stream: the bridge serves Range, so video scrubs without downloading whole.
+    func mediaRequest(profile: String, session: String, digest: String) throws -> URLRequest {
+        try request("/m/chat/\(Self.esc(profile))/\(Self.esc(session))/media/\(Self.esc(digest))")
+    }
+
     /// Create a skill file, or append a note to one this bot already has. Returns the names Hermes now lists.
     func saveSkill(profile: String, action: String, name: String, description: String = "", body: String = "", note: String = "") async throws -> [String] {
         var payload: [String: Any] = ["profile": profile, "action": action, "name": name]

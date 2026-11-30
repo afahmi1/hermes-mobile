@@ -848,6 +848,77 @@ print(json.dumps({"ok": bool(r.get("success")), "text": r.get("transcript") or "
 """
 
 
+def _ffprobe():
+    """ffprobe from PATH, else the copy Hermes ships under ~/.hermes/tools."""
+    import shutil
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+    tools = Path.home() / ".hermes" / "tools"
+    hits = sorted(tools.glob("ffmpeg-*/ffprobe")) if tools.is_dir() else []
+    return str(hits[-1]) if hits else None
+
+
+def _probe(path, timeout=20):
+    """Duration, resolution, codec and audio presence for a video, or None when ffprobe isn't there."""
+    import subprocess
+    tool = _ffprobe()
+    if tool is None:
+        return None
+    try:
+        done = subprocess.run([tool, "-v", "quiet", "-print_format", "json", "-show_streams", "-show_format", str(path)],
+                              capture_output=True, text=True, timeout=timeout)
+        info = json.loads(done.stdout or "{}")
+    except Exception:
+        return None
+    video = next((st for st in info.get("streams", []) if st.get("codec_type") == "video"), None)
+    if video is None:
+        return None
+    audio = [st for st in info.get("streams", []) if st.get("codec_type") == "audio"]
+    fps = ""
+    rate = video.get("avg_frame_rate") or ""
+    if "/" in rate:
+        n, _, d = rate.partition("/")
+        try:
+            fps = "%.1f" % (float(n) / float(d)) if float(d) else ""
+        except ValueError:
+            fps = ""
+    try:
+        duration = float(info.get("format", {}).get("duration") or 0)
+    except ValueError:
+        duration = 0
+    return {"width": video.get("width"), "height": video.get("height"), "codec": video.get("codec_name"),
+            "fps": fps, "duration": duration, "audio_tracks": len(audio),
+            "audio_codecs": sorted({st.get("codec_name") for st in audio if st.get("codec_name")})}
+
+
+def _archive_listing(path, limit=50):
+    """Up to `limit` entries of a zip or tar, never extracted. None for anything else."""
+    import tarfile, zipfile
+    name = str(path).lower()
+    try:
+        if name.endswith(".zip"):
+            with zipfile.ZipFile(path) as z:
+                infos = z.infolist()
+                return [i.filename for i in infos[:limit]], len(infos), sum(i.file_size for i in infos)
+        if name.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2")):
+            with tarfile.open(path) as t:
+                members = [m for m in t.getmembers() if m.isfile()]
+                return [m.name for m in members[:limit]], len(members), sum(m.size for m in members)
+    except Exception:
+        return [], 0, 0
+    return None
+
+
+_FILE_KINDS = {
+    ".stl": "a 3D mesh (STL)", ".obj": "a 3D mesh (OBJ)", ".ply": "a 3D point cloud (PLY)",
+    ".3mf": "a 3D print file (3MF)", ".gcode": "3D printer instructions (G-code)",
+    ".step": "a CAD model (STEP)", ".stp": "a CAD model (STEP)", ".scad": "an OpenSCAD script",
+    ".f3d": "a Fusion 360 design", ".blend": "a Blender scene",
+    ".glb": "a 3D scene (glTF)", ".gltf": "a 3D scene (glTF)", ".usdz": "a 3D scene (USDZ)",
+    ".dng": "a RAW photo (DNG, ProRAW on iPhone)", ".heics": "a burst photo (HEIC sequence)"}
+
+
 def _is_audio(item):
     return str(item.get("mime") or "").startswith("audio/") or Path(item.get("path") or "").suffix.lower() in _AUDIO_EXT
 
@@ -858,6 +929,8 @@ def transcribe_media(media, home, timeout=180):
     settings never leak into the bridge. The transcript rides on the staged item, so it survives a restart."""
     import subprocess
     for item in media:
+        if str(item.get("mime") or "").startswith("video/") and "probe" not in item:
+            item["probe"] = _probe(item["path"]) or {}
         if not _is_audio(item) or "transcript" in item:
             continue
         try:
@@ -922,10 +995,40 @@ def _media_notes(media, images_by_path=False):
                          "Use vision_analyze on it to see it. Local file path: %s" % (json.dumps(name), json.dumps(item["path"])))
             continue
         if str(item.get("mime") or "").startswith("video/"):
-            text += ("\n\nThe user attached a video named %s (%s, %s bytes, the original file). It is saved at the "
-                     "following local path. Watch it with video_analyze (video_url set to this path) if you have it, "
-                     "otherwise pull frames and the audio track with ffmpeg and look at those. Do not execute it. "
-                     "Local file path: %s" % (json.dumps(name), item["mime"], item.get("size", "?"), json.dumps(item["path"])))
+            facts = item.get("probe") or {}
+            described = ""
+            if facts.get("width") and facts.get("height"):
+                described = ", %dx%d" % (facts["width"], facts["height"])
+            if facts.get("duration"):
+                described += ", %.1f seconds" % facts["duration"]
+            if facts.get("codec"):
+                described += ", %s" % facts["codec"]
+            if facts.get("fps"):
+                described += " at %s fps" % facts["fps"]
+            if facts.get("audio_tracks"):
+                described += ", audio: %s" % ", ".join(facts.get("audio_codecs") or ["yes"])
+            heard = ""
+            if item.get("transcript"):
+                heard = ' Its audio track says: "%s".' % item["transcript"][:4000]
+            text += ("\n\nThe user attached a video named %s (%s%s, %s bytes, the original file).%s It is saved at "
+                     "the following local path. Watch it with video_analyze (video_url set to this path) if you have "
+                     "it, otherwise pull frames with ffmpeg and look at those. Do not execute it. Local file path: %s"
+                     % (json.dumps(name), item["mime"], described, item.get("size", "?"), heard, json.dumps(item["path"])))
+            continue
+        listing = _archive_listing(item["path"])
+        if listing is not None:
+            names, count, total = listing
+            shown = ", ".join(json.dumps(n) for n in names)
+            more = " (and %d more)" % (count - len(names)) if count > len(names) else ""
+            text += ("\n\nThe user attached an archive named %s (%d files, %d bytes uncompressed): %s%s. It is saved "
+                     "at %s. List or extract it yourself if you need the contents; do not execute anything from it."
+                     % (json.dumps(name), count, total, shown, more, json.dumps(item["path"])))
+            continue
+        kind = _FILE_KINDS.get(Path(item["path"]).suffix.lower())
+        if kind:
+            text += ("\n\nThe user attached %s named %s (%s bytes). It is saved at the following local path. "
+                     "Do not execute it. Local file path: %s" % (kind, json.dumps(name), item.get("size", "?"),
+                                                                 json.dumps(item["path"])))
             continue
         text += "\n\n" + _document_note(item, name)
     return text
