@@ -46,6 +46,8 @@ enum WhatsNew {
             WhatsNewItem(symbol: "doc.on.clipboard", text: "Pasted text opens to read first, with Copy"),
             WhatsNewItem(symbol: "photo.on.rectangle", text: "Photos upload at full size, exactly as taken"),
             WhatsNewItem(symbol: "video", text: "Send any video or audio file; the agent watches it"),
+            WhatsNewItem(symbol: "play.rectangle", text: "Videos and audio play right in the chat"),
+            WhatsNewItem(symbol: "camera", text: "The camera records video, and Live Photos send whole"),
             .fix("Opening a huge paste no longer freezes the app"),
             .fix("Chats open on the newest message"),
         ]),
