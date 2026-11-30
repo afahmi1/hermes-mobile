@@ -106,8 +106,8 @@ class FileDigestTests(unittest.TestCase):
         note = turns._media_notes([self.item("budget.xlsx")], caps={"images": "text"})
         self.assertIn("Workbook, 2 sheets", note)
         self.assertIn("Servers", note)
-        self.assertIn("fileworks-python", note)
-        self.assertIn("don't install packages", note)
+        self.assertIn("fileworks-python", note)          # from fileworks' own recipes for a workbook
+        self.assertIn("rather than installing packages", note)
         self.assertNotIn("Attached so you can see them", note)
 
     def test_image_models_get_slide_pictures_within_budget(self):

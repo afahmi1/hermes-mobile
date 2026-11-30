@@ -1166,6 +1166,129 @@ def _video_files(media):
     return media
 
 
+def _one_note(item, media, images_by_path, plan_caps, photo_details):
+    """The note for one staged file ("" for one that needs none, like a photo attached natively)."""
+    text = ""
+    if item.get("sheet_of"):
+        return text  # a contact sheet or preview the bridge attached: described with its file
+    kind = bridge_digest.status(item["digest"]).get("kind") if item.get("digest") else None
+    if kind == "image":
+        photo_details.append(item)  # described as a photo below, its details after
+    elif item.get("digest") and kind in bridge_digest.FILE_KINDS:
+        try:
+            labels = [m.get("label") or "preview" for m in media if m.get("sheet_of") == item["path"]] \
+                if not images_by_path else []
+            text += "\n\n" + bridge_media_plan.file_note(item, plan_caps, attached=labels)
+            raw = _inline_text(item)
+            if raw is not None:
+                text += "\n[Content of %s, as sent]:\n%s" % (item.get("name") or Path(item["path"]).name, raw)
+            return text
+        except Exception as exc:
+            print("file note fell back: %s" % type(exc).__name__, file=sys.stderr, flush=True)
+    if item.get("digest") and kind not in bridge_digest.FILE_KINDS and not (
+            item["mime"] == bridge_media.MP4 and not item.get("file")):
+        try:
+            if bridge_digest.classify(item["path"], item.get("mime")) == "audio" or kind == "audio":
+                text += "\n\n" + bridge_media_plan.audio_note(item, plan_caps)
+            else:
+                sheets = [m for m in media if m.get("sheet_of") == item["path"]] if not images_by_path else []
+                text += "\n\n" + bridge_media_plan.video_note(
+                    item, plan_caps, attached=[({"start": m.get("start"), "end": m.get("end")}, m["path"])
+                                               for m in sheets])
+            return text
+        except Exception as exc:
+            print("media note fell back: %s" % type(exc).__name__, file=sys.stderr, flush=True)
+    if item["mime"] == bridge_media.MP4 and not item.get("file"):
+        text += ("\n\nThe user attached a video clip and consented to auxiliary video processing. "
+                 "Use video_analyze with video_url set to the following local file path to answer their question. "
+                 "If analysis fails, explain the limitation. Local file path: " + json.dumps(item["path"]))
+        return text
+    name = item.get("name") or Path(item["path"]).name
+    for what, meaning in ((" depth map.png", "depth map (lighter is nearer)"),
+                          (" portrait matte.png", "portrait effects matte (white is the subject)")):
+        if name.lower().endswith(what):
+            text += ("\n\nThe image named %s is the %s of the user's Portrait photo %s, sent beside it."
+                     % (json.dumps(name), meaning, json.dumps(name[:-len(what)])))
+    if _is_audio(item) and item.get("transcript"):
+        # Hermes's own voice-note format (gateway.run_inbound_transcription.transcript_note).
+        text += "\n\n\"%s\"\n[User sent audio: %s]" % (item["transcript"], item["path"])
+        return text
+    if _is_audio(item):
+        text += ("\n\nThe user sent an audio file named %s (%s) that could not be transcribed (%s). It is saved at "
+                 "the following local path. Use an appropriate available tool to read or process it; do not "
+                 "execute it. Local file path: %s" % (json.dumps(name), item.get("mime") or "audio",
+                                                      item.get("transcript_error") or "no transcript",
+                                                      json.dumps(item["path"])))
+        return text
+    if item.get("copy_of"):
+        return text  # the JPEG copy of a HEIC/PNG photo: described with its original
+    if item.get("jpeg_copy"):
+        facts = _image_facts(item)
+        extra = ""
+        if facts.get("frames", 1) > 1 or Path(item["path"]).suffix.lower() == ".heics":
+            n = max(1, facts.get("frames", 1))
+            extra += (" It is a burst: %d frame%s in one HEIC sequence; the JPEG copy is its first frame. Pull the other "
+                      "frames with pillow-heif or `ffmpeg -i` if you need them." % (n, "" if n == 1 else "s"))
+        if facts.get("depth") or facts.get("matte"):
+            kinds = [k for k, on in (("a depth map", facts.get("depth")), ("a portrait effects matte", facts.get("matte"))) if on]
+            extra += (" It is a Portrait photo carrying %s; the phone sent them beside it as PNGs when it could."
+                      % " and ".join(kinds))
+        copy = next((m for m in media if m.get("copy_of") == item["path"]), {})
+        seen = copy.get("native", True) and not images_by_path
+        kind = "A JPEG copy scaled down to %d megapixels" % (bridge_media.MAX_PIXELS // 1_000_000) if (
+            item["mime"] == bridge_media.JPEG) else "A full-resolution JPEG copy"
+        text += ("\n\nThe user attached a photo named %s (%s, the original file, untouched). It is saved at %s. %s" % (
+            json.dumps(name), item["mime"], json.dumps(item["path"]),
+            "%s is attached so you can see it." % kind if seen else
+            "%s to look at is at %s; use vision_analyze on it." % (kind, json.dumps(item["jpeg_copy"]))) + extra)
+        return text
+    if item["mime"] == bridge_media.JPEG:
+        if images_by_path or not item.get("native", True):
+            text += ("\n\nThe user attached an image named %s. It is saved at the following local path. "
+                     "Use vision_analyze on it to see it. Local file path: %s" % (json.dumps(name), json.dumps(item["path"])))
+        return text
+    if str(item.get("mime") or "").startswith("video/"):
+        facts = item.get("probe") or {}
+        described = ""
+        if facts.get("width") and facts.get("height"):
+            described = ", %dx%d" % (facts["width"], facts["height"])
+        if facts.get("duration"):
+            described += ", %.1f seconds" % facts["duration"]
+        if facts.get("codec"):
+            described += ", %s" % facts["codec"]
+        if facts.get("fps"):
+            described += " at %s fps" % facts["fps"]
+        if facts.get("audio_tracks"):
+            described += ", audio: %s" % ", ".join(facts.get("audio_codecs") or ["yes"])
+        if facts.get("extra"):
+            described += "; it also has " + "; ".join(facts["extra"])
+        heard = ""
+        if item.get("transcript"):
+            heard = ' Its audio track says: "%s".' % item["transcript"][:4000]
+        text += ("\n\nThe user attached a video named %s (%s%s, %s bytes, the original file).%s It is saved at "
+                 "the following local path. Watch it with video_analyze (video_url set to this path) if you have "
+                 "it, otherwise pull frames with ffmpeg and look at those. Do not execute it. Local file path: %s"
+                 % (json.dumps(name), item["mime"], described, item.get("size", "?"), heard, json.dumps(item["path"])))
+        return text
+    listing = _archive_listing(item["path"])
+    if listing is not None:
+        names, count, total = listing
+        shown = ", ".join(json.dumps(n) for n in names)
+        more = " (and %d more)" % (count - len(names)) if count > len(names) else ""
+        text += ("\n\nThe user attached an archive named %s (%d files, %d bytes uncompressed): %s%s. It is saved "
+                 "at %s. List or extract it yourself if you need the contents; do not execute anything from it."
+                 % (json.dumps(name), count, total, shown, more, json.dumps(item["path"])))
+        return text
+    kind = _FILE_KINDS.get(Path(item["path"]).suffix.lower())
+    if kind:
+        text += ("\n\nThe user attached %s named %s (%s bytes). It is saved at the following local path. "
+                 "Do not execute it. Local file path: %s" % (kind, json.dumps(name), item.get("size", "?"),
+                                                             json.dumps(item["path"])))
+        return text
+    text += "\n\n" + _document_note(item, name)
+    return text
+
+
 def _media_notes(media, images_by_path=False, caps=None):
     """Text that hands staged files to the model by local path. Native image attachments need no note,
     except on a steer: Hermes's session.steer takes text only, so images are described by path too. Video and audio
@@ -1173,133 +1296,49 @@ def _media_notes(media, images_by_path=False, caps=None):
     text = ""
     plan_caps = caps or {"images": "text", "video_input": False, "video_tool": False, "family": "other"}
     photo_details = []
+    hinted = False
     for item in media:
-        if item.get("sheet_of"):
-            continue  # a contact sheet or preview the bridge attached: described with its file
-        kind = bridge_digest.status(item["digest"]).get("kind") if item.get("digest") else None
-        if kind == "image":
-            photo_details.append(item)  # described as a photo below, its details after
-        elif item.get("digest") and kind in bridge_digest.FILE_KINDS:
-            try:
-                labels = [m.get("label") or "preview" for m in media if m.get("sheet_of") == item["path"]] \
-                    if not images_by_path else []
-                text += "\n\n" + bridge_media_plan.file_note(item, plan_caps, attached=labels)
-                raw = _inline_text(item)
-                if raw is not None:
-                    text += "\n[Content of %s, as sent]:\n%s" % (item.get("name") or Path(item["path"]).name, raw)
-                continue
-            except Exception as exc:
-                print("file note fell back: %s" % type(exc).__name__, file=sys.stderr, flush=True)
-        if item.get("digest") and kind not in bridge_digest.FILE_KINDS and not (
-                item["mime"] == bridge_media.MP4 and not item.get("file")):
-            try:
-                if bridge_digest.classify(item["path"], item.get("mime")) == "audio" or kind == "audio":
-                    text += "\n\n" + bridge_media_plan.audio_note(item, plan_caps)
-                else:
-                    sheets = [m for m in media if m.get("sheet_of") == item["path"]] if not images_by_path else []
-                    text += "\n\n" + bridge_media_plan.video_note(
-                        item, plan_caps, attached=[({"start": m.get("start"), "end": m.get("end")}, m["path"])
-                                                   for m in sheets])
-                continue
-            except Exception as exc:
-                print("media note fell back: %s" % type(exc).__name__, file=sys.stderr, flush=True)
-        if item["mime"] == bridge_media.MP4 and not item.get("file"):
-            text += ("\n\nThe user attached a video clip and consented to auxiliary video processing. "
-                     "Use video_analyze with video_url set to the following local file path to answer their question. "
-                     "If analysis fails, explain the limitation. Local file path: " + json.dumps(item["path"]))
-            continue
-        name = item.get("name") or Path(item["path"]).name
-        for what, meaning in ((" depth map.png", "depth map (lighter is nearer)"),
-                              (" portrait matte.png", "portrait effects matte (white is the subject)")):
-            if name.lower().endswith(what):
-                text += ("\n\nThe image named %s is the %s of the user's Portrait photo %s, sent beside it."
-                         % (json.dumps(name), meaning, json.dumps(name[:-len(what)])))
-        if _is_audio(item) and item.get("transcript"):
-            # Hermes's own voice-note format (gateway.run_inbound_transcription.transcript_note).
-            text += "\n\n\"%s\"\n[User sent audio: %s]" % (item["transcript"], item["path"])
-            continue
-        if _is_audio(item):
-            text += ("\n\nThe user sent an audio file named %s (%s) that could not be transcribed (%s). It is saved at "
-                     "the following local path. Use an appropriate available tool to read or process it; do not "
-                     "execute it. Local file path: %s" % (json.dumps(name), item.get("mime") or "audio",
-                                                          item.get("transcript_error") or "no transcript",
-                                                          json.dumps(item["path"])))
-            continue
-        if item.get("copy_of"):
-            continue  # the JPEG copy of a HEIC/PNG photo: described with its original
-        if item.get("jpeg_copy"):
-            facts = _image_facts(item)
-            extra = ""
-            if facts.get("frames", 1) > 1 or Path(item["path"]).suffix.lower() == ".heics":
-                n = max(1, facts.get("frames", 1))
-                extra += (" It is a burst: %d frame%s in one HEIC sequence; the JPEG copy is its first frame. Pull the other "
-                          "frames with pillow-heif or `ffmpeg -i` if you need them." % (n, "" if n == 1 else "s"))
-            if facts.get("depth") or facts.get("matte"):
-                kinds = [k for k, on in (("a depth map", facts.get("depth")), ("a portrait effects matte", facts.get("matte"))) if on]
-                extra += (" It is a Portrait photo carrying %s; the phone sent them beside it as PNGs when it could."
-                          % " and ".join(kinds))
-            copy = next((m for m in media if m.get("copy_of") == item["path"]), {})
-            seen = copy.get("native", True) and not images_by_path
-            kind = "A JPEG copy scaled down to %d megapixels" % (bridge_media.MAX_PIXELS // 1_000_000) if (
-                item["mime"] == bridge_media.JPEG) else "A full-resolution JPEG copy"
-            text += ("\n\nThe user attached a photo named %s (%s, the original file, untouched). It is saved at %s. %s" % (
-                json.dumps(name), item["mime"], json.dumps(item["path"]),
-                "%s is attached so you can see it." % kind if seen else
-                "%s to look at is at %s; use vision_analyze on it." % (kind, json.dumps(item["jpeg_copy"]))) + extra)
-            continue
-        if item["mime"] == bridge_media.JPEG:
-            if images_by_path or not item.get("native", True):
-                text += ("\n\nThe user attached an image named %s. It is saved at the following local path. "
-                         "Use vision_analyze on it to see it. Local file path: %s" % (json.dumps(name), json.dumps(item["path"])))
-            continue
-        if str(item.get("mime") or "").startswith("video/"):
-            facts = item.get("probe") or {}
-            described = ""
-            if facts.get("width") and facts.get("height"):
-                described = ", %dx%d" % (facts["width"], facts["height"])
-            if facts.get("duration"):
-                described += ", %.1f seconds" % facts["duration"]
-            if facts.get("codec"):
-                described += ", %s" % facts["codec"]
-            if facts.get("fps"):
-                described += " at %s fps" % facts["fps"]
-            if facts.get("audio_tracks"):
-                described += ", audio: %s" % ", ".join(facts.get("audio_codecs") or ["yes"])
-            if facts.get("extra"):
-                described += "; it also has " + "; ".join(facts["extra"])
-            heard = ""
-            if item.get("transcript"):
-                heard = ' Its audio track says: "%s".' % item["transcript"][:4000]
-            text += ("\n\nThe user attached a video named %s (%s%s, %s bytes, the original file).%s It is saved at "
-                     "the following local path. Watch it with video_analyze (video_url set to this path) if you have "
-                     "it, otherwise pull frames with ffmpeg and look at those. Do not execute it. Local file path: %s"
-                     % (json.dumps(name), item["mime"], described, item.get("size", "?"), heard, json.dumps(item["path"])))
-            continue
-        listing = _archive_listing(item["path"])
-        if listing is not None:
-            names, count, total = listing
-            shown = ", ".join(json.dumps(n) for n in names)
-            more = " (and %d more)" % (count - len(names)) if count > len(names) else ""
-            text += ("\n\nThe user attached an archive named %s (%d files, %d bytes uncompressed): %s%s. It is saved "
-                     "at %s. List or extract it yourself if you need the contents; do not execute anything from it."
-                     % (json.dumps(name), count, total, shown, more, json.dumps(item["path"])))
-            continue
-        kind = _FILE_KINDS.get(Path(item["path"]).suffix.lower())
-        if kind:
-            text += ("\n\nThe user attached %s named %s (%s bytes). It is saved at the following local path. "
-                     "Do not execute it. Local file path: %s" % (kind, json.dumps(name), item.get("size", "?"),
-                                                                 json.dumps(item["path"])))
-            continue
-        text += "\n\n" + _document_note(item, name)
+        note = _one_note(item, media, images_by_path, plan_caps, photo_details)
+        hint = _fileworks_hint(item, note)
+        hinted = hinted or bool(hint)
+        text += note + ("\n" + hint if hint else "")
+
     details = [_photo_detail(item) for item in photo_details]
     details = [d for d in details if d]
     if details:
         text += "\n\nAbout the photos (read on this computer):\n" + "\n".join(details)
-    if media and any(not m.get("sheet_of") for m in media):
-        line = bridge_media_plan.fileworks_line()
-        if line:
-            text += "\n\n" + line
+    if hinted:
+        text += ("\n\nEverything those lines name is already installed on this computer; use it rather than installing "
+                 "packages.")
     return text
+
+
+def _fileworks_hint(item, note):
+    """Fileworks' recipes for this file (Bridge/fileworks/hint.py: only tools installed here, phrased as a
+    fallback), under its note. Never instead of native handling: a photo the model already sees, the bridge's own
+    contact sheets and JPEG copies get none."""
+    if item.get("sheet_of") or item.get("copy_of"):
+        return ""
+    if item.get("mime") == bridge_media.JPEG and item.get("native", True) and not note:
+        return ""
+    try:
+        return _hint_module().note(item["path"])
+    except Exception:
+        return ""
+
+
+@functools.lru_cache(maxsize=1)
+def _hint_module():
+    """hint.py decides "installed" with shutil.which. A bridge started without run-bridge.sh's PATH (an older
+    service definition) still finds what a terminal on this machine finds."""
+    extra = [str(Path.home() / ".local" / "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+    current = os.environ.get("PATH", "").split(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join(current + [d for d in extra if d not in current and os.path.isdir(d)])
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fileworks_hint", Path(__file__).resolve().parent / "fileworks" / "hint.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _photo_detail(item):

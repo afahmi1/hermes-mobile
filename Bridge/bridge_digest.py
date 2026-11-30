@@ -716,6 +716,15 @@ def _whisper_model():
     return "mlx-community/whisper-large-v3-turbo", False
 
 
+def clean_env(**extra):
+    """The environment for a Python program that isn't Hermes's (mlx_whisper, whisper, ocrmypdf, fileworks): the
+    bridge runs inside Hermes's Python, and its PYTHONPATH/PYTHONHOME would make that program load Hermes's numpy
+    and Pillow instead of its own (the same as `env -u PYTHONPATH -u PYTHONHOME`)."""
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONSTARTUP")}
+    env.update(extra)
+    return env
+
+
 def _engines():
     """Speech engines in order of preference, each (name, runner). All local except the last."""
     out = []
@@ -750,9 +759,7 @@ def _stream_percent(proc, job, start, span):
 
 def _run_mlx(job, wav, out_dir, clips=None):
     model, cached = _whisper_model()
-    env = dict(os.environ)
-    if cached:
-        env["HF_HUB_OFFLINE"] = "1"
+    env = clean_env(**({"HF_HUB_OFFLINE": "1"} if cached else {}))
     cmd = [tool("mlx_whisper"), str(wav), "--model", model, "--output-dir", str(out_dir), "--output-name", "raw",
            "--output-format", "json", "--word-timestamps", "True", "--verbose", "False",
            "--condition-on-previous-text", "False"]
@@ -798,7 +805,8 @@ def _faster_whisper_python():
     for py in [os.environ.get("HM_FASTER_WHISPER_PYTHON"), sys.executable]:
         if py and Path(py).is_file():
             try:
-                if subprocess.run([py, "-c", "import faster_whisper"], capture_output=True, timeout=60).returncode == 0:
+                if subprocess.run([py, "-c", "import faster_whisper"], capture_output=True, timeout=60,
+                                  env=clean_env()).returncode == 0:
                     found = py
                     break
             except Exception:
@@ -811,7 +819,7 @@ def _run_faster(job, wav, out_dir, clips=None):
     model = os.environ.get("HM_FASTER_WHISPER_MODEL") or "large-v3-turbo"
     target = Path(out_dir) / "raw.json"
     proc = subprocess.Popen([_faster_whisper_python(), "-c", _FASTER, str(wav), model, str(target), clips or ""],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=clean_env())
     _stream_percent(proc, job, 0.1, 0.85)
     if proc.wait() != 0:
         raise RuntimeError("faster-whisper exited %d" % proc.returncode)
@@ -843,7 +851,7 @@ def _run_openai_whisper(job, wav, out_dir, clips=None):
     proc = subprocess.Popen([tool("whisper"), str(wav), "--model", model, "--output_dir", str(out_dir),
                              "--output_format", "json", "--word_timestamps", "True", "--verbose", "False",
                              "--condition_on_previous_text", "False"] + (["--clip_timestamps", clips] if clips else []),
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=clean_env())
     _stream_percent(proc, job, 0.1, 0.85)
     if proc.wait() != 0:
         raise RuntimeError("whisper exited %d" % proc.returncode)
@@ -1249,7 +1257,10 @@ def _frames_step(job, facts):
     times = [stamps[i] for i in picked]
     frames_dir = job.dir / "frames"
     shutil.rmtree(frames_dir, ignore_errors=True)
-    frames = extract_frames(job.source, times, frames_dir, facts,
+    # The time is in each frame's name (frame 6 at 4:18 is f00006-0258.00s.jpg); nothing is drawn with ffmpeg's
+    # drawtext, which Homebrew's ffmpeg doesn't have. Contact sheets label their cells with Pillow.
+    names = ["f%05d-%07.2fs.jpg" % (k + 1, t) for k, t in enumerate(times)]
+    frames = extract_frames(job.source, times, frames_dir, facts, names=names,
                             on_progress=lambda f: job.tick("frames", 0.6 + 0.4 * f))
     unique, seen = [], set()
     for item in frames:
@@ -1483,8 +1494,7 @@ def _build_file(job: Job):
     cmd = ([py, "-E"] if not py.endswith((".cmd", "fileworks-python")) else [py]) + [
         str(WORKER), str(job.source), str(job.dir), "--kind", job.kind, "--pages", "6"]
     # Never hand the worker the bridge's Python settings: Hermes's packages would shadow fileworks' own.
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
-    env["PYTHONWARNINGS"] = "ignore"
+    env = clean_env(PYTHONWARNINGS="ignore")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
                             encoding="utf-8", errors="replace")
     errors = []

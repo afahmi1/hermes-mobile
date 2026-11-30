@@ -109,17 +109,29 @@ What each model gets:
   line, with a pointer to the rest.
 - **Small text files** (a CSV under 100 KB) also arrive as sent.
 - **Photos** are attached as before, and their details (EXIF, GPS, OCR) are added as one line each.
-- **The toolbox line.** Every message with attachments ends with one line naming `fileworks-python` and its
-  libraries, `markitdown`, and the command-line tools present. A turn uses what is installed instead of installing
-  packages mid-run.
+- **Fileworks recipes per file.** Every received file's note ends with `hint.note(path)` from
+  `Bridge/fileworks/hint.py`: the recipes from `recipes.json` whose tools are installed here, with the exact command
+  for that file, phrased as a fallback ("If you don't already have a better way to open it, these work on this
+  machine"). They never replace native handling. A photo the model already sees, and the bridge's own contact
+  sheets, get none. One closing sentence says that everything named is installed, so a turn uses it instead of
+  installing packages.
+  - When a file's kind is only guessed from its bytes (no known extension), the "what is this file really"
+    (`file -b`) recipe comes first: `file` calls some noise a Targa image.
+  - The service's PATH: launchd starts services with `/usr/bin:/bin`, so `run-bridge.sh` adds `~/.local/bin`,
+    Homebrew and `/usr/local/bin`, and the bridge does the same before it asks `hint.py`. Otherwise installed tools
+    would read as missing.
 - **Waiting.** A message holding only photos waits at most 20 s for their details.
 
 The fileworks environment is built by `Bridge/fileworks/install.sh` on macOS and Linux, and by
 `Bridge/fileworks/install.ps1` on Windows. The PowerShell twin builds the same venv with uv, writes
 `fileworks-python.cmd` and `markitdown.cmd` to `%USERPROFILE%\.local\bin` and adds that folder to PATH, runs the
 selftest, and lists the command-line tools present or missing. `-Tools` installs the missing ones with winget.
-The bridge runs the venv's interpreter directly with `-E` and without PYTHONPATH or PYTHONHOME, so Hermes's
-packages can never shadow fileworks'.
+The bridge runs the venv's interpreter directly with `-E` (what `fileworks-python` runs) and without PYTHONPATH
+or PYTHONHOME, so Hermes's packages can never shadow fileworks'. The other Python programs it runs (`mlx_whisper`,
+`whisper`, faster-whisper) also get that clean environment (`bridge_digest.clean_env`, the same as
+`env -u PYTHONPATH -u PYTHONHOME`). Hermes's own speech-to-text is the exception, since it needs Hermes's Python.
+Nothing uses ffmpeg's `drawtext`, which Homebrew's ffmpeg lacks: key frames carry their time in the file name
+(`f00006-0258.00s.jpg`), and contact sheets are labelled with Pillow.
 
 ## Tier 2: what each model gets (`Bridge/bridge_media_plan.py`)
 
@@ -189,6 +201,9 @@ when one is missing.
 
 ## Tests
 
+- **`Tests/test_attachment_hints.py` (6 tests).** A received `.xlsx`, `.mov` and `.fasta` each carry their
+  installed recipes with the exact commands. An unknown blob gets the `file -b` line, even one `file` mistakes for an
+  image. A photo the model sees gets none.
 - **`Tests/test_file_digest.py` (12 tests).** Covers 40 real fixtures from `Tests/file_fixtures.py`, with every kind
   above. Each fixture carries a fact the digest must contain. The tests also cover:
   - OCR of a scanned page;

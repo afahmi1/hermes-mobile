@@ -415,25 +415,6 @@ def file_note(item, caps, attached=None, text_limit=None):
     return "\n".join(out)
 
 
-FILEWORKS_TOOLS = ("pandoc", "soffice", "7zz", "7z", "qpdf", "mutool", "pdftoppm", "exiftool", "tesseract", "ffmpeg",
-                   "yt-dlp", "duckdb", "f3d", "assimp", "mlx_whisper")
-
-
-def fileworks_line():
-    """Once per message: what is installed for file work, so a turn never installs packages mid-run."""
-    py = bridge_digest.fileworks()
-    if not py:
-        return ""
-    found = [t for t in FILEWORKS_TOOLS if bridge_digest.tool(t)]
-    if bridge_digest.tool("7zz") and "7z" in found:
-        found.remove("7z")
-    return ("For any further work on these files use what is already installed here; don't install packages: "
-            "`fileworks-python` (%s; Python 3.12 with MarkItDown, openpyxl, python-docx, python-pptx, PyMuPDF, "
-            "pdfplumber, pandas, polars, DuckDB, pyarrow, h5py, Pillow with HEIF, rawpy, py7zr, trimesh, ezdxf, "
-            "lib3mf, Biopython, pysam, anndata, scanpy, RDKit, pydicom, gemmi, geopandas, gpxpy, mutagen, PyAV, "
-            "scenedetect), `markitdown FILE` for any document as Markdown, and %s." % (py, ", ".join(found) or "no other tools"))
-
-
 def audio_note(item, caps, text_limit=None):
     """The hand-off for audio with a digest. A short voice memo keeps Hermes's own voice-note format."""
     directory = Path(item["digest_view"] if item.get("digest_view") else item["digest"])
