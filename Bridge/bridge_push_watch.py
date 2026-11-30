@@ -1,0 +1,278 @@
+"""Announces every Hermes turn that finishes, wherever it started, by reading each bot's state.db.
+
+The bridge sees the turns it runs for a phone as they happen (bridge_turns -> bridge_push.Pusher.notify). Every
+other turn (the desktop app, T3, the CLI, a cron job, a background process or a subagent reporting back to its
+chat) only shows up in Hermes's own database, so this polls it, read-only, every couple of seconds:
+
+- A turn holds a row in `session_turn_leases` while it runs. When the lease goes away (or expires, when the
+  process died), the turn is over: its last assistant text is the reply, or the failure Hermes wrote.
+- A final-looking assistant row (finish_reason stop or verification_required) in a chat with no lease is
+  announced after a short quiet spell, which covers turns too quick to be seen holding a lease and Hermes
+  builds without the lease table. `verification_required` also appears mid-turn, which is why a held lease
+  always wins over a final-looking row.
+- Background work reports back as a user row of display_kind `process_complete` or `async_delegation_complete`
+  that starts a new turn. That turn's reply is announced as a finished long task (the "tasks" category).
+- Replies in subagent, tool and messaging-platform sessions are not announced: a subagent reports into its
+  parent chat, and Telegram, Discord or iMessage already told the person.
+- A person writing in a chat (anywhere) means they have read it, so it stops counting toward the badge.
+
+Turns the bridge runs itself are left to Pusher.notify (Pusher.claimed), so nothing is announced twice. The read
+position per bot is kept in STATE_DIR/push/watch.json, so a bridge restart neither repeats old notifications nor
+loses ones that finished while it was down (up to CATCH_UP seconds old).
+"""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import threading
+import time
+
+import bridge_push
+
+FINAL_REASONS = ("stop", "verification_required", "end_turn")
+# Sessions whose replies are someone else's to announce.
+QUIET_SOURCES = {"subagent", "tool", "oneshot", "telegram", "discord", "slack", "whatsapp", "signal", "bluebubbles",
+                 "imessage", "email", "sms", "matrix", "mattermost", "feishu", "dingtalk", "wecom", "homeassistant"}
+TASK_SOURCES = {"cron"}
+TASK_KINDS = {"process_complete", "async_delegation_complete"}
+# What Hermes writes when a turn dies. Other rows without a finish_reason are ordinary replies.
+FAILURE_MARKERS = ("This turn did not complete", "Gateway shutting down", "Your request was not processed",
+                   "this turn was interrupted")
+READ_KINDS = {None, "", "steer"}  # user rows a person typed (the rest are Hermes talking to itself)
+QUIET = 4.0  # seconds a final-looking row must stand, with no lease, before it counts as the end of a turn
+TASK_WAIT = 120.0  # a background result with no reply after this long is announced on its own
+CATCH_UP = 10 * 60  # after a restart, rows older than this are skipped instead of announced late
+BATCH = 500
+
+
+def _connect(home):
+    path = Path(home) / "state.db"
+    if not path.is_file():
+        return None
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.5)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+class Lineage:
+    """Read-only chat identity from one bot's state.db: the session a lineage starts at (stable across
+    compression, so unread state and "is it on screen" compare correctly) and a title to show."""
+
+    def __init__(self, homes):
+        self.homes = homes  # callable: {profile: home}
+        self.lock = threading.Lock()
+        self.cache = {}  # (profile, session) -> (root, title, at)
+
+    def _rows(self, profile, sql, params):
+        home = self.homes().get(profile)
+        if home is None:
+            return []
+        try:
+            con = _connect(home)
+            if con is None:
+                return []
+            with closing(con):
+                return [dict(r) for r in con.execute(sql, params)]
+        except sqlite3.Error:
+            return []
+
+    def _session(self, profile, sid):
+        rows = self._rows(profile, "SELECT id, parent_session_id, end_reason, source, title FROM sessions WHERE id=?",
+                          (sid,))
+        return rows[0] if rows else None
+
+    def _lookup(self, profile, session):
+        now = time.monotonic()
+        with self.lock:
+            hit = self.cache.get((profile, session))
+            if hit and now - hit[2] < 60:
+                return hit[:2]
+        row, root, seen = self._session(profile, session), session, set()
+        title = (row or {}).get("title")
+        while row and row["id"] not in seen:
+            seen.add(row["id"])
+            root = row["id"]
+            title = title or row.get("title")
+            parent = self._session(profile, row.get("parent_session_id")) if row.get("parent_session_id") else None
+            if not parent or parent.get("end_reason") != "compression":
+                break
+            row = parent
+        if not title:
+            first = self._rows(profile, "SELECT substr(content, 1, 300) AS content FROM messages WHERE session_id=? "
+                                        "AND role='user' AND length(trim(content)) > 0 ORDER BY id LIMIT 1", (root,))
+            title = bridge_push.short(first[0]["content"], 60) if first else None
+        with self.lock:
+            if len(self.cache) > 2000:
+                self.cache.clear()
+            self.cache[(profile, session)] = (root, title, now)
+        return root, title
+
+    def root(self, profile, session):
+        return self._lookup(profile, session)[0]
+
+    def title(self, profile, session):
+        return self._lookup(profile, session)[1]
+
+
+class Watcher:
+    """`homes()` gives {profile: home}; `pusher` is the bridge_push.Pusher that announces. Call `tick()` (the
+    bridge's thread does, every `interval` seconds); tests call it directly with a fake clock."""
+
+    def __init__(self, pusher, homes, lineage=None, state=None, clock=time.time, interval=2.0,
+                 log=lambda message: None):
+        self.pusher, self.homes, self.clock, self.interval, self.log = pusher, homes, clock, interval, log
+        self.lineage = lineage or Lineage(homes)
+        self.state = Path(state) if state else None
+        self.cursors = self._load()  # profile -> {"mid": last message id read}
+        self.leases = {}  # profile -> {conversation id: acquired at}
+        self.pending = {}  # (profile, chat key) -> final-looking row waiting for its turn to end
+        self.tasks = {}  # (profile, chat key) -> (when a background result arrived, session)
+        self.stopping = threading.Event()
+
+    def _load(self):
+        try:
+            data = json.loads(self.state.read_text()) if self.state else {}
+        except (OSError, ValueError):
+            data = {}
+        return {k: v for k, v in data.items() if isinstance(v, dict) and isinstance(v.get("mid"), int)} \
+            if isinstance(data, dict) else {}
+
+    def _save(self):
+        if not self.state:
+            return
+        try:
+            self.state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = self.state.with_name(self.state.name + ".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.cursors, f)
+            os.replace(tmp, self.state)
+        except OSError:
+            pass
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True, name="push-watch").start()
+
+    def _run(self):
+        while not self.stopping.wait(self.interval):
+            self.tick()
+
+    def tick(self):
+        """One pass over every bot. Never raises."""
+        moved = False
+        for profile, home in sorted(self.homes().items()):
+            try:
+                moved |= self._scan(profile, home)
+            except sqlite3.Error:
+                pass  # busy or mid-migration: next tick
+            except Exception as exc:
+                self.log("push watch: %s on %s" % (type(exc).__name__, profile))
+        if moved:
+            self._save()
+
+    def _key(self, profile, session):
+        return bridge_push.chat_key(profile, self.lineage.root(profile, session))
+
+    def _scan(self, profile, home):
+        con = _connect(home)
+        if con is None:
+            return False
+        now = self.clock()
+        with closing(con):
+            try:
+                leases = {r["conversation_id"]: r["acquired_at"] for r in con.execute(
+                    "SELECT conversation_id, acquired_at FROM session_turn_leases WHERE expires_at > ?", (now,))}
+            except sqlite3.OperationalError:
+                leases = None  # a Hermes without turn leases: the quiet spell alone decides
+            cursor = self.cursors.get(profile)
+            if cursor is None:  # first sight of this bot: start from now, never announce history
+                top = con.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
+                self.cursors[profile] = {"mid": top}
+                self.leases[profile] = leases or {}
+                return True
+            rows = [dict(r) for r in con.execute(
+                "SELECT m.id, m.session_id, m.role, m.content, m.finish_reason, m.timestamp, m.display_kind, s.source "
+                "FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id > ? ORDER BY m.id LIMIT ?",
+                (cursor["mid"], BATCH))]
+        moved = bool(rows)
+        if rows:
+            cursor["mid"] = rows[-1]["id"]
+        before = self.leases.get(profile, {})
+        current = leases if leases is not None else {}
+        self.leases[profile] = current
+        ended = {self._key(profile, conv) for conv in set(before) - set(current)}
+        running = {self._key(profile, conv): at for conv, at in current.items()}
+        for row in rows:
+            self._row(profile, row, now, running, ended)
+        self._settle(profile, now, ended, running, before)
+        return moved
+
+    def _row(self, profile, row, now, running, ended):
+        source = (row.get("source") or "").removeprefix("gateway:")
+        if source in QUIET_SOURCES:
+            return
+        chat = self._key(profile, row["session_id"])
+        # When Hermes wrote it: quiet spells count from there, not from whenever this tick happened to look.
+        at = min(now, row.get("timestamp") or now)
+        stale = now - at > CATCH_UP
+        text = (row.get("content") or "").strip()
+        if row["role"] == "user":
+            kind = row.get("display_kind")
+            if kind in TASK_KINDS and not stale and chat not in running and chat not in ended:
+                # A result that starts a turn of its own. One that lands in a running turn is part of that turn.
+                self.tasks[(profile, chat)] = (at, row["session_id"])
+            elif kind in READ_KINDS and text:
+                self.pusher.devices.mark_read(chat)  # the person wrote here: they have seen it
+                self.pending.pop((profile, chat), None)
+            return
+        if row["role"] == "tool" or (row["role"] == "assistant" and not text):
+            # The turn is still working: an earlier final-looking row was not its last word.
+            hold = self.pending.get((profile, chat))
+            if hold:
+                hold["last_activity"] = max(hold["last_activity"], at)
+            return
+        if row["role"] != "assistant" or stale:
+            return
+        reason = row.get("finish_reason")
+        failed = reason is None and any(marker in text for marker in FAILURE_MARKERS)
+        if reason is not None and reason not in FINAL_REASONS:
+            hold = self.pending.get((profile, chat))
+            if hold:
+                hold["last_activity"] = max(hold["last_activity"], at)  # tool_calls with text: still going
+            return
+        self.pending[(profile, chat)] = {"row": row, "seen": now, "last_activity": at, "failed": failed,
+                                         "source": source}
+
+    def _settle(self, profile, now, ended, running, before):
+        for (p, chat), hold in list(self.pending.items()):
+            if p != profile or chat in running:
+                continue  # its turn still holds the lease: keep the newest final-looking row and wait
+            if chat not in ended and now - hold["last_activity"] < QUIET:
+                continue
+            del self.pending[(p, chat)]
+            row = hold["row"]
+            if self.pusher.claimed(profile, chat, row.get("timestamp") or now):
+                self.tasks.pop((profile, chat), None)
+                continue  # a turn this bridge ran: announced already by Pusher.notify
+            started = next((at for conv, at in before.items() if self._key(profile, conv) == chat), None)
+            task = self.tasks.pop((profile, chat), None)
+            finished = now if chat in ended else min(now, row.get("timestamp") or now)
+            self._announce(profile, chat, row, hold, int(finished - started) if started else None, task is not None)
+        for (p, chat), (at, session) in list(self.tasks.items()):
+            if p == profile and chat not in running and now - at >= TASK_WAIT:
+                del self.tasks[(p, chat)]  # the result started no reply: say it finished, on its own
+                self.pusher.announce_soon(self._alert("task", profile, session, chat, None, "bg:%s:%d" % (chat, int(at))))
+
+    def _announce(self, profile, chat, row, hold, worked, task):
+        source = hold["source"]
+        kind = "failure" if hold["failed"] else "task" if task or source in TASK_SOURCES else "reply"
+        alert = self._alert(kind, profile, row["session_id"], chat, row.get("content"), "msg:%d" % row["id"],
+                            worked, origin=source or "hermes")
+        self.pusher.announce_soon(alert)
+
+    def _alert(self, kind, profile, session, chat, text, key, worked=None, origin="hermes"):
+        bot = self.pusher._bot(profile)
+        title = self.lineage.title(profile, session) or bot
+        return bridge_push.Alert(kind, profile, session, chat, title, bridge_push.subtitle_for(kind, bot, worked),
+                                 bridge_push.first_line(text) or bridge_push.FALLBACK[kind], key, origin)

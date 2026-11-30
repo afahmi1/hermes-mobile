@@ -590,7 +590,8 @@ class Turn:
         self.workspace = workspace
         self.captured = False
         self.steered = False
-        # Push bookkeeping: the grant that sent the turn, the streams attached per grant, what was announced.
+        # The grant that sent the turn (its phone-turn marker names that phone), the streams attached per grant,
+        # and what bridge_push already announced for it (once per outcome, once per prompt).
         self.device_id = None
         self.watchers = {}
         self.notified = False
@@ -1455,7 +1456,7 @@ def start_turn(profile, home, sid, text, choice, workspace=None, device_id=None)
         if busy:
             raise TurnError("This chat is still working on the last message.", 409)
         turn = Turn(profile, home, sid, text, clean_choice(choice), workspace)
-        turn.device_id = device_id  # before it runs: a reply that ends at once still pushes only to its sender
+        turn.device_id = device_id  # before it runs: the phone-turn marker names the phone that sent it
         TURNS[turn.id] = turn
     asyncio.run_coroutine_threadsafe(_drive(turn), LOOP)
     return turn
@@ -1560,7 +1561,7 @@ def start_primary(profile, home, sid, text, choice, submission, project, directo
         ws = prepare()
         turn = Turn(profile, home, sid, text, choice, ws)
         turn.id, turn.submission, turn.journal = id, id[5:], journal
-        turn.device_id = device_id  # before it runs: a reply that ends at once still pushes only to its sender
+        turn.device_id = device_id  # before it runs: the phone-turn marker names the phone that sent it
         try:
             turn.media = transcribe_media(bridge_media.stage(frames, home) if clip else _video_files(bridge_media.stage(frames, home)), home)
             journal.create(turn, digest, _turn_text(turn))
@@ -1793,7 +1794,7 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
             queued.canonical_sid = turn.canonical_sid
             queued.admission = admission
             queued.submission = submission
-            queued.device_id = turn.device_id  # a queued reply's push goes to whoever sent the turn it follows
+            queued.device_id = turn.device_id  # a queued turn is credited to whoever sent the turn it follows
             phone_context.adopt(queued, marker)
             if receipt.get("status") == "started":
                 queued.generation = receipt.get("execution_generation")

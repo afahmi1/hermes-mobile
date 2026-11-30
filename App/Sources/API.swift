@@ -392,10 +392,28 @@ final class API: @unchecked Sendable {
         return result["enabled"] as? Bool ?? false
     }
 
-    /// Tell the bridge the app left or returned to the foreground, so it knows when to push. `following` false:
-    /// the app is away and no longer following its runs, so the bridge pushes without a grace window.
-    func pushPresence(away: Bool, following: Bool = true) async throws {
-        _ = try await json("/m/push/presence", method: "POST", body: ["away": away, "following": following])
+    /// Tell the bridge the app left or is on screen (and which chat it shows), so it knows when to push. The app
+    /// repeats an "on screen" report while it stays there: the bridge forgets one after `ttl` seconds. Returns the
+    /// badge (unread chats) when the bridge reports it.
+    func pushPresence(away: Bool, following: Bool = true, visible: (profile: String, session: String)? = nil) async throws -> Int? {
+        var body: [String: Any] = ["away": away, "following": following]
+        if let visible, !away { body["visible"] = ["profile": visible.profile, "session": visible.session] }
+        return try await json("/m/push/presence", method: "POST", body: body)["badge"] as? Int
+    }
+
+    /// A chat was opened: it stops counting toward the badge on every device. Returns the new badge.
+    func pushRead(profile: String, session: String) async throws -> Int? {
+        try await json("/m/push/read", method: "POST", body: ["profile": profile, "session": session])["badge"] as? Int
+    }
+
+    /// Which notifications this device gets (bridge_push.CATEGORIES), each on unless turned off.
+    func pushPrefs() async throws -> PushPrefs {
+        try await get("/m/push/prefs", as: PushPrefs.self)
+    }
+
+    func setPushPrefs(_ prefs: PushPrefs) async throws -> PushPrefs {
+        let data = try await send(try request("/m/push/prefs", method: "POST", body: prefs.body))
+        return try JSONDecoder().decode(PushPrefs.self, from: data)
     }
 
     // MARK: reads

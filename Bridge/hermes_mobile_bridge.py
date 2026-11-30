@@ -69,6 +69,7 @@ import bridge_hermes_projects as hermes_projects
 import bridge_restart
 import bridge_devices
 import bridge_push
+import bridge_push_watch
 import bridge_receipts
 from bridge_agent_status import with_phone_turns
 from bridge_process import pid_alive
@@ -470,15 +471,44 @@ def _bot_title(profile):
     return next((b["name"] for b in bots() if b["id"] == profile), profile)
 
 
+def _homes():
+    return {pid: profile_home(pid) for pid in profile_ids()}
+
+
+LINEAGE = bridge_push_watch.Lineage(_homes)
+
+
+def _live_turns():
+    """(bot, session ids, started, ended or None) of the turns this bridge runs or ran in the last half hour:
+    their pushes are its own (bridge_push.Pusher.claimed), including a cancelled turn's, which is none."""
+    if not turns:
+        return []
+    with turns.TURNS_LOCK:
+        known = list(turns.TURNS.values())
+    return [(t.profile, (t.sid, t.canonical_sid), t.started, t.ended if t.done else None) for t in known]
+
+
 @lru_cache(maxsize=8)
 def _pusher(directory):
     return bridge_push.Pusher(_devices(directory), title=_bot_title, log=lambda message: log(message),
-                              status=push_status_path(directory))
+                              status=push_status_path(directory), journal=directory / "push" / "log.jsonl",
+                              chat_title=LINEAGE.title, resolve=LINEAGE.root, live_turns=_live_turns)
 
 
 def push_status_path(directory=None):
     """The last APNs answers (no tokens, no secrets), kept for --doctor."""
     return (directory or STATE_DIR) / "push" / "status.json"
+
+
+def _push_chat(d):
+    """(bot, session) from a request body, or None when it doesn't name one."""
+    if not isinstance(d, dict):
+        return None
+    pid, sid = d.get("profile"), d.get("session")
+    if (not isinstance(pid, str) or not bridge_push.PROFILE_RE.fullmatch(pid)
+            or not isinstance(sid, str) or not bridge_push.SESSION_RE.fullmatch(sid)):
+        return None
+    return pid, sid
 
 
 def pusher():
@@ -2509,7 +2539,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(503, {"error": "Your Mac is busy for a moment. Trying again.", "retry": True})
             return self.send(401, {"error": "Sign in again."})
         if path == "/m/capabilities" and self.command == "GET":
-            features = ["device_grants", "pair_code", "push_v1"]
+            features = ["device_grants", "pair_code", "push_v1", "push_v2"]
             if turns:
                 features.append("replay_checkpoint")
             if image_attachments_supported():
@@ -2679,7 +2709,8 @@ class H(BaseHTTPRequestHandler):
         return self.send(200, {"ok": True})
 
     def push_route(self, path):
-        """The phone's APNs token and whether the app is in the foreground. Any signed-in device may manage its own."""
+        """The phone's APNs token, whether the app is on screen (and which chat), what it wants to hear about and
+        which chats it opened. Any signed-in device may manage its own."""
         did = self.device_claims["did"]
         d = self.json_body()
         if path == "/m/push/token" and self.command == "POST":
@@ -2696,11 +2727,28 @@ class H(BaseHTTPRequestHandler):
             devices().clear_push_token(did)
             return self.send(200, {"ok": True})
         if path == "/m/push/presence" and self.command == "POST":
-            following = d.get("following", True)
+            following, visible = d.get("following", True), d.get("visible")
             if not isinstance(d.get("away"), bool) or not isinstance(following, bool):
                 return self.send(400, {"error": "Say whether the app is away."})
-            pusher().presence(did, d["away"], following)
-            return self.send(200, {"ok": True})
+            chat = _push_chat(visible) if visible is not None else None
+            if visible is not None and chat is None:
+                return self.send(400, {"error": "Name the chat on screen."})
+            pusher().presence(did, d["away"], following, chat)
+            return self.send(200, {"ok": True, "badge": pusher().badge(), "ttl": bridge_push.FOREGROUND_TTL})
+        if path == "/m/push/read" and self.command == "POST":
+            chat = _push_chat(d)
+            if chat is None:
+                return self.send(400, {"error": "Name the chat that was opened."})
+            return self.send(200, {"ok": True, "badge": pusher().read(*chat)})
+        if path == "/m/push/prefs" and self.command == "GET":
+            saved = devices().push_prefs(did)
+            return self.send(200, {c: saved.get(c) is not False for c in bridge_push.CATEGORIES})
+        if path == "/m/push/prefs" and self.command == "POST":
+            if not d or set(d) - set(bridge_push.CATEGORIES) or not all(isinstance(v, bool) for v in d.values()):
+                return self.send(400, {"error": "Choose which notifications to get: %s." % ", ".join(bridge_push.CATEGORIES)})
+            saved = {**devices().push_prefs(did), **d}
+            devices().set_push_prefs(did, saved)
+            return self.send(200, {c: saved.get(c) is not False for c in bridge_push.CATEGORIES})
         return self.send(404, {"error": "not found"})
 
     def session_flags(self):
@@ -3634,7 +3682,7 @@ class H(BaseHTTPRequestHandler):
                     return self.send(401, {"error": "Sign in again."})
                 attach, detach = getattr(turn, "attach", None), getattr(turn, "detach", None)
                 if attach:
-                    attach(self.device_claims["did"])  # a watched turn needs no push
+                    attach(self.device_claims["did"])  # who is streaming it (pushes go by presence, not by open sockets)
                 try:
                     self._authorized_tail(turn, offset)
                 finally:
@@ -3863,6 +3911,13 @@ if __name__ == "__main__":
         import bridge_doctor
         _state = _service_state()
         sys.exit(bridge_doctor.push_test(_devices(_state), push_status_path(_state), log))
+    if sys.argv[1:] == ["--push-log"]:
+        # Why a notification did or didn't arrive: the newest decisions, one line each.
+        for e in bridge_push.recent_decisions(_service_state() / "push" / "log.jsonl", 40):
+            print("%s  %-8s %-9s %s/%s  device %s  %s: %s" % (
+                time.strftime("%m-%d %H:%M:%S", time.localtime(e.get("at", 0))), e.get("kind"), e.get("origin"),
+                e.get("profile"), str(e.get("session"))[:28], e.get("device") or "-", e.get("outcome"), e.get("reason")))
+        sys.exit(0)
     if sys.argv[1:] == ["--pair-code"]:
         print(devices().offer()["code"])
         sys.exit(0)
@@ -3897,6 +3952,9 @@ if __name__ == "__main__":
     threading.Thread(target=_key_watcher, name="key-watcher", daemon=True).start()
     threading.Thread(target=_schedule_loop, name="schedule", daemon=True).start()
     threading.Thread(target=_autoprojects_loop, name="autoprojects", daemon=True).start()
+    # Every Hermes turn that finishes, wherever it started, reaches the phone (bridge_push_watch).
+    bridge_push_watch.Watcher(pusher(), _homes, LINEAGE, STATE_DIR / "push" / "watch.json",
+                              log=lambda message: log(message)).start()
     srv = ThreadingHTTPServer((os.environ.get("HERMES_MOBILE_BIND", "127.0.0.1"), PORT), H)
     if turns is not None:
         turns.bridge_media.UPLOADS = uploads_dir()

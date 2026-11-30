@@ -87,18 +87,16 @@ import UIKit
 import UserNotifications
 import Observation
 
-/// Tells the person a reply landed, or that Hermes is waiting on an approval or a question, after they left the app.
+/// Tells the person a reply landed, a run failed, or that Hermes is waiting on an approval or a question.
 ///
-/// Two paths, one notification per chat:
-/// - Local, from here: the phone only knows about an event while it is still following the run, and iOS
-///   allows roughly thirty seconds of that after the app leaves the foreground. This covers the common
-///   case of sending and switching away.
-/// - APNs push, from the bridge: it keeps following every run on the Mac and pushes when the phone is no
-///   longer watching (see `PushRegistration` and Bridge/bridge_push.py). When this app's background time ends
-///   it says so, and the bridge takes over at once. Without an APNs key on the Mac this path is off and a reply
-///   that takes longer than the grace window is shown on return.
-/// Both use `ReplyDestination.collapseID` as the notification identifier, so they replace each other. Pushes
-/// carry generic text: reply excerpts, commands and errors never leave the Mac in a notification.
+/// - APNs push, from the bridge, is the one source when the Mac can push and its bridge announces (`push_v2`):
+///   it sees every turn to its end, wherever it started (this phone, the desktop app, T3, a cron job, a
+///   background task), and pushes unless this phone is showing that very chat (see `PushRegistration` and
+///   Bridge/bridge_push.py). The app then posts nothing of its own, so nothing doubles up.
+/// - Local, from here, only when the Mac can't push (no APNs key) or runs an older bridge: the phone knows about
+///   an event while it still follows the run, roughly thirty seconds after the app leaves the foreground.
+/// Opening a chat clears its notifications and tells the bridge, which keeps the badge as the count of unread
+/// chats on every device.
 @MainActor @Observable
 final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = ReplyNotifier()
@@ -114,6 +112,8 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     weak var appRef: AppModel?
     /// The chat on screen, scoped to its gateway. It shows its own replies; other chats still notify.
     private(set) var visibleChat: ReplyDestination?
+    /// The signed-in bridge announces every event itself (`BridgeCapabilities.announces`).
+    var bridgeAnnounces = false
 
     func install() {
         let center = UNUserNotificationCenter.current()
@@ -131,7 +131,7 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
         Task {
             let center = UNUserNotificationCenter.current()
             guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
-            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+            let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
             if granted { UIApplication.shared.registerForRemoteNotifications() }
         }
     }
@@ -195,6 +195,9 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     func post(_ event: Event, bot: String, account: String?, profile: String, session: String?,
               detail: String? = nil, worked: TimeInterval? = nil, quiet: Bool = false) {
         guard let account, let session else { return }
+        // The bridge pushes this event itself, to every phone that isn't showing the chat: posting here too
+        // would show it twice.
+        if bridgeAnnounces && PushRegistration.shared.macCanPush { return }
         let chat = ReplyDestination(account: account, profile: profile, session: session)
         guard ForegroundPolicy.shows(chat, visibleChat: visibleChat, away: away) else { return }
         let content = UNMutableNotificationContent()
@@ -216,12 +219,18 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// A chat came on screen (nil: one without a session yet).
     func watch(_ chat: ReplyDestination?) {
         visibleChat = chat
-        if let chat { clearDelivered(chat) }
+        PushRegistration.shared.visible(chat)
+        if let chat {
+            clearDelivered(chat)
+            PushRegistration.shared.read(chat)
+        }
     }
 
     /// A chat left the screen. Another may have appeared first, so only its own claim is dropped.
     func unwatch(_ chat: ReplyDestination?) {
-        if visibleChat == chat { visibleChat = nil }
+        guard visibleChat == chat else { return }
+        visibleChat = nil
+        PushRegistration.shared.visible(nil)
     }
 
     /// Opening a chat answers its notifications: take them out of Notification Center. Local ones use the
@@ -249,7 +258,7 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let chat = ReplyDestination(userInfo: notification.request.content.userInfo)
         let visibleChat = await MainActor.run { self.visibleChat }
-        return ForegroundPolicy.shows(chat, visibleChat: visibleChat) ? [.banner, .list, .sound] : []
+        return ForegroundPolicy.shows(chat, visibleChat: visibleChat) ? [.banner, .list, .sound, .badge] : []
     }
 }
 #else
@@ -261,6 +270,7 @@ final class ReplyNotifier {
     static let shared = ReplyNotifier()
     typealias Event = ReplyEvent
     var away = false
+    var bridgeAnnounces = false
     private(set) var visibleChat: ReplyDestination?
     func install() {}
     func askOnce() {}

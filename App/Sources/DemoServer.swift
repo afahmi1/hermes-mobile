@@ -225,7 +225,10 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", ["devices"]):
             body = ["devices": [["id": "dev_demo", "name": "iPhone", "method": "password",
                                  "expires": Date().addingTimeInterval(150 * 86400).timeIntervalSince1970]]]
-        case ("POST", ["push", "presence"]), ("POST", ["push", "token"]): body = ["ok": true]
+        case ("POST", ["push", "presence"]), ("POST", ["push", "read"]): body = ["ok": true, "badge": 0]
+        case ("POST", ["push", "token"]): body = ["ok": true]
+        case ("GET", ["push", "prefs"]), ("POST", ["push", "prefs"]):
+            body = ["replies": true, "failures": true, "approvals": true, "tasks": true]
         default: body = nil
         }
         guard let body else { return respond(404, ["error": "not found"]) }

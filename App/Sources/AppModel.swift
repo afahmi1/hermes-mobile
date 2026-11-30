@@ -383,6 +383,7 @@ final class AppModel {
     func learnBridge() async {
         let api = API.shared
         guard !DemoMode.isOn, let server = api.baseURL, let caps = try? await api.capabilities(), API.shared === api else { return }
+        ReplyNotifier.shared.bridgeAnnounces = caps.announces
         DraftMirror.shared.setSupported(caps.drafts, server: server)
         if let id = caps.bridgeID, ComposerDisk.shared.noteBridge(id, for: ComposerDisk.shared.key(for: server)) { adoptDrafts() }
         DraftMirror.shared.flushAll()
@@ -530,6 +531,7 @@ final class AppModel {
         // opens, then retry saves that failed while signed out, and learn the bridge's id.
         ComposerDisk.shared.retryUnsaved()
         adoptDrafts()
+        ReplyNotifier.shared.bridgeAnnounces = false  // until the new gateway's bridge says it announces
         if login != nil { Task { await learnBridge() } }
         publishShareDirectory()
     }

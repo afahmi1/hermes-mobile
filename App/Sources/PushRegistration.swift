@@ -1,10 +1,14 @@
 import UIKit
+import UserNotifications
 
-/// Keeps the Mac bridge informed of this install's APNs token and of whether the app is in the foreground.
+/// Keeps the Mac bridge informed of this install's APNs token, whether the app is on screen and which chat it
+/// shows, and keeps the app icon's badge in step with the bridge's count of unread chats.
 ///
-/// The bridge pushes a reply, approval, question or failure only when the phone is no longer watching the run,
-/// and only if an APNs key is configured on the Mac. Everything here is best effort: a failure leaves local
-/// notifications exactly as they were, and a report that didn't arrive is sent again at the next change.
+/// The bridge pushes a reply, failure, approval, question or finished background task unless this phone is
+/// showing that very chat. "On screen" is a lease, not a flag: the app repeats it every `heartbeat` seconds and
+/// the bridge forgets it soon after the repeats stop, so a phone that was suspended, killed or lost its network
+/// can never hold notifications back. Leaving (background or inactive) is reported at once. Everything here is
+/// best effort: a report that didn't arrive is sent again at the next change or heartbeat.
 @MainActor
 final class PushRegistration {
     static let shared = PushRegistration()
@@ -25,10 +29,18 @@ final class PushRegistration {
 
     struct Presence: Equatable {
         var away: Bool
-        /// Away but still holding background time to follow its runs (the bridge waits out a grace window).
+        /// Older bridges wait out a grace window for an app that is away but still following its runs.
         var following: Bool
+        /// The chat on screen (profile, session), when one is.
+        var profile: String? = nil
+        var session: String? = nil
         static let here = Presence(away: false, following: true)
     }
+
+    /// Seconds between "still on screen" reports. Bridge_push.FOREGROUND_TTL (45) forgets a report after it,
+    /// so one lost heartbeat never lets a push through to the chat being read.
+    static let heartbeat: Duration = .seconds(20)
+    private var beating: Task<Void, Never>?
 
     private var token: String?
     private var sent: (key: String, enabled: Bool)? // "account|token" last accepted by the bridge
@@ -70,8 +82,53 @@ final class PushRegistration {
 
     /// The app left the foreground (`following`: it holds background time for live runs) or came back.
     func presence(away: Bool, following: Bool = true) {
-        wanted = away ? Presence(away: true, following: following) : .here
+        let chat = ReplyNotifier.shared.visibleChat
+        wanted = away ? Presence(away: true, following: following)
+            : Presence(away: false, following: true, profile: chat?.profile, session: chat?.session)
+        away ? stopBeating() : startBeating()
         report()
+    }
+
+    /// The chat on screen changed (nil: none). Only matters while the app is on screen.
+    func visible(_ chat: ReplyDestination?) {
+        guard !wanted.away else { return }
+        let account = API.shared.accountID
+        let shown = chat.flatMap { $0.account == account ? $0 : nil }
+        wanted.profile = shown?.profile
+        wanted.session = shown?.session
+        report()
+    }
+
+    /// A chat was opened: it is read on every device, and the badge follows.
+    func read(_ chat: ReplyDestination) {
+        guard chat.account == API.shared.accountID, macCanPush else { return }
+        let api = API.shared
+        Task {
+            if let badge = try? await api.pushRead(profile: chat.profile, session: chat.session), API.shared === api {
+                Self.setBadge(badge)
+            }
+        }
+    }
+
+    static func setBadge(_ count: Int) {
+        UNUserNotificationCenter.current().setBadgeCount(max(0, count)) { _ in }
+    }
+
+    private func startBeating() {
+        guard beating == nil else { return }
+        beating = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.heartbeat)
+                guard !Task.isCancelled, let self else { return }
+                self.confirmed = nil  // the same report again: it renews the bridge's lease
+                self.report()
+            }
+        }
+    }
+
+    private func stopBeating() {
+        beating?.cancel()
+        beating = nil
     }
 
     /// The app's background time is ending (iOS is about to suspend it, or its last run settled): from now on
@@ -89,8 +146,14 @@ final class PushRegistration {
         reporting = true
         let api = API.shared
         let time = BackgroundTime("Push presence")  // the request has to leave before iOS suspends the app
+        let visible = target.profile.flatMap { p in target.session.map { (profile: p, session: $0) } }
         Task {
-            let ok = (try? await api.pushPresence(away: target.away, following: target.following)) != nil
+            var ok = false
+            do {
+                let badge = try await api.pushPresence(away: target.away, following: target.following, visible: visible)
+                ok = true
+                if let badge, API.shared === api, sent?.enabled == true { Self.setBadge(badge) }
+            } catch {}
             reporting = false
             if ok, API.shared === api { confirmed = (account, target) }
             time.end()

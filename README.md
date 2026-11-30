@@ -51,7 +51,7 @@ checks every step and prints the exact fix for anything missing.
 <tr><td><b>Status, from anywhere</b></td><td>What's running (with each chat's real name, model, and a Subagent label), cron jobs, incidents, provider usage and resets. Restart Hermes or the bridge from the phone, now or when replies finish.</td></tr>
 <tr><td><b>Living projects</b></td><td>Projects that make themselves from chats, with Rules Hermes follows, real files (Context.md, repo docs, what you edited) and growth as you come back to the same work.</td></tr>
 <tr><td><b>Fast in long chats</b></td><td>Each message is laid out once and cached, read-only text uses TextKit 1, and ProMotion phones scroll at 120 Hz. Huge drafts don't slow typing or opening a chat.</td></tr>
-<tr><td><b>Notifications</b></td><td>A reply in another chat notifies even while the app is open; long-press to answer from the notification. With an APNs key on your computer, the bridge pushes when a reply is ready or Hermes needs an approval. No reply text leaves your machine.</td></tr>
+<tr><td><b>Notifications</b></td><td>With an APNs key on your computer, every finished reply pushes, wherever the turn started (the phone, the desktop app, T3, the CLI, a cron job, a background task), along with failures, approvals and Hermes's questions. The notification names the chat and shows the reply's first line; the chat you are reading never notifies, and the app icon counts chats with news you haven't opened. Choose the kinds per phone in Settings, Notifications. Long-press to answer from the notification.</td></tr>
 <tr><td><b>Made to be lived in</b></td><td>Thermocline (true black or ash) and Classic themes, Liquid Glass, pixel sprites including a swimming salmon, a flapping macaw and a rainbow trout, optional kawaii faces, and a What's new sheet once per build that lists <b>New</b> and <b>Fixed</b> separately.</td></tr>
 </table>
 
@@ -125,11 +125,11 @@ In [App Store Connect](https://appstoreconnect.apple.com), go to Apps, then **+*
 (for example "Prometheus"), and select the same bundle ID as `HERMES_BUNDLE_ID`. If the bundle ID isn't listed yet, register it
 first under Certificates, Identifiers & Profiles, then Identifiers. Xcode can also register it for you on the first archive.
 
-If you want notifications for replies that take longer than half a minute, also turn on **Push Notifications** for this
-App ID (Certificates, Identifiers & Profiles, then Identifiers, then your App ID, then Capabilities). The project already
-carries the entitlement (`App/Resources/HermesMobile.entitlements`): Debug builds use the APNs sandbox, Release and TestFlight
-builds use production. Xcode's automatic signing updates the provisioning profile on the next archive. The Mac side is set
-up under [Push notifications](#push-notifications-optional) below.
+If you want notifications when the app isn't open, also turn on **Push Notifications** and **Time Sensitive
+Notifications** for this App ID (Certificates, Identifiers & Profiles, then Identifiers, then your App ID, then
+Capabilities). The project already carries both entitlements (`App/Resources/HermesMobile.entitlements`): Debug builds use
+the APNs sandbox, Release and TestFlight builds use production. Xcode's automatic signing updates the provisioning profile on
+the next archive. The Mac side is set up under [Push notifications](#push-notifications-optional) below.
 
 ### 3. Archive and upload
 
@@ -261,10 +261,35 @@ What you attach comes back as something you can open, from either side. Photos a
 ### Push notifications (optional)
 
 Without this, the phone tells you a reply is ready only if it is still following the run, which iOS allows for about thirty
-seconds after you leave the app. With it, the bridge on your Mac keeps following every run and sends a push through Apple's
-APNs when a reply is ready, Hermes needs an approval, or a run could not finish and the phone is no longer watching. The text
-is always generic ("Your reply is ready."); no reply text, command or error leaves the Mac. If the phone is still following the run, it
-posts its own notification and the push is skipped; both use one identifier per chat, so you never get two.
+seconds after you leave the app. With it, the bridge on your Mac sends a push through Apple's APNs for:
+
+| Kind | When | Setting |
+|---|---|---|
+| Reply | A turn finished, wherever it started: the phone, the desktop app, T3, the CLI | Replies |
+| Failure | A turn stopped before it could finish | Failures |
+| Approval, question | Hermes is waiting on you (time sensitive: breaks through a Focus) | Approvals and questions |
+| Long task | A background process, subagent batch or cron job reported back | Long tasks |
+
+The bridge sees phone turns as they run and every other turn in each bot's `state.db` (`Bridge/bridge_push_watch.py`,
+read-only). Each notification's title is the chat's title and its body the first line of the reply, error or question;
+iOS shows that on a locked phone only if you allow previews there. Replies in subagent sessions and in chats Hermes holds
+on Telegram, Discord or iMessage are not pushed: those already reach you. Every kind is on by default; choose per phone
+in the app under Settings, Notifications.
+
+The only thing that holds a push back is the phone showing that very chat. The app reports which chat is on screen
+when it becomes active and every 20 seconds after; the bridge forgets a report 45 seconds old, and the app says when it
+leaves (background or inactive), so a suspended or killed app can't swallow notifications. The badge on the app icon is
+the number of chats with a notification you haven't opened; opening a chat on any phone, or writing in it anywhere,
+clears it.
+
+Every decision is logged with its reason, so "why didn't I get it" has an answer:
+
+```bash
+python3 Bridge/hermes_mobile_bridge.py --push-log   # newest decisions: delivered, suppressed (and why), failed (APNs reason)
+```
+
+The same lines are in `~/.hermes/mobile/bridge.log` (`push reply default/<chat> (local) -> iPhone: delivered, production`),
+and the raw records in `~/.hermes/mobile/push/log.jsonl`.
 
 The bridge only needs a key from the Apple Developer account that owns the app:
 
@@ -314,7 +339,8 @@ The bridge only needs a key from the Apple Developer account that owns the app:
 If any of the first three is missing, push is off and nothing changes. Debug builds register with the APNs sandbox and
 TestFlight/App Store builds with production; the bridge uses whichever the phone reports. The bridge needs `/usr/bin/curl` (HTTP/2, included with
 macOS) and uses the `cryptography` package or `/usr/bin/openssl` to sign, so there is nothing to install. Tokens and key contents are never logged.
-Tokens APNs reports as invalid (410, `BadDeviceToken`, `Unregistered`) are deleted.
+Each device keeps one current token, replaced whenever the app registers a new one; tokens APNs reports as invalid (410,
+`BadDeviceToken`, `Unregistered`) are deleted, and the app registers its current token again at its next launch.
 
 ### Slash commands and skills
 
@@ -340,7 +366,8 @@ parallel and reports any row it could not change.
 | `App/project.yml` | [XcodeGen](https://github.com/yonaskolb/XcodeGen) spec. The generated `.xcodeproj` is committed, so XcodeGen is optional. After editing `project.yml`, run `xcodegen generate`. |
 | `Bridge/hermes_mobile_bridge.py` | The bridge: login tokens, merged session list across profiles, read-only state.db queries, pass-through to the gateway. |
 | `Bridge/bridge_turns.py` | Runs chat turns through Hermes's gateway session protocol (the desktop app's), so any chat can be continued and model/effort switches are saved on the session. |
-| `Bridge/bridge_push.py` | APNs push: decides when the phone needs telling, builds the generic payload and sends it over HTTP/2 with a cached ES256 token. Off until the APNs variables are set. |
+| `Bridge/bridge_push.py` | APNs push: decides per phone whether to tell it (category choices, the chat on screen), builds the payload (chat title, first line, badge, thread per chat) and sends it over HTTP/2 with a cached ES256 token. Logs every decision. Off until the APNs variables are set. |
+| `Bridge/bridge_push_watch.py` | Finds every Hermes turn that finished outside the bridge (desktop, T3, CLI, cron, background tasks) in each bot's `state.db`, read-only, and hands it to `bridge_push`. |
 | `Bridge/bridge_addons.py` | Add-ons (`/m/addons/*`, owner only): Skills Hub, plugins and MCP catalog. Hermes library calls run in a child process with the bot's `HERMES_HOME`, never in the bridge process. |
 | `Bridge/bridge_schedule.py` | Send later and retry-at-reset, held and sent on the Mac. |
 | `Bridge/bridge_transcript.py`, `bridge_media.py`, `bridge_uploads.py` | Transcript projection, media serving and resumable uploads. |

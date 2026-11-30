@@ -1,8 +1,17 @@
-"""APNs push for Hermes Mobile: tells the phone a reply landed after iOS has suspended the app.
+"""APNs push for Hermes Mobile: tells the phone when a chat needs it, whether the app is open or not.
 
-The bridge keeps following every turn to the end whether or not a phone is attached, so it is the one
-place that always knows when a run finishes, fails or waits on an approval or a question. This module decides
-whether the phone still needs telling, builds the (privacy-safe) payload and sends it over APNs HTTP/2.
+Two sources feed one announcer (`Pusher.announce`):
+- Turns the bridge runs for a phone (`Pusher.notify`, from bridge_turns' event hook): replies, failures,
+  approvals and Hermes's questions, the moment they happen.
+- Every other turn Hermes runs, wherever it started (the desktop app, T3, the CLI, a cron job, a background
+  process or subagent reporting back): bridge_push_watch reads each bot's state.db and announces what finished.
+
+Whether a phone is told is decided per phone, per event (`decide`), and every decision is logged with its
+reason, so "why didn't I get it" has an answer in bridge.log and in STATE_DIR/push/log.jsonl:
+- The person turned that kind of notification off on that phone: suppressed.
+- The app is on screen showing that very chat: suppressed (the chat shows it).
+- Anything else pushes. The app's foreground report expires FOREGROUND_TTL seconds after its last heartbeat,
+  so an app that was suspended, killed or lost its network can never hold notifications back for long.
 
 Configuration comes from the environment and is optional. Without a key, push is a silent no-op:
 
@@ -15,7 +24,9 @@ Configuration comes from the environment and is optional. Without a key, push is
 
 Standard library only. ES256 signing uses `cryptography` when the bridge's Python has it and otherwise
 the system `openssl`; delivery uses the system `curl --http2`. Tokens, the JWT and key contents are never
-logged, and the JWT never appears on a command line.
+logged, and the JWT never appears on a command line. Notification text (the chat title and the first line of
+the reply, error or question) goes to Apple inside the encrypted APNs request; iOS shows it on a locked phone
+only when the person allows previews there.
 """
 from concurrent.futures import ThreadPoolExecutor
 import base64
@@ -33,62 +44,129 @@ DEFAULT_TOPIC = "com.example.hermesmobile"  # HERMES_BUNDLE_ID's default in App/
 HOSTS = {"production": "https://api.push.apple.com", "sandbox": "https://api.sandbox.push.apple.com"}
 JWT_LIFETIME = 50 * 60  # Apple rejects tokens older than an hour...
 JWT_MIN_INTERVAL = 20 * 60  # ...and answers TooManyProviderTokenUpdates to a new one sooner than this
-AWAY_GRACE = 35  # the app holds a ~30 s background task and posts its own notification inside it
+# The app reports "on screen" when it becomes active and every HEARTBEAT seconds after (PushRegistration.swift).
+# A report older than this no longer counts: the app was suspended or killed without saying so.
+FOREGROUND_TTL = 45
 TOKEN_RE = re.compile(r"[0-9a-f]{32,400}")
 ACCOUNT_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 TOPIC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,154}")  # a bundle ID
 HOST_RE = re.compile(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+SESSION_RE = re.compile(r"[A-Za-z0-9._:-]{1,200}")
+PROFILE_RE = re.compile(r"[a-z0-9_-]{1,64}")
 # The token itself is dead. DeviceTokenNotForTopic is not here: it means the topic (configuration) is wrong,
 # and dropping on it would erase every phone's token over a typo in HERMES_MOBILE_APNS_TOPIC.
 DEAD_REASONS = {"BadDeviceToken", "Unregistered"}
 TOPIC_REASONS = {"DeviceTokenNotForTopic", "TopicDisallowed", "BadTopic", "MissingTopic"}
 PROVIDER_REASONS = {"InvalidProviderToken", "ExpiredProviderToken", "MissingProviderToken"}
 
-COPY = {  # Generic on purpose: commands, errors and reply excerpts can be private on a locked phone.
-    "run.completed": ("{bot}", "Your reply is ready."),
-    "approval.request": ("{bot} needs your approval", "Open the chat to review the request."),
-    "clarify.request": ("{bot} has a question", "Open the chat to answer."),
-    "run.failed": ("{bot} could not finish", "Open the chat for details."),
-    "push.test": ("{bot}", "Push notifications from your Mac work."),
-}
-# Turn events that push. A prompt (approval or question) pushes once per prompt id, an outcome once per turn.
+# What a phone can turn off, each on unless it says otherwise (Settings > Notifications in the app).
+CATEGORIES = ("replies", "failures", "approvals", "tasks")
+KIND_CATEGORY = {"reply": "replies", "failure": "failures", "approval": "approvals", "question": "approvals",
+                 "task": "tasks"}
+# Hermes is waiting on the person: break through Focus (needs the Time Sensitive entitlement on the app).
+TIME_SENSITIVE = {"approval", "question"}
+# A phone that was offline gets the newest notification for each event when it comes back, within this long.
+EXPIRY = {"reply": 24 * 3600, "failure": 24 * 3600, "task": 24 * 3600, "approval": 6 * 3600, "question": 6 * 3600}
+# The bridge's turn events and the kind of notification each one is.
+EVENT_KINDS = {"run.completed": "reply", "run.failed": "failure", "approval.request": "approval",
+               "clarify.request": "question"}
 PROMPT_EVENTS = ("approval.request", "clarify.request")
-TURN_EVENTS = ("run.completed", "run.failed") + PROMPT_EVENTS
+TURN_EVENTS = tuple(EVENT_KINDS)
 TEST_COLLAPSE_ID = "hermes-push-test"
+TITLE_LIMIT, BODY_LIMIT = 80, 178
+FALLBACK = {"reply": "Your reply is ready.", "failure": "Open the chat for details.",
+            "approval": "Open the chat to review the request.", "question": "Open the chat to answer.",
+            "task": "A background task finished."}
+TEST_COPY = ("{bot}", "Push notifications from your Mac work.")
 
 
 def destination_identifier(account, profile, session):
-    """Mirror of ReplyDestination.identifier in App/Sources/ReplyNotifier.swift."""
+    """Mirror of ReplyDestination.identifier in App/Sources/ReplyNotifier.swift: the notification's thread-id,
+    so a chat's notifications group together."""
     return "".join("%d:%s" % (len(part.encode()), part) for part in (account, profile, session))
 
 
-def collapse_id(account, profile, session):
-    """apns-collapse-id allows 64 bytes, so the phone and the bridge both use a SHA-256 prefix of the identifier.
-    The phone uses the same value as its local notification's request identifier."""
-    return hashlib.sha256(destination_identifier(account, profile, session).encode()).hexdigest()[:32]
+def collapse_id(account, profile, session, key=None):
+    """apns-collapse-id allows 64 bytes, so it is a SHA-256 prefix. Without `key` it is the chat's own id (the
+    app's local notification uses the same value). With `key` it names one event, so one chat's notifications
+    stack like a conversation's messages instead of hiding each other, and a retried event replaces itself."""
+    ident = destination_identifier(account, profile, session) + ("" if key is None else "\x00" + key)
+    return hashlib.sha256(ident.encode()).hexdigest()[:32]
 
 
-def payload(event, bot, account, profile, session):
-    title, body = COPY[event]
-    if event == "push.test":  # no chat to open: a tap just brings the app forward
-        return {"aps": {"alert": {"title": title.format(bot=bot), "body": body}, "sound": "default",
-                        "thread-id": TEST_COLLAPSE_ID}}
+def chat_key(profile, root):
+    """One chat across its compression segments: the bot and the session its lineage starts at."""
+    return "%s/%s" % (profile, root)
+
+
+def short(text, limit):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_LEAD = re.compile(r"^\s*(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
+
+
+def first_line(markdown, limit=BODY_LIMIT):
+    """The first line of real words in a reply, as plain text: what a notification shows. Mirrors Headline.of
+    in App/Sources/ReplyNotifier.swift, but keeps the whole line rather than its first sentence."""
+    fenced = False
+    for raw in str(markdown or "").splitlines():
+        if _FENCE.match(raw):
+            fenced = not fenced
+            continue
+        if fenced or raw.strip().startswith("|"):
+            continue
+        line = _LINK.sub(r"\1", _LEAD.sub("", raw))
+        line = re.sub(r"(\*\*|__|`|~~)", "", line).strip(" *_")
+        if len(re.sub(r"\W", "", line)) >= 2:
+            return short(line, limit)
+    return None
+
+
+class Alert:
+    """One thing a person may want to hear about. `session` is the chat to open (the id the inbox lists);
+    `chat` the lineage-stable key that unread state and the "is it on screen" check compare."""
+
+    def __init__(self, kind, profile, session, chat, title, subtitle, body, key, origin="phone"):
+        self.kind, self.profile, self.session, self.chat = kind, profile, session, chat
+        self.title, self.subtitle, self.body, self.key, self.origin = title, subtitle, body, key, origin
+
+    def __repr__(self):
+        return "Alert(%s %s %s)" % (self.kind, self.chat, self.key)
+
+
+def alert_payload(alert, account, badge=None):
+    aps = {"alert": {"title": short(alert.title, TITLE_LIMIT), "body": short(alert.body, BODY_LIMIT)},
+           "sound": "default", "category": "reply",
+           "thread-id": destination_identifier(account, alert.profile, alert.session),
+           "interruption-level": "time-sensitive" if alert.kind in TIME_SENSITIVE else "active",
+           "relevance-score": 1.0 if alert.kind in TIME_SENSITIVE else 0.5}
+    if alert.subtitle:
+        aps["alert"]["subtitle"] = short(alert.subtitle, TITLE_LIMIT)
+    if badge is not None:
+        aps["badge"] = badge
+    return {"aps": aps, "account": account, "profile": alert.profile, "session": alert.session, "kind": alert.kind}
+
+
+def test_payload(bot):
+    """`--push-test`: no chat to open, so a tap just brings the app forward."""
+    title, body = TEST_COPY
     return {"aps": {"alert": {"title": title.format(bot=bot), "body": body}, "sound": "default",
-                    "category": "reply", "thread-id": destination_identifier(account, profile, session)},
-            "account": account, "profile": profile, "session": session}
+                    "thread-id": TEST_COLLAPSE_ID}}
 
 
-def should_push(attached, away_since, now, grace=AWAY_GRACE):
-    """Whether the phone has to be told about an event.
-
-    Not attached: nobody is reading the stream, so push. Attached and in the foreground: the chat on screen
-    shows it. Attached but reported away for longer than its grace window: iOS has suspended the app, and the
-    socket can stay open on the bridge for minutes, so treat it as gone. Inside the grace window the app posts
-    its own local notification, which shares the collapse id, so pushing too would double up. A phone that says
-    it stopped following (its background time ran out or ended) has a grace of zero."""
-    if not attached:
-        return True
-    return away_since is not None and now - away_since >= grace
+def decide(alert, prefs, here, visible_chat):
+    """Whether one phone is told about `alert`, and why: (push, reason). `here` is a fresh "on screen" report
+    from that phone, `visible_chat` the chat key it showed then (None: the inbox, Settings, another tab)."""
+    category = KIND_CATEGORY[alert.kind]
+    if prefs.get(category) is False:
+        return False, "%s are off on this device" % category
+    if here and visible_chat is not None and visible_chat == alert.chat:
+        return False, "the chat is on screen"
+    return True, "the app is open on another screen" if here else "the app is not on screen"
 
 
 def _b64(raw):
@@ -192,33 +270,244 @@ class Config:
         return "%s/3/device/%s" % (self.host or HOSTS.get(env, HOSTS["production"]), token)
 
 
+def subtitle_for(kind, bot, worked=None):
+    """The line under the chat title: who, and what happened."""
+    if kind == "reply":
+        return bot + (" · finished after %d min" % (worked // 60) if worked and worked >= 60 else "")
+    return bot + {"failure": " could not finish", "approval": " needs your approval",
+                  "question": " has a question", "task": " · background task finished"}[kind]
+
+
 class Pusher:
     """`devices` is a bridge_devices.Devices; `config` a callable returning Config or None (read per use so
     a key added later works after a restart without code changes); `title` maps a profile id to a bot name;
-    `status` is a JSON file that keeps the last APNs answers for `--doctor` (no tokens, no secrets)."""
+    `chat_title(profile, session)` names a chat and `resolve(profile, session)` gives the session its lineage
+    starts at (both read state.db, see bridge_push_watch); `status` is a JSON file that keeps the last APNs
+    answers for `--doctor` and `journal` a JSON-lines log of every decision (no tokens, no secrets)."""
+
+    CLAIM_SECONDS = 15 * 60
 
     def __init__(self, devices, config=lambda: Config.from_env(), title=lambda profile: profile,
                  send=curl_send, sign=sign_es256, clock=time.time, log=lambda message: None, inline=False,
-                 status=None):
+                 status=None, journal=None, chat_title=lambda profile, session: None,
+                 resolve=lambda profile, session: session, live_turns=lambda: ()):
         self.devices, self.config, self.title = devices, config, title
         self.send, self.sign, self.clock, self.log = send, sign, clock, log
+        self.chat_title, self.resolve, self.live_turns = chat_title, resolve, live_turns
         self.inline = inline  # tests run the send on the calling thread
         self.status = Path(status) if status else None
-        self.away = {}  # device id -> (when the app reported it left the foreground, its grace in seconds)
+        self.journal = Path(journal) if journal else None
+        self.seen = {}  # device id -> (on screen, reported at, chat key on screen or None)
+        self.claims = []  # (profile, session ids, started, ended): bridge turns this pusher announced
         self.lock = threading.Lock()
         self.jwt = None  # (key identity, minted at, token, rejected by APNs)
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="apns")
 
-    def presence(self, device, away, following=True):
-        """`following` False: the app is away and no longer following its runs (its background time ended),
-        so an attached stream is a suspended socket and an event pushes at once."""
+    # Presence and read state, reported by the app.
+
+    def presence(self, device, away, following=True, visible=None):
+        """The app is on screen (`away` False, showing chat `visible` = (profile, session) or nothing in
+        particular) or it left. `following` is accepted from older apps and no longer matters: a phone that is
+        not on screen is told at once, because only the bridge sees a run all the way to its end."""
+        chat = None
+        if not away and visible:
+            chat = chat_key(visible[0], self._root(visible[0], visible[1]))
         with self.lock:
-            if away:
-                # Always the newest report: a stale timestamp would skip the next grace window and double up
-                # the app's own notification with a push.
-                self.away[device] = (self.clock(), AWAY_GRACE if following else 0)
+            self.seen[device] = (not away, self.clock(), chat)
+
+    def here(self, device, now=None):
+        """(on screen, chat key on screen) from a report no older than FOREGROUND_TTL."""
+        now = self.clock() if now is None else now
+        with self.lock:
+            entry = self.seen.get(device)
+        if not entry or not entry[0] or not 0 <= now - entry[1] < FOREGROUND_TTL:
+            return False, None
+        return True, entry[2]
+
+    def read(self, profile, session):
+        """A device opened this chat: it stops counting toward the badge everywhere. Returns the badge."""
+        return self.devices.mark_read(chat_key(profile, self._root(profile, session)))[0]
+
+    def badge(self):
+        return self.devices.unread(self.clock())
+
+    def _root(self, profile, session):
+        try:
+            return self.resolve(profile, session) or session
+        except Exception:  # an unreadable state.db must not cost the notification
+            return session
+
+    # Turns this bridge runs for a phone.
+
+    def notify(self, turn, event, fields):
+        """Called from Turn.push for outcome, approval and question events. Never raises, never blocks the turn."""
+        try:
+            if event not in TURN_EVENTS or self.config() is None:
+                return
+            prompt = event in PROMPT_EVENTS
+            key = "%s:%s" % (event, fields.get("request_id")) if prompt else event
+            with turn.cond:
+                if key in turn.alerted or (not prompt and turn.notified):
+                    return
+                turn.alerted.add(key)
+                if not prompt:
+                    turn.notified = True
+            started = getattr(turn, "started", None) or self.clock()
+            sids = tuple(dict.fromkeys(s for s in (turn.sid, getattr(turn, "canonical_sid", None)) if s))
+            if not prompt:
+                with self.lock:
+                    now = self.clock()
+                    self.claims = [c for c in self.claims if now - c[3] < self.CLAIM_SECONDS]
+                    self.claims.append((turn.profile, sids, started, now))
+            ident = "%s:%s" % (getattr(turn, "id", turn.sid), key)
+            work = lambda: self.announce(self.turn_alert(turn.profile, turn.sid, event, fields, ident, started))
+            if self.inline:
+                work()
             else:
-                self.away.pop(device, None)
+                self.pool.submit(work)
+        except Exception as exc:
+            self.log("push skipped: %s" % type(exc).__name__)
+
+    def turn_alert(self, profile, session, event, fields, ident, started=None):
+        kind = EVENT_KINDS[event]
+        bot = self._bot(profile)
+        text = {"reply": fields.get("output"), "failure": fields.get("error"),
+                "approval": fields.get("description") or fields.get("command"),
+                "question": fields.get("question")}[kind]
+        worked = int(self.clock() - started) if started and kind == "reply" else None
+        return Alert(kind, profile, session, chat_key(profile, self._root(profile, session)),
+                     self._title(profile, session) or bot, subtitle_for(kind, bot, worked),
+                     first_line(text) or FALLBACK[kind], ident, "phone")
+
+    def claimed(self, profile, chat, when):
+        """Whether `chat` (a chat key) had a turn at `when` that this bridge runs, ran or announced: the watcher then
+        leaves that turn's rows in state.db alone, so one reply is never announced twice (and a turn the person
+        stopped from the phone is not announced at all). `live_turns()` gives (bot, session ids, started, ended
+        or None while running)."""
+        with self.lock:
+            spans = [(c[0], c[1], c[2], c[3]) for c in self.claims]
+        try:
+            spans += [(t[0], t[1], t[2], t[3] if len(t) > 3 else None) for t in self.live_turns()]
+        except Exception:
+            pass
+        for p, sids, started, ended in spans:
+            if p != profile or when < started - 2 or (ended is not None and when > ended + 5):
+                continue
+            if any(chat_key(p, self._root(p, s)) == chat for s in sids):
+                return True
+        return False
+
+    # Delivery.
+
+    def announce_soon(self, alert):
+        """announce() on the delivery pool (inline in tests), so a slow APNs answer never stalls the caller."""
+        if self.inline:
+            self.announce(alert)
+        else:
+            self.pool.submit(self.announce, alert)
+
+    def announce(self, alert):
+        """Decide for every registered phone, send where it should go, and log each outcome. Never raises.
+        Returns [(device id, outcome, reason)]."""
+        try:
+            config = self.config()
+            if config is None:
+                return []
+            rows = self.devices.push_targets()
+            if not rows:
+                self._decided(alert, None, "skipped", "no phone is registered for push")
+                return []
+            now = self.clock()
+            plan = []
+            for row in rows:
+                here, visible = self.here(row["device_id"], now)
+                plan.append((row,) + decide(alert, self.devices.push_prefs(row["device_id"]), here, visible))
+            badge = self.devices.mark_unread(alert.chat, now) if any(ok for _, ok, _ in plan) else None
+            out = []
+            for row, ok, why in plan:
+                if not ok:
+                    self._decided(alert, row, "suppressed", why)
+                    out.append((row["device_id"], "suppressed", why))
+                    continue
+                status, reason, dropped, env = self._send(config, row, alert, badge)
+                outcome = "delivered" if status == 200 else "dropped" if dropped else "failed"
+                detail = env if status == 200 else "APNs %s %s" % (status, reason or "")
+                self._decided(alert, row, outcome, detail.strip() + " (%s)" % why if status == 200 else detail.strip())
+                out.append((row["device_id"], outcome, reason))
+            return out
+        except Exception as exc:
+            self.log("push failed: %s" % type(exc).__name__)
+            return []
+
+    def _bot(self, profile):
+        try:
+            return self.title(profile) or profile
+        except Exception:  # a bot list that can't be read must not cost the notification
+            return profile
+
+    def _title(self, profile, session):
+        try:
+            return self.chat_title(profile, session)
+        except Exception:
+            return None
+
+    def test(self, bot="Prometheus"):
+        """One test notification to every phone registered for push. [(row, status, reason, dropped)]."""
+        config = self.config()
+        if config is None:
+            return []
+        out = []
+        for row in self.devices.push_targets():
+            body = json.dumps(test_payload(bot), separators=(",", ":"), ensure_ascii=True)
+            status, reason, dropped, _ = self._deliver_one(config, row, body, TEST_COLLAPSE_ID, "push.test", 3600)
+            out.append((row, status, reason, dropped))
+        return out
+
+    def _post(self, config, env, row, collapse, bearer, body, topic, expires):
+        headers = {"authorization": "bearer " + bearer, "apns-topic": topic,
+                   "apns-push-type": "alert", "apns-priority": "10", "apns-collapse-id": collapse,
+                   "apns-expiration": str(int(self.clock() + expires)), "content-type": "application/json"}
+        return self.send(config.url(env, row["token"]), headers, body)
+
+    def _send(self, config, row, alert, badge):
+        account = row["account"]
+        if not account:
+            return 0, "no account", False, ""
+        body = json.dumps(alert_payload(alert, account, badge), separators=(",", ":"), ensure_ascii=True)
+        collapse = collapse_id(account, alert.profile, alert.session, alert.key)
+        return self._deliver_one(config, row, body, collapse, alert.kind, EXPIRY[alert.kind])
+
+    def _deliver_one(self, config, row, body, collapse, label, expires):
+        """Send to one phone. Returns (status, reason, dropped, env)."""
+        topic = row.get("topic") or config.topic
+        bearer = self._bearer(config)
+        env = row["env"] if row["env"] in HOSTS else "production"
+        status, reason = self._post(config, env, row, collapse, bearer, body, topic, expires)
+        if status == 400 and reason == "BadDeviceToken" and config.host is None:
+            # A token is only valid in the APNs environment its build was signed for. The phone reports one from
+            # its build configuration; a Release build signed for development (or the reverse) gets it wrong.
+            other = "sandbox" if env == "production" else "production"
+            retry = self._post(config, other, row, collapse, bearer, body, topic, expires)
+            if retry[0] == 200:
+                self.devices.set_push_env(row["token"], other)
+                self.log("push token moved to the APNs %s environment" % other)
+                env, (status, reason) = other, retry
+            elif retry[0] not in (400, 410):
+                status, reason = retry  # couldn't tell: keep the token, report what happened
+        self._record(label, env, status, reason)
+        if status == 200:
+            return status, reason, False, env
+        if status == 410 or (status == 400 and reason in DEAD_REASONS):
+            # One token per device: a dead one goes, and the app registers its current token at its next launch.
+            self.devices.drop_push_token(row["token"])
+            self.log("push token dropped (APNs %s %s)" % (status, reason))
+            return status, reason, True, env
+        if status == 403 and reason in PROVIDER_REASONS:
+            self._rejected(bearer)
+            self.log("APNs rejected the provider token: %s (check the key ID, team ID and .p8)" % reason)
+        elif reason in TOPIC_REASONS:
+            self.log("APNs refused the topic: %s (the app's bundle ID and the key's team must match)" % reason)
+        return status, reason, False, env
 
     def _bearer(self, config):
         now = self.clock()
@@ -239,109 +528,40 @@ class Pusher:
             if self.jwt and self.jwt[2] == token:
                 self.jwt = self.jwt[:3] + (True,)
 
-    def targets(self, turn):
-        rows = self.devices.push_targets(turn.device_id)
-        now = self.clock()
-        out = []
-        for row in rows:
-            with turn.cond:
-                attached = turn.watchers.get(row["device_id"], 0) > 0
+    # Records: bridge.log, push/log.jsonl and push/status.json. Never a token, a key or notification text.
+
+    JOURNAL_BYTES = 512 * 1024
+
+    def _decided(self, alert, row, outcome, reason):
+        device = (row or {}).get("device_id") or ""
+        name = self._device_name(device) if device else ""
+        self.log("push %s %s/%s (%s) -> %s: %s, %s" % (alert.kind, alert.profile, alert.session[:24], alert.origin,
+                                                      name or "no phone", outcome, reason))
+        if not self.journal:
+            return
+        entry = {"at": round(self.clock(), 3), "kind": alert.kind, "origin": alert.origin, "profile": alert.profile,
+                 "session": alert.session, "device": device[:8], "outcome": outcome, "reason": reason}
+        try:
             with self.lock:
-                since, grace = self.away.get(row["device_id"], (None, AWAY_GRACE))
-            if should_push(attached, since, now, grace):
-                out.append(row)
-        return out
+                self.journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                fd = os.open(self.journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                with os.fdopen(fd, "a") as f:
+                    f.write(json.dumps(entry, separators=(",", ":")) + "\n")
+                if self.journal.stat().st_size > self.JOURNAL_BYTES:
+                    lines = self.journal.read_text().splitlines(keepends=True)
+                    tmp = self.journal.with_name(self.journal.name + ".tmp")
+                    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "w") as f:
+                        f.writelines(lines[len(lines) // 2:])
+                    os.replace(tmp, self.journal)
+        except OSError:
+            pass
 
-    def notify(self, turn, event, fields):
-        """Called from Turn.push for terminal, approval and question events. Never raises, never blocks the turn."""
+    def _device_name(self, device):
         try:
-            if event not in TURN_EVENTS or self.config() is None:
-                return
-            prompt = event in PROMPT_EVENTS
-            key = "%s:%s" % (event, fields.get("request_id")) if prompt else event
-            with turn.cond:
-                if key in turn.alerted or (not prompt and turn.notified):
-                    return
-                turn.alerted.add(key)
-                if not prompt:
-                    turn.notified = True
-            if self.inline:
-                self._deliver(turn.profile, turn.sid, event, self.targets(turn))
-            else:
-                rows = self.targets(turn)
-                if rows:
-                    self.pool.submit(self._deliver, turn.profile, turn.sid, event, rows)
-        except Exception as exc:
-            self.log("push skipped: %s" % type(exc).__name__)
-
-    def _bot(self, profile):
-        try:
-            return self.title(profile) or profile
-        except Exception:  # a bot list that can't be read must not cost the notification
-            return profile
-
-    def _deliver(self, profile, session, event, rows):
-        try:
-            config = self.config()
-            if config is None:
-                return
-            bot = self._bot(profile)
-            for row in rows:
-                self._one(config, row, event, bot, profile, session)
-        except Exception as exc:
-            self.log("push failed: %s" % type(exc).__name__)
-
-    def test(self, bot="Prometheus"):
-        """One test notification to every phone registered for push. [(row, status, reason, dropped)]."""
-        config = self.config()
-        if config is None:
-            return []
-        return [(row,) + self._one(config, row, "push.test", bot, "", "") for row in self.devices.push_targets()]
-
-    def _post(self, config, env, row, collapse, bearer, body, topic):
-        headers = {"authorization": "bearer " + bearer, "apns-topic": topic,
-                   "apns-push-type": "alert", "apns-priority": "10", "apns-collapse-id": collapse,
-                   "content-type": "application/json"}
-        return self.send(config.url(env, row["token"]), headers, body)
-
-    def _one(self, config, row, event, bot, profile, session):
-        """Send to one phone. Returns (status, reason, dropped)."""
-        account = row["account"]
-        if not account:
-            return 0, "no account", False
-        topic = row.get("topic") or config.topic
-        collapse = TEST_COLLAPSE_ID if event == "push.test" else collapse_id(account, profile, session)
-        body = json.dumps(payload(event, bot, account, profile, session), separators=(",", ":"), ensure_ascii=True)
-        bearer = self._bearer(config)
-        env = row["env"] if row["env"] in HOSTS else "production"
-        status, reason = self._post(config, env, row, collapse, bearer, body, topic)
-        if status == 400 and reason == "BadDeviceToken" and config.host is None:
-            # A token is only valid in the APNs environment its build was signed for. The phone reports one from
-            # its build configuration; a Release build signed for development (or the reverse) gets it wrong.
-            other = "sandbox" if env == "production" else "production"
-            retry = self._post(config, other, row, collapse, bearer, body, topic)
-            if retry[0] == 200:
-                self.devices.set_push_env(row["token"], other)
-                self.log("push token moved to the APNs %s environment" % other)
-                env, (status, reason) = other, retry
-            elif retry[0] not in (400, 410):
-                status, reason = retry  # couldn't tell: keep the token, report what happened
-        self._record(event, env, status, reason)
-        if status == 200:
-            self.log("push delivered: %s (%s)" % (event, env))
-            return status, reason, False
-        if status == 410 or (status == 400 and reason in DEAD_REASONS):
-            self.devices.drop_push_token(row["token"])
-            self.log("push token dropped (APNs %s %s)" % (status, reason))
-            return status, reason, True
-        if status == 403 and reason in PROVIDER_REASONS:
-            self._rejected(bearer)
-            self.log("APNs rejected the provider token: %s (check the key ID, team ID and .p8)" % reason)
-        elif reason in TOPIC_REASONS:
-            self.log("APNs refused the topic: %s (the app's bundle ID and the key's team must match)" % reason)
-        else:
-            self.log("APNs answered %s %s" % (status, reason))
-        return status, reason, False
+            return next((d["name"] for d in self.devices.active() if d["id"] == device), device[:8])
+        except Exception:
+            return device[:8]
 
     def _record(self, event, env, status, reason):
         """Keep the last answer (and the last error) for `--doctor`. Best effort; never raises."""
@@ -367,6 +587,23 @@ class Pusher:
                 os.replace(tmp, self.status)
         except OSError:
             pass
+
+
+def recent_decisions(path, limit=30):
+    """The newest entries of the decision journal, oldest first. Read-only; for `--push-log`."""
+    try:
+        lines = Path(path).read_text().splitlines()[-limit:]
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            out.append(entry)
+    return out
 
 
 def last_result(path):

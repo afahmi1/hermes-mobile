@@ -40,10 +40,13 @@ def make_key(directory):
 
 
 class FakeTurn:
+    count = 0
+
     def __init__(self, device="dev1"):
+        FakeTurn.count += 1
         self.cond = threading.RLock()
         self.device_id, self.watchers, self.alerted, self.notified = device, {}, set(), False
-        self.profile, self.sid = "frostbyte", "session-1"
+        self.profile, self.sid, self.id = "frostbyte", "session-1", "turn_%d" % FakeTurn.count
 
 
 class Store(unittest.TestCase):
@@ -96,6 +99,20 @@ class Store(unittest.TestCase):
         self.devices.set_push_token("a", TOKEN, "sandbox", ACCOUNT)  # an older build: no topic, the setting applies
         self.assertIsNone(self.devices.push_targets("a")[0]["topic"])
 
+    def test_prefs_and_unread_chats(self):
+        self.grant("a")
+        self.assertEqual({}, self.devices.push_prefs("a"))
+        self.devices.set_push_prefs("a", {"replies": False, "tasks": True})
+        self.assertEqual({"replies": False, "tasks": True}, self.devices.push_prefs("a"))
+        self.assertEqual(1, self.devices.mark_unread("bot/s1", now=1000))
+        self.assertEqual(1, self.devices.mark_unread("bot/s1", now=1001))  # the same chat counts once
+        self.assertEqual(2, self.devices.mark_unread("bot/s2", now=1002))
+        self.assertEqual((1, True), self.devices.mark_read("bot/s1"))
+        self.assertEqual((1, False), self.devices.mark_read("bot/never"))
+        self.assertEqual(0, self.devices.unread(now=1002 + 8 * 86400))  # a week-old unread chat stops counting
+        self.devices.revoke("a")
+        self.assertEqual({}, self.devices.push_prefs("a"))
+
     def test_registry_from_before_topics_gains_the_column(self):
         import sqlite3
         old = Path(self.dir.name) / "old"
@@ -119,15 +136,27 @@ class Store(unittest.TestCase):
         self.assertEqual(1, bridge_devices.push_summary(old)["own_topic"])
 
 
+def alert(kind="reply", chat="frostbyte/session-1", session="session-1", key="k1"):
+    return bridge_push.Alert(kind, "frostbyte", session, chat, "Plate J", "Frost", "Done.", key, "local")
+
+
 class Decision(unittest.TestCase):
     def test_rule(self):
-        now = 1000.0
-        self.assertTrue(bridge_push.should_push(False, None, now))          # nobody attached
-        self.assertFalse(bridge_push.should_push(True, None, now))          # watching in the foreground
-        self.assertFalse(bridge_push.should_push(True, now - 10, now))      # inside the app's own grace window
-        self.assertTrue(bridge_push.should_push(True, now - 60, now))       # suspended; socket still open
-        self.assertTrue(bridge_push.should_push(False, now - 5, now))
-        self.assertTrue(bridge_push.should_push(True, now, now, grace=0))   # the app said it stopped following
+        a = alert()
+        self.assertEqual((True, "the app is not on screen"), bridge_push.decide(a, {}, False, None))
+        self.assertEqual((False, "the chat is on screen"), bridge_push.decide(a, {}, True, a.chat))
+        self.assertEqual((True, "the app is open on another screen"), bridge_push.decide(a, {}, True, "frostbyte/other"))
+        self.assertTrue(bridge_push.decide(a, {}, True, None)[0])  # the inbox or Settings: nothing shows it
+        self.assertEqual((False, "replies are off on this device"), bridge_push.decide(a, {"replies": False}, False, None))
+        self.assertTrue(bridge_push.decide(a, {"failures": False}, False, None)[0])  # another category
+
+    def test_every_kind_has_a_category_copy_and_expiry(self):
+        for kind, category in bridge_push.KIND_CATEGORY.items():
+            self.assertIn(category, bridge_push.CATEGORIES)
+            self.assertIn(kind, bridge_push.FALLBACK)
+            self.assertIn(kind, bridge_push.EXPIRY)
+            self.assertTrue(bridge_push.subtitle_for(kind, "Frost").startswith("Frost"))
+        self.assertEqual(["approval", "question"], sorted(bridge_push.TIME_SENSITIVE))
 
 
 class Wire(unittest.TestCase):
@@ -142,21 +171,50 @@ class Wire(unittest.TestCase):
         self.assertEqual(hashlib.sha256(bridge_push.destination_identifier(ACCOUNT, "frostbyte", "session-1").encode()).hexdigest()[:32], cid)
         self.assertLessEqual(len(cid.encode()), 64)
 
-    def test_payload_is_generic(self):
-        body = bridge_push.payload("run.completed", "Frost", ACCOUNT, "frostbyte", "s1")
-        self.assertEqual({"title": "Frost", "body": "Your reply is ready."}, body["aps"]["alert"])
-        self.assertEqual((ACCOUNT, "frostbyte", "s1"), (body["account"], body["profile"], body["session"]))
-        self.assertEqual(bridge_push.destination_identifier(ACCOUNT, "frostbyte", "s1"), body["aps"]["thread-id"])
-        self.assertEqual("Frost needs your approval", bridge_push.payload("approval.request", "Frost", "a", "p", "s")["aps"]["alert"]["title"])
-        failed = bridge_push.payload("run.failed", "Frost", "a", "p", "s")["aps"]["alert"]
-        self.assertEqual(("Frost could not finish", "Open the chat for details."), (failed["title"], failed["body"]))
-        asked = bridge_push.payload("clarify.request", "Frost", "a", "p", "s")["aps"]["alert"]
-        self.assertEqual(("Frost has a question", "Open the chat to answer."), (asked["title"], asked["body"]))
+    def test_each_event_has_its_own_collapse_id(self):
+        # One id per chat made a second reply silently replace the first: events now stack in the chat's thread.
+        one = bridge_push.collapse_id(ACCOUNT, "frostbyte", "s1", "msg:1")
+        self.assertNotEqual(one, bridge_push.collapse_id(ACCOUNT, "frostbyte", "s1", "msg:2"))
+        self.assertNotEqual(one, bridge_push.collapse_id(ACCOUNT, "frostbyte", "s1"))
+        self.assertEqual(one, bridge_push.collapse_id(ACCOUNT, "frostbyte", "s1", "msg:1"))  # a retry replaces itself
+        self.assertEqual(32, len(one))
+
+    def test_payload_names_the_chat_and_says_what_happened(self):
+        body = bridge_push.alert_payload(alert(), ACCOUNT, badge=3)
+        aps = body["aps"]
+        self.assertEqual({"title": "Plate J", "subtitle": "Frost", "body": "Done."}, aps["alert"])
+        self.assertEqual((ACCOUNT, "frostbyte", "session-1", "reply"),
+                         (body["account"], body["profile"], body["session"], body["kind"]))
+        self.assertEqual(bridge_push.destination_identifier(ACCOUNT, "frostbyte", "session-1"), aps["thread-id"])
+        self.assertEqual((3, "active", "default", "reply"), (aps["badge"], aps["interruption-level"], aps["sound"],
+                                                              aps["category"]))
+        self.assertNotIn("badge", bridge_push.alert_payload(alert(), ACCOUNT)["aps"])
+        asks = bridge_push.alert_payload(alert("approval"), ACCOUNT)["aps"]
+        self.assertEqual(("time-sensitive", 1.0), (asks["interruption-level"], asks["relevance-score"]))
+        long = bridge_push.Alert("reply", "p", "s", "p/s", "T" * 300, "S", "B" * 900, "k")
+        shown = bridge_push.alert_payload(long, ACCOUNT)["aps"]["alert"]
+        self.assertLessEqual(len(shown["title"]), bridge_push.TITLE_LIMIT)
+        self.assertLessEqual(len(shown["body"]), bridge_push.BODY_LIMIT)
+        self.assertLess(len(json.dumps(bridge_push.alert_payload(long, ACCOUNT, 99)).encode()), 4096)  # APNs limit
 
     def test_test_payload_opens_no_chat(self):
-        body = bridge_push.payload("push.test", "Prometheus", ACCOUNT, "", "")
+        body = bridge_push.test_payload("Prometheus")
         self.assertEqual({"aps"}, set(body))  # no account/profile/session: a tap only brings the app forward
         self.assertEqual("Push notifications from your Mac work.", body["aps"]["alert"]["body"])
+
+    def test_first_line_is_plain_text(self):
+        f = bridge_push.first_line
+        self.assertEqual("Build 73 is in TestFlight, processed.",
+                         f("\n\n**Build 73** is in TestFlight, processed."))
+        self.assertEqual("Results", f("## Results\n\nall green"))
+        self.assertEqual("Fixed the scroller.", f("```swift\nlet x = 1\n```\n- Fixed the `scroller`."))
+        self.assertEqual("See the docs", f("[See the docs](https://x.y)"))
+        self.assertEqual("real words", f("| a | b |\n|---|---|\n> real words"))
+        self.assertIsNone(f(""))
+        self.assertIsNone(f(None))
+        self.assertIsNone(f("```\nonly code\n```"))
+        self.assertTrue(f("x" * 500).endswith("…"))
+        self.assertEqual(bridge_push.BODY_LIMIT, len(f("x" * 500)))
 
 
 @unittest.skipUnless(shutil.which("openssl"), "openssl needed to make a throwaway key")
@@ -226,41 +284,129 @@ class Delivery(unittest.TestCase):
             self.signs.append(message)
             return b"\x01" * 64
 
+        self.journal = Path(self.dir.name) / "push" / "log.jsonl"
         self.pusher = bridge_push.Pusher(self.devices, config=lambda: self.config, title=lambda p: "Frost", send=send,
-                                         sign=sign, clock=lambda: self.clock[0], log=self.logs.append, inline=True)
+                                         sign=sign, clock=lambda: self.clock[0], log=self.logs.append, inline=True,
+                                         journal=self.journal, chat_title=lambda p, s: "Plate J")
 
-    def test_pushes_when_away_not_when_attached(self):
+    def add_ipad(self):
+        self.devices.issue({"did": "dev2", "dev": "iPad", "issued": 0, "exp": int(time.time()) + 3600, "method": "local"})
+        self.devices.set_push_token("dev2", "cd" * 32, "production", ACCOUNT)
+
+    def test_reply_pushes_with_the_chat_title_and_first_line(self):
         turn = FakeTurn()
-        turn.watchers["dev1"] = 1
-        self.pusher.notify(turn, "run.completed", {})
-        self.assertEqual([], self.sent)
-        turn2 = FakeTurn()
-        self.pusher.notify(turn2, "run.completed", {})
+        turn.started = self.clock[0] - 125
+        self.pusher.notify(turn, "run.completed", {"output": "## Done\n\nAll **green**."})
         self.assertEqual(1, len(self.sent))
         url, headers, body = self.sent[0]
         self.assertEqual("https://api.sandbox.push.apple.com/3/device/" + TOKEN, url)
-        self.assertEqual("com.example.app", headers["apns-topic"])
-        self.assertEqual("alert", headers["apns-push-type"])
-        self.assertEqual(bridge_push.collapse_id(ACCOUNT, "frostbyte", "session-1"), headers["apns-collapse-id"])
+        self.assertEqual(("com.example.app", "alert", "10"),
+                         (headers["apns-topic"], headers["apns-push-type"], headers["apns-priority"]))
+        self.assertEqual(str(int(self.clock[0]) + 24 * 3600), headers["apns-expiration"])
         self.assertTrue(headers["authorization"].startswith("bearer "))
-        self.assertEqual("session-1", body["session"])
+        self.assertEqual({"title": "Plate J", "subtitle": "Frost · finished after 2 min", "body": "Done"},
+                         body["aps"]["alert"])
+        self.assertEqual(("session-1", "reply", 1), (body["session"], body["kind"], body["aps"]["badge"]))
 
-    def test_attached_but_suspended_pushes_after_grace(self):
+    def test_no_output_falls_back_to_generic_words(self):
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": ""})
+        self.pusher.notify(FakeTurn(), "run.failed", {"error": "Hermes went quiet for 30 minutes; check the chat."})
+        self.assertEqual(["Your reply is ready.", "Hermes went quiet for 30 minutes; check the chat."],
+                         [s[2]["aps"]["alert"]["body"] for s in self.sent])
+        self.assertEqual("Frost could not finish", self.sent[1][2]["aps"]["alert"]["subtitle"])
+
+    def test_an_attached_stream_no_longer_holds_a_push_back(self):
+        # The old rule trusted an open SSE socket as "watching". iOS keeps that socket open for minutes after it
+        # suspends the app, so most finished replies never pushed.
         turn = FakeTurn()
         turn.watchers["dev1"] = 1
-        self.pusher.presence("dev1", True)
-        self.clock[0] += 10
         self.pusher.notify(turn, "run.completed", {})
-        self.assertEqual([], self.sent)  # the app posts its own local notification in this window
-        late = FakeTurn()
-        late.watchers["dev1"] = 1
-        self.clock[0] += 60
-        self.pusher.notify(late, "run.completed", {})
         self.assertEqual(1, len(self.sent))
-        self.pusher.presence("dev1", False)
-        again = FakeTurn(); again.watchers["dev1"] = 1
-        self.pusher.notify(again, "run.completed", {})
+
+    def test_on_screen_chat_is_suppressed_other_chats_push(self):
+        self.pusher.presence("dev1", False, visible=("frostbyte", "session-1"))
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual([], self.sent)
+        other = FakeTurn()
+        other.sid = "session-2"
+        self.pusher.notify(other, "run.completed", {})
+        self.assertEqual(["session-2"], [s[2]["session"] for s in self.sent])
+        self.pusher.presence("dev1", False)  # the inbox: no chat on screen shows it
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual(2, len(self.sent))
+
+    def test_foreground_report_expires(self):
+        # A killed or suspended app that never said it left can hold notifications back for seconds, not forever.
+        self.pusher.presence("dev1", False, visible=("frostbyte", "session-1"))
+        self.clock[0] += bridge_push.FOREGROUND_TTL - 1
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual([], self.sent)
+        self.clock[0] += 2
+        self.pusher.notify(FakeTurn(), "run.completed", {})
         self.assertEqual(1, len(self.sent))
+        self.assertEqual((False, None), self.pusher.here("dev1"))
+
+    def test_leaving_pushes_at_once_whatever_following_says(self):
+        self.pusher.presence("dev1", False, visible=("frostbyte", "session-1"))
+        self.pusher.presence("dev1", True, following=True)  # older apps: away but "still following"
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual(1, len(self.sent))  # no 35 s grace window that silently ate the push
+        self.pusher.presence("dev1", True, following=False)
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual(2, len(self.sent))
+
+    def test_a_clock_jump_back_does_not_pin_the_app_on_screen(self):
+        self.pusher.presence("dev1", False, visible=("frostbyte", "session-1"))
+        self.clock[0] -= 3600
+        self.assertEqual((False, None), self.pusher.here("dev1"))
+
+    def test_lineage_compares_the_chat_not_the_segment(self):
+        # The phone may show a compressed chat by its newest segment while the reply names an older one.
+        roots = {"tip": "root", "session-1": "root"}
+        self.pusher.resolve = lambda p, s: roots.get(s, s)
+        self.pusher.presence("dev1", False, visible=("frostbyte", "tip"))
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual([], self.sent)
+
+    def test_every_device_is_told_and_decided_on_its_own(self):
+        self.add_ipad()
+        self.pusher.presence("dev2", False, visible=("frostbyte", "session-1"))  # reading it on the iPad
+        turn = FakeTurn("dev1")
+        self.pusher.notify(turn, "run.completed", {})
+        self.assertEqual(["https://api.sandbox.push.apple.com/3/device/" + TOKEN], [s[0] for s in self.sent])
+        self.sent.clear()
+        self.pusher.presence("dev2", True)
+        self.pusher.notify(FakeTurn("dev2"), "run.completed", {})  # sent from the iPad: the phone hears too
+        self.assertEqual(2, len(self.sent))
+
+    def test_categories_turned_off_are_suppressed_per_device(self):
+        self.add_ipad()
+        self.devices.set_push_prefs("dev1", {"replies": False})
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual(["https://api.push.apple.com/3/device/" + "cd" * 32], [s[0] for s in self.sent])
+        self.sent.clear()
+        self.pusher.notify(FakeTurn(), "approval.request", {"request_id": "p1", "description": "rm -rf build"})
+        self.assertEqual(2, len(self.sent))
+        self.assertEqual("time-sensitive", self.sent[0][2]["aps"]["interruption-level"])
+        self.assertEqual(("Frost needs your approval", "rm -rf build"),
+                         (self.sent[0][2]["aps"]["alert"]["subtitle"], self.sent[0][2]["aps"]["alert"]["body"]))
+        self.assertTrue(any("replies are off" in line for line in self.logs))
+
+    def test_badge_counts_unread_chats_and_clears_when_read(self):
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.pusher.notify(FakeTurn(), "run.failed", {})  # same chat: still one unread chat
+        other = FakeTurn()
+        other.sid = "session-2"
+        self.pusher.notify(other, "run.completed", {})
+        self.assertEqual([1, 1, 2], [s[2]["aps"]["badge"] for s in self.sent])
+        self.assertEqual(1, self.pusher.read("frostbyte", "session-1"))
+        self.assertEqual(0, self.pusher.read("frostbyte", "session-2"))
+        self.assertEqual(0, self.pusher.badge())
+
+    def test_a_chat_on_screen_does_not_become_unread(self):
+        self.pusher.presence("dev1", False, visible=("frostbyte", "session-1"))
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual(0, self.pusher.badge())
 
     def test_one_outcome_per_turn_and_approvals_per_prompt(self):
         turn = FakeTurn()
@@ -272,16 +418,64 @@ class Delivery(unittest.TestCase):
         self.pusher.notify(asks, "approval.request", {"request_id": "p1"})
         self.pusher.notify(asks, "approval.request", {"request_id": "p2"})
         self.assertEqual(3, len(self.sent))
-        self.assertEqual("Frost needs your approval", self.sent[1][2]["aps"]["alert"]["title"])
+        self.assertEqual("Open the chat to review the request.", self.sent[1][2]["aps"]["alert"]["body"])
+        self.assertNotEqual(self.sent[1][1]["apns-collapse-id"], self.sent[2][1]["apns-collapse-id"])
 
-    def test_only_the_sending_device_is_told(self):
-        self.devices.issue({"did": "dev2", "dev": "iPad", "issued": 0, "exp": int(time.time()) + 3600, "method": "local"})
-        self.devices.set_push_token("dev2", "cd" * 32, "production", ACCOUNT)
-        self.pusher.notify(FakeTurn("dev2"), "run.completed", {})
-        self.assertEqual(["https://api.push.apple.com/3/device/" + "cd" * 32], [s[0] for s in self.sent])
-        self.sent.clear()
-        self.pusher.notify(FakeTurn(None), "run.completed", {})  # unknown origin: every device
-        self.assertEqual(2, len(self.sent))
+    def test_question_pushes_once_per_prompt(self):
+        # Hermes asking a question waits on the person exactly like an approval does.
+        turn = FakeTurn()
+        self.pusher.notify(turn, "clarify.request", {"request_id": "q1", "question": "Which branch?"})
+        self.pusher.notify(turn, "clarify.request", {"request_id": "q1"})
+        self.pusher.notify(turn, "approval.request", {"request_id": "q1"})  # a different prompt kind, same id
+        self.assertEqual(["Frost has a question", "Frost needs your approval"],
+                         [s[2]["aps"]["alert"]["subtitle"] for s in self.sent])
+        self.assertEqual("Which branch?", self.sent[0][2]["aps"]["alert"]["body"])
+        self.pusher.notify(turn, "run.completed", {})
+        self.assertEqual(3, len(self.sent))  # prompts never use up the turn's outcome push
+
+    def test_claims_cover_the_turn_and_a_little_after(self):
+        turn = FakeTurn()
+        turn.started = 900.0
+        turn.canonical_sid = "live-1"
+        self.pusher.notify(turn, "run.completed", {})
+        self.assertTrue(self.pusher.claimed("frostbyte", "frostbyte/session-1", 950.0))
+        self.assertTrue(self.pusher.claimed("frostbyte", "frostbyte/live-1", 1003.0))
+        self.assertFalse(self.pusher.claimed("frostbyte", "frostbyte/session-1", 1010.0))  # a later turn
+        self.assertFalse(self.pusher.claimed("frostbyte", "frostbyte/session-1", 800.0))  # an earlier one
+        self.assertFalse(self.pusher.claimed("other", "frostbyte/session-1", 950.0))
+        self.pusher.live_turns = lambda: [("frostbyte", ("running",), 990.0, None),
+                                          ("frostbyte", ("stopped",), 990.0, 1000.0)]
+        self.assertTrue(self.pusher.claimed("frostbyte", "frostbyte/running", 5000.0))
+        self.assertTrue(self.pusher.claimed("frostbyte", "frostbyte/stopped", 1004.0))  # cancelled: no push at all
+        self.assertFalse(self.pusher.claimed("frostbyte", "frostbyte/stopped", 1100.0))
+        self.pusher.live_turns = lambda: 1 / 0
+        self.assertFalse(self.pusher.claimed("frostbyte", "frostbyte/x", 950.0))  # never raises
+
+    def test_every_decision_is_journaled_without_secrets(self):
+        self.add_ipad()
+        self.pusher.presence("dev2", False, visible=("frostbyte", "session-1"))
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "private words"})
+        entries = bridge_push.recent_decisions(self.journal)
+        self.assertEqual({("delivered", "dev1"), ("suppressed", "dev2")}, {(e["outcome"], e["device"]) for e in entries})
+        self.assertEqual("the chat is on screen", next(e["reason"] for e in entries if e["outcome"] == "suppressed"))
+        raw = self.journal.read_text()
+        for secret in (TOKEN, "cd" * 32, "bearer", "private words"):
+            self.assertNotIn(secret, raw)
+        self.assertEqual(0o600, self.journal.stat().st_mode & 0o777)
+        self.assertTrue(any("suppressed, the chat is on screen" in line for line in self.logs))
+        self.assertTrue(any("delivered, sandbox" in line for line in self.logs))
+
+    def test_no_phone_is_journaled_too(self):
+        self.devices.clear_push_token("dev1")
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual(["skipped"], [e["outcome"] for e in bridge_push.recent_decisions(self.journal)])
+
+    def test_journal_stays_small(self):
+        self.pusher.JOURNAL_BYTES = 4000
+        for n in range(80):
+            self.pusher.announce(alert(key="k%d" % n))
+        self.assertLess(self.journal.stat().st_size, 4000 + 400)
+        self.assertTrue(bridge_push.recent_decisions(self.journal, 5))  # the newest survive, still readable
 
     def test_unconfigured_is_silent(self):
         self.config = None
@@ -303,16 +497,25 @@ class Delivery(unittest.TestCase):
             self.answer = answer
             self.pusher.notify(FakeTurn(), "run.completed", {})
             self.assertEqual([], self.devices.push_targets(), answer)
+        self.assertEqual("dropped", bridge_push.recent_decisions(self.journal)[-1]["outcome"])
         self.devices.set_push_token("dev1", TOKEN, "sandbox", ACCOUNT)
         self.answer = (500, "InternalServerError")
         self.pusher.notify(FakeTurn(), "run.completed", {})
         self.assertEqual(1, len(self.devices.push_targets()))  # transient errors keep the token
+        last = bridge_push.recent_decisions(self.journal)[-1]
+        self.assertEqual(("failed", "APNs 500 InternalServerError"), (last["outcome"], last["reason"]))
+
+    def test_a_new_token_replaces_the_old_one_for_the_device(self):
+        # One current token per device: a reinstall's new token takes the place of the dead one.
+        self.devices.set_push_token("dev1", "ee" * 32, "production", ACCOUNT)
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual(["https://api.push.apple.com/3/device/" + "ee" * 32], [s[0] for s in self.sent])
 
     def test_logs_never_hold_secrets(self):
         self.answer = (410, "Unregistered")
-        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "private words"})
         self.assertTrue(self.logs)
-        self.assertFalse(any(TOKEN in line or "bearer" in line.lower() for line in self.logs))
+        self.assertFalse(any(TOKEN in line or "bearer" in line.lower() or "private" in line for line in self.logs))
 
     def test_expired_provider_token_is_replaced_but_not_within_20_minutes(self):
         # APNs answers TooManyProviderTokenUpdates to a new token sooner than 20 minutes after the last one, so a
@@ -334,42 +537,6 @@ class Delivery(unittest.TestCase):
         self.clock[0] -= 7200
         self.pusher.notify(FakeTurn(), "run.completed", {})
         self.assertEqual(2, len(self.signs))
-
-    def test_question_pushes_once_per_prompt(self):
-        # Hermes asking a question waits on the person exactly like an approval does.
-        turn = FakeTurn()
-        self.pusher.notify(turn, "clarify.request", {"request_id": "q1"})
-        self.pusher.notify(turn, "clarify.request", {"request_id": "q1"})
-        self.pusher.notify(turn, "approval.request", {"request_id": "q1"})  # a different prompt kind, same id
-        self.assertEqual(["Frost has a question", "Frost needs your approval"],
-                         [s[2]["aps"]["alert"]["title"] for s in self.sent])
-        self.pusher.notify(turn, "run.completed", {})
-        self.assertEqual(3, len(self.sent))  # prompts never use up the turn's outcome push
-
-    def test_repeated_away_report_restarts_the_grace_window(self):
-        # A lost "back in the foreground" left the old timestamp in place, so the next background skipped the
-        # grace window and the push doubled the app's own notification.
-        self.pusher.presence("dev1", True)
-        self.clock[0] += 300
-        self.pusher.presence("dev1", True)
-        self.clock[0] += 10
-        turn = FakeTurn()
-        turn.watchers["dev1"] = 1
-        self.pusher.notify(turn, "run.completed", {})
-        self.assertEqual([], self.sent)
-
-    def test_app_that_stopped_following_is_pushed_at_once(self):
-        # iOS ended the app's background time (or its last live run settled) before the bridge's grace window.
-        self.pusher.presence("dev1", True, following=False)
-        turn = FakeTurn()
-        turn.watchers["dev1"] = 1  # the suspended socket still looks attached
-        self.pusher.notify(turn, "run.completed", {})
-        self.assertEqual(1, len(self.sent))
-        self.pusher.presence("dev1", False)
-        back = FakeTurn()
-        back.watchers["dev1"] = 1
-        self.pusher.notify(back, "run.completed", {})
-        self.assertEqual(1, len(self.sent))
 
     def test_phone_reported_topic_wins_over_the_setting(self):
         self.devices.set_push_token("dev1", TOKEN, "sandbox", ACCOUNT, "com.phone.reported")
@@ -407,13 +574,16 @@ class Delivery(unittest.TestCase):
         self.pusher.notify(FakeTurn(), "run.completed", {})
         self.assertEqual([], self.devices.push_targets())  # refused in both: really dead
 
-    def test_unreadable_bot_list_still_notifies(self):
-        def broken(profile):
+    def test_unreadable_bot_list_and_title_still_notify(self):
+        def broken(*args):
             raise OSError("config.yaml")
 
         self.pusher.title = broken
+        self.pusher.chat_title = broken
+        self.pusher.resolve = broken
         self.pusher.notify(FakeTurn(), "run.completed", {})
-        self.assertEqual("frostbyte", self.sent[0][2]["aps"]["alert"]["title"])
+        self.assertEqual(("frostbyte", "frostbyte"), (self.sent[0][2]["aps"]["alert"]["title"],
+                                                      self.sent[0][2]["aps"]["alert"]["subtitle"]))
 
     def test_status_file_keeps_the_last_answers_without_secrets(self):
         status = Path(self.dir.name) / "push" / "status.json"
@@ -425,7 +595,7 @@ class Delivery(unittest.TestCase):
         self.clock[0] += 5
         self.pusher.notify(FakeTurn(), "run.completed", {})
         state = bridge_push.last_result(status)
-        self.assertEqual((200, "run.completed", "sandbox"), (state["last"]["status"], state["last"]["event"], state["last"]["env"]))
+        self.assertEqual((200, "reply", "sandbox"), (state["last"]["status"], state["last"]["event"], state["last"]["env"]))
         self.assertEqual((403, "InvalidProviderToken"), (state["last_error"]["status"], state["last_error"]["reason"]))
         raw = status.read_text()
         self.assertNotIn(TOKEN, raw)
@@ -433,8 +603,7 @@ class Delivery(unittest.TestCase):
         self.assertEqual(0o600, status.stat().st_mode & 0o777)
 
     def test_test_push_reaches_every_phone_and_opens_no_chat(self):
-        self.devices.issue({"did": "dev2", "dev": "iPad", "issued": 0, "exp": int(time.time()) + 3600, "method": "local"})
-        self.devices.set_push_token("dev2", "cd" * 32, "production", ACCOUNT)
+        self.add_ipad()
         results = self.pusher.test()
         self.assertEqual([200, 200], [r[1] for r in results])
         self.assertEqual({bridge_push.TEST_COLLAPSE_ID}, {s[1]["apns-collapse-id"] for s in self.sent})
@@ -520,7 +689,7 @@ class TurnHook(unittest.TestCase):
         turn.push("run.failed", error="x")  # must not raise
 
     def test_sender_is_known_before_the_turn_runs(self):
-        # A reply that fails at once (gateway down) used to push before the route set device_id: to every phone.
+        # The phone-turn marker names the sending phone, so the sender must be known before the turn can run.
         from unittest.mock import patch
         seen = []
 
@@ -568,6 +737,25 @@ class PushRoutes(unittest.TestCase):
         self.assertEqual(200, self.request("POST", "/m/push/presence", phone, {"away": True, "following": False})[0])
         self.assertEqual(400, self.request("POST", "/m/push/presence", phone, {"away": True, "following": "no"})[0])
         self.assertIn("push_v1", self.request("GET", "/m/capabilities", phone)[1]["features"])
+        self.assertIn("push_v2", self.request("GET", "/m/capabilities", phone)[1]["features"])
+        # The chat on screen, the badge, and read state.
+        here = {"away": False, "visible": {"profile": "default", "session": "s1"}}
+        status, answer = self.request("POST", "/m/push/presence", phone, here)
+        self.assertEqual((200, 0, bridge_push.FOREGROUND_TTL), (status, answer["badge"], answer["ttl"]))
+        for bad in ({"away": False, "visible": {"profile": "../x", "session": "s1"}},
+                    {"away": False, "visible": {"profile": "default"}}, {"away": False, "visible": "s1"}):
+            self.assertEqual(400, self.request("POST", "/m/push/presence", phone, bad)[0], bad)
+        self.b.devices().mark_unread("default/s1")
+        self.assertEqual(1, self.request("POST", "/m/push/presence", phone, {"away": True})[1]["badge"])
+        self.assertEqual(0, self.request("POST", "/m/push/read", phone, {"profile": "default", "session": "s1"})[1]["badge"])
+        self.assertEqual(400, self.request("POST", "/m/push/read", phone, {"profile": "default"})[0])
+        # Per-category choices, each on by default.
+        self.assertEqual({c: True for c in bridge_push.CATEGORIES}, self.request("GET", "/m/push/prefs", phone)[1])
+        status, prefs = self.request("POST", "/m/push/prefs", phone, {"replies": False})
+        self.assertEqual((200, False, True), (status, prefs["replies"], prefs["approvals"]))
+        self.assertFalse(self.request("GET", "/m/push/prefs", phone)[1]["replies"])
+        for bad in ({}, {"replies": "no"}, {"everything": False}):
+            self.assertEqual(400, self.request("POST", "/m/push/prefs", phone, bad)[0], bad)
         self.assertEqual([TOKEN], [r["token"] for r in self.b.devices().push_targets()])
         self.assertEqual(200, self.request("POST", "/m/push/token", phone, {**body, "topic": "com.phone.app"})[0])
         self.assertEqual(["com.phone.app"], [r["topic"] for r in self.b.devices().push_targets()])
@@ -576,6 +764,17 @@ class PushRoutes(unittest.TestCase):
         self.request("POST", "/m/push/token", phone, body)
         self.assertEqual(200, self.request("DELETE", "/m/devices/current", phone)[0])
         self.assertEqual([], self.b.devices().push_targets())
+
+    def test_bridge_turns_are_claimed_running_and_after(self):
+        from unittest.mock import patch
+        live = bridge_turns.Turn("default", Path("."), "s-live", "hi", {})
+        done = bridge_turns.Turn("default", Path("."), "s-done", "hi", {})
+        done.finish()
+        with patch.dict(bridge_turns.TURNS, {live.id: live, done.id: done}, clear=True):
+            spans = {t[1][0]: t for t in self.b._live_turns()}
+        self.assertIsNone(spans["s-live"][3])
+        self.assertEqual(done.ended, spans["s-done"][3])
+        self.assertEqual(("default", ("s-live", "s-live")), spans["s-live"][:2])
 
 
 if __name__ == "__main__":

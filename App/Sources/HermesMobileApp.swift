@@ -128,6 +128,11 @@ struct HermesMobileApp: App {
                 app.parkDrafts()
                 app.publishShareDirectory()  // the Share extension lists the chats seen here
             }
+            if now == .inactive && old == .active {
+                // Notification Center, the app switcher, a call: the chat isn't being read any more, so the Mac
+                // pushes from now on. Becoming active again reports "on screen" at once.
+                PushRegistration.shared.presence(away: true, following: app.hasLiveRuns)
+            }
             if now == .background {
                 backgroundedAt = Date()
                 // Ask iOS for a little time so a live reply or an unsent message can finish going out.

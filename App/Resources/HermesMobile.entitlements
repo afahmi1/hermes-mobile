@@ -4,6 +4,8 @@
 <dict>
   <!-- Debug builds use APNs sandbox; Release (TestFlight and App Store archives) uses production. See project.yml. -->
   <key>aps-environment</key><string>$(APS_ENVIRONMENT)</string>
+  <!-- Approvals and questions break through a Focus: Hermes is waiting on the person (bridge_push.TIME_SENSITIVE). -->
+  <key>com.apple.developer.usernotifications.time-sensitive</key><true/>
   <!-- Shared with the Share extension: shares waiting to be sent and the list of chats to send them to. -->
   <key>com.apple.security.application-groups</key>
   <array><string>group.$(HERMES_BUNDLE_ID)</string></array>
