@@ -1,0 +1,173 @@
+# Universal media: how it works
+
+Any video or audio file the phone sends gets a digest on this computer, and the model that runs the turn is
+handed the part of it that model can use. The plan and acceptance test are in
+[universal-media-plan.md](universal-media-plan.md); this page is what was built.
+
+## The flow
+
+1. **Upload.** The phone sends the file through resumable uploads. When the last byte arrives and the SHA-256
+   checks out, `bridge_uploads.ON_COMPLETE` starts the digest. A video is often finished before the message that
+   carries it is sent.
+2. **Send.** `start_primary` stages the file as before. `transcribe_media` now starts (or reuses) the digest and
+   mirrors it into the bot's `attachments/mobile/digests/<sha256>/` by hard links, so every terminal backend can
+   read it. It no longer blocks the request on speech-to-text.
+3. **Prepare.** Before the first submit, `_prepare_media` asks Hermes what the turn's model can take, then waits up
+   to `HM_MEDIA_WAIT_SECONDS` (180) for the digest. The phone shows `Preparing video: transcript, key frames 40%`
+   as `status` events marked `progress: true`. These are sent on a new step or every 10 percent, and the app puts
+   them in the working row, not the thinking log. Stop works while preparing: nothing has been submitted, so the
+   turn ends as cancelled.
+4. **Send for the model.** The final text and any contact sheets are written back to the receipt journal
+   (`reprompt`) before the first `prompt.submit`, so a restart resubmits exactly that.
+
+## Tier 1: the digest (`Bridge/bridge_digest.py`)
+
+The digest is cached by SHA-256 under `<state>/media-digests/<sha>/` (the state folder is `~/.hermes/mobile`) and
+kept forever. `HERMES_MOBILE_DIGEST_DAYS` turns on pruning of digests unused that long.
+
+| File | What |
+| --- | --- |
+| `status.json` | Steps, progress, notes (HDR, rotation, VFR, cut off), timings, the original's paths |
+| `probe.json` | Duration, display size after rotation, fps, VFR (measured from packet timestamps), HDR/HLG/Dolby Vision, bit depth, spatial, tracks |
+| `transcript.json` / `.vtt` / `.txt` | Segments with word timestamps and the language detected |
+| `scenes.json`, `frames/` | Key frames (long edge 1920) with the presentation time of the frame actually decoded |
+| `ocr.json` | On-screen text per key frame |
+| `sheets/`, `overview/` | 3x3 contact sheets, 1560 px wide (fits Claude's 1568 edge), number and time under each cell; four overview sheets span a long video |
+| `watch/part-NN.mp4` | 720p, 2 fps, mono audio, at most 15 minutes and 30 MB a part (Hermes `video_analyze` caps base64 at 50 MB) |
+| `digest.md` | Facts and one timeline merging screen text (only lines new since the previous frame) and speech |
+
+How each step works, and why:
+
+- **Key frames.** One decode pass makes tiny grey copies. When the keyframes alone sample the video densely
+  (mean gap 1 s or less, never 3 s), only keyframes are decoded, with times from `showinfo`. On the 10 minute 4K
+  HEVC acceptance file this took frame analysis from 106 s to 9 s, because the hardware decoder is the bottleneck.
+  Otherwise `fps=R:round=up` is used. `round=up` makes a sample the frame on screen at that moment; the default,
+  `near`, can show a frame from half a sample in the future.
+- **Screen or camera.** A recording counts as "screen" when most neighbouring samples change under 0.3% of their
+  pixels, which allows a status-bar clock ticking every second. Screen recordings keep a frame whenever 0.2% of
+  the picture changed since the last kept frame: a new URL counts, the clock does not. Each kept frame waits up to
+  2 s for the page to stop drawing. Camera footage keeps hard cuts (a spike against the neighbouring median) and
+  drift (12% changed), at least 3 s apart. A floor in time and a 400-frame cap apply to both.
+- **Exact frames.** On a Mac a small Swift helper (`media_helper.swift`, compiled once and cached by source
+  hash) uses AVFoundation. It tone maps HDR to SDR, applies rotation and takes the primary eye of spatial video.
+  This ffmpeg has no `zscale`, so it can't do HDR itself. Elsewhere ffmpeg seeks and tone maps when `zscale` is
+  present.
+- **Speech.** Audio is decoded to 16 kHz mono. Loudness per 100 ms finds the audible stretches, and only those
+  are passed to whisper as clip timestamps. Engines are tried in this order: mlx-whisper (Apple silicon, cached
+  large-v3-turbo), faster-whisper (CUDA on Mothership), whisper.cpp, openai-whisper. The profile's own configured
+  speech-to-text is the last resort and the digest says so.
+- **Cleaning whisper's output.** Segments over silence are dropped, as are symbol-only lines and loops (a stock
+  line like "Thank you." three or more times, or any short line repeated through most of the file). Fewer than
+  three words left means "no speech found (music or ambient sound)". `--hallucination-silence-threshold` is not
+  used: it took 3:48 instead of 20 s on the acceptance file.
+- **OCR.** Apple Vision runs with language correction off, so `atlas-demo.dev` stays as written. tesseract is the
+  fallback. Lines need at least two letters or digits.
+- **Damaged files.** An empty file, or one whose index is missing ("moov atom"), fails with a plain reason and no
+  path. A cut-off tail keeps what decodes and notes "only the first 0:06 of 0:10 could be decoded".
+- **Failures that aren't the file's fault.** If the source vanished mid-build or a tool errored, the next
+  `ensure()` retries. A digest with failed steps gets one rebuild.
+
+## Tier 2: what each model gets (`Bridge/bridge_media_plan.py`)
+
+The capability probe runs in a child process inside the bot's profile and asks Hermes itself. "Images" is
+`decide_image_input_mode`: when Hermes would describe images in text anyway, sheets are not attached. "Video" is
+the model's catalog modalities, plus whether `video_analyze` can run for this turn. An explicit auxiliary
+video/vision model is asked directly; `auto` follows the turn's own model. When Hermes can't be asked, a name guess
+is used, and unknown models get the text tier.
+
+| Tier | Who (on this Mac) | What they get |
+| --- | --- | --- |
+| video | Gemini 2.5 Flash, Gemini 3 | `video_analyze` on the small copy, plus the sheets and timeline as backup |
+| images | Claude Opus 5.5, GPT-5.5, DeepSeek V4 Flash | Contact sheets attached within the image budget, plus the timeline |
+| text | DeepSeek V4 Pro and other text-only models | The timeline inline (up to 40,000 characters) |
+
+Every tier also gets the digest folder and the drill-down commands.
+
+- **Image budget.** `HM_MEDIA_IMAGE_TOKENS` (10,000 per message, split across videos), costed by each family's
+  rule:
+  - Claude: w*h/750 after fitting 1568 px.
+  - OpenAI: 85 + 170 per 512 px tile after fitting 2048 and 768.
+  - Gemini: 258 per 768 px tile.
+
+  The overview sheets go first. Over budget, fewer sheets spread over the whole video are sent. A single sheet
+  still over budget is sent smaller. The note says how many of how many were attached, so nothing is dropped
+  silently. Sheets share Hermes's 10 native images per message with the user's photos.
+- **Long timelines.** A timeline longer than the text budget keeps lines evenly across the whole span, and the note
+  says how many were shown.
+- **Voice memos.** A short voice memo keeps Hermes's own voice-note format (`"..." [User sent audio: path]`).
+- **Queued messages and guides.** These are sent while the phone waits on the request, so they wait at most 30 s
+  (queued) or 15 s (guide). The note names anything still being prepared, and the command that waits for it.
+
+## Drill-down (`Bridge/hm_media.py`)
+
+The note gives the exact command, with the bridge's own Python, which has Pillow and numpy. Any model can run it
+from the terminal:
+
+```
+hm_media.py at <digest> 4:20            the exact frame then (an image path for vision_analyze), its screen text, speech around it
+hm_media.py frames <digest> 4:00 4:40   a contact sheet of that window, with each frame's new screen text
+hm_media.py search <digest> deploy      when a word is said or shown (--all searches every digest)
+hm_media.py transcript|text <digest> [from to]
+hm_media.py wait <digest>               wait for a digest still being prepared
+hm_media.py digest <file>               digest any local video or audio file
+```
+
+Exact frames are cached in the digest's `screens/`. When the original file has expired, the nearest key frame is
+used and the output says so.
+
+## Settings
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `HM_MEDIA_DIGEST` | `1` | `0` turns digests off (files go by path as before) |
+| `HM_MEDIA_WAIT_SECONDS` | `180` | How long a turn waits for its digests before sending what is ready |
+| `HM_MEDIA_IMAGE_TOKENS` | `10000` | Contact-sheet image budget per message |
+| `HM_MEDIA_TEXT_CHARS` | `40000` | Inline timeline budget for text-only models |
+| `HM_MEDIA_PARALLEL` | `2` | Digests built at once |
+| `HM_MEDIA_STT` | (first available) | Force a speech engine: `mlx-whisper`, `faster-whisper`, `whisper.cpp`, `openai-whisper`, `hermes-stt` |
+| `HM_WHISPER_MODEL` | cached large-v3-turbo | mlx-whisper model (Hugging Face repo) |
+| `HM_FASTER_WHISPER_PYTHON`, `HM_FASTER_WHISPER_MODEL` | | faster-whisper interpreter and model (Mothership) |
+| `HM_WHISPER_CPP_MODEL` | | Path to a ggml model; enables whisper.cpp |
+| `HERMES_MOBILE_DIGEST_DAYS` | `0` (keep) | Prune digests unused this many days |
+
+`--doctor` reports the tools in use ("speech by mlx-whisper, screen text by Apple Vision") and what to install
+when one is missing.
+
+## Tests
+
+- **`Tests/test_media_digest.py` (33 tests).** Real digests of synthesized fixtures. The fixtures cover a screen
+  recording with speech and changing URLs, silent video, VFR, rotation, HLG HDR, cut-off index, cut-off tail, an
+  empty file, music, and voice memos in m4a, mp3 and caf. The tests also cover:
+  - key frame selection on synthetic frames, transcript cleaning, image costs and budgets, and condensing;
+  - capability tiers;
+  - the turn engine: it waits, freezes the text, rewrites the journal and attaches sheets; it sends progress
+    events; Stop works while preparing;
+  - the upload hook;
+  - every drill-down command.
+- **`Tests/MediaProgressTests.swift`.** The app keeps progress labels out of the thinking log.
+- **`Tests/media_fixtures.py`.** Makes every fixture. `media_fixtures.py all <dir>` builds the 10 minute 4K
+  acceptance recording and the edge cases, including a 2 hour video.
+- **`Tests/media_e2e.py`.** The end-to-end acceptance. It runs this checkout's bridge on a spare port with its own
+  state folder against the live gateway, then uploads, sends and reads events per model.
+
+## Lessons (measured while building it)
+
+- **The hardware decoder is the bottleneck on 4K HEVC.** Decoding all 18,000 frames took about 100 s however the
+  frames were scaled (CPU at 9%). Decoding keyframes only took 10.6 s.
+- **`fps` rounds to the nearest frame by default.** A sample can show a frame from the future. Use `round=up`.
+- **`--hallucination-silence-threshold` costs 11x.** It took 3:48 instead of 20 s, and clip timestamps plus the
+  quiet-span check remove the same hallucinations.
+- **Whisper invents confident lines in silence and on tones.** "Thank you." has a no-speech probability of 0.0,
+  and was produced 223 times on a 2 hour test tone. Judge silence by loudness, and loops by repetition.
+- **A ticking status-bar clock defeats "identical frame" tests.** Classify by the share of pixels changed, not by
+  equality.
+- **`video_analyze` availability depends on the turn's model, not the profile's default.** With `auxiliary.vision:
+  auto` it follows the main model. Asking about the profile default (Claude) answered "no video" even for turns
+  that run Gemini.
+- **Hermes's interpreter relaunches itself** when `hermes_cli` is imported with `HERMES_HOME` set and
+  `HERMES_DISABLE_LAZY_INSTALLS` unset. The relaunched interpreter lacks the venv's packages. Child probes set it.
+- **Mothership (2026-11-29) has ffmpeg but no OCR, local whisper or yt-dlp.** There, digests get key frames, sheets
+  and the watch copy, with speech only through the profile's speech-to-text. To match the Mac:
+  - `winget install UB-Mannheim.TesseractOCR`
+  - faster-whisper in a venv with CUDA for the 2080 Ti, then set `HM_FASTER_WHISPER_PYTHON`
+  - `winget install yt-dlp`

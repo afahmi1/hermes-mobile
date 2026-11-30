@@ -24,6 +24,8 @@ import inspect
 import functools
 import bridge_receipts
 import bridge_media
+import bridge_digest
+import bridge_media_plan
 import bridge_phone_context as phone_context
 import json
 import os
@@ -494,6 +496,9 @@ def branch(home, sid, message_id, title=None):
 
 async def _interrupt(turn):
     """Stop a turn. session.interrupt is generation-fenced; a turn still queued is cancelled instead."""
+    if not turn.admission and turn.preparing:
+        turn.stop_requested = True  # nothing was submitted: _prepare_media ends the turn as cancelled
+        return {"status": "cancelled"}
     if not turn.admission:
         raise TurnError("Hermes is still confirming this send. Try Stop again once it starts.", 409)
 
@@ -569,6 +574,10 @@ class Turn:
         self.runtime = None
         self.frozen_text = None
         self.media = []
+        # Universal media: while the turn waits for its digests it can still be stopped (no admission yet).
+        self.preparing = False
+        self.stop_requested = False
+        self.media_caps = None
         self.ledger0 = None
         self.media_key = ""  # digest of a follow-up's attachments, for idempotent retries
         self.restored = False
@@ -682,7 +691,7 @@ class Turn:
                 "age": int(time.time() - self.started), "events": self._head,
                 "started_at": self.started, "ended_at": self.ended or None, "waiting": None if self.done else waiting,
                 "attachments": [{"mime": m["mime"], "status": "staged" if self.admission is None else "submitted"}
-                                for m in self.media]}
+                                for m in self.media if not m.get("sheet_of")]}
 
 
 def _tool_name(pl):
@@ -827,7 +836,7 @@ def _turn_text(turn):
     suffix = (turn.workspace or {}).get("suffix")
     if suffix:
         text = (text + "\n\n" if text else "") + suffix
-    return text + _media_notes(turn.media)
+    return text + _media_notes(turn.media, caps=turn.media_caps)
 
 
 _AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".caf", ".ogg", ".oga", ".opus", ".flac", ".amr", ".aiff", ".aif", ".webm"}
@@ -995,14 +1004,29 @@ def _is_audio(item):
 
 
 def transcribe_media(media, home, timeout=180):
-    """Transcribe audio the phone sent, the way the gateway does for Telegram voice notes: Hermes's own
-    speech-to-text, in that bot's profile (its stt config and keys), in a child process so one profile's
-    settings never leak into the bridge. The transcript rides on the staged item, so it survives a restart."""
+    """Start (or reuse) the digest of every video and audio file (bridge_digest: transcript, key frames, screen text,
+    contact sheets, built in the background on this computer); the turn waits for them in _prepare_media. Videos are
+    probed here too, quickly, for the note.
+
+    Without ffmpeg there is no digest, and audio falls back to what the gateway does for Telegram voice notes:
+    Hermes's own speech-to-text in that bot's profile, in a child process so one profile's settings never leak into
+    the bridge. Either way the result rides on the staged item, so it survives a restart."""
     import subprocess
     for item in media:
+        if item.get("copy_of") or item.get("sheet_of"):
+            continue
         if str(item.get("mime") or "").startswith("video/") and "probe" not in item:
             item["probe"] = _probe(item["path"]) or {}
-        if not _is_audio(item) or "transcript" in item:
+        if "digest" not in item and digests_enabled():
+            try:
+                folder = bridge_digest.ensure(item["path"], sha=item.get("sha256"), name=item.get("name"),
+                                              mime=item.get("mime"))
+                if folder is not None:
+                    item["digest"] = str(folder)
+                    item["digest_view"] = str(bridge_digest.export(folder, home))
+            except Exception as exc:
+                print("media digest not started: %s" % type(exc).__name__, file=sys.stderr, flush=True)
+        if not _is_audio(item) or "transcript" in item or "digest" in item:
             continue
         try:
             import hermes_cli
@@ -1018,6 +1042,106 @@ def transcribe_media(media, home, timeout=180):
     return media
 
 
+def digests_enabled():
+    """Digests need ffmpeg; HM_MEDIA_DIGEST=0 turns them off."""
+    return os.environ.get("HM_MEDIA_DIGEST", "1") != "0" and bool(bridge_digest.tool("ffmpeg") and bridge_digest.tool("ffprobe"))
+
+
+def _media_route(home, choice, sid):
+    """(model, provider) the turn will run, as far as the bridge can tell: the phone's pick, else the chat's own
+    setting, else (None, None) for the profile's default (the capability probe reads its config)."""
+    choice = choice or {}
+    if choice.get("model") and not choice.get("reset_model"):
+        return choice["model"], choice.get("provider")
+    if not choice.get("reset_model"):
+        setting = _session_setting(home, sid)
+        if setting:
+            return setting.get("model"), setting.get("provider")
+    return None, None
+
+
+def media_capabilities(home, choice, sid):
+    model, provider = _media_route(home, choice, sid)
+    try:
+        return bridge_media_plan.capabilities(home, model, provider)
+    except Exception:
+        return {"images": "text", "video_input": False, "video_tool": False, "family": "other", "source": "none"}
+
+
+def attach_sheets(home, media, caps):
+    """Contact sheets for every digested video, as native image attachments within the model's image budget and
+    Hermes's per-message image count. Returns the new staged items (marked sheet_of)."""
+    if bridge_media_plan.tier(caps) == "text":
+        return []
+    videos = [m for m in media if m.get("digest") and bridge_digest.classify(m["path"], m.get("mime")) == "video"
+              and not m.get("sheet_of")]
+    if not videos:
+        return []
+    room = bridge_media.native_image_limit() - sum(1 for m in media if m["mime"] == bridge_media.JPEG
+                                                   and m.get("native", True))
+    budget = bridge_media_plan.IMAGE_TOKENS // len(videos)
+    out = []
+    for item in videos:
+        data = bridge_digest.load(item["digest"])
+        chosen, _total, _cost = bridge_media_plan.choose_sheets(data, caps.get("family"), budget, room)
+        for sheet in chosen:
+            try:
+                staged = bridge_media_plan.stage_sheet(sheet, bridge_media._image_dir(home))
+            except Exception:
+                continue
+            out.append({"path": str(staged), "mime": bridge_media.JPEG, "name": "contact sheet",
+                        "size": staged.stat().st_size, "native": True, "sheet_of": item["path"],
+                        "start": sheet.get("start"), "end": sheet.get("end")})
+            room -= 1
+    return out
+
+
+async def _prepare_media(turn):
+    """Before the first submit: wait (bounded) for this turn's digests while the phone shows their progress, then
+    fix the text and contact sheets for the model that will run it. 'cancelled' when Stop came first."""
+    items = [m for m in turn.media if m.get("digest")]
+    if not items or turn.frozen_text is not None or turn.admission is not None or turn.restored:
+        return None
+    turn.preparing = True
+    try:
+        turn.media_caps = await asyncio.to_thread(media_capabilities, turn.home, turn.choice, turn.sid)
+        last = {"steps": None, "percent": -100}
+
+        def progress(label):
+            # A new step, or 10 more percent: a phone that predates `progress` logs each label as a line.
+            import re
+            steps, found = re.sub(r"\s*\d+%", "", label), re.search(r"(\d+)%", label)
+            percent = int(found.group(1)) if found else 0
+            if steps != last["steps"] or percent - last["percent"] >= 10:
+                last.update(steps=steps, percent=percent)
+                turn.push("status", text=label, progress=True)
+
+        await asyncio.to_thread(bridge_media_plan.wait_all, items, bridge_media_plan.WAIT_SECONDS, progress,
+                                lambda: turn.stop_requested)
+        if turn.stop_requested:
+            turn.push("run.cancelled")
+            return "cancelled"
+        turn.media += await asyncio.to_thread(attach_sheets, turn.home, turn.media, turn.media_caps)
+        text = _turn_text(turn)
+        turn.frozen_text = text
+        if turn.journal:
+            await asyncio.to_thread(turn.journal.reprompt, turn, text)
+        return None
+    finally:
+        turn.preparing = False
+
+
+async def _prepare_follow_up(turn, staged, choice, wait):
+    """A queued or steered message's media: a short wait (the phone is waiting on the request), then notes for the
+    model. What isn't ready yet is named in the note with the command that waits for it."""
+    items = [m for m in staged if m.get("digest")]
+    if not items:
+        return staged, None
+    caps = await asyncio.to_thread(media_capabilities, turn.home, choice or turn.choice, turn.sid)
+    await asyncio.to_thread(bridge_media_plan.wait_all, items, wait)
+    return staged, caps
+
+
 def _video_files(media):
     """Mark staged MP4s as plain video files (no analysis consent), so the note hands them over by path."""
     for item in media:
@@ -1026,11 +1150,28 @@ def _video_files(media):
     return media
 
 
-def _media_notes(media, images_by_path=False):
+def _media_notes(media, images_by_path=False, caps=None):
     """Text that hands staged files to the model by local path. Native image attachments need no note,
-    except on a steer: Hermes's session.steer takes text only, so images are described by path too."""
+    except on a steer: Hermes's session.steer takes text only, so images are described by path too. Video and audio
+    with a digest are handed over by bridge_media_plan for the model in `caps` (text-only when unknown)."""
     text = ""
+    plan_caps = caps or {"images": "text", "video_input": False, "video_tool": False, "family": "other"}
     for item in media:
+        if item.get("sheet_of"):
+            continue  # a contact sheet the bridge attached: described with its video
+        if item.get("digest") and not (item["mime"] == bridge_media.MP4 and not item.get("file")):
+            try:
+                if bridge_digest.classify(item["path"], item.get("mime")) == "audio" or (
+                        bridge_digest.status(item["digest"]).get("kind") == "audio"):
+                    text += "\n\n" + bridge_media_plan.audio_note(item, plan_caps)
+                else:
+                    sheets = [m for m in media if m.get("sheet_of") == item["path"]] if not images_by_path else []
+                    text += "\n\n" + bridge_media_plan.video_note(
+                        item, plan_caps, attached=[({"start": m.get("start"), "end": m.get("end")}, m["path"])
+                                                   for m in sheets])
+                continue
+            except Exception as exc:
+                print("media note fell back: %s" % type(exc).__name__, file=sys.stderr, flush=True)
         if item["mime"] == bridge_media.MP4 and not item.get("file"):
             text += ("\n\nThe user attached a video clip and consented to auxiliary video processing. "
                      "Use video_analyze with video_url set to the following local file path to answer their question. "
@@ -1381,6 +1522,8 @@ async def _drive_connection(turn: Turn):
 
 async def _drive(turn: Turn):
     try:
+        if await _prepare_media(turn) == "cancelled":
+            return
         # RPC acknowledgments can be lost after a durable write. Reopening the same
         # canonical session with the same native submission_id retrieves that write.
         delay = 1
@@ -1719,9 +1862,10 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
                 await asyncio.to_thread(turn.journal.suppress_capture, turn)
                 turn.steered = True
             staged = await asyncio.to_thread(lambda: transcribe_media(_video_files(bridge_media.stage(frames, turn.home)), turn.home)) if frames else []
+            staged, caps = await _prepare_follow_up(turn, staged, None, 15)
             try:
                 result = await _rpc(client, "session.steer", session_id=turn.canonical_sid,
-                                    text=(text + _media_notes(staged, images_by_path=True)).strip(),
+                                    text=(text + _media_notes(staged, images_by_path=True, caps=caps)).strip(),
                                     execution_generation=generation)
             except BaseException:
                 await asyncio.to_thread(bridge_media.discard, staged)
@@ -1748,13 +1892,16 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
         return await asyncio.shield(delivery)
 
     staged = await asyncio.to_thread(lambda: transcribe_media(_video_files(bridge_media.stage(frames, turn.home)), turn.home)) if frames else []
+    staged, caps = await _prepare_follow_up(turn, staged, choice, 30)
+    if caps:
+        staged += await asyncio.to_thread(attach_sheets, turn.home, staged, caps)
     images = [m for m in staged if m["mime"] == bridge_media.JPEG and m.get("native", True)]
     runtime = _admission_runtime(choice)
     if runtime:
         change = _real_change(choice, await asyncio.to_thread(_session_setting, turn.home, turn.canonical_sid, turn.sid))
         if not change.get("model") and not change.get("effort"):
             runtime = {}  # the chat already runs this pick; re-resolving it at the turn could only fail it
-    params = {"session_id": turn.canonical_sid, "text": (text + _media_notes(staged)).strip(),
+    params = {"session_id": turn.canonical_sid, "text": (text + _media_notes(staged, caps=caps)).strip(),
               "submission_id": submission, **runtime}
     if images:
         params["attachments"] = [{"path": m["path"], "mime": m["mime"]} for m in images]

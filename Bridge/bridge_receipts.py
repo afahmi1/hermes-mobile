@@ -84,6 +84,14 @@ class Journal:
                        json.dumps(turn.choice), json.dumps(metadata, default=str), time.time(), json.dumps(turn.media),
                        json.dumps([item["mime"] for item in turn.media]) if turn.media else None))
 
+    def reprompt(self, turn, prompt):
+        """The final submit text once a turn's media digests are ready (bridge_media_plan), with the staged files
+        (contact sheets included) so a restart before admission resubmits exactly this. media_types is left as
+        the phone sent it: it identifies the send for retries."""
+        with closing(self.open()) as db, db:
+            db.execute("UPDATE receipts SET prompt=?, media=? WHERE id=? AND admission IS NULL",
+                       (prompt, json.dumps(turn.media), turn.id))
+
     def prepared(self, turn):
         runtime = getattr(turn, "runtime", None)
         with closing(self.open()) as db, db:
