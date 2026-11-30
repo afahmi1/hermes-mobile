@@ -2549,6 +2549,8 @@ class H(BaseHTTPRequestHandler):
             if turns:
                 features.append("queue_controls_v1")  # GET/POST /m/chat/<bot>/<chat>/queue
                 features.append("resumable_uploads_v1")
+                if turns.digests_enabled():
+                    features.append("media_digest_v1")  # videos and audio are digested on the Mac; status events show progress
                 features.append("hermes_projects_v1")  # Hermes's own Projects: GET /m/projects/<id>/chats, POST /m/chat/<bot>/new {project}
                 features.append("clarify_v1")
                 features.append("schedule_v1")  # POST /m/chat/<bot>/<chat>/schedule|scheduled|unschedule  # Hermes's questions answered from the phone: POST /m/turns/<id>/clarify  # POST /m/uploads, GET/PATCH /m/uploads/<id>  # GET/POST /m/chat/<bot>/<chat>/queue
@@ -3551,6 +3553,9 @@ class H(BaseHTTPRequestHandler):
                                        # makes a JPEG copy only for the model to look at.
                                        "original_images": True,
                                        "video_files": True,
+                                       # Video and audio get a digest on this computer (transcript, key frames,
+                                       # screen text), so every model can work with them whatever its inputs.
+                                       "media_digest": turns.digests_enabled(),
                                        # Hermes's native image limit per message; the phone splits bigger batches.
                                        "native_images": turns.bridge_media.native_image_limit()})
             m = re.match(r"^/m/chat/([^/]+)/(new|[^/]+/(?:send|send-once|send-receipt|runtime|schedule|scheduled|unschedule))$", path)
@@ -3959,6 +3964,12 @@ if __name__ == "__main__":
     if turns is not None:
         turns.bridge_media.UPLOADS = uploads_dir()
         bridge_uploads.prune(uploads_dir())
+        if turns.digests_enabled():
+            # Universal media: a video or audio upload starts its digest the moment its checksum verifies.
+            def _digest_upload(path, meta):
+                turns.bridge_digest.ensure(path, sha=meta.get("sha256"), name=meta.get("filename"), mime=meta.get("mime"))
+            bridge_uploads.ON_COMPLETE = _digest_upload
+            threading.Thread(target=turns.bridge_digest.prune, name="digest-prune", daemon=True).start()
         turns.recover_primary(admissions_dir(), profile_home, restore_send_workspace)
         for pid in profile_ids():
             turns.bridge_media.prune_clips(profile_home(pid))

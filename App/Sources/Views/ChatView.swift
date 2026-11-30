@@ -78,6 +78,8 @@ struct ChatScreen: View {
     @State private var landSnap = 0
     @State private var pathPreview: URL?
     @State private var revealTimes = false
+    /// How far a row slides left to show its time.
+    static let timePeek: CGFloat = 58
     @State private var showPicker = false
     @State private var showFilePicker = false
     @State private var showCamera = false
@@ -238,7 +240,9 @@ struct ChatScreen: View {
             })
             .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { drag in
                 // Swipe left, like iMessage, to see every message's time.
+                // Not while a table, code block or photo row is being scrolled sideways under the finger.
                 let sideways = drag.translation.width < -40 && abs(drag.translation.width) > abs(drag.translation.height) * 1.5
+                    && !SidewaysScroll.active
                 if sideways != revealTimes { withAnimation(HMMotion.standard) { revealTimes = sideways } }
             }.onEnded { _ in
                 if revealTimes { withAnimation(HMMotion.standard) { revealTimes = false } }
@@ -1171,10 +1175,22 @@ struct ChatScreen: View {
                    // up as empty bands between tool steps.
                    showActions: item.kind == .assistant && !item.streaming && marks.turnEnds.contains(item.id),
                    chat: chat,
-                   showTime: revealTimes || timeMarks.contains(item.id))
+                   showTime: timeMarks.contains(item.id))
             // Rows compare by what they show, not by their (always new) closures: without this,
             // any change to this screen re-rendered every visible message, markdown and all.
             .equatable()
+            // Swipe left for times, like iMessage: the row slides over and its time shows in the space it left. It
+            // never changes a row's height, so the chat can't reflow and jump (adding a time line to every row did).
+            .overlay(alignment: .trailing) {
+                if revealTimes, !timeMarks.contains(item.id), let ts = item.timestamp {
+                    Text(Date(timeIntervalSince1970: ts), style: .time)
+                        .hmTime(classic: HMDesign.text3)
+                        .fixedSize()
+                        .offset(x: Self.timePeek - 6)
+                        .transition(.opacity)
+                }
+            }
+            .offset(x: revealTimes ? -Self.timePeek : 0)
             .id(item.id)
 
     }
@@ -2851,6 +2867,7 @@ private struct TranscriptImages: View {
                     }
                     .scrollTargetBehavior(.viewAligned)
                     .defaultScrollAnchor(alignment == .trailing ? .trailing : .leading)
+                    .ownsSidewaysSwipes()
                     .frame(height: 150)
                     .overlay(alignment: alignment == .trailing ? .bottomLeading : .bottomTrailing) {
                         Text(upload == nil ? "\(tiles.count) \(stand.isEmpty ? "photos" : "items")"
@@ -2940,11 +2957,18 @@ private struct LocalPhoto: View {
         Group {
             if let image {
                 // The tile is a small decode; opening it hands full screen the whole 2048 px copy.
-                PhotoTile(image: image, name: url.lastPathComponent, tileHeight: tileHeight) { small in
+                PhotoTile(image: image, name: url.lastPathComponent, tileHeight: tileHeight,
+                          pixels: MediaFit.pixelSize(url)) { small in
                     open(UIImage(contentsOfFile: url.path) ?? small)
                 }
             }
-            else { RoundedRectangle(cornerRadius: 12).fill(HMDesign.card).frame(width: 110, height: tileHeight ?? 110) }
+            else {
+                // Same box the photo will take, read from the file's header: no size change when it decodes.
+                let box = MediaFit.photo(MediaFit.pixelSize(url) ?? CGSize(width: 110, height: 110))
+                RoundedRectangle(cornerRadius: 12).fill(HMDesign.card)
+                    .frame(width: tileHeight.map { h in min(240, max(90, h * box.width / max(box.height, 1))) } ?? box.width,
+                           height: tileHeight ?? box.height)
+            }
         }
         .task(id: url) {
             let loaded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
@@ -2961,6 +2985,8 @@ private struct PhotoTile: View {
     let image: UIImage
     let name: String
     var tileHeight: CGFloat? = nil
+    /// The original's size, when known: the box then matches the placeholder shown before this decoded.
+    var pixels: CGSize? = nil
     let open: (UIImage) -> Void
 
     var body: some View {
@@ -2970,8 +2996,9 @@ private struct PhotoTile: View {
                     .frame(width: min(240, max(90, h * image.size.width / max(image.size.height, 1))), height: h)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             } else {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: min(240, image.size.width), maxHeight: min(220, image.size.height))
+                let box = MediaFit.photo(pixels ?? image.size)
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(width: box.width, height: box.height)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
         }
@@ -3003,9 +3030,10 @@ private struct TranscriptImage: View {
                             .frame(width: min(240, max(90, h * image.size.width / max(image.size.height, 1))), height: h)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     } else {
-                        // Never blown up past its real size: a small image stays small.
-                        Image(uiImage: image).resizable().scaledToFit()
-                            .frame(maxWidth: min(240, image.size.width), maxHeight: min(220, image.size.height))
+                        // Never blown up past its real size; same box as the phone's copy shown before it.
+                        let box = MediaFit.photo(local?.size ?? image.size)
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: box.width, height: box.height)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                 }

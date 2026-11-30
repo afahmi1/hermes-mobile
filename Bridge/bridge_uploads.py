@@ -24,6 +24,9 @@ ID = re.compile(r"^[0-9a-f]{32}$")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 CHUNK_MAX = 16 * 1024 * 1024
 TTL = 24 * 3600
+# Called as ON_COMPLETE(path, meta) when a file's last byte arrives and its SHA-256 checks out. The bridge starts
+# the media digest (bridge_digest) here, so a video is often prepared before the message that carries it is sent.
+ON_COMPLETE = None
 
 
 def _max_bytes():
@@ -152,6 +155,11 @@ def append(root, uid, offset, data: bytes):
                 raise UploadError("The file arrived damaged. Sending it again from the start.", 422, 0)
             os.replace(part, done)
             done.chmod(0o600)
+            if ON_COMPLETE is not None:
+                try:
+                    ON_COMPLETE(done, dict(meta))
+                except Exception:
+                    pass  # preparing is a head start, never a reason to fail the upload
         return _public(_meta(root, uid))
 
 

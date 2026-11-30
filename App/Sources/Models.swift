@@ -793,6 +793,10 @@ struct RunEvent {
     var replayEpoch: String? = nil
 
     func string(_ k: String) -> String? { raw[k] as? String }
+
+    /// A progress label from the Mac ("Preparing video: transcript 40%"): it replaces the working row's label
+    /// and is never written into the thinking log, which is for what the agent thought.
+    var isProgress: Bool { name == "status" && raw["progress"] as? Bool == true }
 }
 
 /// What one device wants to hear about. The bridge keeps it per device and decides every push with it.
