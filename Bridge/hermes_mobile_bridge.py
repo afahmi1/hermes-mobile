@@ -2295,6 +2295,56 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log(fmt % args)
 
+    def _send_ranged(self, path, ctype):
+        """Stream a file, honoring a single Range so the phone can scrub video without downloading it all."""
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return self.send(404, {"error": "That file is not in this chat."})
+        start, end = 0, size - 1
+        status = 200
+        header = self.headers.get("Range") or ""
+        if header.startswith("bytes=") and "," not in header:
+            spec = header[6:]
+            try:
+                a, _, b = spec.partition("-")
+                if a == "" and b:  # the last N bytes
+                    n = int(b)
+                    start = max(0, size - n)
+                else:
+                    start = int(a or 0)
+                    end = int(b) if b else size - 1
+                if not 0 <= start <= end < size:
+                    raise ValueError
+                status = 206
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", "bytes */%d" % size)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = length
+            while left:
+                chunk = f.read(min(left, 1024 * 1024))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
     def send(self, code, body=b"", ctype="application/json", close=False, validator=None):
         if (self.command in ("POST", "PATCH", "DELETE") and 200 <= code < 300
                 and urlsplit(self.path).path != "/m/sessions/flags"
@@ -3386,21 +3436,10 @@ class H(BaseHTTPRequestHandler):
                     found = transcript.file_for_digest(session_bodies(pid, sid), preview.group(3), user_media_roots(), assistant_media_roots())
                 if found is None:
                     return self.send(404, {"error": "That file is not in this chat."})
-                types = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
-                         ".webp": "image/webp", ".heic": "image/heic", ".pdf": "application/pdf",
-                         ".json": "application/json"}
-                suffix = found.suffix.lower()
-                ctype = types.get(suffix)
-                if ctype is None:
-                    import mimetypes
-                    guessed = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
-                    # Markup is served as text: the phone previews files, it never renders them as pages.
-                    ctype = "text/plain; charset=utf-8" if guessed.startswith("text/") or suffix in (".svg", ".xml") else guessed
-                try:
-                    data = found.read_bytes()
-                except OSError:
-                    return self.send(404, {"error": "That file is not in this chat."})
-                return self.send(200, data, ctype)
+                ctype = transcript._mime(found)
+                if ctype.startswith("text/") or found.suffix.lower() in (".svg", ".xml"):
+                    ctype = "text/plain; charset=utf-8"  # the phone previews files, it never renders them as pages
+                return self._send_ranged(found, ctype)
             queue = re.fullmatch(r"/m/chat/([^/]+)/([^/]+)/queue(?:/([A-Za-z0-9_.:-]{1,128})/(edit|cancel|steer|resolve))?", path)
             if queue:
                 pid, sid, admission, action = queue.groups()
