@@ -57,6 +57,8 @@ def _media_body_cap():
 
 
 MAX_BODY = _media_body_cap()
+# High-frequency phone polls whose successful answers are not worth a log line (see Handler.log_request).
+QUIET_POLL = re.compile(r"^/m/(health|status|turns|push/presence|chat/[^/]+/[^/]+/queue|runtime/[^/]+/[^/?]+)(\?|$)")
 WS_MAX_BODY = 64 * 1024  # Fits an 8 KiB file JSON-escaped (\u00XX per control byte) or 4 KiB instructions.
 WS_BODY_TIMEOUT = 10
 BODY_TIMEOUT = 600             # a 50 MiB attachment on a weak cellular link still fits; a stalled peer does not
@@ -2332,6 +2334,13 @@ class H(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         log(fmt % args)
+
+    def log_request(self, code="-", size="-"):
+        # Successful polls (every few seconds per open app) were most of the log and buried the lines that explain
+        # a missing reply or notification. Errors, and every other request, are still logged.
+        if str(code)[:1] in ("2", "3") and QUIET_POLL.match(self.path or ""):
+            return
+        super().log_request(code, size)
 
     def _send_ranged(self, path, ctype):
         """Stream a file, honoring a single Range so the phone can scrub video without downloading it all."""

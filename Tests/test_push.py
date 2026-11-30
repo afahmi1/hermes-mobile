@@ -198,6 +198,20 @@ class Wire(unittest.TestCase):
         self.assertLessEqual(len(shown["body"]), bridge_push.BODY_LIMIT)
         self.assertLess(len(json.dumps(bridge_push.alert_payload(long, ACCOUNT, 99)).encode()), 4096)  # APNs limit
 
+    def test_trimming_never_splits_an_emoji(self):
+        family, flag, thumbs = "\U0001F468\u200d\U0001F469\u200d\U0001F467", "\U0001F1FA\U0001F1F8", "\U0001F44D\U0001F3FD"
+        indicators = "".join(chr(c) for c in range(0x1F1E6, 0x1F200))
+        for tail in (family, flag, thumbs, "e\u0301", "\u2764\ufe0f"):
+            for pad in range(0, 12):
+                text = "x" * (20 - pad) + tail * 4
+                cut = bridge_push.short(text, 22).removesuffix("\u2026")
+                self.assertTrue(text.startswith(cut))
+                rest = text[len(cut):]
+                # The cut lands on a boundary: what follows starts a whole character, never a joiner or half a flag.
+                self.assertFalse(rest and bridge_push._joins_previous(rest[0]), (tail, pad, cut))
+                self.assertFalse(cut.endswith("\u200d"))
+                self.assertEqual((len(cut) - len(cut.rstrip(indicators))) % 2, 0)
+
     def test_test_payload_opens_no_chat(self):
         body = bridge_push.test_payload("Prometheus")
         self.assertEqual({"aps"}, set(body))  # no account/profile/session: a tap only brings the app forward

@@ -35,6 +35,7 @@ import json
 import os
 from pathlib import Path
 import re
+import unicodedata
 import shutil
 import subprocess
 import threading
@@ -99,9 +100,28 @@ def chat_key(profile, root):
     return "%s/%s" % (profile, root)
 
 
+def _joins_previous(ch):
+    """True for a code point that belongs to the character before it: a joiner, a variation selector, a skin
+    tone, a combining mark or a tag (subdivision flags). Cutting before one leaves half an emoji on screen."""
+    o = ord(ch)
+    return (ch in "\u200d\ufe0e\ufe0f" or 0x1F3FB <= o <= 0x1F3FF or 0xE0020 <= o <= 0xE007F
+            or 0x20D0 <= o <= 0x20FF or unicodedata.category(ch) in ("Mn", "Me"))
+
+
+def _cut(text, n):
+    """text[:n], moved back so it never splits an emoji or an accented letter."""
+    while 0 < n < len(text) and (_joins_previous(text[n]) or text[n - 1] == "\u200d"):
+        n -= 1
+    # Flags are pairs of regional indicators: never keep an odd one.
+    run = 0
+    while n - run > 0 and 0x1F1E6 <= ord(text[n - run - 1]) <= 0x1F1FF:
+        run += 1
+    return text[:n - (run % 2)]
+
+
 def short(text, limit):
     text = " ".join(str(text or "").split())
-    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+    return text if len(text) <= limit else _cut(text, limit - 1).rstrip() + "…"
 
 
 _FENCE = re.compile(r"^\s*(```|~~~)")
