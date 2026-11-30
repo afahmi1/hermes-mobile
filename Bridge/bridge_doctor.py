@@ -24,6 +24,37 @@ def _check(results, name, status, detail, fix=""):
     results.append({"check": name, "status": status, "detail": detail, "fix": fix})
 
 
+def media_check():
+    """(status, detail, fix) for the media digest's tools: ffmpeg, a local speech engine, OCR. Only looks."""
+    try:
+        import bridge_digest
+    except Exception as exc:
+        return WARN, "The media digest could not load (%s)." % type(exc).__name__, ""
+    if os.environ.get("HM_MEDIA_DIGEST", "1") == "0":
+        return OK, "Media digests are off (HM_MEDIA_DIGEST=0): videos and audio go to the agent by path only.", ""
+    if not (bridge_digest.tool("ffmpeg") and bridge_digest.tool("ffprobe")):
+        return WARN, ("ffmpeg isn't installed, so videos and audio arrive without a digest (no transcript, key "
+                      "frames or screen text) and only models that take video can watch them."), \
+            "brew install ffmpeg   (Windows: winget install Gyan.FFmpeg)"
+    speech = [name for name, _ in bridge_digest._engines() if name != "hermes-stt"]
+    ocr = "Apple Vision" if sys.platform == "darwin" and (bridge_digest.tool("swiftc") or Path("/usr/bin/swiftc").exists()) \
+        else "tesseract" if bridge_digest.tool("tesseract") else None
+    detail = "Videos and audio get a digest here: speech by %s, screen text by %s." % (
+        speech[0] if speech else "the profile's configured speech-to-text (no local engine)", ocr or "nothing")
+    missing = []
+    if not speech:
+        missing.append("a local speech engine (pipx install mlx-whisper on Apple silicon; pip install faster-whisper "
+                       "elsewhere)")
+    if not ocr:
+        missing.append("OCR (brew install tesseract, or the Xcode command line tools on a Mac)")
+    files = bridge_digest.fileworks()
+    detail += (" Documents, archives, 3D, bio, data and photos are read by fileworks (%s)." % files if files else
+               " Documents and other files go to the agent by path only: fileworks isn't installed.")
+    if not files:
+        missing.append("fileworks (Bridge/fileworks/install.sh; Windows: Bridge\\fileworks\\install.ps1)")
+    return (WARN if missing else OK), detail, ("Install " + " and ".join(missing)) if missing else ""
+
+
 def _env_has(path: Path, key: str) -> bool:
     try:
         return any(line.split("=", 1)[0].strip() == key and line.split("=", 1)[1].strip()
@@ -487,6 +518,9 @@ def run(hermes_home: Path, port: int, profiles, profile_home, state_dir: Path | 
            "Voice memos are transcribed (%s)." % (stt.get("provider") or "configured") if enabled
            else "Speech-to-text isn't configured; audio arrives as a file Hermes can't hear.",
            "" if enabled else "hermes config set stt.provider local   (or groq/openai with a key; see Hermes docs, Voice)")
+
+    # 8b. Universal media: videos and audio are digested on this computer so every model can use them.
+    _check(r, "media", *media_check())
 
     # 9. Push notifications (optional): the settings, the phones registered, and what APNs said last.
     push = push_check()

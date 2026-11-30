@@ -28,4 +28,5 @@ When a file arrives, the bridge adds `fileworks-hint`'s lines to the note the ag
 ## Known gaps
 
 - GDAL from Homebrew conflicts with `fbthrift` on some Macs. Geo files use the GDAL bundled in pyogrio and rasterio instead.
-- Windows (Mothership): a PowerShell twin of `install.sh` and winget equivalents are still to do.
+- Windows (Mothership): `install.ps1` is the twin of `install.sh`. It builds the same venv and lists the winget equivalents of the Brewfile; `-Tools` installs the missing ones. Windows has no Apple Vision or mlx-whisper, so OCR is tesseract and local speech is faster-whisper.
+- `digest_worker.py` turns one file into Markdown, facts and preview pictures for the bridge's media digest (docs/universal-media.md).

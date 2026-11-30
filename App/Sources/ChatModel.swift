@@ -2407,7 +2407,9 @@ final class ChatModel {
         case "status":
             if let text = ev.string("text"), !text.isEmpty {
                 // Status events are complete labels, not reasoning deltas. Keep each on its own line.
-                appendThinking((thinkingText.isEmpty || thinkingText.last?.isNewline == true ? "" : "\n") + text + "\n")
+                if !ev.isProgress {
+                    appendThinking((thinkingText.isEmpty || thinkingText.last?.isNewline == true ? "" : "\n") + text + "\n")
+                }
                 if streamingIndex == nil { status = text }
             } else if streamingIndex == nil {
                 status = "Thinking…"

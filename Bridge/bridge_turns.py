@@ -24,6 +24,8 @@ import inspect
 import functools
 import bridge_receipts
 import bridge_media
+import bridge_digest
+import bridge_media_plan
 import bridge_phone_context as phone_context
 import json
 import os
@@ -494,6 +496,9 @@ def branch(home, sid, message_id, title=None):
 
 async def _interrupt(turn):
     """Stop a turn. session.interrupt is generation-fenced; a turn still queued is cancelled instead."""
+    if not turn.admission and turn.preparing:
+        turn.stop_requested = True  # nothing was submitted: _prepare_media ends the turn as cancelled
+        return {"status": "cancelled"}
     if not turn.admission:
         raise TurnError("Hermes is still confirming this send. Try Stop again once it starts.", 409)
 
@@ -569,6 +574,10 @@ class Turn:
         self.runtime = None
         self.frozen_text = None
         self.media = []
+        # Universal media: while the turn waits for its digests it can still be stopped (no admission yet).
+        self.preparing = False
+        self.stop_requested = False
+        self.media_caps = None
         self.ledger0 = None
         self.media_key = ""  # digest of a follow-up's attachments, for idempotent retries
         self.restored = False
@@ -682,7 +691,7 @@ class Turn:
                 "age": int(time.time() - self.started), "events": self._head,
                 "started_at": self.started, "ended_at": self.ended or None, "waiting": None if self.done else waiting,
                 "attachments": [{"mime": m["mime"], "status": "staged" if self.admission is None else "submitted"}
-                                for m in self.media]}
+                                for m in self.media if not m.get("sheet_of")]}
 
 
 def _tool_name(pl):
@@ -827,7 +836,7 @@ def _turn_text(turn):
     suffix = (turn.workspace or {}).get("suffix")
     if suffix:
         text = (text + "\n\n" if text else "") + suffix
-    return text + _media_notes(turn.media)
+    return text + _media_notes(turn.media, caps=turn.media_caps)
 
 
 _AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".caf", ".ogg", ".oga", ".opus", ".flac", ".amr", ".aiff", ".aif", ".webm"}
@@ -995,14 +1004,29 @@ def _is_audio(item):
 
 
 def transcribe_media(media, home, timeout=180):
-    """Transcribe audio the phone sent, the way the gateway does for Telegram voice notes: Hermes's own
-    speech-to-text, in that bot's profile (its stt config and keys), in a child process so one profile's
-    settings never leak into the bridge. The transcript rides on the staged item, so it survives a restart."""
+    """Start (or reuse) the digest of every video and audio file (bridge_digest: transcript, key frames, screen text,
+    contact sheets, built in the background on this computer); the turn waits for them in _prepare_media. Videos are
+    probed here too, quickly, for the note.
+
+    Without ffmpeg there is no digest, and audio falls back to what the gateway does for Telegram voice notes:
+    Hermes's own speech-to-text in that bot's profile, in a child process so one profile's settings never leak into
+    the bridge. Either way the result rides on the staged item, so it survives a restart."""
     import subprocess
     for item in media:
+        if item.get("copy_of") or item.get("sheet_of"):
+            continue
         if str(item.get("mime") or "").startswith("video/") and "probe" not in item:
             item["probe"] = _probe(item["path"]) or {}
-        if not _is_audio(item) or "transcript" in item:
+        if "digest" not in item and digests_enabled():
+            try:
+                folder = bridge_digest.ensure(item["path"], sha=item.get("sha256"), name=item.get("name"),
+                                              mime=item.get("mime"))
+                if folder is not None:
+                    item["digest"] = str(folder)
+                    item["digest_view"] = str(bridge_digest.export(folder, home))
+            except Exception as exc:
+                print("media digest not started: %s" % type(exc).__name__, file=sys.stderr, flush=True)
+        if not _is_audio(item) or "transcript" in item or "digest" in item:
             continue
         try:
             import hermes_cli
@@ -1018,6 +1042,116 @@ def transcribe_media(media, home, timeout=180):
     return media
 
 
+def digests_enabled():
+    """Digests need ffmpeg; HM_MEDIA_DIGEST=0 turns them off."""
+    return os.environ.get("HM_MEDIA_DIGEST", "1") != "0" and bool(bridge_digest.tool("ffmpeg") and bridge_digest.tool("ffprobe"))
+
+
+def _media_route(home, choice, sid):
+    """(model, provider) the turn will run, as far as the bridge can tell: the phone's pick, else the chat's own
+    setting, else (None, None) for the profile's default (the capability probe reads its config)."""
+    choice = choice or {}
+    if choice.get("model") and not choice.get("reset_model"):
+        return choice["model"], choice.get("provider")
+    if not choice.get("reset_model"):
+        setting = _session_setting(home, sid)
+        if setting:
+            return setting.get("model"), setting.get("provider")
+    return None, None
+
+
+def media_capabilities(home, choice, sid):
+    model, provider = _media_route(home, choice, sid)
+    try:
+        return bridge_media_plan.capabilities(home, model, provider)
+    except Exception:
+        return {"images": "text", "video_input": False, "video_tool": False, "family": "other", "source": "none"}
+
+
+def attach_sheets(home, media, caps):
+    """Native first: stage what bridge_media_plan.plan_attachments chose for this model (originals it takes, a PDF's
+    pages, contact sheets, renders), within Hermes's per-message attachment count. Returns the new staged items,
+    marked sheet_of (the file they belong to), role (primary or backup) and label."""
+    room = min(caps.get("max_images", bridge_media.native_image_limit()), bridge_media.native_image_limit()) - sum(
+        1 for m in media if _sent_natively(m) and not m.get("sheet_of"))
+    out = []
+    for entry in bridge_media_plan.plan_attachments(media, caps, slots=room):
+        try:
+            if entry["what"] == "original":
+                staged = bridge_media_plan.stage_original(entry["source"], bridge_media._image_dir(home))
+            else:
+                staged = bridge_media_plan.stage_sheet({"path": entry["source"], "scale": entry.get("scale", 1.0)},
+                                                       bridge_media._image_dir(home))
+        except Exception:
+            continue
+        out.append({"path": str(staged), "mime": entry["mime"], "name": entry["label"], "size": staged.stat().st_size,
+                    "native": True, "send_native": True, "sheet_of": entry["for"], "label": entry["label"],
+                    "role": entry["role"], "what": entry["what"], "start": entry.get("start"), "end": entry.get("end")})
+    return out
+
+
+def _sent_natively(m):
+    """Whether a staged item goes to the model as a native attachment: a photo's JPEG (as before), or anything the
+    bridge staged for this model's native input (send_native)."""
+    if m.get("native") is False:
+        return False
+    return m.get("send_native") is True or m["mime"] == bridge_media.JPEG
+
+
+async def _prepare_media(turn):
+    """Before the first submit: wait (bounded) for this turn's digests while the phone shows their progress, then
+    fix the text and contact sheets for the model that will run it. 'cancelled' when Stop came first."""
+    items = [m for m in turn.media if m.get("digest")]
+    if not items or turn.frozen_text is not None or turn.admission is not None or turn.restored:
+        return None
+    turn.preparing = True
+    try:
+        turn.media_caps = await asyncio.to_thread(media_capabilities, turn.home, turn.choice, turn.sid)
+        last = {"steps": None, "percent": -100}
+
+        def progress(label):
+            # A new step, or 10 more percent: a phone that predates `progress` logs each label as a line.
+            import re
+            steps, found = re.sub(r"\s*\d+%", "", label), re.search(r"(\d+)%", label)
+            percent = int(found.group(1)) if found else 0
+            if steps != last["steps"] or percent - last["percent"] >= 10:
+                last.update(steps=steps, percent=percent)
+                turn.push("status", text=label, progress=True)
+
+        # Photos only: their details are a bonus, never worth holding the message long.
+        photos_only = all(bridge_digest.status(i["digest"]).get("kind") == "image" for i in items)
+        await asyncio.to_thread(bridge_media_plan.wait_all, items,
+                                min(bridge_media_plan.WAIT_SECONDS, 20) if photos_only else bridge_media_plan.WAIT_SECONDS,
+                                progress, lambda: turn.stop_requested)
+        if turn.stop_requested:
+            turn.push("run.cancelled")
+            return "cancelled"
+        if not bridge_media_plan.deliver(turn.media_caps, "image"):
+            # A model that sees no pictures gets a line per scene, from the profile's vision model, kept in the digest.
+            for item in items:
+                if bridge_digest.status(item["digest"]).get("kind") == "video":
+                    await asyncio.to_thread(bridge_media_plan.ensure_captions, turn.home, item["digest"])
+        turn.media += await asyncio.to_thread(attach_sheets, turn.home, turn.media, turn.media_caps)
+        text = _turn_text(turn)
+        turn.frozen_text = text
+        if turn.journal:
+            await asyncio.to_thread(turn.journal.reprompt, turn, text)
+        return None
+    finally:
+        turn.preparing = False
+
+
+async def _prepare_follow_up(turn, staged, choice, wait):
+    """A queued or steered message's media: a short wait (the phone is waiting on the request), then notes for the
+    model. What isn't ready yet is named in the note with the command that waits for it."""
+    items = [m for m in staged if m.get("digest")]
+    if not items:
+        return staged, None
+    caps = await asyncio.to_thread(media_capabilities, turn.home, choice or turn.choice, turn.sid)
+    await asyncio.to_thread(bridge_media_plan.wait_all, items, wait)
+    return staged, caps
+
+
 def _video_files(media):
     """Mark staged MP4s as plain video files (no analysis consent), so the note hands them over by path."""
     for item in media:
@@ -1026,100 +1160,196 @@ def _video_files(media):
     return media
 
 
-def _media_notes(media, images_by_path=False):
-    """Text that hands staged files to the model by local path. Native image attachments need no note,
-    except on a steer: Hermes's session.steer takes text only, so images are described by path too."""
+def _one_note(item, media, images_by_path, plan_caps, photo_details):
+    """The note for one staged file ("" for one that needs none, like a photo attached natively)."""
     text = ""
-    for item in media:
-        if item["mime"] == bridge_media.MP4 and not item.get("file"):
-            text += ("\n\nThe user attached a video clip and consented to auxiliary video processing. "
-                     "Use video_analyze with video_url set to the following local file path to answer their question. "
-                     "If analysis fails, explain the limitation. Local file path: " + json.dumps(item["path"]))
-            continue
-        name = item.get("name") or Path(item["path"]).name
-        for what, meaning in ((" depth map.png", "depth map (lighter is nearer)"),
-                              (" portrait matte.png", "portrait effects matte (white is the subject)")):
-            if name.lower().endswith(what):
-                text += ("\n\nThe image named %s is the %s of the user's Portrait photo %s, sent beside it."
-                         % (json.dumps(name), meaning, json.dumps(name[:-len(what)])))
-        if _is_audio(item) and item.get("transcript"):
-            # Hermes's own voice-note format (gateway.run_inbound_transcription.transcript_note).
-            text += "\n\n\"%s\"\n[User sent audio: %s]" % (item["transcript"], item["path"])
-            continue
-        if _is_audio(item):
-            text += ("\n\nThe user sent an audio file named %s (%s) that could not be transcribed (%s). It is saved at "
-                     "the following local path. Use an appropriate available tool to read or process it; do not "
-                     "execute it. Local file path: %s" % (json.dumps(name), item.get("mime") or "audio",
-                                                          item.get("transcript_error") or "no transcript",
-                                                          json.dumps(item["path"])))
-            continue
-        if item.get("copy_of"):
-            continue  # the JPEG copy of a HEIC/PNG photo: described with its original
-        if item.get("jpeg_copy"):
-            facts = _image_facts(item)
-            extra = ""
-            if facts.get("frames", 1) > 1 or Path(item["path"]).suffix.lower() == ".heics":
-                n = max(1, facts.get("frames", 1))
-                extra += (" It is a burst: %d frame%s in one HEIC sequence; the JPEG copy is its first frame. Pull the other "
-                          "frames with pillow-heif or `ffmpeg -i` if you need them." % (n, "" if n == 1 else "s"))
-            if facts.get("depth") or facts.get("matte"):
-                kinds = [k for k, on in (("a depth map", facts.get("depth")), ("a portrait effects matte", facts.get("matte"))) if on]
-                extra += (" It is a Portrait photo carrying %s; the phone sent them beside it as PNGs when it could."
-                          % " and ".join(kinds))
-            copy = next((m for m in media if m.get("copy_of") == item["path"]), {})
-            seen = copy.get("native", True) and not images_by_path
-            kind = "A JPEG copy scaled down to %d megapixels" % (bridge_media.MAX_PIXELS // 1_000_000) if (
-                item["mime"] == bridge_media.JPEG) else "A full-resolution JPEG copy"
-            text += ("\n\nThe user attached a photo named %s (%s, the original file, untouched). It is saved at %s. %s" % (
-                json.dumps(name), item["mime"], json.dumps(item["path"]),
-                "%s is attached so you can see it." % kind if seen else
-                "%s to look at is at %s; use vision_analyze on it." % (kind, json.dumps(item["jpeg_copy"]))) + extra)
-            continue
-        if item["mime"] == bridge_media.JPEG:
-            if images_by_path or not item.get("native", True):
-                text += ("\n\nThe user attached an image named %s. It is saved at the following local path. "
-                         "Use vision_analyze on it to see it. Local file path: %s" % (json.dumps(name), json.dumps(item["path"])))
-            continue
-        if str(item.get("mime") or "").startswith("video/"):
-            facts = item.get("probe") or {}
-            described = ""
-            if facts.get("width") and facts.get("height"):
-                described = ", %dx%d" % (facts["width"], facts["height"])
-            if facts.get("duration"):
-                described += ", %.1f seconds" % facts["duration"]
-            if facts.get("codec"):
-                described += ", %s" % facts["codec"]
-            if facts.get("fps"):
-                described += " at %s fps" % facts["fps"]
-            if facts.get("audio_tracks"):
-                described += ", audio: %s" % ", ".join(facts.get("audio_codecs") or ["yes"])
-            if facts.get("extra"):
-                described += "; it also has " + "; ".join(facts["extra"])
-            heard = ""
-            if item.get("transcript"):
-                heard = ' Its audio track says: "%s".' % item["transcript"][:4000]
-            text += ("\n\nThe user attached a video named %s (%s%s, %s bytes, the original file).%s It is saved at "
-                     "the following local path. Watch it with video_analyze (video_url set to this path) if you have "
-                     "it, otherwise pull frames with ffmpeg and look at those. Do not execute it. Local file path: %s"
-                     % (json.dumps(name), item["mime"], described, item.get("size", "?"), heard, json.dumps(item["path"])))
-            continue
-        listing = _archive_listing(item["path"])
-        if listing is not None:
-            names, count, total = listing
-            shown = ", ".join(json.dumps(n) for n in names)
-            more = " (and %d more)" % (count - len(names)) if count > len(names) else ""
-            text += ("\n\nThe user attached an archive named %s (%d files, %d bytes uncompressed): %s%s. It is saved "
-                     "at %s. List or extract it yourself if you need the contents; do not execute anything from it."
-                     % (json.dumps(name), count, total, shown, more, json.dumps(item["path"])))
-            continue
-        kind = _FILE_KINDS.get(Path(item["path"]).suffix.lower())
-        if kind:
-            text += ("\n\nThe user attached %s named %s (%s bytes). It is saved at the following local path. "
-                     "Do not execute it. Local file path: %s" % (kind, json.dumps(name), item.get("size", "?"),
-                                                                 json.dumps(item["path"])))
-            continue
-        text += "\n\n" + _document_note(item, name)
+    if item.get("sheet_of"):
+        return text  # a contact sheet or preview the bridge attached: described with its file
+    kind = bridge_digest.status(item["digest"]).get("kind") if item.get("digest") else None
+    if kind == "image":
+        photo_details.append(item)  # described as a photo below, its details after
+    # What the bridge attached for this file (originals, pages, sheets, renders). A steer carries text only.
+    attached = [m for m in media if m.get("sheet_of") == item["path"]] if not images_by_path else []
+    if item.get("digest") and kind in bridge_digest.FILE_KINDS and kind != "image":
+        try:
+            text += "\n\n" + bridge_media_plan.file_note(item, plan_caps, attached=attached)
+            raw = _inline_text(item)
+            if raw is not None:
+                text += "\n[Content of %s, as sent]:\n%s" % (item.get("name") or Path(item["path"]).name, raw)
+            return text
+        except Exception as exc:
+            print("file note fell back: %s" % type(exc).__name__, file=sys.stderr, flush=True)
+    if item.get("digest") and kind not in bridge_digest.FILE_KINDS and not (
+            item["mime"] == bridge_media.MP4 and not item.get("file")):
+        try:
+            if bridge_digest.classify(item["path"], item.get("mime")) == "audio" or kind == "audio":
+                text += "\n\n" + bridge_media_plan.audio_note(item, plan_caps, attached=attached)
+            else:
+                text += "\n\n" + bridge_media_plan.video_note(item, plan_caps, attached=attached)
+            return text
+        except Exception as exc:
+            print("media note fell back: %s" % type(exc).__name__, file=sys.stderr, flush=True)
+    if item["mime"] == bridge_media.MP4 and not item.get("file"):
+        text += ("\n\nThe user attached a video clip and consented to auxiliary video processing. "
+                 "Use video_analyze with video_url set to the following local file path to answer their question. "
+                 "If analysis fails, explain the limitation. Local file path: " + json.dumps(item["path"]))
+        return text
+    name = item.get("name") or Path(item["path"]).name
+    for what, meaning in ((" depth map.png", "depth map (lighter is nearer)"),
+                          (" portrait matte.png", "portrait effects matte (white is the subject)")):
+        if name.lower().endswith(what):
+            text += ("\n\nThe image named %s is the %s of the user's Portrait photo %s, sent beside it."
+                     % (json.dumps(name), meaning, json.dumps(name[:-len(what)])))
+    if _is_audio(item) and item.get("transcript"):
+        # Hermes's own voice-note format (gateway.run_inbound_transcription.transcript_note).
+        text += "\n\n\"%s\"\n[User sent audio: %s]" % (item["transcript"], item["path"])
+        return text
+    if _is_audio(item):
+        text += ("\n\nThe user sent an audio file named %s (%s) that could not be transcribed (%s). It is saved at "
+                 "the following local path. Use an appropriate available tool to read or process it; do not "
+                 "execute it. Local file path: %s" % (json.dumps(name), item.get("mime") or "audio",
+                                                      item.get("transcript_error") or "no transcript",
+                                                      json.dumps(item["path"])))
+        return text
+    if item.get("copy_of"):
+        return text  # the JPEG copy of a HEIC/PNG photo: described with its original
+    if item.get("jpeg_copy"):
+        facts = _image_facts(item)
+        extra = ""
+        if facts.get("frames", 1) > 1 or Path(item["path"]).suffix.lower() == ".heics":
+            n = max(1, facts.get("frames", 1))
+            extra += (" It is a burst: %d frame%s in one HEIC sequence; the JPEG copy is its first frame. Pull the other "
+                      "frames with pillow-heif or `ffmpeg -i` if you need them." % (n, "" if n == 1 else "s"))
+        if facts.get("depth") or facts.get("matte"):
+            kinds = [k for k, on in (("a depth map", facts.get("depth")), ("a portrait effects matte", facts.get("matte"))) if on]
+            extra += (" It is a Portrait photo carrying %s; the phone sent them beside it as PNGs when it could."
+                      % " and ".join(kinds))
+        copy = next((m for m in media if m.get("copy_of") == item["path"]), {})
+        seen = copy.get("native", True) and not images_by_path
+        kind = "A JPEG copy scaled down to %d megapixels" % (bridge_media.MAX_PIXELS // 1_000_000) if (
+            item["mime"] == bridge_media.JPEG) else "A full-resolution JPEG copy"
+        text += ("\n\nThe user attached a photo named %s (%s, the original file, untouched). It is saved at %s. %s" % (
+            json.dumps(name), item["mime"], json.dumps(item["path"]),
+            "%s is attached so you can see it." % kind if seen else
+            "%s to look at is at %s; use vision_analyze on it." % (kind, json.dumps(item["jpeg_copy"]))) + extra)
+        return text
+    if item["mime"] == bridge_media.JPEG:
+        if images_by_path or not item.get("native", True):
+            text += ("\n\nThe user attached an image named %s. It is saved at the following local path. "
+                     "Use vision_analyze on it to see it. Local file path: %s" % (json.dumps(name), json.dumps(item["path"])))
+        return text
+    if str(item.get("mime") or "").startswith("video/"):
+        facts = item.get("probe") or {}
+        described = ""
+        if facts.get("width") and facts.get("height"):
+            described = ", %dx%d" % (facts["width"], facts["height"])
+        if facts.get("duration"):
+            described += ", %.1f seconds" % facts["duration"]
+        if facts.get("codec"):
+            described += ", %s" % facts["codec"]
+        if facts.get("fps"):
+            described += " at %s fps" % facts["fps"]
+        if facts.get("audio_tracks"):
+            described += ", audio: %s" % ", ".join(facts.get("audio_codecs") or ["yes"])
+        if facts.get("extra"):
+            described += "; it also has " + "; ".join(facts["extra"])
+        heard = ""
+        if item.get("transcript"):
+            heard = ' Its audio track says: "%s".' % item["transcript"][:4000]
+        text += ("\n\nThe user attached a video named %s (%s%s, %s bytes, the original file).%s It is saved at "
+                 "the following local path. Watch it with video_analyze (video_url set to this path) if you have "
+                 "it, otherwise pull frames with ffmpeg and look at those. Do not execute it. Local file path: %s"
+                 % (json.dumps(name), item["mime"], described, item.get("size", "?"), heard, json.dumps(item["path"])))
+        return text
+    listing = _archive_listing(item["path"])
+    if listing is not None:
+        names, count, total = listing
+        shown = ", ".join(json.dumps(n) for n in names)
+        more = " (and %d more)" % (count - len(names)) if count > len(names) else ""
+        text += ("\n\nThe user attached an archive named %s (%d files, %d bytes uncompressed): %s%s. It is saved "
+                 "at %s. List or extract it yourself if you need the contents; do not execute anything from it."
+                 % (json.dumps(name), count, total, shown, more, json.dumps(item["path"])))
+        return text
+    kind = _FILE_KINDS.get(Path(item["path"]).suffix.lower())
+    if kind:
+        text += ("\n\nThe user attached %s named %s (%s bytes). It is saved at the following local path. "
+                 "Do not execute it. Local file path: %s" % (kind, json.dumps(name), item.get("size", "?"),
+                                                             json.dumps(item["path"])))
+        return text
+    text += "\n\n" + _document_note(item, name)
     return text
+
+
+def _media_notes(media, images_by_path=False, caps=None):
+    """Text that hands staged files to the model by local path. Native image attachments need no note,
+    except on a steer: Hermes's session.steer takes text only, so images are described by path too. Video and audio
+    with a digest are handed over by bridge_media_plan for the model in `caps` (text-only when unknown)."""
+    text = ""
+    plan_caps = caps or {"images": "text", "video_input": False, "video_tool": False, "family": "other"}
+    photo_details = []
+    hinted = False
+    for item in media:
+        note = _one_note(item, media, images_by_path, plan_caps, photo_details)
+        hint = _fileworks_hint(item, note)
+        hinted = hinted or bool(hint)
+        text += note + ("\n" + hint if hint else "")
+
+    details = [_photo_detail(item) for item in photo_details]
+    details = [d for d in details if d]
+    if details:
+        text += "\n\nAbout the photos (read on this computer):\n" + "\n".join(details)
+    if hinted:
+        text += ("\n\nEverything those lines name is already installed on this computer; use it rather than installing "
+                 "packages.")
+    return text
+
+
+def _fileworks_hint(item, note):
+    """Fileworks' recipes for this file (Bridge/fileworks/hint.py: only tools installed here, phrased as a
+    fallback), under its note. Never instead of native handling: a photo the model already sees, the bridge's own
+    contact sheets and JPEG copies get none."""
+    if item.get("sheet_of") or item.get("copy_of"):
+        return ""
+    if item.get("mime") == bridge_media.JPEG and item.get("native", True) and not note:
+        return ""
+    try:
+        return _hint_module().note(item["path"])
+    except Exception:
+        return ""
+
+
+@functools.lru_cache(maxsize=1)
+def _hint_module():
+    """hint.py decides "installed" with shutil.which. A bridge started without run-bridge.sh's PATH (an older
+    service definition) still finds what a terminal on this machine finds."""
+    extra = [str(Path.home() / ".local" / "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+    current = os.environ.get("PATH", "").split(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join(current + [d for d in extra if d not in current and os.path.isdir(d)])
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fileworks_hint", Path(__file__).resolve().parent / "fileworks" / "hint.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _photo_detail(item):
+    """One line for a photo with a digest: camera, time, place (EXIF/GPS), and any text in it (OCR)."""
+    try:
+        facts = bridge_digest.file_facts(item["digest"])
+        if not facts:
+            return ""
+        ocr = bridge_digest._read_json(Path(item["digest"]) / "ocr.json", {}) or {}
+        lines = [l for i in ocr.get("images") or [] for l in i.get("lines") or []]
+        name = item.get("name") or Path(item["path"]).name
+        text = "- %s: %s" % (name, (facts.get("summary") or "").removeprefix("Image, "))
+        if lines:
+            shown = " | ".join(lines)
+            text += " Text in it: " + (shown if len(shown) <= 1500 else shown[:1499] + "…")
+        if facts.get("previews") and Path(item["path"]).suffix.lower().lstrip(".") in {"dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2"}:
+            text += " Developed copy: %s" % (Path(item.get("digest_view") or item["digest"]) / facts["previews"][0]["path"])
+        return text
+    except Exception:
+        return ""
 
 
 # Hermes's own inbound-document conventions (gateway/run.py _build_document_context_note, Telegram's
@@ -1227,7 +1457,7 @@ async def _drive_connection(turn: Turn):
             await asyncio.to_thread(turn.journal.prepared, turn)
             turn.prepared = True
         params = {"session_id": turn.sid, "submission_id": turn.submission or uuid.uuid4().hex, "text": _turn_text(turn)}
-        images = [m for m in turn.media if m["mime"] == bridge_media.JPEG and m.get("native", True)]
+        images = [m for m in turn.media if _sent_natively(m)]
         if images:
             params["attachments"] = [{"path": m["path"], "mime": m["mime"]} for m in images]
         params.update(turn.runtime if turn.runtime is not None else _admission_runtime(turn.choice))
@@ -1381,6 +1611,8 @@ async def _drive_connection(turn: Turn):
 
 async def _drive(turn: Turn):
     try:
+        if await _prepare_media(turn) == "cancelled":
+            return
         # RPC acknowledgments can be lost after a durable write. Reopening the same
         # canonical session with the same native submission_id retrieves that write.
         delay = 1
@@ -1719,9 +1951,10 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
                 await asyncio.to_thread(turn.journal.suppress_capture, turn)
                 turn.steered = True
             staged = await asyncio.to_thread(lambda: transcribe_media(_video_files(bridge_media.stage(frames, turn.home)), turn.home)) if frames else []
+            staged, caps = await _prepare_follow_up(turn, staged, None, 15)
             try:
                 result = await _rpc(client, "session.steer", session_id=turn.canonical_sid,
-                                    text=(text + _media_notes(staged, images_by_path=True)).strip(),
+                                    text=(text + _media_notes(staged, images_by_path=True, caps=caps)).strip(),
                                     execution_generation=generation)
             except BaseException:
                 await asyncio.to_thread(bridge_media.discard, staged)
@@ -1748,13 +1981,16 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
         return await asyncio.shield(delivery)
 
     staged = await asyncio.to_thread(lambda: transcribe_media(_video_files(bridge_media.stage(frames, turn.home)), turn.home)) if frames else []
-    images = [m for m in staged if m["mime"] == bridge_media.JPEG and m.get("native", True)]
+    staged, caps = await _prepare_follow_up(turn, staged, choice, 30)
+    if caps:
+        staged += await asyncio.to_thread(attach_sheets, turn.home, staged, caps)
+    images = [m for m in staged if _sent_natively(m)]
     runtime = _admission_runtime(choice)
     if runtime:
         change = _real_change(choice, await asyncio.to_thread(_session_setting, turn.home, turn.canonical_sid, turn.sid))
         if not change.get("model") and not change.get("effort"):
             runtime = {}  # the chat already runs this pick; re-resolving it at the turn could only fail it
-    params = {"session_id": turn.canonical_sid, "text": (text + _media_notes(staged)).strip(),
+    params = {"session_id": turn.canonical_sid, "text": (text + _media_notes(staged, caps=caps)).strip(),
               "submission_id": submission, **runtime}
     if images:
         params["attachments"] = [{"path": m["path"], "mime": m["mime"]} for m in images]

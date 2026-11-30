@@ -43,7 +43,13 @@ def available(tool):
 def hints(path, limit=4):
     path = Path(path)
     ready, missing, seen = [], [], set()
-    for kind in kinds_for(path):
+    kinds = kinds_for(path)
+    ext = path.suffix.lower().lstrip(".")
+    if not any(ext and ext in v["ext"] for k, v in RECIPES.items() if k != "any"):
+        # The kind is only a guess from the bytes (no known extension): `file` can call any 2 KB of noise a Targa
+        # image, so the "what is this file really" check comes first and is never the line the limit drops.
+        kinds = ["any"] + [k for k in kinds if k != "any"]
+    for kind in kinds:
         for r in RECIPES[kind]["recipes"]:
             ext = path.suffix.lower().lstrip(".")
             if "only" in r and ext not in r["only"]:
