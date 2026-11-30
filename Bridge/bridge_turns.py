@@ -1059,8 +1059,9 @@ def _media_notes(media, images_by_path=False):
             facts = _image_facts(item)
             extra = ""
             if facts.get("frames", 1) > 1 or Path(item["path"]).suffix.lower() == ".heics":
-                extra += (" It is a burst: %d frames in one HEIC sequence; the JPEG copy is its first frame. Pull the other "
-                          "frames with pillow-heif or `ffmpeg -i` if you need them." % max(1, facts.get("frames", 1)))
+                n = max(1, facts.get("frames", 1))
+                extra += (" It is a burst: %d frame%s in one HEIC sequence; the JPEG copy is its first frame. Pull the other "
+                          "frames with pillow-heif or `ffmpeg -i` if you need them." % (n, "" if n == 1 else "s"))
             if facts.get("depth") or facts.get("matte"):
                 kinds = [k for k, on in (("a depth map", facts.get("depth")), ("a portrait effects matte", facts.get("matte"))) if on]
                 extra += (" It is a Portrait photo carrying %s; the phone sent them beside it as PNGs when it could."
