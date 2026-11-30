@@ -541,7 +541,11 @@ enum DemoFixtures {
             ["id": 109, "role": "tool", "tool_name": "terminal", "preview": "Ran 412 tests in 38.2s · OK", "ok": true,
              "timestamp": now - 13 * 60],
             ["id": 110, "role": "assistant",
-             "content": "All **412** Python tests pass under both interpreters. The Swift suites take about four minutes.",
+             "content": "All **412** Python tests pass under both interpreters. The Swift suites take about four minutes.\n\n"
+                + "| Suite | Result | Notes |\n| --- | --- | --- |\n"
+                + "| Python | 412 passed | Both interpreters, the bridge's and Hermes' own |\n"
+                + "| Swift | 24 suites | About four minutes on a throwaway simulator, run before every TestFlight build |\n\n"
+                + "Both green, so the light canvas fix is ready to ship.",
              "timestamp": now - 12 * 60 - 30],
         ]
         #if DEBUG

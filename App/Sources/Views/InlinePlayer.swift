@@ -14,10 +14,12 @@ struct InlinePlayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let box = MediaFit.video(aspect: poster.map { $0.size.width / max($0.size.height, 1) })
         ZStack {
             if video {
                 if let poster, player == nil {
                     Image(uiImage: poster).resizable().scaledToFill()
+                        .frame(width: box.width, height: box.height).clipped()
                 } else if let player {
                     VideoPlayerView(player: player).onDisappear { player.pause() }
                 } else {
@@ -27,7 +29,10 @@ struct InlinePlayer: View {
                 audioRow
             }
         }
-        .frame(maxWidth: video ? 300 : .infinity, minHeight: video ? 168 : 0)
+        // A fixed box from the video's shape. A fill image with only a minimum height measured differently on every
+        // layout pass, and the newest video at the bottom of a chat bounced up and down.
+        .frame(width: video ? box.width : nil, height: video ? box.height : nil)
+        .frame(maxWidth: video ? nil : .infinity, alignment: .leading)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
         .onTapGesture { video ? start() : toggleAudio() }

@@ -303,6 +303,7 @@ struct CodeBlockView: View {
                             .fixedSize(horizontal: true, vertical: true)
                             .padding(12)
                     }
+                    .ownsSidewaysSwipes()
                 }
             }
             .contentShape(Rectangle())
@@ -390,18 +391,31 @@ struct CalloutView: View {
 /// A Markdown table as a small scrollable grid, with Copy (as Markdown, so it pastes into notes intact).
 struct TableBlockView: View {
     let rows: [[String]]
+    /// A long cell wraps at this width, so a table with prose in it stays about one screen wide.
+    static let cellWidth: CGFloat = 220
+    /// Characters past which a column wraps at `cellWidth`.
+    static let longCell = 32
 
     var body: some View {
         let width = rows.map(\.count).max() ?? 0
-        VStack(alignment: .trailing, spacing: 4) {
+        let wide = Set((0..<width).filter { c in rows.contains { c < $0.count && $0[c].count > TableBlockView.longCell } })
+        VStack(alignment: .trailing, spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                         GridRow {
                             ForEach(0..<width, id: \.self) { column in
-                                Text(InlineMarkdown.attributed(column < row.count ? row[column] : ""))
+                                // A column with long cells wraps at a fixed width instead of making the table screens
+                                // wide. Fixed, not a maximum: the scroller measures rows at that width, so wrapped
+                                // lines get their full height instead of overlapping the next row.
+                                let cell = Text(InlineMarkdown.attributed(column < row.count ? row[column] : ""))
                                     .font(index == 0 ? .footnote.weight(.semibold) : .footnote)
-                                    .fixedSize()
+                                if wide.contains(column) {
+                                    cell.fixedSize(horizontal: false, vertical: true)
+                                        .frame(width: TableBlockView.cellWidth, alignment: .leading)
+                                } else {
+                                    cell.fixedSize()
+                                }
                             }
                         }
                         if index == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
@@ -409,11 +423,18 @@ struct TableBlockView: View {
                 }
                 .padding(10)
             }
+            .ownsSidewaysSwipes()
             .background(HMDesign.panel, in: RoundedRectangle(cornerRadius: 10))
             Button {
                 Clipboard.copy(rows.map { "| " + $0.joined(separator: " | ") + " |" }.joined(separator: "\n"), what: "Copied table")
-            } label: { Label("Copy table", systemImage: "doc.on.doc").font(.caption).hmTouchTarget() }
+            } label: {
+                Label("Copy table", systemImage: "doc.on.doc").font(.caption2).labelStyle(.titleAndIcon)
+                    .padding(.vertical, 12).padding(.leading, 12).contentShape(Rectangle())
+            }
             .buttonStyle(.plain).foregroundStyle(HMDesign.text2)
+            // Tucked under the table's corner: the 44 pt tap area stays, but the row only takes the text's height,
+            // so it sits right under the table and the next paragraph follows close behind.
+            .padding(.top, -9).padding(.bottom, -12)
         }
     }
 }
