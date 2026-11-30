@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -74,20 +75,20 @@ class Store(unittest.TestCase):
         self.devices.set_push_token("b", "cd" * 32, "sandbox", ACCOUNT)
         self.devices.revoke("a")
         self.assertEqual(["b"], [r["device_id"] for r in self.devices.push_targets()])
-        with self.devices.connect() as db:
+        with closing(self.devices.connect()) as db, db:
             self.assertEqual(0, db.execute("SELECT COUNT(*) FROM push_tokens WHERE device_id='a'").fetchone()[0])
             db.execute("UPDATE devices SET expires=1 WHERE id='b'")
         self.assertEqual([], self.devices.push_targets())
-        with self.devices.connect() as db:
+        with closing(self.devices.connect()) as db, db:
             self.assertEqual(0, db.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0])
 
     def test_issue_purges_orphans(self):
         self.grant("old", expires=int(time.time()) + 1)
         self.devices.set_push_token("old", TOKEN, "sandbox", ACCOUNT)
-        with self.devices.connect() as db:
+        with closing(self.devices.connect()) as db, db:
             db.execute("UPDATE devices SET expires=1 WHERE id='old'")
         self.grant("new")
-        with self.devices.connect() as db:
+        with closing(self.devices.connect()) as db, db:
             self.assertEqual(0, db.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0])
 
     def test_phone_reported_topic_is_stored_and_env_can_move(self):
@@ -117,7 +118,7 @@ class Store(unittest.TestCase):
         import sqlite3
         old = Path(self.dir.name) / "old"
         old.mkdir()
-        with sqlite3.connect(old / "devices.sqlite3") as db:  # the schema the live bridge has today
+        with closing(sqlite3.connect(old / "devices.sqlite3")) as db, db:  # the schema the live bridge has today
             db.executescript("""
                 CREATE TABLE devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, issued INTEGER NOT NULL,
                     expires INTEGER NOT NULL, method TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
@@ -128,7 +129,7 @@ class Store(unittest.TestCase):
             db.execute("INSERT INTO push_tokens VALUES ('a', ?, 'production', ?, 0)", (TOKEN, ACCOUNT))
         summary = bridge_devices.push_summary(old)  # read-only: works on the old schema, changes nothing
         self.assertEqual({"phones": 1, "envs": {"production": 1}, "own_topic": 0}, summary)
-        with sqlite3.connect(old / "devices.sqlite3") as db:
+        with closing(sqlite3.connect(old / "devices.sqlite3")) as db, db:
             self.assertNotIn("topic", {r[1] for r in db.execute("PRAGMA table_info(push_tokens)")})
         migrated = bridge_devices.Devices(old)
         self.assertEqual([(TOKEN, None)], [(r["token"], r["topic"]) for r in migrated.push_targets()])
@@ -338,6 +339,7 @@ class Delivery(unittest.TestCase):
     def test_foreground_report_expires(self):
         # A killed or suspended app that never said it left can hold notifications back for seconds, not forever.
         self.pusher.presence("dev1", False, visible=("frostbyte", "session-1"))
+        self.assertLessEqual(bridge_push.FOREGROUND_TTL, 10)
         self.clock[0] += bridge_push.FOREGROUND_TTL - 1
         self.pusher.notify(FakeTurn(), "run.completed", {})
         self.assertEqual([], self.sent)
@@ -574,6 +576,22 @@ class Delivery(unittest.TestCase):
         self.pusher.notify(FakeTurn(), "run.completed", {})
         self.assertEqual([], self.devices.push_targets())  # refused in both: really dead
 
+    def test_wrong_topic_in_other_environment_preserves_registration(self):
+        answers = iter([(400, "BadDeviceToken"), (400, "DeviceTokenNotForTopic")])
+        self.pusher.send = lambda *args: next(answers)
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual([TOKEN], [row["token"] for row in self.devices.push_targets()])
+        self.assertIn("DeviceTokenNotForTopic", bridge_push.recent_decisions(self.journal)[-1]["reason"])
+
+    def test_unicode_alert_fits_apns_payload_budget(self):
+        wire = []
+        self.pusher.send = lambda url, headers, body: wire.append(body.encode()) or (200, "")
+        self.pusher.chat_title = lambda *_: "🌍" * 80
+        self.pusher.title = lambda *_: "🌍" * 80
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "Ok" + "🌍" * 176})
+        self.assertLessEqual(len(wire[0]), 4096)
+        self.assertEqual("Ok" + "🌍" * 176, json.loads(wire[0])["aps"]["alert"]["body"])
+
     def test_unreadable_bot_list_and_title_still_notify(self):
         def broken(*args):
             raise OSError("config.yaml")
@@ -671,6 +689,7 @@ class CurlSender(unittest.TestCase):
 
         server = HTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         body = json.dumps({"aps": {"alert": {"title": 'Q"uote \\ back'}}}, ensure_ascii=True)
         status, reason = bridge_push.curl_send("http://127.0.0.1:%d/3/device/%s" % (server.server_port, TOKEN),
@@ -750,8 +769,9 @@ class PushRoutes(unittest.TestCase):
         self.assertEqual(400, self.request("POST", "/m/push/presence", phone, {"away": "yes"})[0])
         self.assertEqual(200, self.request("POST", "/m/push/presence", phone, {"away": True, "following": False})[0])
         self.assertEqual(400, self.request("POST", "/m/push/presence", phone, {"away": True, "following": "no"})[0])
-        self.assertIn("push_v1", self.request("GET", "/m/capabilities", phone)[1]["features"])
-        self.assertIn("push_v2", self.request("GET", "/m/capabilities", phone)[1]["features"])
+        features = self.request("GET", "/m/capabilities", phone)[1]["features"]
+        self.assertIn("push_v1", features)
+        self.assertIn("push_v2", features)
         # The chat on screen, the badge, and read state.
         here = {"away": False, "visible": {"profile": "default", "session": "s1"}}
         status, answer = self.request("POST", "/m/push/presence", phone, here)

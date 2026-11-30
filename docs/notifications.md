@@ -41,8 +41,8 @@ none of this was visible.
   reply that follows is announced as a finished long task. A result with no reply within 2 minutes is announced alone.
 - Turns the bridge runs or ran in the last half hour are left to `Pusher.notify` (`Pusher.claimed`), so nothing doubles.
 - `bridge_push.decide` is the whole rule: a category the phone turned off is suppressed; the chat on screen is
-  suppressed; everything else pushes. "On screen" is a lease the app renews every 20 seconds and the bridge forgets after
-  45; the app reports leaving on both `.inactive` and `.background`.
+  suppressed; everything else pushes. "On screen" is a lease the app renews every 4 seconds and the bridge forgets after
+  10; the app reports leaving on both `.inactive` and `.background`.
 - Every phone is told, each decided on its own. Title: the chat's title. Subtitle: the bot and what happened. Body: the
   first line of the reply, error or question. One `thread-id` per chat, one `apns-collapse-id` per event, badge = unread
   chats, `interruption-level: time-sensitive` for approvals and questions.
@@ -76,6 +76,25 @@ subagents or archived chats.
 
 No Notification Service Extension: the payload already carries the text, so an extension would add a signed target and
 a decryption step for nothing.
+
+## Merge verification and delivery regressions
+
+A three-way merge of the notifications branch and main at `3c59ed9` preserved the media implementation
+and `docs/universal-media.md`. Comparing the two branch tips directly had counted main's additions as deletions.
+
+- A restart after reading a reply, but before its quiet period or turn lease ended, discarded the reply.
+  Background results waiting for a follow-up had the same problem. The watcher now saves outstanding message IDs
+  and observed leases alongside its cursor and reads the content from Hermes again on startup.
+- A lost background report could suppress alerts for 45 seconds. A visible app now renews presence every
+  four seconds and an unrenewed report expires after ten.
+- When one APNs environment returned `BadDeviceToken` and the other returned `DeviceTokenNotForTopic`,
+  the bridge discarded a registration and reported the first error. It now uses the second response to decide
+  whether to keep the token and records the environment that answered.
+- A regression fixture with emoji in the title, subtitle and reply produced a 4,427-byte payload using JSON
+  Unicode escapes. The bridge now sends UTF-8 JSON so the fixture fits the 4,096-byte APNs limit.
+
+Reproduce these cases with Hermes' Python from `Tests` using `"$PY" -m unittest test_push test_push_watch`.
+The tests use a temporary database, a recording APNs sender and a controlled clock.
 
 ## Reproduce the numbers
 

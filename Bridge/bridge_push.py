@@ -46,7 +46,7 @@ JWT_LIFETIME = 50 * 60  # Apple rejects tokens older than an hour...
 JWT_MIN_INTERVAL = 20 * 60  # ...and answers TooManyProviderTokenUpdates to a new one sooner than this
 # The app reports "on screen" when it becomes active and every HEARTBEAT seconds after (PushRegistration.swift).
 # A report older than this no longer counts: the app was suspended or killed without saying so.
-FOREGROUND_TTL = 45
+FOREGROUND_TTL = 10
 TOKEN_RE = re.compile(r"[0-9a-f]{32,400}")
 ACCOUNT_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 TOPIC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,154}")  # a bundle ID
@@ -467,7 +467,7 @@ class Pusher:
             return []
         out = []
         for row in self.devices.push_targets():
-            body = json.dumps(test_payload(bot), separators=(",", ":"), ensure_ascii=True)
+            body = json.dumps(test_payload(bot), separators=(",", ":"), ensure_ascii=False)
             status, reason, dropped, _ = self._deliver_one(config, row, body, TEST_COLLAPSE_ID, "push.test", 3600)
             out.append((row, status, reason, dropped))
         return out
@@ -482,7 +482,7 @@ class Pusher:
         account = row["account"]
         if not account:
             return 0, "no account", False, ""
-        body = json.dumps(alert_payload(alert, account, badge), separators=(",", ":"), ensure_ascii=True)
+        body = json.dumps(alert_payload(alert, account, badge), separators=(",", ":"), ensure_ascii=False)
         collapse = collapse_id(account, alert.profile, alert.session, alert.key)
         return self._deliver_one(config, row, body, collapse, alert.kind, EXPIRY[alert.kind])
 
@@ -500,9 +500,7 @@ class Pusher:
             if retry[0] == 200:
                 self.devices.set_push_env(row["token"], other)
                 self.log("push token moved to the APNs %s environment" % other)
-                env, (status, reason) = other, retry
-            elif retry[0] not in (400, 410):
-                status, reason = retry  # couldn't tell: keep the token, report what happened
+            env, (status, reason) = other, retry
         self._record(label, env, status, reason)
         if status == 200:
             return status, reason, False, env

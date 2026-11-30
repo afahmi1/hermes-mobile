@@ -37,9 +37,9 @@ final class PushRegistration {
         static let here = Presence(away: false, following: true)
     }
 
-    /// Seconds between "still on screen" reports. Bridge_push.FOREGROUND_TTL (45) forgets a report after it,
+    /// Seconds between "still on screen" reports. Bridge_push.FOREGROUND_TTL (10) forgets a report after it,
     /// so one lost heartbeat never lets a push through to the chat being read.
-    static let heartbeat: Duration = .seconds(20)
+    static let heartbeat: Duration = .seconds(4)
     private var beating: Task<Void, Never>?
 
     private var token: String?
