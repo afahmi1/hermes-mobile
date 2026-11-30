@@ -23,6 +23,54 @@ enum ChatLanding {
         max(g.content, g.container) - (g.offset + g.insetTop + g.container)
     }
 
+    /// The scroll view's own (UIKit) offset that puts the end of the content on the bottom edge of the visible band:
+    /// `content + insetBottom - bounds`, never above the top of the content. The same point `gap` reads 0 at, since
+    /// `container = bounds - insetTop - insetBottom` and SwiftUI reports the UIKit offset.
+    static func endOffset(content: CGFloat, bounds: CGFloat, insetTop: CGFloat, insetBottom: CGFloat) -> CGFloat {
+        max(-insetTop, content + insetBottom - bounds)
+    }
+
+    /// Lands on the newest message after an open, a reload or a page swap, and keeps landing until the list holds
+    /// still there. A lazy list keeps re-measuring rows (estimated heights first, then real ones; the saved copy
+    /// replaced by the fresh page), and each re-measure can leave the offset below the new, shorter content. One
+    /// scroll can't know the final size, so the settle re-reads the measured size every tick and moves only when the
+    /// offset is off the end; it is done after `steadyTicks` readings in a row with the same content at the end,
+    /// and gives up after `maxTicks` so it never runs on.
+    struct Settler: Equatable {
+        static let steadyTicks = 2
+        static let maxTicks = 40
+        /// Within this many points of the end counts as there (UIKit rounds offsets to pixels).
+        static let tolerance: CGFloat = 1
+
+        enum Action: Equatable {
+            /// Set the offset to this value now.
+            case move(CGFloat)
+            /// Already at the end; look again next tick.
+            case wait
+            /// Two readings in a row agree the list rests on its end, or the time is up.
+            case done
+        }
+
+        private(set) var ticks = 0
+        private(set) var steady = 0
+        private var lastContent: CGFloat?
+
+        mutating func observe(content: CGFloat, offset: CGFloat, end: CGFloat) -> Action {
+            ticks += 1
+            let atEnd = abs(offset - end) <= Self.tolerance
+            let sameContent = lastContent.map { abs($0 - content) <= Self.tolerance } ?? false
+            lastContent = content
+            if atEnd, sameContent { steady += 1 } else { steady = 0 }
+            if steady >= Self.steadyTicks { return .done }
+            // Out of time: one last move if still off the end (the caller stops after it either way).
+            if ticks >= Self.maxTicks { return atEnd ? .done : .move(end) }
+            return atEnd ? .wait : .move(end)
+        }
+
+        /// No more ticks after this one.
+        var finished: Bool { steady >= Self.steadyTicks || ticks >= Self.maxTicks }
+    }
+
     /// Parked this far below the content while following: snap to the measured end.
     static let snapPastEnd: CGFloat = -24
     /// Parked this far below the content with nobody scrolling: land again, following or not.

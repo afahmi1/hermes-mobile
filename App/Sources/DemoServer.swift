@@ -117,6 +117,18 @@ final class DemoURLProtocol: URLProtocol {
                 body = real
                 break
             }
+            // Several real chats with their older pages (-HMDemoDir /dir): `<sid>.json` is the newest page and
+            // `<sid>@<offset>.json` each earlier one, exported with the bridge's native_timeline_page.
+            if let dir = UserDefaults.standard.string(forKey: "HMDemoDir") {
+                let offset = Int(q("offset") ?? "0") ?? 0
+                let name = offset == 0 ? "\(p[4]).json" : "\(p[4])@\(offset).json"
+                if let data = FileManager.default.contents(atPath: (dir as NSString).appendingPathComponent(name)),
+                   let real = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    body = real
+                    break
+                }
+                if offset > 0 { body = ["data": [Any](), "has_more": false, "next_offset": offset]; break }
+            }
             #endif
             body = ["data": rows, "has_more": false, "next_offset": 100]
         case ("GET", let p) where p.count == 5 && p[0] == "p" && p[2] == "api" && p[3] == "model" && p[4] == "options":
@@ -176,6 +188,11 @@ final class DemoURLProtocol: URLProtocol {
             }
             body = ["query": needle, "results": hits, "total": hits.count, "truncated": false]
         case ("GET", let p) where p.count == 3 && p[0] == "pins":
+            #if DEBUG
+            // `-HMPinsDelay <ms>`: the pinned bar arrives after the transcript has laid out, like a slow Mac.
+            let pinsDelay = UserDefaults.standard.integer(forKey: "HMPinsDelay")
+            if pinsDelay > 0 { Thread.sleep(forTimeInterval: Double(pinsDelay) / 1000) }
+            #endif
             body = ["pins": p[2] == DemoMode.chatID ? DemoFixtures.pins : [], "limit": 50]
         case ("GET", ["turns"]):
             body = ["turns": DemoMode.live && !DemoMode.finished
