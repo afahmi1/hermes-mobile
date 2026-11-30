@@ -16,6 +16,7 @@ targets:
     platform: iOS
     dependencies:
       - package: ThinkingOrbs
+      - target: ShareExtension
     sources:
       - Sources
       - Resources
@@ -37,3 +38,24 @@ targets:
           APS_ENVIRONMENT: development
         Release:
           APS_ENVIRONMENT: production
+  # Share sheet: send any file, photo, video, audio, link or text from another app into a chat.
+  # Shares a folder with the app through the App Group group.$(HERMES_BUNDLE_ID) (see SharedInbox.swift).
+  ShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ShareExtension
+      - Sources/SharedInbox.swift
+    configFiles:
+      Debug: Config/Base.xcconfig
+      Release: Config/Base.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: PrometheusShare
+        PRODUCT_BUNDLE_IDENTIFIER: $(HERMES_BUNDLE_ID).share
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension.entitlements
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES

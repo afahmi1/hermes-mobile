@@ -105,6 +105,30 @@ then gives the real offset), and continues. The limit per file is `HERMES_MOBILE
 Mac doesn't have room. Unfinished uploads are removed after 24 hours; the phone removes its copies after 30 days.
 For videos the app also offers **Send the original video file**: the recording exactly as made, no re-encoding.
 
+## Sharing from other apps
+
+Prometheus is in the iOS share sheet for any file, photo, video, audio, folder, link or text (up to 20 items).
+The extension never talks to the Mac; it hands what you shared to the app through their shared App Group folder.
+
+1. You pick a chat (or "New chat" with a bot) and tap Send. The extension copies each item into
+   `Shares/.incoming-<id>/` at its original format and size (HEIC stays HEIC, a video stays its file, a folder becomes
+   a zip). The file system copies it; nothing is read into memory.
+2. It writes a manifest last, then renames the folder to `Shares/<id>/`. That rename is the commit: the app never sees
+   a half-copied share. One the extension left behind mid-copy is deleted after an hour.
+3. The app takes committed shares on launch, on return to the foreground, on sign-in and from the
+   `prometheus://share/<id>` link the extension opens. Each file is cloned into `HermesUploads/` and the message goes
+   into that chat's outbox, so everything above applies: saved on the phone first, the resumable upload for big
+   files, and the same id on every retry.
+4. Message ids come from the share id. If the app is killed after the outbox has the message but before the share
+   folder is deleted, the next attempt finds the same id already there and does not add a second message.
+5. A new chat is created with the share id as its request id, and the chat it gets is written back into the share
+   first, so a retry after a lost answer reuses that chat instead of making another.
+
+Signed out, offline before a new chat could be made, or shared to another saved gateway: the share waits and nothing
+is lost. A share for another gateway is taken when you switch to it (opening it from the extension switches for you).
+More than 10 photos go as several messages Hermes sees whole, like any photo batch. Sharing the same thing to the same
+chat twice within ten minutes asks before sending it again.
+
 ## Chat actions (archive, pin, flags)
 
 **While Hermes restarts.** The bridge stays up when the gateway restarts, so it answers the phone. If it can't

@@ -175,9 +175,16 @@ final class AppModel {
     /// - `prometheus://` (or `/open`) only brings the app forward, keeping the chat and draft you were in.
     /// - `prometheus://chat/<bot>/<session>` opens that chat.
     /// - `prometheus://new/<bot>?text=…` opens a new chat with the text in its draft (nothing is sent).
+    /// - `prometheus://share/<id>` takes what the Share extension just saved and opens its chat.
     func open(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "prometheus", signedIn else { return false }
+        guard url.scheme?.lowercased() == "prometheus" else { return false }
         let parts = ([url.host ?? ""] + url.pathComponents.filter { $0 != "/" }).filter { !$0.isEmpty }
+        if parts.first?.lowercased() == "share" {
+            // Also while signed in to another saved gateway: the share's own gateway is switched to.
+            Task { await takeShares(focus: parts.count >= 2 ? UUID(uuidString: parts[1]) : nil) }
+            return true
+        }
+        guard signedIn else { return false }
         switch parts.first?.lowercased() {
         case nil, "open":
             return true
@@ -213,6 +220,7 @@ final class AppModel {
             botsLoaded = true
             bots = latest
             loadError = nil
+            publishShareDirectory()
         } catch {
             guard request == botRequest, !Task.isCancelled else { return }
             loadError = error.localizedDescription
@@ -517,6 +525,7 @@ final class AppModel {
         ComposerDisk.shared.retryUnsaved()
         adoptDrafts()
         if login != nil { Task { await learnBridge() } }
+        publishShareDirectory()
     }
 
     // MARK: per-chat runtime choice (device-local mirror of the session lock in state.db)
