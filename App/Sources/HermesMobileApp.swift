@@ -92,6 +92,8 @@ struct HermesMobileApp: App {
                     if app.open(url) { selectedTab = 0 }
                 }
                 .onChange(of: app.gatewaySession) { _, _ in PushRegistration.shared.sync() }
+                // Anything shared from another app while this one was closed goes into its chat's outbox.
+                .task(id: app.gatewaySession) { await app.takeShares() }
                 .onAppear { ReplyNotifier.shared.appRef = app }
                 .onChange(of: ReplyNotifier.shared.destination, initial: true) { _, destination in
                     guard let destination else { return }
@@ -112,6 +114,7 @@ struct HermesMobileApp: App {
             if now != .active {
                 // Every open chat's draft is written now and its backup sent to the Mac before iOS suspends us.
                 app.parkDrafts()
+                app.publishShareDirectory()  // the Share extension lists the chats seen here
             }
             if now == .background {
                 backgroundedAt = Date()
@@ -126,6 +129,7 @@ struct HermesMobileApp: App {
                 PushRegistration.shared.presence(away: false)
                 PushRegistration.shared.sync()
                 app.retryDraftStorage()
+                Task { await app.takeShares() }
                 if old == .background {
                     let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? .infinity
                     Task {
