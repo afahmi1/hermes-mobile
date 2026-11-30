@@ -1008,6 +1008,14 @@ NATIVE_INBOX = SessionDB is not None
 if not NATIVE_INBOX and _store_reader_supported():
     NATIVE_INBOX, INBOX_FALLBACK = True, None
 
+if NATIVE_INBOX and os.name == "nt":
+    # On a cold Windows process, parallel profile opens can race Hermes's first
+    # import of utils.files and drop a profile from the Inbox with KeyError('utils').
+    try:
+        from utils import fast_safe_load  # noqa: F401
+    except ImportError:
+        pass  # Older Hermes readers don't use this loader.
+
 
 def open_session_db(path):
     """A read-only handle on a profile's state.db with SessionDB's read methods: SessionDB itself while Hermes
