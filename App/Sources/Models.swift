@@ -799,6 +799,16 @@ struct RunEvent {
     var isProgress: Bool { name == "status" && raw["progress"] as? Bool == true }
 }
 
+/// What one device wants to hear about. The bridge keeps it per device and decides every push with it.
+struct PushPrefs: Codable, Equatable {
+    var replies = true
+    var failures = true
+    var approvals = true
+    var tasks = true
+
+    var body: [String: Bool] { ["replies": replies, "failures": failures, "approvals": approvals, "tasks": tasks] }
+}
+
 struct BridgeCapabilities: Decodable {
     let features: [String]
     let deviceID: String
@@ -813,6 +823,9 @@ struct BridgeCapabilities: Decodable {
     var autoProjects: Bool { features.contains("auto_projects_v1") }
     /// The bridge keeps a backup of unsent drafts (`/m/drafts`).
     var drafts: Bool { features.contains("drafts_v1") }
+    /// The bridge announces every finished turn itself (any origin), knows the chat on screen, keeps the badge and
+    /// per-category choices. The app then posts no local notification of its own for those events.
+    var announces: Bool { features.contains("push_v2") }
     /// This bridge install's own id: the same Mac whatever address or sign-in reaches it. Older bridges don't send it.
     var bridgeID: String? = nil
     enum CodingKeys: String, CodingKey {

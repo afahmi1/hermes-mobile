@@ -1137,7 +1137,7 @@ struct HMUnavailable<Actions: View>: View {
                 if mark {
                     GodfireMark().frame(width: 64).padding(.bottom, HMDesign.micro).accessibilityHidden(true)
                 } else {
-                    Image(systemName: symbol).font(.system(.largeTitle, weight: .light)).foregroundStyle(Thermocline.text3)
+                    HMIcon(symbol, relativeTo: .largeTitle).font(.system(.largeTitle, weight: .light)).foregroundStyle(Thermocline.text3)
                         .padding(.bottom, HMDesign.micro).accessibilityHidden(true)
                 }
                 Text(title).font(.title3.weight(.semibold)).tracking(-0.3).foregroundStyle(Thermocline.text)
@@ -1160,7 +1160,7 @@ struct HMUnavailable<Actions: View>: View {
                         Text(title)
                     }
                 } else {
-                    Label(title, systemImage: symbol)
+                    Label { Text(title) } icon: { HMIcon(symbol, relativeTo: .largeTitle) }
                 }
             } description: {
                 if let message { Text(message) }

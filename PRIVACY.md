@@ -1,6 +1,6 @@
 # Prometheus privacy policy
 
-Last updated: November 28, 2026
+Last updated: November 30, 2026
 
 Prometheus is an iPhone app for talking to Hermes Agent, an AI agent you run on your own computer. This policy explains what the app does with your information.
 
@@ -17,7 +17,7 @@ When you sign in to your gateway, Prometheus sends it:
 - the messages you type, and any photos, files or videos you attach
 - your choices in the app, such as which model or chat to use
 - a device name and a sign-in token so the gateway knows it is your phone
-- if you allow notifications, a push token so your gateway can tell you when a reply is ready
+- if you allow notifications, a push token so your gateway can tell you when a reply is ready, which chat you have open (so that chat doesn't notify), and which kinds of notification you want
 
 Everything goes over an encrypted HTTPS connection to the address you enter. Prometheus asks you to agree to this before you first sign in.
 
@@ -35,7 +35,7 @@ Prometheus keeps a cached copy of recent chats, your drafts and messages waiting
 
 - Camera: only when you take a photo to attach to a message. Photos you pick from your library are shared with the app one at a time by iOS, without library access.
 - Local network: to reach a gateway on your home network.
-- Notifications: to tell you when a reply is ready or Hermes needs your approval.
+- Notifications: to tell you when a reply is ready, a run failed, a long task finished, or Hermes needs your approval or has a question. If you set up push notifications, your gateway sends them through Apple Push Notification service. Each one carries the chat's title and the first line of the reply, error or question, encrypted in transit to Apple and on to your iPhone. iOS shows that text on a locked phone only if you allow notification previews there.
 
 You can turn any of these off in iOS Settings.
 

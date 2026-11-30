@@ -202,15 +202,15 @@ struct ChatListView: View {
     private var selectionActions: some View {
         HStack {
             Button { requestBatchArchive() } label: {
-                Label(filter == .archived ? "Unarchive" : "Archive", systemImage: "archivebox")
+                Label(filter == .archived ? "Unarchive" : "Archive", icon: filter == .archived ? .unarchive : .archive)
                     .hmTouchTarget()
             }
             Spacer()
             if batchBusy { ProgressView().controlSize(.small); Spacer() }
             Menu {
-                Button("Pin", systemImage: "pin") { Task { await batch(["pinned": true]) } }
-                Button("Unpin", systemImage: "pin.slash") { Task { await batch(["pinned": false]) } }
-            } label: { Label("Pin options", systemImage: "pin").hmTouchTarget() }
+                Button { Task { await batch(["pinned": true]) } } label: { Label("Pin", menuIcon: .pin) }
+                Button { Task { await batch(["pinned": false]) } } label: { Label("Unpin", menuIcon: .pinOff) }
+            } label: { Label("Pin options", icon: .pin).hmTouchTarget() }
         }
         .padding(.horizontal, HMDesign.gutter).frame(minHeight: HMDesign.touch).hmBar(.none)
         .disabled(batchBusy || selection.isEmpty)
@@ -260,7 +260,7 @@ struct ChatListView: View {
             if let error, !(sessions.isEmpty && results == nil) {
                 // Cached or partial rows stay visible; say what failed and offer the existing refresh.
                 VStack(alignment: .leading, spacing: HMDesign.micro) {
-                    Label(error, systemImage: "wifi.exclamationmark")
+                    Label(error, icon: .macOff)
                     if let lastSync { Text("Last synced \(lastSync, style: .relative) ago").font(.footnote) }
                     Button("Try again") { Task { await reload() } }
                         .buttonStyle(.borderless)
@@ -316,7 +316,7 @@ struct ChatListView: View {
     private var emptyState: some View {
         let title: String, detail: String, symbol: String
         switch filter {
-        case .archived: (title, detail, symbol) = ("No archived chats", "Chats you archive show up here. You can unarchive them any time.", "archivebox")
+        case .archived: (title, detail, symbol) = ("No archived chats", "Chats you archive show up here. You can unarchive them any time.", PrometheusIcon.archive.symbol)
         case .telegram: (title, detail, symbol) = ("No Telegram chats", "Telegram chats appear here after this bot saves them in Hermes.", "bubble.left")
         case .desktop: (title, detail, symbol) = ("No Hermes app chats", "Chats started in the Hermes app on your Mac show up here.", "bubble.left")
         case .all: (title, detail, symbol) = ("Nothing here yet", "Chats and automated runs show up here once Hermes records them.", "tray")
@@ -329,7 +329,7 @@ struct ChatListView: View {
     }
 
     private func failureState(_ message: String) -> some View {
-        HMUnavailable(title: "Can't load chats", symbol: "wifi.exclamationmark", message: message) {
+        HMUnavailable(title: "Can't load chats", symbol: PrometheusIcon.macOff.symbol, message: message) {
             Button("Try again") { Task { await reload() } }.disabled(loading).hmButton(.quiet)
         }
     }
@@ -436,22 +436,21 @@ struct ChatListView: View {
                 Button {
                     requestArchive(s)
                 } label: {
-                    Label(s.archived == true ? "Unarchive" : "Archive", systemImage: "archivebox")
+                    Label(s.archived == true ? "Unarchive" : "Archive", menuIcon: s.archived == true ? .unarchive : .archive)
                 }.tint(HMDesign.link)
             }
             .swipeActions(edge: .leading) {
                 Button {
                     Task { await setFlag(s, "pinned", !(s.pinned ?? false)) }
                 } label: {
-                    Label(s.pinned == true ? "Unpin" : "Pin", systemImage: s.pinned == true ? "pin.slash" : "pin")
+                    Label(s.pinned == true ? "Unpin" : "Pin", menuIcon: s.pinned == true ? .pinOff : .pin)
                 }.tint(HMDesign.caution)
             }
             .contextMenu {
                 Button {
                     Task { await setFlag(s, "pinned", !(s.pinned ?? false)) }
                 } label: {
-                    Label(s.pinned == true ? "Unpin" : "Pin",
-                          systemImage: s.pinned == true ? "pin.slash" : "pin")
+                    Label(s.pinned == true ? "Unpin" : "Pin", menuIcon: s.pinned == true ? .pinOff : .pin)
                 }
                 Button {
                     beginSelection()
@@ -469,8 +468,7 @@ struct ChatListView: View {
                 Button {
                     requestArchive(s)
                 } label: {
-                    Label(s.archived == true ? "Unarchive" : "Archive",
-                          systemImage: s.archived == true ? "tray.and.arrow.up" : "archivebox")
+                    Label(s.archived == true ? "Unarchive" : "Archive", menuIcon: s.archived == true ? .unarchive : .archive)
                 }
             }
         }
@@ -883,10 +881,10 @@ struct SessionRow: View {
                     let pins = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
                     pins {
                         if session.pinned == true {
-                            Label("Pinned", systemImage: "pin.fill")
+                            Label("Pinned", icon: .pinFilled, relativeTo: .footnote)
                         }
                         if session.pinnedMessages > 0 {
-                            Label(session.pinnedMessages == 1 ? "1 pinned message" : "\(session.pinnedMessages) pinned messages", systemImage: "pin.circle.fill")
+                            Label(session.pinnedMessages == 1 ? "1 pinned message" : "\(session.pinnedMessages) pinned messages", icon: .pin, relativeTo: .footnote)
                         }
                     }
                     .font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
@@ -1037,7 +1035,7 @@ struct RenameChatSheet: View {
                         Task { await suggest() }
                     } label: {
                         HStack {
-                            Label(suggesting ? "Thinking of a name…" : "Suggest a name", systemImage: "sparkles")
+                            Label(suggesting ? "Thinking of a name…" : "Suggest a name", icon: .spark)
                             if suggesting { Spacer(); ProgressView() }
                         }
                     }

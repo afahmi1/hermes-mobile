@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
@@ -53,7 +54,7 @@ struct SettingsView: View {
                         HStack(spacing: 14) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous).fill(HMDesign.accent.opacity(0.16))
-                                Image(systemName: "desktopcomputer").font(.title3).foregroundStyle(HMDesign.accent)
+                                PIcon(.mac, relativeTo: .title3).foregroundStyle(HMDesign.accent)
                             }
                             .frame(width: 44, height: 44)
                             VStack(alignment: .leading, spacing: 2) {
@@ -72,15 +73,22 @@ struct SettingsView: View {
                 AppearanceSection()
                 Section(header: HMHeader("Hermes")) {
                     NavigationLink { SettingsBotsList() } label: {
-                        SettingsRow("Bots", "person.2.fill", .indigo, value: botsSummary)
+                        SettingsRow("Bots", PrometheusIcon.botFilled.symbol, .indigo, value: botsSummary)
                     }
                     .accessibilityIdentifier("settings.bots")
                     .accessibilityHint("Shows every bot and whether it is reachable")
                     if capabilities?.addons == true {
                         NavigationLink { AddonsView(profile: "default") } label: {
-                            SettingsRow("Add-ons", "puzzlepiece.extension.fill", .teal, value: "Skills, plugins, MCP")
+                            SettingsRow("Add-ons", PrometheusIcon.puzzleFilled.symbol, .teal, value: "Skills, plugins, MCP")
                         }
                         .accessibilityHint("Browse and install Skills Hub skills, plugins and MCP servers")
+                    }
+                    if capabilities?.announces == true {
+                        NavigationLink { NotificationSettingsView() } label: {
+                            SettingsRow("Notifications", "bell.badge.fill", .red)
+                        }
+                        .accessibilityIdentifier("settings.notifications")
+                        .accessibilityHint("Choose which notifications this phone gets")
                     }
                     if let caps = capabilities, caps.features.contains("device_grants") {
                         NavigationLink { DeviceAccessView(capabilities: caps) } label: {
@@ -198,6 +206,81 @@ private struct DraftsSection: View {
     }
 }
 
+/// What this phone hears about. The Mac keeps the choice per device and applies it to every push, so turning
+/// replies off here doesn't change what an iPad signed in to the same Mac gets.
+struct NotificationSettingsView: View {
+    @State private var prefs: PushPrefs?
+    @State private var error: String?
+    @State private var saveSeq = 0
+    @State private var systemStatus: UNAuthorizationStatus = .authorized
+    @State private var badgeDisabled = false
+
+    var body: some View {
+        Form {
+            if systemStatus == .denied {
+                Section {
+                    Label("Notifications are turned off for Prometheus in iOS Settings.", systemImage: "bell.slash.fill")
+                        .foregroundStyle(.secondary)
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Open iOS Settings") { UIApplication.shared.open(url) }
+                    }
+                }.hmRows()
+            } else if badgeDisabled {
+                Section {
+                    Label("Badges are off in iOS Settings, so the app icon won't show unread chats.", systemImage: "app.badge")
+                        .foregroundStyle(.secondary)
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Open iOS Settings") { UIApplication.shared.open(url) }
+                    }
+                }.hmRows()
+            }
+            if let prefs {
+                Section {
+                    toggle("Replies", "A chat's reply finished, wherever you sent it from", \.replies, prefs)
+                    toggle("Failures", "A run stopped before it could finish", \.failures, prefs)
+                    toggle("Approvals and questions", "Hermes is waiting on you. These break through Focus.", \.approvals, prefs)
+                    toggle("Long tasks", "A background job, subagent or scheduled task finished", \.tasks, prefs)
+                } footer: {
+                    Text("Notifications come from your Mac, so they arrive whether or not the app is open. The chat you are reading never notifies. The app icon shows how many chats have news you haven't opened.")
+                }.hmRows()
+            } else if let error {
+                Section { Text(error).foregroundStyle(.secondary) }.hmRows()
+            } else {
+                Section { ProgressView() }.hmRows()
+            }
+        }
+        .hmCanvas()
+        .navigationTitle("Notifications")
+        .task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            systemStatus = settings.authorizationStatus
+            badgeDisabled = settings.authorizationStatus == .authorized && settings.badgeSetting == .disabled
+            do { prefs = try await API.shared.pushPrefs() } catch { self.error = "Couldn't reach your Mac. Try again in a moment." }
+        }
+    }
+
+    private func toggle(_ title: String, _ detail: String, _ key: WritableKeyPath<PushPrefs, Bool>, _ current: PushPrefs) -> some View {
+        Toggle(isOn: Binding(get: { current[keyPath: key] }, set: { on in
+            var next = current
+            next[keyPath: key] = on
+            prefs = next
+            saveSeq &+= 1
+            let seq = saveSeq
+            Task {
+                // The Mac's answer is what it will apply; ignore stale answers if another toggle ran since.
+                let saved = try? await API.shared.setPushPrefs(next)
+                guard seq == saveSeq else { return }
+                prefs = saved ?? current
+            }
+        })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 #if DEBUG
 /// Screenshot QA (debug builds only): `-HMSettingsScroll accent` or `thinking` scrolls to that control at launch.
 private struct SettingsScrollHook: ViewModifier {
@@ -227,7 +310,14 @@ struct SettingsRow: View {
     }
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+            Group {
+                if let icon = PrometheusIcon(symbol: symbol) {
+                    Image.prometheus(icon).resizable().scaledToFit().frame(width: 19, height: 19)
+                } else {
+                    Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
+                }
+            }
+            .foregroundStyle(.white)
                 .frame(width: 28, height: 28)
                 .background(tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             Text(title)
@@ -286,7 +376,7 @@ private struct GatewayRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: HMDesign.medium) {
-            Image(systemName: "server.rack")
+            PIcon(.mac)
                 .foregroundStyle(isCurrent ? HMDesign.accent : HMDesign.text2)
                 .frame(width: 28)
                 .accessibilityHidden(true)
@@ -315,7 +405,7 @@ private struct SettingsBotsList: View {
         List {
             if let e = app.loadError {
                 VStack(alignment: .leading, spacing: HMDesign.small) {
-                    Label(e, systemImage: "wifi.exclamationmark").foregroundStyle(HMDesign.text2)
+                    Label(e, icon: .macOff).foregroundStyle(HMDesign.text2)
                     Button("Try again") { Task { await app.refreshBots() } }.hmTouchTarget()
                 }
             }

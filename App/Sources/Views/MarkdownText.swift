@@ -8,6 +8,8 @@ extension Notification.Name {
     static let hermesCopied = Notification.Name("hermesCopied")
     /// Posted after the app returns from the background and its connections were reset.
     static let hermesForeground = Notification.Name("hermesForeground")
+    /// Posted when a notification tap opens a chat, so an already-open chat still refreshes and jumps to the latest.
+    static let hermesNotificationOpened = Notification.Name("hermesNotificationOpened")
     /// A file path in a reply was tapped; the chat downloads it through the bridge and opens Quick Look.
     static let hermesOpenPath = Notification.Name("hermesOpenPath")
 }

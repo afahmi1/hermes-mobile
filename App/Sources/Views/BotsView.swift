@@ -9,7 +9,7 @@ struct BotsView: View {
             List {
                 if let e = app.loadError {
                     VStack(alignment: .leading, spacing: HMDesign.small) {
-                        Label(e, systemImage: "wifi.exclamationmark").foregroundStyle(HMDesign.text2)
+                        Label(e, icon: .macOff).foregroundStyle(HMDesign.text2)
                         Button("Try again") { Task { await app.refreshBots() } }.hmTouchTarget()
                     }.hmRows()
                 } else if !app.botsLoaded {
@@ -92,7 +92,7 @@ struct BotDetailView: View {
                 }
                 if addons {
                     NavigationLink { AddonsView(profile: bot.id, botName: bot.name) } label: {
-                        Label("Browse Add-ons", systemImage: "puzzlepiece.extension")
+                        Label("Browse Add-ons", icon: .puzzle)
                     }
                 }
                 ForEach(skills, id: \.self) { name in
