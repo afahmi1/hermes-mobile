@@ -267,4 +267,4 @@ were made in sequence. The first one waited for the digest; the other three reus
 | Slide deck | Titles in order and the first slide's speaker note | Launch plan, Timeline, Risks; "Mention the waitlist": both models |
 
 In the deck run, the status race above failed that digest. Claude read the file itself with the toolbox it was
-told about, and still answered correctly. The race is fixed and covered by a test.
+told about, and still answered correctly. The race is fixed and covered by a test. Rerun on the fix, the digest finished, the phone showed "Preparing document: reading 48%", and Claude answered from the digest with no tool calls (34 s).
