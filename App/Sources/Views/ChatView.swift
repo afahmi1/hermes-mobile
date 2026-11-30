@@ -166,7 +166,7 @@ struct ChatScreen: View {
                             let anchor = chat.items.first?.id
                             Task {
                                 await chat.loadOlder()
-                                if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                                if let anchor { await bringIntoView(anchor, anchor: .top, proxy: proxy, animated: false) }
                             }
                         }
                         .font(HMDesign.metadata).frame(minHeight: HMDesign.touch).disabled(chat.loadingOlder)
@@ -1074,12 +1074,24 @@ struct ChatScreen: View {
         }
     }
 
+    /// Scrolls a row into view in a way iOS 27 honors: first move near it by its place in the list so the lazy stack
+    /// draws it, then scrollTo(id) twice (the second after the rows around it have measured themselves).
+    private func bringIntoView(_ itemID: String, anchor: UnitPoint, proxy: ScrollViewProxy, animated: Bool = true) async {
+        if let index = chat.items.firstIndex(where: { $0.id == itemID }), chat.items.count > 1 {
+            scroller.approach(fraction: Double(index) / Double(chat.items.count - 1))
+            await Task.yield()
+        }
+        proxy.scrollTo(itemID, anchor: anchor)
+        try? await Task.sleep(for: .milliseconds(120))
+        withAnimation(animated && !reduceMotion ? .easeInOut(duration: 0.25) : nil) { proxy.scrollTo(itemID, anchor: anchor) }
+    }
+
     /// Load earlier pages until a stored message is here, scroll it to the middle and flash it. False when it's gone.
     @discardableResult
     private func reveal(_ itemID: String, proxy: ScrollViewProxy) async -> Bool {
         followLatest = false
         guard await chat.reveal(itemID: itemID) else { return false }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo(itemID, anchor: .center) }
+        await bringIntoView(itemID, anchor: .center, proxy: proxy)
         highlighted = itemID
         Task {
             try? await Task.sleep(for: .seconds(1.6))

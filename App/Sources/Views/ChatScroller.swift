@@ -105,6 +105,19 @@ final class ChatScroller {
         return true
     }
 
+    /// Moves near a row the lazy stack hasn't drawn yet, by its place in the list, so the row exists before a
+    /// scrollTo(id). iOS 27 ignores scrollTo to a row that isn't realized and leaves the list where it was, which is
+    /// how a pinned-message jump or Find could land on nothing. False when the scroll view isn't known yet.
+    @discardableResult func approach(fraction: Double) -> Bool {
+        guard let s = scrollView else { return false }
+        settling?.cancel()
+        let top = -s.adjustedContentInset.top
+        let y = top + CGFloat(min(max(fraction, 0), 1)) * max(0, end(s) - top)
+        s.setContentOffset(CGPoint(x: s.contentOffset.x, y: y), animated: false)
+        s.layoutIfNeeded()
+        return true
+    }
+
     func cancel() {
         settling?.cancel()
         pending = nil
