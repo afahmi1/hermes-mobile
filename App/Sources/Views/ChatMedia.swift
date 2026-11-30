@@ -181,7 +181,9 @@ enum FileImport {
         }
         // The extension can lie (a HEIC saved as .jpg) or name a format ImageIO knows better (DNG, AVIF, TIFF).
         // For anything that claims to be an image, the bytes decide the type and the extension follows.
-        if type?.conforms(to: .image) ?? false, let real = ChatMedia.imageType(at: url), real != type {
+        // DNG is TIFF inside: a raw file ImageIO only reads as TIFF keeps its DNG name and type.
+        if type?.conforms(to: .image) ?? false, let real = ChatMedia.imageType(at: url), real != type,
+           !(type?.conforms(to: .rawImage) == true && real == .tiff) {
             type = real
             name = ChatMedia.renamed(name, to: real)
         }

@@ -42,6 +42,18 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 73, items: [
+            WhatsNewItem(symbol: "icloud.and.arrow.up", text: "Big files keep uploading after you leave the app"),
+            WhatsNewItem(symbol: "mic", text: "Record a voice message from the + menu"),
+            WhatsNewItem(symbol: "doc.viewfinder", text: "Scan documents into a multi-page PDF"),
+            WhatsNewItem(symbol: "folder", text: "Attach whole folders; they go up zipped"),
+            WhatsNewItem(symbol: "hand.draw", text: "Drag files, photos, links or text onto a chat"),
+            WhatsNewItem(symbol: "doc.on.clipboard", text: "Paste any copied file, video, PDF or photo"),
+            WhatsNewItem(symbol: "icloud.and.arrow.down", text: "See iCloud download progress while attaching"),
+            WhatsNewItem(symbol: "photo.stack", text: "Every iPhone photo, video and audio format sends as is"),
+            WhatsNewItem(symbol: "square.stack.3d.up", text: "Bursts, Portrait depth and spatial video are described"),
+            WhatsNewItem(symbol: "film", text: "Attachments show video frames and document pages"),
+        ]),
         WhatsNewRelease(build: 72, items: [
             WhatsNewItem(symbol: "doc.on.clipboard", text: "Pasted text opens to read first, with Copy"),
             WhatsNewItem(symbol: "photo.on.rectangle", text: "Photos upload at full size, exactly as taken"),

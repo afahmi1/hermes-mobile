@@ -114,8 +114,47 @@ enum MediaImportTests {
         try originalPhotos()
         try fullSizeBatches()
         try attachmentFixes(directory)
+        try iPhoneFormatsAccepted(directory)
         print("Media import decode, paste split, source types and budget boundaries passed")
     }
+    /// Every iPhone format, from the real samples, through the Files/paste/drop path: accepted, the right MIME and
+    /// extension, the bytes untouched (a Mac that takes originals), a sample with no extension recognised by its
+    /// bytes, and pasteboard type lists choose the file (photos and videos included) over generic types.
+    static func iPhoneFormatsAccepted(_ directory: URL) throws {
+        guard let root = ProcessInfo.processInfo.environment["HM_FIXTURES"] else {
+            print("SKIPPED iPhone formats: HM_FIXTURES not set"); return
+        }
+        for format in MediaFormats.iPhone {
+            let sample = URL(fileURLWithPath: root).appendingPathComponent("sample." + (format.ext == "jpg" ? "jpeg" : format.ext))
+            let named = directory.appendingPathComponent("IMG_0001." + format.ext)
+            try? FileManager.default.removeItem(at: named)
+            try FileManager.default.copyItem(at: sample, to: named)
+            let a = try FileImport.attachment(from: named, maxBytes: 64 << 20, uploadMax: 2 << 30, originals: true)
+            precondition(a.mime == format.mime, "\(format.ext): sent as \(a.mime)")
+            precondition((a.filename as NSString).pathExtension.lowercased() == format.ext
+                         || (format.ext == "heif" && a.filename.hasSuffix(".heic")),
+                         "\(format.ext): named \(a.filename)")
+            let sent = try Data(contentsOf: a.fileURL!), original = try Data(contentsOf: sample)
+            precondition(sent == original, "\(format.ext): bytes changed")
+            UploadFiles.discard([a])
+            // No extension at all (a dropped or pasted item without a name): the bytes decide.
+            let bare = directory.appendingPathComponent("pasted-\(format.ext)")
+            try? FileManager.default.removeItem(at: bare)
+            try FileManager.default.copyItem(at: sample, to: bare)
+            if let b = try? FileImport.attachment(from: bare, maxBytes: 64 << 20, uploadMax: 2 << 30, originals: true) {
+                precondition(!(b.filename as NSString).pathExtension.isEmpty || format.ext == "dng",
+                             "\(format.ext): no extension for a bare file (\(b.filename))")
+                UploadFiles.discard([b])
+            }
+        }
+        precondition(PastedFile.type(in: ["public.data", "public.heic", "public.jpeg"]) == .heic, "paste picks the original")
+        precondition(PastedFile.type(in: ["public.utf8-plain-text"]) == nil)
+        precondition(PastedFile.type(in: ["com.apple.quicktime-movie"]) == .quickTimeMovie, "paste takes a video")
+        precondition(PastedFile.type(in: ["com.adobe.pdf"]) == .pdf, "paste takes a PDF")
+        precondition(PastedFile.type(in: ["public.folder"]) == .folder, "drop takes a folder")
+        print("iPhone formats: \(MediaFormats.iPhone.count) accepted from Files, paste and drop with their original bytes")
+    }
+
     /// A large, per-pixel-noise PNG: uncompressible, like a real photo or dense screenshot.
     /// The full-quality path: a 48 MP-class photo with a sideways orientation flag and GPS must arrive at full
     /// size, turned upright, with the location removed; fifteen of them must all fit the upload limit.
@@ -300,9 +339,11 @@ enum MediaImportTests {
         let plain = try FileImport.coordinated(liar) { local, filename, zipped in (filename, zipped, try Data(contentsOf: local)) }
         precondition(plain.0 == "IMG_0042.jpg" && !plain.1 && plain.2 == tiffData as Data)
 
-        // A copied PDF on the pasteboard is a file; text and pictures are not.
+        // A copied PDF on the pasteboard is a file, and so is a picture (read as its own file so a HEIC stays HEIC);
+        // text never is. (A pasteboard that also holds text pastes the text: the composer checks that first.)
         precondition(PastedFile.type(in: ["com.adobe.pdf"]) == .pdf)
-        precondition(PastedFile.type(in: ["public.utf8-plain-text", "public.png"]) == nil)
+        precondition(PastedFile.type(in: ["public.utf8-plain-text", "public.png"]) == .png)
+        precondition(PastedFile.type(in: ["public.utf8-plain-text", "public.png"], images: false) == nil)
         precondition(PastedFile.type(in: ["dyn.ah62d4rv4gu8y", "public.url"]) == nil)
         print("Attachment fixes: photo-only message cap, names, real image types, 50 MP fallback, file thumbnails, packages, pasted files")
     }

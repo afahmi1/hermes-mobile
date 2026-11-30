@@ -498,6 +498,21 @@ struct ChatScreen: View {
         } message: { Text(mediaCapabilities?.video == true ? "A clip includes audio and may be processed by the gateway’s video provider. Frames are still images you can review before sending." : "This gateway accepts still images. Review and remove frames before sending. Frames contain no audio.") }
             .onDisappear { discardVideo() }
             .sheet(isPresented: $showVoice) { VoiceRecorderSheet { attachRecording($0) } }
+            #if DEBUG
+            // Screenshot QA: `-HMDemoVoice 1` opens the recorder; `-HMDemoMedia <folder>` stages its samples as chips.
+            .task {
+                guard DemoMode.isOn else { return }
+                if UserDefaults.standard.bool(forKey: "HMDemoVoice") { showVoice = true }
+                if let folder = UserDefaults.standard.string(forKey: "HMDemoMedia") {
+                    let samples: [(String, String)] = [("sample.mov", "Video 2026-11-29 09.41.mov"), ("sample.m4a", "Voice 2026-11-29 09.41.m4a"),
+                                                       ("sample.pdf", "Scan 2026-11-29 09.41.pdf"), ("sample.heics", "IMG_0412.heics")]
+                    chat.draftAttachments = samples.compactMap { file, name in
+                        let url = URL(fileURLWithPath: folder).appendingPathComponent(file)
+                        return try? UploadFiles.adopt(url, filename: name, mime: MediaFormats.mime(for: MediaFormats.type(forFilename: name), filename: name), move: false)
+                    }
+                }
+            }
+            #endif
             .fullScreenCover(isPresented: $showScanner) {
                 DocumentScanner { pages in
                     showScanner = false
@@ -973,7 +988,27 @@ struct ChatScreen: View {
     }
 
     private var attachmentMenu: some View {
-        Menu {
+        Menu { attachmentMenuItems } label: {
+            Group {
+                if preparingMedia { ProgressView() }
+                else { Image(systemName: "plus.circle").font(.title2) }
+            }
+            .hmTouchTarget()
+        }
+        .disabled(attachmentLimitReached || preparingMedia)
+        .accessibilityLabel(preparingMedia ? "Preparing attachment" : "Add attachment")
+        #if DEBUG
+        // Screenshot QA with the Mac locked (no taps): `-HMDemoAttachMenu 1` shows the + menu's items in a sheet.
+        .sheet(isPresented: .constant(DemoMode.isOn && UserDefaults.standard.bool(forKey: "HMDemoAttachMenu"))) {
+            VStack(alignment: .leading, spacing: 0) { attachmentMenuItems }
+                .labelStyle(.titleAndIcon).buttonStyle(.borderless)
+                .frame(maxWidth: .infinity, alignment: .leading).padding()
+                .presentationDetents([.height(300)])
+        }
+        #endif
+    }
+
+    @ViewBuilder private var attachmentMenuItems: some View {
             if imagesAvailable || mediaCapabilities?.video == true {
                 Button { showPicker = true } label: {
                     Label(imagesAvailable ? "Photo or video" : "Video", systemImage: "photo.on.rectangle")
@@ -989,15 +1024,6 @@ struct ChatScreen: View {
                 Button { showVoice = true } label: { Label("Record voice", systemImage: "mic") }
                     .accessibilityHint("Hold to record, slide left to cancel")
             }
-        } label: {
-            Group {
-                if preparingMedia { ProgressView() }
-                else { Image(systemName: "plus.circle").font(.title2) }
-            }
-            .hmTouchTarget()
-        }
-        .disabled(attachmentLimitReached || preparingMedia)
-        .accessibilityLabel(preparingMedia ? "Preparing attachment" : "Add attachment")
     }
 
     /// Worth offering the full editor. Byte counts and a bounded scan: counting characters or building the

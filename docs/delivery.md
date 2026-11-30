@@ -94,8 +94,14 @@ Files over 8 MB don't ride inside the message. The phone keeps the file in its o
 4. The message then carries `{filename, mime, upload_id}` instead of base64. The bridge hard-links the finished file
    into the bot's staging folder (no second copy) and Hermes reads it by path.
 
-Wi-Fi to cellular, a Tailscale blip or the Mac waking up: the phone waits 2 s to 30 s, asks for the offset, and
-continues. The limit per file is `HERMES_MOBILE_UPLOAD_MAX_BYTES` (default 2 GB). The bridge refuses up front if the
+Each chunk is an upload task on a background `URLSession`: when the app leaves the screen or iOS ends it, the
+system keeps sending, wakes the app for each finished chunk, and the next chunk is queued from the offset the Mac
+answered. On the next open the send announces the upload again, gets the Mac's real offset (or "complete") and goes
+on. Swiping the app away in the app switcher stops background transfers (an iOS rule); the next open resumes from
+the Mac's offset.
+
+Wi-Fi to cellular, a Tailscale blip or the Mac waking up: the phone waits 2 s to 30 s, sends the chunk again (a 409
+then gives the real offset), and continues. The limit per file is `HERMES_MOBILE_UPLOAD_MAX_BYTES` (default 2 GB). The bridge refuses up front if the
 Mac doesn't have room. Unfinished uploads are removed after 24 hours; the phone removes its copies after 30 days.
 For videos the app also offers **Send the original video file**: the recording exactly as made, no re-encoding.
 
