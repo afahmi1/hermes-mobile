@@ -75,6 +75,11 @@ struct ChatScreen: View {
     @State private var showPicker = false
     @State private var showFilePicker = false
     @State private var showCamera = false
+    @State private var showVoice = false
+    @State private var showScanner = false
+    @State private var dropTargeted = false
+    /// iCloud downloads and long imports: what is being fetched and how far it got.
+    @State private var intake = MediaIntake()
     @State private var preparingMedia = false
     @State private var pickedVideo: URL?
     @State private var chooseVideo = false
@@ -439,7 +444,8 @@ struct ChatScreen: View {
                       preferredItemEncoding: .current)
             .task(id: pickerItems) { if !pickerItems.isEmpty { await importPicked(pickerItems) } }
             // .package: Pages, Keynote and Numbers documents and .rtfd are folders on disk; they go up zipped.
-            .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.data, .package], allowsMultipleSelection: true) { result in
+            // .folder: a folder is zipped on the phone and attached as name.zip.
+            .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.data, .package, .folder], allowsMultipleSelection: true) { result in
             importFiles(result)
         }
             .sheet(isPresented: $showCamera) {
@@ -483,6 +489,67 @@ struct ChatScreen: View {
             Button("Cancel", role: .cancel) { discardVideo() }
         } message: { Text(mediaCapabilities?.video == true ? "A clip includes audio and may be processed by the gateway’s video provider. Frames are still images you can review before sending." : "This gateway accepts still images. Review and remove frames before sending. Frames contain no audio.") }
             .onDisappear { discardVideo() }
+            .sheet(isPresented: $showVoice) { VoiceRecorderSheet { attachRecording($0) } }
+            .fullScreenCover(isPresented: $showScanner) {
+                DocumentScanner { pages in
+                    showScanner = false
+                    guard let pages, !pages.isEmpty else { return }
+                    do { importFileURLs([try ScanPDF.write(pages)], owned: true) }
+                    catch { chat.error = "The scan couldn't be saved as a PDF. Try scanning again." }
+                }.ignoresSafeArea()
+            }
+            // Anything dragged in from Files, Photos, Safari or another app: files attach, text and links go in the box.
+            .onDrop(of: [.item], isTargeted: $dropTargeted) { providers in
+                acceptDrop(providers)
+                return true
+            }
+            .overlay {
+                if dropTargeted {
+                    RoundedRectangle(cornerRadius: 18).strokeBorder(HMDesign.accent, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
+                        .padding(6).allowsHitTesting(false)
+                        .accessibilityLabel("Drop to attach")
+                }
+            }
+    }
+
+    /// Dropped items: files attach like Files picks; text and links join the message box.
+    private func acceptDrop(_ providers: [NSItemProvider]) {
+        let account = app.inboxAccount
+        intake.begin("Adding \(providers.count == 1 ? "the dropped item" : "\(providers.count) dropped items")")
+        Task {
+            let dropped = await DropIntake.resolve(providers)
+            intake.end()
+            guard account == app.inboxAccount else {
+                for url in dropped.files { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+                return
+            }
+            if !dropped.texts.isEmpty {
+                let added = dropped.texts.joined(separator: "\n")
+                chat.draft = chat.draft.isEmpty ? added : chat.draft + (chat.draft.hasSuffix("\n") ? "" : "\n") + added
+            }
+            if !dropped.files.isEmpty { importFileURLs(dropped.files, owned: true) }
+            if dropped.failed > 0 { chat.error = "\(dropped.failed) dropped \(dropped.failed == 1 ? "item" : "items") couldn't be read." }
+        }
+    }
+
+    /// A voice recording from the in-app recorder, attached as audio. The Mac transcribes it.
+    private func attachRecording(_ url: URL) {
+        let account = app.inboxAccount
+        let uploads = mediaCapabilities?.maxUploadBytes != nil
+        Task {
+            defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+            do {
+                let audio = try await Task.detached(priority: .userInitiated) { try VoiceRecorder.attachment(from: url, uploads: uploads) }.value
+                appendMedia([audio], account: account)
+            } catch { chat.error = error.localizedDescription }
+        }
+    }
+
+    /// A Portrait photo's depth map and matte, as PNGs beside it. Only when the bot takes images.
+    private func portraitExtras(_ data: Data, for photo: SendAttachment) async -> [SendAttachment] {
+        guard imagesAvailable else { return [] }
+        let name = photo.filename
+        return await Task.detached(priority: .utility) { PhotoExtras.attachments(for: data, named: name) }.value
     }
 
     private var titleBlock: some View {
@@ -585,7 +652,7 @@ struct ChatScreen: View {
     }
 
     private var attachmentLimitReached: Bool {
-        chat.draftAttachments.count >= ChatMedia.maxAttachments || chat.draftAttachments.contains { $0.mime == "video/mp4" }
+        chat.draftAttachments.count >= ChatMedia.maxAttachments || chat.draftAttachments.contains(where: \.isClip)
     }
 
     private var previewPresented: Binding<Bool> {
@@ -714,6 +781,7 @@ struct ChatScreen: View {
             if !chat.outgoing.isEmpty { OutboxTray(chat: chat) }
             scheduledTray
             if let replaced = chat.replacedDraft { ReplacedDraftBar(chat: chat, replaced: replaced) }
+            ImportProgressRow(intake: intake)
             draftShelf
             if chat.isRunning, let notice = chat.runtimeNotice {
                 Text(notice).font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
@@ -904,10 +972,14 @@ struct ChatScreen: View {
                 }
             }
             if imagesAvailable, UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button { openCamera() } label: { Label("Take photo", systemImage: "camera") }
+                Button { openCamera() } label: { Label("Take photo or video", systemImage: "camera") }
             }
             if filesAvailable {
-                Button { showFilePicker = true } label: { Label("Choose file", systemImage: "doc") }
+                Button { showFilePicker = true } label: { Label("Choose file or folder", systemImage: "folder") }
+                Button { showScanner = true } label: { Label("Scan document", systemImage: "doc.viewfinder") }
+                    .disabled(!DocumentScanner.isSupported)
+                Button { showVoice = true } label: { Label("Record voice", systemImage: "mic") }
+                    .accessibilityHint("Hold to record, slide left to cancel")
             }
         } label: {
             Group {
@@ -1166,12 +1238,18 @@ struct ChatScreen: View {
         defer { preparingMedia = false }
         var assets: [SendAttachment] = []
         var failed: [String] = []
-        for item in photos {
+        intake.begin("Getting \(photos.count) photos", fraction: 0)
+        defer { intake.end() }
+        for (n, item) in photos.enumerated() {
             if Task.isCancelled { break }
             do {
-                let data = try await MediaImport.imageData(from: item)
+                let data = try await MediaImport.imageData(from: item) { part in
+                    intake.update((Double(n) + part) / Double(photos.count))
+                }
                 if Task.isCancelled { break }
-                assets.append(try await photoAttachment(data, share: photos.count))
+                let photo = try await photoAttachment(data, share: photos.count)
+                assets.append(photo)
+                assets += await portraitExtras(data, for: photo)
             } catch {
                 if Task.isCancelled { break }
                 failed.append(error.localizedDescription)
@@ -1200,11 +1278,12 @@ struct ChatScreen: View {
     private func importMedia(_ item: PhotosPickerItem) async {
         let account = app.inboxAccount
         preparingMedia = true
-        defer { preparingMedia = false }
+        defer { preparingMedia = false; intake.end() }
         do {
             if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
                 discardVideo()
-                let file = try await MediaImport.videoFile(from: item)
+                intake.begin("Getting the video from iCloud", fraction: 0)
+                let file = try await MediaImport.videoFile(from: item) { intake.update($0) }
                 guard !Task.isCancelled, let account, account == app.inboxAccount else {
                     try? FileManager.default.removeItem(at: file)
                     if Task.isCancelled { chat.error = "Adding the video stopped before it finished. Choose it again." }
@@ -1217,9 +1296,12 @@ struct ChatScreen: View {
                 }.value
                 appendMedia([sent], account: account)
             } else {
-                let data = try await MediaImport.imageData(from: item)
+                intake.begin("Getting the photo from iCloud", fraction: 0)
+                let data = try await MediaImport.imageData(from: item) { intake.update($0) }
                 try Task.checkCancellation()
                 var assets = [try await photoAttachment(data)]
+                // Portrait: its depth map and matte ride beside it, named after it.
+                assets += await portraitExtras(data, for: assets[0])
                 // A Live Photo is the still plus its video. Both go, labelled, so nothing is silently dropped.
                 if let live = await MediaImport.liveVideo(for: item) {
                     let cap = mediaCapabilities?.maxUploadBytes ?? 2 * 1024 * 1024 * 1024
@@ -1245,8 +1327,8 @@ struct ChatScreen: View {
     private func importPastedImage(_ image: UIImage) {
         guard imagesAvailable else { chat.error = "This bot cannot receive images."; return }
         guard !preparingMedia else { chat.error = "Wait for the current attachment to finish."; return }
-        if chat.draftAttachments.contains(where: { $0.mime == "video/mp4" }) {
-            chat.error = "Remove the video before pasting an image."
+        if chat.draftAttachments.contains(where: \.isClip) {
+            chat.error = "Remove the video clip before pasting an image."
             return
         }
         guard chat.draftAttachments.count < ChatMedia.maxAttachments else {
@@ -1350,22 +1432,30 @@ struct ChatScreen: View {
                     problems.append("\(urls.count - index) more left out: one message takes \(ChatMedia.maxAttachments) attachments.")
                     break
                 }
-                if chat.draftAttachments.contains(where: { $0.mime == "video/mp4" }) {
-                    problems.append("\(name): remove the video first; a video goes on its own.")
+                if chat.draftAttachments.contains(where: \.isClip) {
+                    problems.append("\(name): remove the video clip first; a clip goes on its own.")
                     continue
                 }
-                if isMovie(url) {
+                // A Mac that takes video files takes any number of them in a batch, like any other file.
+                if isMovie(url), !(mediaCapabilities?.videoFiles == true && uploadMax != nil) {
                     problems.append("\(name): choose a video on its own to send the original, a clip or frames.")
                     continue
                 }
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                // iCloud Drive and other cloud files download first; say which one and how many are left.
+                let cloud = FileImport.needsDownload(url)
+                intake.begin(cloud ? "Downloading \(name) from iCloud" : "Adding \(name)",
+                             fraction: urls.count > 1 ? Double(index) / Double(urls.count) : nil, after: cloud ? .zero : .milliseconds(400))
+                defer { intake.end() }
                 do {
-                    let asset = try await Task.detached(priority: .userInitiated) {
+                    let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    var asset = try await Task.detached(priority: .userInitiated) {
                         try FileImport.coordinated(url) { local, filename, _ in
                             try FileImport.attachment(from: local, filename: filename, maxBytes: cap, uploadMax: uploadMax, originals: originals)
                         }
                     }.value
+                    if isFolder { asset.sourceFormat = "Folder" }
                     if asset.mime.hasPrefix("image/") && !imagesAvailable {
                         UploadFiles.discard([asset])
                         problems.append("\(name): this bot can’t receive images.")
@@ -1987,14 +2077,15 @@ final class PasteTextView: UITextView {
         // Spreadsheets, slides and Universal Clipboard often carry a picture of the copied text beside
         // the text itself. Text wins when both are present; an image-only pasteboard attaches the image.
         let board = UIPasteboard.general
-        if !board.hasStrings, board.hasImages, let image = board.image {
-            onPasteImage?(image)
-            return
-        }
-        // A copied file (a PDF or document from Files) attaches as that file, like choosing it in Files.
+        // A copied file (a PDF, a video, a voice memo, a photo) attaches as that file, like choosing it in Files, so a
+        // HEIC or ProRAW stays the original.
         if !board.hasStrings, let type = pastedFileType,
            let provider = board.itemProviders.first(where: { $0.hasItemConformingToTypeIdentifier(type.identifier) }) {
             onPasteFile?(provider, type)
+            return
+        }
+        if !board.hasStrings, board.hasImages, let image = board.image {
+            onPasteImage?(image)
             return
         }
         if let pasted = UIPasteboard.general.string, PasteSplit.collapse(pasted) {
@@ -2008,7 +2099,7 @@ final class PasteTextView: UITextView {
     /// The type of a copied file on the pasteboard. Reads only the type names, which never shows a paste prompt.
     private var pastedFileType: UTType? {
         let board = UIPasteboard.general
-        guard !board.hasStrings, !board.hasImages else { return nil }
+        guard !board.hasStrings else { return nil }
         return PastedFile.type(in: board.types)
     }
 
@@ -2597,13 +2688,17 @@ private struct TranscriptImages: View {
 
     private var images: [ChatMediaRef] { session == nil ? [] : refs.filter { $0.kind == "image" } }
     private var files: [ChatMediaRef] { session == nil ? [] : refs.filter { $0.kind != "image" } }
+    /// The phone's photo copies, apart from video poster frames and document first pages.
+    private var photos: [URL] { previews.filter { SentPreviews.shown($0) == .photo } }
+    /// Poster frames and first pages show only until the Mac's own players and file rows arrive.
+    private var stand: [URL] { files.isEmpty ? previews.filter { SentPreviews.shown($0) != .photo } : [] }
     /// Mac images when there are any; otherwise the phone's copies.
     private var tiles: [Tile] {
         if !images.isEmpty {
-            let paired = previews.count == images.count
-            return images.enumerated().map { n, ref in .remote(ref, fallback: paired ? previews[n] : nil) }
+            let paired = photos.count == images.count
+            return images.enumerated().map { n, ref in .remote(ref, fallback: paired ? photos[n] : nil) } + stand.map { .local($0) }
         }
-        return previews.map { .local($0) }
+        return (photos + stand).map { .local($0) }
     }
 
     enum Tile: Hashable {
@@ -2632,7 +2727,8 @@ private struct TranscriptImages: View {
                     .defaultScrollAnchor(alignment == .trailing ? .trailing : .leading)
                     .frame(height: 150)
                     .overlay(alignment: alignment == .trailing ? .bottomLeading : .bottomTrailing) {
-                        Text(upload == nil ? "\(tiles.count) photos" : "\(tiles.count) photos · uploading")
+                        Text(upload == nil ? "\(tiles.count) \(stand.isEmpty ? "photos" : "items")"
+                             : "\(tiles.count) \(stand.isEmpty ? "photos" : "items") · uploading")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7).padding(.vertical, 3)
                             .background(.ultraThinMaterial, in: Capsule()).padding(6)
@@ -2664,6 +2760,19 @@ private struct TranscriptImages: View {
                             tileHeight: height, fallback: fallback) { preview = $0 }
         case .local(let url):
             LocalPhoto(url: url, tileHeight: height) { preview = $0 }
+                .overlay {
+                    switch SentPreviews.shown(url) {
+                    case .video:
+                        Image(systemName: "play.fill").font(.title3).foregroundStyle(.white)
+                            .padding(10).background(.black.opacity(0.45), in: Circle()).accessibilityLabel("Video")
+                    case .page:
+                        Image(systemName: "doc.richtext").font(.caption.weight(.semibold)).padding(5)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 6))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(6)
+                            .accessibilityLabel("PDF")
+                    case .photo: EmptyView()
+                    }
+                }
         }
     }
 

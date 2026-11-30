@@ -875,6 +875,7 @@ def _probe(path, timeout=20):
     if video is None:
         return None
     audio = [st for st in info.get("streams", []) if st.get("codec_type") == "audio"]
+    tracks = [_track(st) for st in info.get("streams", [])]
     fps = ""
     rate = video.get("avg_frame_rate") or ""
     if "/" in rate:
@@ -889,7 +890,77 @@ def _probe(path, timeout=20):
         duration = 0
     return {"width": video.get("width"), "height": video.get("height"), "codec": video.get("codec_name"),
             "fps": fps, "duration": duration, "audio_tracks": len(audio),
-            "audio_codecs": sorted({st.get("codec_name") for st in audio if st.get("codec_name")})}
+            "audio_codecs": sorted({st.get("codec_name") for st in audio if st.get("codec_name")}),
+            "tracks": tracks, "extra": _extra_tracks(tracks)}
+
+
+def _track(stream):
+    """One stream as the note names it: kind, codec, size, handler name and whether it is a stereo (spatial) view."""
+    tags = {str(k).lower(): v for k, v in (stream.get("tags") or {}).items()}
+    side = [str(s.get("side_data_type") or "") for s in stream.get("side_data_list") or []]
+    stereo = any("stereo" in s.lower() for s in side) or "multiview" in str(stream.get("profile") or "").lower() or (
+        len(stream.get("view_ids_available") or []) > 1 if isinstance(stream.get("view_ids_available"), list) else False)
+    return {"type": stream.get("codec_type") or "data", "codec": stream.get("codec_name") or stream.get("codec_tag_string") or "",
+            "width": stream.get("width"), "height": stream.get("height"),
+            "handler": str(tags.get("handler_name") or tags.get("title") or "").strip(), "stereo": bool(stereo)}
+
+
+def _extra_tracks(tracks):
+    """Words for what an iPhone puts beside the picture and sound: a second video track or stereo views (spatial
+    video), timed metadata and disparity tracks (Cinematic mode's focus and depth). Empty for an ordinary video."""
+    words = []
+    videos = [t for t in tracks if t["type"] == "video" and t["codec"] not in ("mjpeg", "png")]
+    if any(t["stereo"] for t in videos):
+        words.append("stereo views (an iPhone spatial video: MV-HEVC with left and right eye)")
+    for n, t in enumerate(videos[1:], 2):
+        size = " %sx%s" % (t["width"], t["height"]) if t.get("width") and t.get("height") else ""
+        name = (" named %s" % json.dumps(t["handler"])) if t["handler"] else ""
+        words.append("video track %d (%s%s%s)" % (n, t["codec"] or "video", size, name))
+    data = [t for t in tracks if t["type"] in ("data", "subtitle")]
+    if data:
+        names = sorted({t["handler"] or t["codec"] or "data" for t in data})
+        words.append("%d timed metadata track%s (%s; on an iPhone Cinematic video these carry focus and depth)"
+                     % (len(data), "" if len(data) == 1 else "s", ", ".join(names)))
+    return words
+
+
+def _image_facts(item):
+    """Frames of a burst (HEICS) and the depth or portrait matte inside a Portrait HEIC, read with pillow-heif.
+    Empty when there is nothing extra or the reader isn't there."""
+    path = Path(item.get("path") or "")
+    if path.suffix.lower() not in (".heic", ".heif", ".heics", ".hif"):
+        return {}
+    try:
+        import pillow_heif
+        heif = pillow_heif.open_heif(str(path), convert_hdr_to_8bit=True)
+        primary = heif[heif.primary_index] if hasattr(heif, "primary_index") else heif[0]
+        facts = {"frames": len(heif)}
+        info = getattr(primary, "info", {}) or {}
+        depth = info.get("depth_images") or []
+        aux = info.get("aux") or {}
+        facts["depth"] = len(depth) > 0 or any("depth" in str(k).lower() or "disparity" in str(k).lower() for k in aux)
+        facts["matte"] = any("portraiteffectsmatte" in str(k).lower().replace(":", "").replace("_", "")
+                             or "matte" in str(k).lower() for k in aux)
+        if path.suffix.lower() == ".heics" or facts["frames"] == 1:
+            facts["frames"] = max(facts["frames"], _sequence_frames(path))
+        return facts
+    except Exception:
+        return {}
+
+
+def _sequence_frames(path, timeout=20):
+    """Frames in an image sequence (a burst's HEICS keeps them as a track, which pillow-heif reads as one image)."""
+    import subprocess
+    tool = _ffprobe()
+    if tool is None:
+        return 1
+    try:
+        done = subprocess.run([tool, "-v", "quiet", "-print_format", "json", "-show_streams", str(path)],
+                              capture_output=True, text=True, timeout=timeout)
+        streams = json.loads(done.stdout or "{}").get("streams", [])
+        return max([int(s.get("nb_frames") or 1) for s in streams] or [1])
+    except Exception:
+        return 1
 
 
 def _archive_listing(path, limit=50):
@@ -966,6 +1037,11 @@ def _media_notes(media, images_by_path=False):
                      "If analysis fails, explain the limitation. Local file path: " + json.dumps(item["path"]))
             continue
         name = item.get("name") or Path(item["path"]).name
+        for what, meaning in ((" depth map.png", "depth map (lighter is nearer)"),
+                              (" portrait matte.png", "portrait effects matte (white is the subject)")):
+            if name.lower().endswith(what):
+                text += ("\n\nThe image named %s is the %s of the user's Portrait photo %s, sent beside it."
+                         % (json.dumps(name), meaning, json.dumps(name[:-len(what)])))
         if _is_audio(item) and item.get("transcript"):
             # Hermes's own voice-note format (gateway.run_inbound_transcription.transcript_note).
             text += "\n\n\"%s\"\n[User sent audio: %s]" % (item["transcript"], item["path"])
@@ -980,6 +1056,15 @@ def _media_notes(media, images_by_path=False):
         if item.get("copy_of"):
             continue  # the JPEG copy of a HEIC/PNG photo: described with its original
         if item.get("jpeg_copy"):
+            facts = _image_facts(item)
+            extra = ""
+            if facts.get("frames", 1) > 1 or Path(item["path"]).suffix.lower() == ".heics":
+                extra += (" It is a burst: %d frames in one HEIC sequence; the JPEG copy is its first frame. Pull the other "
+                          "frames with pillow-heif or `ffmpeg -i` if you need them." % max(1, facts.get("frames", 1)))
+            if facts.get("depth") or facts.get("matte"):
+                kinds = [k for k, on in (("a depth map", facts.get("depth")), ("a portrait effects matte", facts.get("matte"))) if on]
+                extra += (" It is a Portrait photo carrying %s; the phone sent them beside it as PNGs when it could."
+                          % " and ".join(kinds))
             copy = next((m for m in media if m.get("copy_of") == item["path"]), {})
             seen = copy.get("native", True) and not images_by_path
             kind = "A JPEG copy scaled down to %d megapixels" % (bridge_media.MAX_PIXELS // 1_000_000) if (
@@ -987,7 +1072,7 @@ def _media_notes(media, images_by_path=False):
             text += ("\n\nThe user attached a photo named %s (%s, the original file, untouched). It is saved at %s. %s" % (
                 json.dumps(name), item["mime"], json.dumps(item["path"]),
                 "%s is attached so you can see it." % kind if seen else
-                "%s to look at is at %s; use vision_analyze on it." % (kind, json.dumps(item["jpeg_copy"]))))
+                "%s to look at is at %s; use vision_analyze on it." % (kind, json.dumps(item["jpeg_copy"]))) + extra)
             continue
         if item["mime"] == bridge_media.JPEG:
             if images_by_path or not item.get("native", True):
@@ -1007,6 +1092,8 @@ def _media_notes(media, images_by_path=False):
                 described += " at %s fps" % facts["fps"]
             if facts.get("audio_tracks"):
                 described += ", audio: %s" % ", ".join(facts.get("audio_codecs") or ["yes"])
+            if facts.get("extra"):
+                described += "; it also has " + "; ".join(facts["extra"])
             heard = ""
             if item.get("transcript"):
                 heard = ' Its audio track says: "%s".' % item["transcript"][:4000]

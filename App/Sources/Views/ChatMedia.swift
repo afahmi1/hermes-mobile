@@ -3,6 +3,7 @@ import CoreTransferable
 import ImageIO
 import PhotosUI
 import Photos
+import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -23,12 +24,12 @@ enum MediaImport {
     /// the asset's real representation and downloads the iCloud original when needed, instead of
     /// negotiating a generic file representation that large or not-yet-local items fail to provide.
     /// Tries three times: a photo kept only in iCloud ("Optimize iPhone Storage") often fails its first download.
-    static func imageData(from item: PhotosPickerItem) async throws -> Data {
+    static func imageData(from item: PhotosPickerItem, progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> Data {
         var lastError: Error = ChatMedia.Failure.downloadFailed
         for attempt in 0..<3 {
             do {
                 if attempt > 0 { try await Task.sleep(for: .milliseconds(600 * attempt)) }
-                guard let data = try await item.loadTransferable(type: Data.self), !data.isEmpty else {
+                guard let data = try await load(item, as: Data.self, progress: progress), !data.isEmpty else {
                     throw ChatMedia.Failure.downloadFailed
                 }
                 return data
@@ -59,9 +60,26 @@ enum MediaImport {
         } catch { try? FileManager.default.removeItem(at: dest); return nil }
     }
 
-    static func videoFile(from item: PhotosPickerItem) async throws -> URL {
+    /// `loadTransferable` with its `Progress` reported: a photo or video kept only in iCloud downloads first, and the
+    /// person sees how far that got instead of a spinner that looks frozen.
+    static func load<T: Transferable & Sendable>(_ item: PhotosPickerItem, as type: T.Type,
+                                                 progress: (@MainActor @Sendable (Double) -> Void)?) async throws -> T? {
+        guard let progress else { return try await item.loadTransferable(type: type) }
+        let box = ProgressBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<T?, Error>) in
+                let p = item.loadTransferable(type: type) { result in
+                    box.stop()
+                    done.resume(with: result)
+                }
+                box.watch(p) { fraction in Task { @MainActor in progress(fraction) } }
+            }
+        } onCancel: { box.cancel() }
+    }
+
+    static func videoFile(from item: PhotosPickerItem, progress: (@MainActor @Sendable (Double) -> Void)? = nil) async throws -> URL {
         do {
-            guard let picked = try await item.loadTransferable(type: PickedVideoFile.self) else {
+            guard let picked = try await load(item, as: PickedVideoFile.self, progress: progress) else {
                 throw ChatMedia.Failure.downloadFailed
             }
             return picked.url
@@ -72,6 +90,30 @@ enum MediaImport {
         } catch {
             throw ChatMedia.Failure.downloadFailed
         }
+    }
+}
+
+/// Watches one `Progress` from a transfer and forwards its fraction; cancels it on request.
+final class ProgressBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var progress: Progress?
+    private var observation: NSKeyValueObservation?
+    private var cancelled = false
+
+    func watch(_ p: Progress, _ report: @escaping @Sendable (Double) -> Void) {
+        let cancelNow = lock.withLock { () -> Bool in
+            progress = p
+            observation = p.observe(\.fractionCompleted, options: [.initial, .new]) { p, _ in report(p.fractionCompleted) }
+            return cancelled
+        }
+        if cancelNow { p.cancel() }
+    }
+
+    func stop() { lock.withLock { observation?.invalidate(); observation = nil } }
+
+    func cancel() {
+        let p = lock.withLock { () -> Progress? in cancelled = true; return progress }
+        p?.cancel()
     }
 }
 
@@ -130,19 +172,28 @@ enum FileImport {
         var name = try filename ?? safeName(url)
         var type = values.contentType ?? UTType(filenameExtension: (name as NSString).pathExtension)
             ?? UTType(filenameExtension: url.pathExtension)
+        // No extension and no declared type (a pasted file, a File Provider item): the bytes say what it is.
+        if type == nil || type == .data, let handle = try? FileHandle(forReadingFrom: url),
+           let head = try? handle.read(upToCount: 64), let sniffed = MediaFormats.sniff(head) {
+            try? handle.close()
+            type = sniffed
+            name = MediaFormats.named(name, type: sniffed)
+        }
         // The extension can lie (a HEIC saved as .jpg) or name a format ImageIO knows better (DNG, AVIF, TIFF).
         // For anything that claims to be an image, the bytes decide the type and the extension follows.
         if type?.conforms(to: .image) ?? false, let real = ChatMedia.imageType(at: url), real != type {
             type = real
             name = ChatMedia.renamed(name, to: real)
         }
-        let mime = type?.preferredMIMEType ?? "application/octet-stream"
+        let mime = MediaFormats.mime(for: type, filename: name)
         // A Mac that takes originals gets every file as it is, images included: no conversion, no size cap but its own.
         if originals, let uploadMax {
             guard size <= uploadMax else { throw Failure.tooLarge(uploadMax) }
             return try UploadFiles.adopt(url, filename: name, mime: mime, move: false)
         }
-        if let uploadMax, size > inlineLimit, !(type?.conforms(to: .image) ?? false) {
+        // Videos always travel as files (a Mac that takes uploads takes video files); everything else over the inline
+        // limit too.
+        if let uploadMax, size > inlineLimit || (type?.conforms(to: .movie) ?? false), !(type?.conforms(to: .image) ?? false) {
             guard size <= uploadMax else { throw Failure.tooLarge(uploadMax) }
             return try UploadFiles.adopt(url, filename: name, mime: mime, move: false)
         }
@@ -169,6 +220,13 @@ enum FileImport {
             throw Failure.unreadable  // the app routes clips through Photos, where consent is explained
         }
         return SendAttachment(mime: mime, filename: name, base64: data.base64EncodedString())
+    }
+
+    /// An iCloud Drive (or other cloud) file that isn't on the phone yet: the coordinated read downloads it first.
+    static func needsDownload(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
+              values.isUbiquitousItem == true else { return false }
+        return values.ubiquitousItemDownloadingStatus != .current
     }
 
     /// A bridge- and filesystem-safe display/staging name: last path component, printable,
@@ -212,14 +270,18 @@ enum FileImport {
 
 /// What the pasteboard holds when it isn't text or a picture: a copied file (a PDF from Files, a document).
 enum PastedFile {
-    /// The type to read, or nil when nothing on the pasteboard is a file.
-    static func type(in identifiers: [String]) -> UTType? {
-        for identifier in identifiers {
-            guard !identifier.hasPrefix("dyn."), let type = UTType(identifier) else { continue }
-            if type.conforms(to: .text) || type.conforms(to: .url) || type.conforms(to: .image) { continue }
-            if type.conforms(to: .data) || type.conforms(to: .package) { return type }
+    /// The type to read, or nil when nothing on the pasteboard is a file. Any file counts: a PDF, a document, a
+    /// video, a voice memo, and a photo too (`images`), read as its own file so a HEIC or a ProRAW stays itself
+    /// instead of a re-encoded copy. The most specific type wins over a generic one (public.heic over public.image).
+    static func type(in identifiers: [String], images: Bool = true) -> UTType? {
+        let types = identifiers.filter { !$0.hasPrefix("dyn.") }.compactMap(UTType.init)
+        let files = types.filter { type in
+            if type.conforms(to: .text) || type.conforms(to: .url) { return false }
+            if type.conforms(to: .image) { return images && type != .image }
+            return type.conforms(to: .data) || type.conforms(to: .package) || type.conforms(to: .directory)
         }
-        return nil
+        // Prefer a concrete media or document type over a container like public.data.
+        return files.first { $0 != .data && $0 != .item && $0 != .content } ?? files.first
     }
 
     /// Copy the pasted file into a private temporary folder (the provider's URL only lives inside its callback).
@@ -426,6 +488,40 @@ enum ChatMedia {
         return source.flatMap { thumbnail($0, pixels: pixels) }.map { UIImage(cgImage: $0) }
     }
 
+    /// The chip's picture for any attachment: the photo itself, a video's poster frame, or Quick Look's thumbnail of a
+    /// document (a PDF's first page, a Pages file, a USDZ). Nil for things with no picture (audio); the chip shows
+    /// the type's icon then.
+    static func chipThumbnail(_ a: SendAttachment, pixels: Int) async -> UIImage? {
+        if a.mime.hasPrefix("image/") {
+            return await Task.detached(priority: .utility) { previewImage(a, pixels: pixels) }.value
+        }
+        guard let url = a.fileURL ?? inlineCopy(a) else { return nil }
+        defer { if a.fileURL == nil { try? FileManager.default.removeItem(at: url) } }
+        if a.mime.hasPrefix("video/") {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: pixels * 3, height: pixels * 3)
+            for second in [1.0, 0] {
+                if let frame = try? await generator.image(at: CMTime(seconds: second, preferredTimescale: 600)) {
+                    return UIImage(cgImage: frame.image)
+                }
+            }
+            return nil
+        }
+        if a.mime.hasPrefix("audio/") { return nil }
+        let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: pixels, height: pixels),
+                                                   scale: 3, representationTypes: .thumbnail)
+        return try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).uiImage
+    }
+
+    /// An inline attachment written to a temporary file with its extension, for tools that read files.
+    private static func inlineCopy(_ a: SendAttachment) -> URL? {
+        guard let data = Data(base64Encoded: a.base64), !data.isEmpty else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension((a.filename as NSString).pathExtension)
+        return (try? data.write(to: url)) == nil ? nil : url
+    }
+
     static func thumbnail(_ source: CGImageSource, pixels: Int) -> CGImage? {
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                        kCGImageSourceCreateThumbnailWithTransform: true,
@@ -568,17 +664,20 @@ struct AttachmentChip: View {
     let remove: () -> Void
     @State private var thumbnail: UIImage?
 
+    @State private var frames = 0
+
     private var isImage: Bool { attachment.mime.hasPrefix("image/") }
     private var isVideo: Bool { attachment.mime.hasPrefix("video/") }
-    private var isAudio: Bool { attachment.mime.hasPrefix("audio/") }
 
     private var label: String {
-        if isVideo { return "Video" }
-        if isAudio { return "Audio" }
-        if !isImage { return "File" }
-        if attachment.filename.hasPrefix("Pasted image") { return "Pasted image" }
-        let pieces = attachment.filename.split(separator: "-")
-        return pieces.count >= 3 && pieces[0] == "Frame" ? "Frame at " + pieces[1] : "Photo"
+        if attachment.sourceFormat == "Folder" { return "Folder · zipped" }
+        if isImage {
+            if attachment.filename.hasPrefix("Pasted image") { return "Pasted image" }
+            let pieces = attachment.filename.split(separator: "-")
+            if pieces.count >= 3 && pieces[0] == "Frame" { return "Frame at " + pieces[1] }
+            if frames > 1 { return "Burst · \(frames) frames" }
+        }
+        return MediaFormats.label(mime: attachment.mime, filename: attachment.filename)
     }
 
     private var detail: String {
@@ -586,9 +685,7 @@ struct AttachmentChip: View {
     }
 
     private var icon: String {
-        if isVideo { return "film" }
-        if isAudio { return "waveform" }
-        return "doc"
+        attachment.sourceFormat == "Folder" ? "folder" : MediaFormats.icon(mime: attachment.mime, filename: attachment.filename)
     }
 
     /// The source format when the sent bytes are a converted JPEG (a GIF's first frame, a HEIC
@@ -625,9 +722,11 @@ struct AttachmentChip: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
         .task(id: attachment) {
             thumbnail = nil
-            guard isImage else { return }
             let attachment = attachment
-            thumbnail = await Task.detached(priority: .utility) { ChatMedia.previewImage(attachment, pixels: 96) }.value
+            if isImage, let url = attachment.fileURL {
+                frames = await Task.detached(priority: .utility) { PhotoExtras.frameCount(at: url) }.value
+            }
+            thumbnail = await ChatMedia.chipThumbnail(attachment, pixels: 96)
         }
     }
 
@@ -635,6 +734,12 @@ struct AttachmentChip: View {
         HStack(spacing: 6) {
             if let thumbnail {
                 Image(uiImage: thumbnail).resizable().scaledToFill().frame(width: 46, height: 40).clipped()
+                    .overlay {
+                        if isVideo {
+                            Image(systemName: "play.fill").font(.caption2).foregroundStyle(.white)
+                                .padding(4).background(.black.opacity(0.45), in: Circle()).accessibilityHidden(true)
+                        }
+                    }
                     .overlay(alignment: .bottomLeading) {
                         if let typeBadge {
                             Text(typeBadge).font(.system(size: 8, weight: .semibold))
@@ -643,7 +748,7 @@ struct AttachmentChip: View {
                         }
                     }
             } else {
-                Image(systemName: icon).frame(width: 46, height: 40)
+                Image(systemName: icon).frame(width: 46, height: 40).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(label).font(.caption2.weight(.semibold)).lineLimit(1)

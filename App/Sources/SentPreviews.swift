@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -35,13 +36,29 @@ enum SentPreviews {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    /// Make the small copies for one send. Images only; files keep their chips. Safe off the main thread.
+    /// Make the small copies for one send: photos, a poster frame for each video (`-n.video.jpg`) and the first page
+    /// of each PDF (`-n.page.jpg`). Other files keep their chips. Safe off the main thread.
     @discardableResult
     static func make(send: String, session: String?, text: String, attachments: [SendAttachment]) -> [URL] {
         var urls: [URL] = []
-        for (n, a) in attachments.enumerated() where a.mime.hasPrefix("image/") {
-            let out = folder.appendingPathComponent("\(safe(send))-\(n).jpg")
-            if FileManager.default.fileExists(atPath: out.path) || write(a, to: out) { urls.append(out) }
+        for (n, a) in attachments.enumerated() {
+            let kind = MediaFormats.kind(mime: a.mime, filename: a.filename)
+            let isPDF = a.mime == "application/pdf" || (a.filename as NSString).pathExtension.lowercased() == "pdf"
+            let suffix: String
+            switch kind {
+            case .image: suffix = "jpg"
+            case .video: suffix = "video.jpg"
+            case .document where isPDF: suffix = "page.jpg"
+            default: continue
+            }
+            let out = folder.appendingPathComponent("\(safe(send))-\(n).\(suffix)")
+            let made: Bool
+            switch kind {
+            case .image: made = write(a, to: out)
+            case .video: made = poster(a, to: out)
+            default: made = firstPage(a, to: out)
+            }
+            if FileManager.default.fileExists(atPath: out.path) || made { urls.append(out) }
         }
         guard !urls.isEmpty else { return [] }
         update { entries in
@@ -118,6 +135,64 @@ enum SentPreviews {
               let dest = CGImageDestinationCreateWithURL(out as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return false }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
         return CGImageDestinationFinalize(dest)
+    }
+
+    /// A video's copy is its frame at about a second in (the very first frame is often black).
+    private static func poster(_ a: SendAttachment, to out: URL) -> Bool {
+        guard let url = a.fileURL ?? inlineFile(a) else { return false }
+        defer { if a.fileURL == nil { try? FileManager.default.removeItem(at: url) } }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: pixels, height: pixels)
+        let image = [CMTime(seconds: 1, preferredTimescale: 600), .zero].lazy
+            .compactMap { try? generator.copyCGImage(at: $0, actualTime: nil) }.first
+        guard let image else { return false }
+        return jpeg(image, to: out)
+    }
+
+    /// A PDF's copy is its first page (a scan shows what was scanned).
+    private static func firstPage(_ a: SendAttachment, to out: URL) -> Bool {
+        let document: CGPDFDocument?
+        if let url = a.fileURL { document = CGPDFDocument(url as CFURL) }
+        else if let data = Data(base64Encoded: a.base64), let provider = CGDataProvider(data: data as CFData) {
+            document = CGPDFDocument(provider)
+        } else { document = nil }
+        guard let page = document?.page(at: 1) else { return false }
+        let box = page.getBoxRect(.mediaBox)
+        guard box.width > 0, box.height > 0 else { return false }
+        let scale = CGFloat(pixels) / max(box.width, box.height)
+        let w = Int(box.width * scale), h = Int(box.height * scale)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return false }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: -box.minX, y: -box.minY)
+        ctx.drawPDFPage(page)
+        guard let image = ctx.makeImage() else { return false }
+        return jpeg(image, to: out)
+    }
+
+    private static func inlineFile(_ a: SendAttachment) -> URL? {
+        guard let data = Data(base64Encoded: a.base64), !data.isEmpty else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + (a.filename as NSString).pathExtension)
+        return (try? data.write(to: url)) == nil ? nil : url
+    }
+
+    private static func jpeg(_ image: CGImage, to out: URL) -> Bool {
+        guard let dest = CGImageDestinationCreateWithURL(out as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return false }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        return CGImageDestinationFinalize(dest)
+    }
+
+    /// What a kept copy shows: a photo, a video's poster frame or a document's first page.
+    enum Shown: Equatable { case photo, video, page }
+    static func shown(_ url: URL) -> Shown {
+        let name = url.lastPathComponent
+        if name.hasSuffix(".video.jpg") { return .video }
+        if name.hasSuffix(".page.jpg") { return .page }
+        return .photo
     }
 
     private static func entries() -> [Entry] {
