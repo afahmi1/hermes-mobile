@@ -24,6 +24,7 @@ import numpy as np  # noqa: E402
 import bridge_digest as bd  # noqa: E402
 import bridge_media_plan as plan  # noqa: E402
 import media_fixtures as fx  # noqa: E402
+from media_profiles import CLAUDE, GEMINI, GPT, TEXT_ONLY  # noqa: E402
 
 HAVE_FFMPEG = bool(bd.tool("ffmpeg") and bd.tool("ffprobe"))
 HAVE_SAY = bool(fx.SAY)
@@ -213,22 +214,24 @@ class BudgetTests(unittest.TestCase):
 
 class CapabilityTests(unittest.TestCase):
     def test_tiers(self):
-        self.assertEqual(plan.tier({"images": "native", "video_input": True, "video_tool": True}), "video")
-        self.assertEqual(plan.tier({"images": "native", "video_input": True, "video_tool": False}), "images")
-        self.assertEqual(plan.tier({"images": "text"}), "text")
+        self.assertEqual(plan.tier(GEMINI), "video")
+        self.assertEqual(plan.tier(CLAUDE), "images")
+        self.assertEqual(plan.tier(TEXT_ONLY), "text")
 
-    def test_name_guess_is_conservative(self):
+    def test_name_guess(self):
         self.assertEqual(plan.guess("gemini-2.5-pro")["video_input"], True)
         self.assertEqual(plan.guess("claude-opus-5-5")["images"], "native")
         self.assertEqual(plan.guess("deepseek-v4-pro")["images"], "text")
-        self.assertEqual(plan.guess("some-new-model")["images"], "text")
+        self.assertEqual(plan.guess("deepseek-v4.1-flash")["images"], "native")
+        self.assertEqual(plan.guess("some-new-model")["images"], "native")   # unknown: images plus text
         self.assertEqual(plan.family("gpt-5.5", "openai-codex"), "openai")
         self.assertEqual(plan.family("claude-opus-5-5[1m]", "claude-subscription"), "anthropic")
 
     def test_unreachable_hermes_falls_back_to_the_guess(self):
         with mock.patch.object(plan, "_probe", return_value={"error": "ImportError"}):
             caps = plan.capabilities(tempfile.gettempdir(), "gemini-2.5-flash", "gemini")
-        self.assertEqual((caps["source"], caps["images"], caps["video_tool"]), ("guess", "native", False))
+        # Without Hermes: what the model takes is known, but no tool route is claimed.
+        self.assertEqual((caps["source"], caps["images"], caps["deliver"]["video"]), ("guess", "native", None))
 
 
 # ---------------------------------------------------------------- real digests
@@ -368,34 +371,35 @@ class DigestTests(unittest.TestCase):
                 "size": self.screen.stat().st_size, "digest": str(self.dir)}
 
     def test_text_only_models_get_the_timeline_and_the_commands(self):
-        note = plan.video_note(self.item(), {"images": "text"})
+        note = plan.video_note(self.item(), TEXT_ONLY)
         self.assertIn("Timeline", note)
         self.assertIn(str(plan.HM_MEDIA), note)
         self.assertIn(" at ", note)
-        self.assertNotIn("Attached:", note)
+        self.assertNotIn("Also attached", note)
         self.assertNotIn("call video_analyze", note)
         if _ocr_available():
             self.assertIn("example-intake.test/billing", note)
 
     def test_video_models_are_pointed_at_the_small_copy(self):
-        note = plan.video_note(self.item(), {"images": "native", "video_input": True, "video_tool": True})
-        self.assertIn("call video_analyze", note)
-        self.assertIn("watch/part-01.mp4", note)
+        note = plan.video_note(self.item(), GEMINI)
+        self.assertIn("call video_analyze with video_url set to %s" % json.dumps(str(self.screen)), note)
+        big = dict(self.item(), size=3 * 1024 ** 3)
+        self.assertIn("watch/part-01.mp4", plan.video_note(big, GEMINI))
 
     def test_image_models_get_contact_sheets_within_budget(self):
         import bridge_turns as turns
         home = self.tmp / "home-sheets"
         media = [self.item()]
-        caps = {"images": "native", "video_input": False, "video_tool": False, "family": "anthropic"}
+        caps = CLAUDE
         sheets = turns.attach_sheets(home, media, caps)
         self.assertEqual(len(sheets), 1)
         self.assertEqual(sheets[0]["sheet_of"], str(self.screen))
         self.assertTrue(Path(sheets[0]["path"]).is_file())
         self.assertEqual(Path(sheets[0]["path"]).stat().st_nlink, 1)   # Hermes refuses a hard-linked attachment
         note = turns._media_notes(media + sheets, caps=caps)
-        self.assertIn("Attached: 1 contact sheet", note)
+        self.assertIn("PRIMARY (this model can't take video): 1 contact sheet", note)
         self.assertNotIn("contact sheet named", note)
-        self.assertEqual(turns.attach_sheets(home, media, {"images": "text"}), [])
+        self.assertEqual(turns.attach_sheets(home, media, TEXT_ONLY), [])
 
     def test_hm_media_drill_down(self):
         script = str(plan.HM_MEDIA)
@@ -457,12 +461,11 @@ class TurnPreparationTests(unittest.TestCase):
         t = self.turn()
         self.assertIn("digest", t.media[0])
         self.assertTrue(Path(t.media[0]["digest_view"]).is_dir())
-        caps = {"images": "native", "video_input": False, "video_tool": False, "family": "openai", "source": "test"}
-        with mock.patch.object(self.turns, "media_capabilities", return_value=caps):
+        with mock.patch.object(self.turns, "media_capabilities", return_value=GPT):
             self.assertIsNone(asyncio.run(self.turns._prepare_media(t)))
         self.assertEqual(bd.status(t.media[0]["digest"])["state"], "done")
         self.assertIsNotNone(t.frozen_text)
-        self.assertIn("Attached: 1 contact sheet", t.frozen_text)
+        self.assertIn("PRIMARY (this model can't take video): 1 contact sheet", t.frozen_text)
         self.assertEqual(sum(1 for m in t.media if m.get("sheet_of")), 1)
         self.assertEqual(len(t.summary()["attachments"]), 1)   # the bridge's sheets are not the user's files
         row = t.journal.get(t.id)
@@ -482,7 +485,7 @@ class TurnPreparationTests(unittest.TestCase):
             real_push(name, **fields)
 
         t.push = push
-        with mock.patch.object(self.turns, "media_capabilities", return_value={"images": "text"}):
+        with mock.patch.object(self.turns, "media_capabilities", return_value=TEXT_ONLY):
             asyncio.run(self.turns._prepare_media(t))
         self.assertTrue(labels and all(l.startswith("Preparing video") for l in labels), labels)
         self.assertLessEqual(len(labels), 20, "progress labels are sent on a new step or 10 more percent only")
@@ -499,7 +502,7 @@ class TurnPreparationTests(unittest.TestCase):
             self.assertTrue(cancelled())
             return False
 
-        with mock.patch.object(self.turns, "media_capabilities", return_value={"images": "text"}), \
+        with mock.patch.object(self.turns, "media_capabilities", return_value=TEXT_ONLY), \
                 mock.patch.object(plan, "wait_all", side_effect=stop_pressed_while_waiting):
             self.assertEqual(asyncio.run(self.turns._prepare_media(t)), "cancelled")
         self.assertIn("run.cancelled", events)

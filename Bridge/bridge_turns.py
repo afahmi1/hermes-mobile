@@ -1069,44 +1069,33 @@ def media_capabilities(home, choice, sid):
 
 
 def attach_sheets(home, media, caps):
-    """Contact sheets for every digested video, as native image attachments within the model's image budget and
-    Hermes's per-message image count. Returns the new staged items (marked sheet_of)."""
-    if bridge_media_plan.tier(caps) == "text":
-        return []
-    videos = [m for m in media if m.get("digest") and not m.get("sheet_of")
-              and bridge_digest.status(m["digest"]).get("kind") not in ("audio", "image")
-              and bridge_digest.status(m["digest"]).get("state") == "done"]
-    if not videos:
-        return []
-    room = bridge_media.native_image_limit() - sum(1 for m in media if m["mime"] == bridge_media.JPEG
-                                                   and m.get("native", True))
-    budget = bridge_media_plan.IMAGE_TOKENS // len(videos)
+    """Native first: stage what bridge_media_plan.plan_attachments chose for this model (originals it takes, a PDF's
+    pages, contact sheets, renders), within Hermes's per-message attachment count. Returns the new staged items,
+    marked sheet_of (the file they belong to), role (primary or backup) and label."""
+    room = min(caps.get("max_images", bridge_media.native_image_limit()), bridge_media.native_image_limit()) - sum(
+        1 for m in media if _sent_natively(m) and not m.get("sheet_of"))
     out = []
-    for item in videos:
-        if bridge_digest.status(item["digest"]).get("kind") in bridge_digest.FILE_KINDS:
-            chosen, _total, _cost = bridge_media_plan.choose_previews(item["digest"], caps.get("family"), budget, room)
-            for preview in chosen:
-                try:
-                    staged = bridge_media_plan.stage_sheet(preview, bridge_media._image_dir(home))
-                except Exception:
-                    continue
-                out.append({"path": str(staged), "mime": bridge_media.JPEG if staged.suffix == ".jpg" else "image/png",
-                            "name": preview["label"], "size": staged.stat().st_size, "native": True,
-                            "sheet_of": item["path"], "label": preview["label"]})
-                room -= 1
+    for entry in bridge_media_plan.plan_attachments(media, caps, slots=room):
+        try:
+            if entry["what"] == "original":
+                staged = bridge_media_plan.stage_original(entry["source"], bridge_media._image_dir(home))
+            else:
+                staged = bridge_media_plan.stage_sheet({"path": entry["source"], "scale": entry.get("scale", 1.0)},
+                                                       bridge_media._image_dir(home))
+        except Exception:
             continue
-        data = bridge_digest.load(item["digest"])
-        chosen, _total, _cost = bridge_media_plan.choose_sheets(data, caps.get("family"), budget, room)
-        for sheet in chosen:
-            try:
-                staged = bridge_media_plan.stage_sheet(sheet, bridge_media._image_dir(home))
-            except Exception:
-                continue
-            out.append({"path": str(staged), "mime": bridge_media.JPEG, "name": "contact sheet",
-                        "size": staged.stat().st_size, "native": True, "sheet_of": item["path"],
-                        "start": sheet.get("start"), "end": sheet.get("end")})
-            room -= 1
+        out.append({"path": str(staged), "mime": entry["mime"], "name": entry["label"], "size": staged.stat().st_size,
+                    "native": True, "send_native": True, "sheet_of": entry["for"], "label": entry["label"],
+                    "role": entry["role"], "what": entry["what"], "start": entry.get("start"), "end": entry.get("end")})
     return out
+
+
+def _sent_natively(m):
+    """Whether a staged item goes to the model as a native attachment: a photo's JPEG (as before), or anything the
+    bridge staged for this model's native input (send_native)."""
+    if m.get("native") is False:
+        return False
+    return m.get("send_native") is True or m["mime"] == bridge_media.JPEG
 
 
 async def _prepare_media(turn):
@@ -1137,6 +1126,11 @@ async def _prepare_media(turn):
         if turn.stop_requested:
             turn.push("run.cancelled")
             return "cancelled"
+        if not bridge_media_plan.deliver(turn.media_caps, "image"):
+            # A model that sees no pictures gets a line per scene, from the profile's vision model, kept in the digest.
+            for item in items:
+                if bridge_digest.status(item["digest"]).get("kind") == "video":
+                    await asyncio.to_thread(bridge_media_plan.ensure_captions, turn.home, item["digest"])
         turn.media += await asyncio.to_thread(attach_sheets, turn.home, turn.media, turn.media_caps)
         text = _turn_text(turn)
         turn.frozen_text = text
@@ -1174,11 +1168,11 @@ def _one_note(item, media, images_by_path, plan_caps, photo_details):
     kind = bridge_digest.status(item["digest"]).get("kind") if item.get("digest") else None
     if kind == "image":
         photo_details.append(item)  # described as a photo below, its details after
-    elif item.get("digest") and kind in bridge_digest.FILE_KINDS:
+    # What the bridge attached for this file (originals, pages, sheets, renders). A steer carries text only.
+    attached = [m for m in media if m.get("sheet_of") == item["path"]] if not images_by_path else []
+    if item.get("digest") and kind in bridge_digest.FILE_KINDS and kind != "image":
         try:
-            labels = [m.get("label") or "preview" for m in media if m.get("sheet_of") == item["path"]] \
-                if not images_by_path else []
-            text += "\n\n" + bridge_media_plan.file_note(item, plan_caps, attached=labels)
+            text += "\n\n" + bridge_media_plan.file_note(item, plan_caps, attached=attached)
             raw = _inline_text(item)
             if raw is not None:
                 text += "\n[Content of %s, as sent]:\n%s" % (item.get("name") or Path(item["path"]).name, raw)
@@ -1189,12 +1183,9 @@ def _one_note(item, media, images_by_path, plan_caps, photo_details):
             item["mime"] == bridge_media.MP4 and not item.get("file")):
         try:
             if bridge_digest.classify(item["path"], item.get("mime")) == "audio" or kind == "audio":
-                text += "\n\n" + bridge_media_plan.audio_note(item, plan_caps)
+                text += "\n\n" + bridge_media_plan.audio_note(item, plan_caps, attached=attached)
             else:
-                sheets = [m for m in media if m.get("sheet_of") == item["path"]] if not images_by_path else []
-                text += "\n\n" + bridge_media_plan.video_note(
-                    item, plan_caps, attached=[({"start": m.get("start"), "end": m.get("end")}, m["path"])
-                                               for m in sheets])
+                text += "\n\n" + bridge_media_plan.video_note(item, plan_caps, attached=attached)
             return text
         except Exception as exc:
             print("media note fell back: %s" % type(exc).__name__, file=sys.stderr, flush=True)
@@ -1466,7 +1457,7 @@ async def _drive_connection(turn: Turn):
             await asyncio.to_thread(turn.journal.prepared, turn)
             turn.prepared = True
         params = {"session_id": turn.sid, "submission_id": turn.submission or uuid.uuid4().hex, "text": _turn_text(turn)}
-        images = [m for m in turn.media if m["mime"] == bridge_media.JPEG and m.get("native", True)]
+        images = [m for m in turn.media if _sent_natively(m)]
         if images:
             params["attachments"] = [{"path": m["path"], "mime": m["mime"]} for m in images]
         params.update(turn.runtime if turn.runtime is not None else _admission_runtime(turn.choice))
@@ -1993,7 +1984,7 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
     staged, caps = await _prepare_follow_up(turn, staged, choice, 30)
     if caps:
         staged += await asyncio.to_thread(attach_sheets, turn.home, staged, caps)
-    images = [m for m in staged if m["mime"] == bridge_media.JPEG and m.get("native", True)]
+    images = [m for m in staged if _sent_natively(m)]
     runtime = _admission_runtime(choice)
     if runtime:
         change = _real_change(choice, await asyncio.to_thread(_session_setting, turn.home, turn.canonical_sid, turn.sid))

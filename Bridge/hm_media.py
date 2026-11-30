@@ -238,7 +238,7 @@ def cmd_text(a):
     d = _dir(a.dir)
     lo, hi = _window(a)
     for t, kind, text in bd.timeline(bd.load(d), lo, hi):
-        print("[%s] %s %s" % (bd.clock(t), "screen" if kind == "screen" else "said:", text))
+        print("[%s] %s %s" % (bd.clock(t), {"screen": "screen", "scene": "scene:"}.get(kind, "said:"), text))
 
 
 def cmd_digest(a):

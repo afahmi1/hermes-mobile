@@ -317,6 +317,9 @@ def document(res, pages, depth):
             if ext not in ("epub", "msg", "ipynb") and soffice():
                 try:
                     pdf = source if source.suffix.lower() == ".pdf" else convert(source, "pdf", work)
+                    # Kept: a model that reads PDFs natively gets this, the document as laid out.
+                    shutil.copyfile(pdf, res.out / "converted.pdf")
+                    res.facts["converted_pdf"] = "converted.pdf"
                     label = "slide" if ext in ("pptx", "ppsx", "potx", "ppt", "pps", "odp", "key") else \
                         "sheet page" if ext in ("xlsx", "xlsm", "xls", "xlsb", "ods", "numbers") else "page"
                     total = render_pdf(res, pdf, pages, label=label, scanned_ocr=False)

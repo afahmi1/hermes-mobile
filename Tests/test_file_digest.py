@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridge_digest as bd  # noqa: E402
 import bridge_media_plan as plan  # noqa: E402
 from file_fixtures import EXPECT  # noqa: E402
+from media_profiles import CLAUDE, TEXT_ONLY  # noqa: E402
 
 FILEWORKS = bd.fileworks()
 
@@ -103,7 +104,7 @@ class FileDigestTests(unittest.TestCase):
 
     def test_text_models_get_the_content_and_the_toolbox(self):
         import bridge_turns as turns
-        note = turns._media_notes([self.item("budget.xlsx")], caps={"images": "text"})
+        note = turns._media_notes([self.item("budget.xlsx")], caps=TEXT_ONLY)
         self.assertIn("Workbook, 2 sheets", note)
         self.assertIn("Servers", note)
         self.assertIn("fileworks-python", note)          # from fileworks' own recipes for a workbook
@@ -115,13 +116,13 @@ class FileDigestTests(unittest.TestCase):
             self.skipTest("no LibreOffice for slide pictures")
         import bridge_turns as turns
         home = self.tmp / "home"
-        caps = {"images": "native", "video_input": False, "video_tool": False, "family": "anthropic"}
+        caps = CLAUDE
         media = [self.item("deck.pptx")]
         extra = turns.attach_sheets(home, media, caps)
         self.assertEqual([m["label"] for m in extra], ["slide 1", "slide 2", "slide 3"])
         self.assertTrue(all(Path(m["path"]).is_file() and m["native"] for m in extra))
         note = turns._media_notes(media + extra, caps=caps)
-        self.assertIn("Attached so you can see them: slide 1, slide 2, slide 3", note)
+        self.assertIn("PRIMARY: its slides are attached as images at full size (slide 1, slide 2, slide 3)", note)
         chosen, total, cost = plan.choose_previews(self.dirs["deck.pptx"], "anthropic", 2500, 10)
         self.assertEqual(total, 3)
         self.assertLessEqual(cost, 2500)
@@ -129,7 +130,7 @@ class FileDigestTests(unittest.TestCase):
 
     def test_a_small_csv_also_arrives_as_sent(self):
         import bridge_turns as turns
-        note = turns._media_notes([self.item("data.csv", "text/csv")], caps={"images": "text"})
+        note = turns._media_notes([self.item("data.csv", "text/csv")], caps=TEXT_ONLY)
         self.assertIn("3 rows x 3 columns", note)
         self.assertIn("[Content of data.csv, as sent]", note)
 

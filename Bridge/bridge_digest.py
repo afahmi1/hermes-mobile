@@ -53,7 +53,7 @@ AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".caf", ".ogg", ".oga", ".opus", ".
              ".wma", ".alac", ".m4b", ".mka", ".weba"}
 
 STEPS_VIDEO = ("probe", "transcript", "frames", "ocr", "sheets", "watch", "digest")
-STEPS_AUDIO = ("probe", "transcript", "digest")
+STEPS_AUDIO = ("probe", "transcript", "watch", "digest")
 STEPS_FILE = ("extract", "ocr", "digest")
 WEIGHTS = {"probe": 2, "transcript": 40, "frames": 25, "ocr": 15, "sheets": 4, "watch": 10, "digest": 4,
            "extract": 80}
@@ -611,6 +611,8 @@ def _build_inner(job: Job):
                 job.step(name, "skipped")
                 continue
             _guarded(job, name, fn, facts)
+    if job.kind == "audio" and job.status["steps"].get("watch") != "skipped":
+        _guarded(job, "watch", _listen_step, facts)
     for t in threads:
         t.join()
     job.step("digest", "running")
@@ -1424,6 +1426,36 @@ def _sheets_step(job, facts):
 
 # ---------------------------------------------------------------- watch copy
 
+def _listen_step(job, facts):
+    """Audio a video model can hear through video_analyze, which only takes video containers: the original audio
+    (stereo, 96 kb/s AAC) under a still frame at 1 fps, in parts within the tool's size cap. Gemini hears it as it
+    would the file itself."""
+    duration = facts.get("duration") or 0
+    if not duration or duration > 6 * 3600:
+        return "skipped"
+    bps = 96000 + 8000
+    span = min(duration, WATCH_PART_BYTES * 8 * 0.9 / bps)
+    parts = max(1, math.ceil(duration / span))
+    span = duration / parts
+    folder = job.dir / "watch"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    out = []
+    for k in range(parts):
+        target = folder / ("listen-%02d.mp4" % (k + 1))
+        cmd = [tool("ffmpeg"), "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=1",
+               "-ss", "%.3f" % (k * span), "-t", "%.3f" % span, "-i", str(job.source), "-map", "0:v", "-map", "1:a:0",
+               "-shortest", "-c:v", "libx264" if sys.platform != "darwin" else "h264_videotoolbox", "-b:v", "8k",
+               "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(target)]
+        _run(cmd, timeout=1800)
+        if not target.is_file() or target.stat().st_size == 0:
+            raise RuntimeError("the listening copy could not be made")
+        out.append({"path": str(target.relative_to(job.dir)), "start": round(k * span, 3),
+                    "end": round((k + 1) * span, 3), "bytes": target.stat().st_size})
+        job.tick("watch", (k + 1) / parts)
+    _write_json(job.dir / "watch.json", {"parts": out, "audio_only": True})
+
+
 def _watch_step(job, facts):
     """A copy small enough for a video model's tool (Hermes video_analyze takes 50 MB of base64): 720p, 2 fps,
     mono audio, in parts of at most 15 minutes. Times inside a part start at that part's start."""
@@ -1492,7 +1524,7 @@ def _build_file(job: Job):
         shutil.rmtree(job.dir / old, ignore_errors=True)
     py = fileworks()
     cmd = ([py, "-E"] if not py.endswith((".cmd", "fileworks-python")) else [py]) + [
-        str(WORKER), str(job.source), str(job.dir), "--kind", job.kind, "--pages", "6"]
+        str(WORKER), str(job.source), str(job.dir), "--kind", job.kind, "--pages", "10"]
     # Never hand the worker the bridge's Python settings: Hermes's packages would shadow fileworks' own.
     env = clean_env(PYTHONWARNINGS="ignore")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
@@ -1569,7 +1601,7 @@ def load(directory) -> dict:
     return {"dir": d, "status": status(d), "probe": _read_json(d / "probe.json", {}) or {},
             "transcript": _read_json(d / "transcript.json", {}) or {}, "scenes": _read_json(d / "scenes.json", {}) or {},
             "ocr": _read_json(d / "ocr.json", {}) or {}, "sheets": _read_json(d / "sheets.json", {}) or {},
-            "watch": _read_json(d / "watch.json", {}) or {}}
+            "watch": _read_json(d / "watch.json", {}) or {}, "captions": _read_json(d / "captions.json", {}) or {}}
 
 
 def facts_line(data) -> str:
@@ -1618,9 +1650,15 @@ def timeline(data, start=None, end=None, max_line=320):
                 shown = shown[:max_line - 1] + "…"
             text = "%s: %s" % (where, shown)
         events.append((frame["actual"], "screen", text))
+    frames = data["scenes"].get("frames") or []
+    for number, caption in (data.get("captions") or {}).items():
+        try:
+            events.append((frames[int(number) - 1]["actual"], "scene", "frame %s: %s" % (number, caption)))
+        except (ValueError, IndexError, KeyError):
+            continue
     for seg in data["transcript"].get("segments") or []:
         events.append((seg["start"], "said", seg["text"]))
-    events.sort(key=lambda e: (e[0], e[1] != "screen"))
+    events.sort(key=lambda e: (e[0], {"screen": 0, "scene": 1}.get(e[1], 2)))
     if start is not None or end is not None:
         lo, hi = start if start is not None else -1, end if end is not None else float("inf")
         events = [e for e in events if lo <= e[0] <= hi]
@@ -1650,7 +1688,7 @@ def _write_markdown(job, facts):
               "frames/ (key frames), ocr.json, sheets/ (3x3 contact sheets, time burned in), overview/, watch/ "
               "(small copy for video tools).", "", "## Timeline", ""]
     for at, kind, text in timeline(data):
-        lines.append("[%s] %s %s" % (clock(at), "screen" if kind == "screen" else "said:", text))
+        lines.append("[%s] %s %s" % (clock(at), {"screen": "screen", "scene": "scene:"}.get(kind, "said:"), text))
     (job.dir / "digest.md").write_text("\n".join(lines) + "\n")
 
 

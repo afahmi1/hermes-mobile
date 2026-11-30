@@ -133,36 +133,49 @@ or PYTHONHOME, so Hermes's packages can never shadow fileworks'. The other Pytho
 Nothing uses ffmpeg's `drawtext`, which Homebrew's ffmpeg lacks: key frames carry their time in the file name
 (`f00006-0258.00s.jpg`), and contact sheets are labelled with Pillow.
 
-## Tier 2: what each model gets (`Bridge/bridge_media_plan.py`)
+## Tier 2: native first (`Bridge/bridge_media_plan.py`)
 
-The capability probe runs in a child process inside the bot's profile and asks Hermes itself. "Images" is
-`decide_image_input_mode`: when Hermes would describe images in text anyway, sheets are not attached. "Video" is
-the model's catalog modalities, plus whether `video_analyze` can run for this turn. An explicit auxiliary
-video/vision model is asked directly; `auto` follows the turn's own model. When Hermes can't be asked, a name guess
-is used, and unknown models get the text tier.
+**The rule.** If the model can ingest the file's type itself, it gets the ORIGINAL file natively, at full quality,
+as the primary input. The digest, contact sheets and fileworks recipes are appended as backup context, never as a
+replacement and never as a downgrade. Only when the model can't take that type does the digest become the primary
+input, by any means: frames and pages to image models; transcript, screen text and scene captions to text-only
+models; fileworks recipes for anything else.
 
-| Tier | Who (on this Mac) | What they get |
+**The capability table** (`build`, per turn, per model and provider route) has two halves:
+
+- **What the model takes** (`takes`: image, video, audio, pdf): Hermes's model catalog (models.dev metadata), unioned
+  with `OVERRIDES` for routes the catalog lags (the Claude subscription route lists only images; Claude reads PDFs).
+  An unknown model is taken as images plus text, and nothing is asked.
+- **How this Hermes can put each type in front of the model** (`deliver`), detected rather than assumed:
+
+| Route | Meaning | Today on this Mac |
 | --- | --- | --- |
-| video | Gemini 2.5 Flash, Gemini 3 | `video_analyze` on the small copy, plus the sheets and timeline as backup |
-| images | Claude Opus 5.5, GPT-5.5, DeepSeek V4 Flash | Contact sheets attached within the image budget, plus the timeline |
-| text | DeepSeek V4 Pro and other text-only models | The timeline inline (up to 40,000 characters) |
+| `attach` | A native attachment on `prompt.submit` | Images only (PNG, JPEG, GIF, WebP; 10 a message). Hermes's API server rejects file parts and non-image data URLs. |
+| `tool` | Hermes hands the file to the same model through a tool | Video through `video_analyze`. With `auxiliary.vision: auto` it follows the turn's model, so Gemini watches the original, up to 50 MB of base64 (about 37 MB raw). |
+| `video_tool` | Audio for a model that hears audio but has no audio route | The digest's listening copy (the original sound under a still frame) through `video_analyze` |
+| `pages` | A PDF, or a document converted to one, for an image model that can't get the PDF | Its pages as full-size images (what providers make of a PDF themselves), up to the native image count |
+| none | No native route | The digest is primary |
 
-Every tier also gets the digest folder and the drill-down commands.
+The bridge reads the attachment types the installed Hermes admits (`gateway.session_ingress_media._ATTACHMENT_MIMES`)
+at run time. When upstream PR #160119 (native audio and PDF/Office attachments, stacked on #158926 native video)
+lands, `attach` switches on for PDF, audio and video with no bridge change. A document's LibreOffice PDF is kept
+(`converted.pdf`) for that day.
 
-- **Image budget.** `HM_MEDIA_IMAGE_TOKENS` (10,000 per message, split across videos), costed by each family's
-  rule:
-  - Claude: w*h/750 after fitting 1568 px.
-  - OpenAI: 85 + 170 per 512 px tile after fitting 2048 and 768.
-  - Gemini: 258 per 768 px tile.
+**What each model gets on this Mac:**
 
-  The overview sheets go first. Over budget, fewer sheets spread over the whole video are sent. A single sheet
-  still over budget is sent smaller. The note says how many of how many were attached, so nothing is dropped
-  silently. Sheets share Hermes's 10 native images per message with the user's photos.
-- **Long timelines.** A timeline longer than the text budget keeps lines evenly across the whole span, and the note
-  says how many were shown.
-- **Voice memos.** A short voice memo keeps Hermes's own voice-note format (`"..." [User sent audio: path]`).
-- **Queued messages and guides.** These are sent while the phone waits on the request, so they wait at most 30 s
-  (queued) or 15 s (guide). The note names anything still being prepared, and the command that waits for it.
+| Model | Video | PDF or document | Audio | Photos |
+| --- | --- | --- | --- | --- |
+| Gemini 2.5 Flash / 3 | **The original through `video_analyze`.** A copy only above the tool's limit, and the note says why. Sheets and timeline are backup. | Its pages as images, with the text as backup | **The original sound** via the listening copy, with the transcript as backup | The photo itself |
+| Claude Opus 5.5, GPT-5.5, DeepSeek V4.1 Flash | Contact sheets as primary (none of them takes video), plus the timeline | Its pages as images (the PDF itself once Hermes admits PDFs), with the text as backup | The transcript | The photo itself |
+| DeepSeek V4 Pro (text only) | The timeline, plus scene captions (one line per key frame from the profile's vision model, made once and cached in `captions.json`) | The digest text | The transcript | Hermes describes the photo (its own text mode); EXIF, GPS and OCR are added |
+
+- **Notes say which is which.** Each note says `PRIMARY` first and `BACKUP` after, so the model reads the original
+  before the digest.
+- **Budgets.** `HM_MEDIA_PAGE_TOKENS` (24,000) covers a PDF's pages and `HM_MEDIA_IMAGE_TOKENS` (10,000) covers sheets
+  and renders. Both share Hermes's 10 native attachments with the user's own photos, originals first.
+- **Steers and queued messages.** A steer carries text only. Queued messages get the same plan as a first send.
+- **The image format.** Everything the bridge stages for a model is a JPEG (or the original file). Until this change
+  page and slide previews were PNGs, which the submit path drops: they were never actually attached.
 
 ## Drill-down (`Bridge/hm_media.py`)
 
@@ -201,6 +214,15 @@ when one is missing.
 
 ## Tests
 
+- **`Tests/test_native_first.py` (18 tests).** Per capability profile (Gemini, Claude, GPT, DeepSeek V4.1 Flash,
+  text only, and the same models on a Hermes that admits PDF, audio and video), what is sent natively versus as
+  digest:
+  - Gemini is told to watch the original video, or gets it attached, bit for bit.
+  - Image models get contact sheets as JPEG and PDF pages as primary.
+  - The PDF itself goes once Hermes admits it.
+  - A text-only model gets transcript, screen text and stubbed scene captions.
+  - Gemini hears the listening copy.
+  - Photos always go as themselves.
 - **`Tests/test_attachment_hints.py` (6 tests).** A received `.xlsx`, `.mov` and `.fasta` each carry their
   installed recipes with the exact commands. An unknown blob gets the `file -b` line, even one `file` mistakes for an
   image. A photo the model sees gets none.
@@ -256,10 +278,20 @@ when one is missing.
   - gemmi's `InfoMap` has no `.get`.
   - anndata in backed mode lists a phantom `None` layer.
   - LibreOffice can't render EPUB.
+- **A note must never claim an attachment that isn't sent.** The bridge staged page previews as PNG; the submit path
+  forwards only JPEG natives, so "Attached so you can see them: slide 1..." was false and the model answered from
+  text. Every native item now goes through one check (`_sent_natively`), and the tests read the staged bytes.
+- **The model you request is not always the model that runs.** The "GPT-5.5" acceptance chat ran grok-4.7 through
+  Hermes's fallback providers. Check the session's model before crediting a result.
 - **Hermes reuses a chat with the same title.** The acceptance driver titles each chat with the file, the model
   and a random suffix.
 
 ## Acceptance (2026-11-29, on this Mac)
+
+These runs predate native first. Each one started a real Hermes chat, visible on the phone. They were archived with
+`hermes sessions archive --title "[universal media acceptance]" --yes`. From then on, routing is tested with the
+capability profiles in `Tests/media_profiles.py`, with the model call stubbed. One live check runs at the end,
+and its chat is archived too.
 
 `Tests/media_e2e.py` ran this branch's bridge on a spare port with its own state folder against the live gateway.
 It uploaded and sent like the phone, and read the reply.
@@ -270,8 +302,8 @@ were made in sequence. The first one waited for the digest; the other three reus
 | Model | Tier | Answer | Time |
 | --- | --- | --- | --- |
 | Claude Opus 5.5 | images | Deploy of release 4.20, `https://atlas-demo.dev/releases/v4-20?build=7731`. Checked the 4:20 frame with `hm_media at`. | 72 s, including the digest |
-| DeepSeek V4 Pro | text | Same. Pulled the frame and looked at it with `vision_analyze`. | 59 s |
-| GPT-5.5 | images | Same | 57 s |
+| DeepSeek V4 Pro (text only) | text | Same. Pulled the frame and looked at it with `vision_analyze`. | 59 s |
+| GPT-5.5 (requested) | images | Same, but the session shows **grok-4.7** ran it: Hermes fell back from the `openai-codex` route. GPT itself was not tested. | 57 s |
 | Gemini 2.5 Flash | video | Same, from the sheets and timeline | 36 s |
 
 **Documents**, each asked of DeepSeek V4 Pro and Claude Opus 5.5:
