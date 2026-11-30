@@ -50,7 +50,10 @@ def _int_env(name, default):
 IMAGE_TOKENS = _int_env("HM_MEDIA_IMAGE_TOKENS", 10000)    # images the bridge adds per message, in image tokens
 PAGE_TOKENS = _int_env("HM_MEDIA_PAGE_TOKENS", 24000)      # a PDF's pages sent as the primary input
 TEXT_CHARS = {"text": _int_env("HM_MEDIA_TEXT_CHARS", 40000), "images": 20000, "video": 16000}
-WAIT_SECONDS = _int_env("HM_MEDIA_WAIT_SECONDS", 180)       # how long a turn waits for its digests before going
+WAIT_SECONDS = _int_env("HM_MEDIA_WAIT_SECONDS", 180)
+# A model that can't read the file waits at most this long for a readable digest; the rest arrives as the agent works.
+BACKUP_WAIT_SECONDS = _int_env("HM_MEDIA_BACKUP_WAIT_SECONDS", 25)
+       # how long a turn waits for its digests before going
 VIDEO_TOOL_BYTES = 37 * 1024 * 1024                         # video_analyze: 50 MB of base64
 MODALITIES = ("image", "video", "audio", "pdf")
 

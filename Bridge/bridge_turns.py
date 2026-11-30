@@ -1118,11 +1118,21 @@ async def _prepare_media(turn):
                 last.update(steps=steps, percent=percent)
                 turn.push("status", text=label, progress=True)
 
-        # Photos only: their details are a bonus, never worth holding the message long.
-        photos_only = all(bridge_digest.status(i["digest"]).get("kind") == "image" for i in items)
-        await asyncio.to_thread(bridge_media_plan.wait_all, items,
-                                min(bridge_media_plan.WAIT_SECONDS, 20) if photos_only else bridge_media_plan.WAIT_SECONDS,
-                                progress, lambda: turn.stop_requested)
+        # The bridge is a pipe: the original file goes to the agent and the turn starts now. A model that takes the
+        # file's kind natively never waits for the digest (it keeps building in the background and the agent can
+        # open it). Only a model that can't read the file at all waits, briefly, for something it can read.
+        def native(item):
+            kind = bridge_digest.status(item["digest"]).get("kind")
+            want = {"image": "image", "video": "video", "audio": "audio"}.get(kind)
+            if kind == "document":
+                want = "pdf" if str(item.get("path", "")).lower().endswith(".pdf") else None
+            return bool(want and bridge_media_plan.deliver(turn.media_caps, want))
+
+        if all(native(i) for i in items):
+            wait = 0
+        else:
+            wait = min(bridge_media_plan.WAIT_SECONDS, bridge_media_plan.BACKUP_WAIT_SECONDS)
+        await asyncio.to_thread(bridge_media_plan.wait_all, items, wait, progress, lambda: turn.stop_requested)
         if turn.stop_requested:
             turn.push("run.cancelled")
             return "cancelled"
