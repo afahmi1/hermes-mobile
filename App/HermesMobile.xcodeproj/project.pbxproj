@@ -32,6 +32,7 @@
 		482564AE7EB3587E51D1112B /* WhatsNew.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66ACD344C8D0AAB1D4095EB2 /* WhatsNew.swift */; };
 		495F4675347EA814030B392F /* PerfHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF42159AB4F7119E82E66236 /* PerfHarness.swift */; };
 		4F01CC9DBF27354A9230DABF /* StatusModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 785C4DB8C31E64EB728F4674 /* StatusModel.swift */; };
+		4FE76A415133E407CA5D3087 /* PrometheusIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77FC7A41649B26165F6372AE /* PrometheusIcons.swift */; };
 		51ACEB889D7ABB15C3937A97 /* Thermocline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74DC4319E52126D6153EF72E /* Thermocline.swift */; };
 		5234DA06F238F73E22B44774 /* SharedInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1509DF68364FC0FF54F1ADE8 /* SharedInbox.swift */; };
 		569136F100411902E2211011 /* HermesMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6686DC90CF4C5218AD9EE3C5 /* HermesMobileApp.swift */; };
@@ -129,6 +130,7 @@
 		70C90914453A6156397C039F /* KawaiiFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KawaiiFilter.swift; sourceTree = "<group>"; };
 		74DC4319E52126D6153EF72E /* Thermocline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Thermocline.swift; sourceTree = "<group>"; };
 		77BE1304B3824EAD4CAE8086 /* SignInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInView.swift; sourceTree = "<group>"; };
+		77FC7A41649B26165F6372AE /* PrometheusIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrometheusIcons.swift; sourceTree = "<group>"; };
 		785C4DB8C31E64EB728F4674 /* StatusModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusModel.swift; sourceTree = "<group>"; };
 		7C44847299EF6C8FBE782705 /* SentPreviews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SentPreviews.swift; sourceTree = "<group>"; };
 		7F6758DCD86ACDCB741631A1 /* ThinkingLines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThinkingLines.swift; sourceTree = "<group>"; };
@@ -294,6 +296,7 @@
 				D5620514DF57CF1C4E3BA52E /* MediaFit.swift */,
 				B8933286E6CC11BD458893AA /* PixelSprites.swift */,
 				587EB11B4B0982F2A981F8F5 /* ProjectsView.swift */,
+				77FC7A41649B26165F6372AE /* PrometheusIcons.swift */,
 				CAFA9E6B699E7BB76519F7CD /* ProviderUsageView.swift */,
 				4A6A9D75E969CDFA904BF436 /* RuntimeSheet.swift */,
 				2C32D8FB93B9E6002372A230 /* SettingsView.swift */,
@@ -459,6 +462,7 @@
 				B6B9D9C9F8C210B93BD484A1 /* PixelSprites.swift in Sources */,
 				B16507F21903C2EEF6219FFB /* Projects.swift in Sources */,
 				13EC70EBF845B6FBB26EADC7 /* ProjectsView.swift in Sources */,
+				4FE76A415133E407CA5D3087 /* PrometheusIcons.swift in Sources */,
 				9871CAA201B1E5134B060C34 /* ProviderUsageView.swift in Sources */,
 				BB68DFC49A2486A264232013 /* PushRegistration.swift in Sources */,
 				808875C4E9669A8894F742F5 /* RecentModels.swift in Sources */,

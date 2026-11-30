@@ -28,7 +28,7 @@ struct AddonsView: View {
         List {
             Section {
                 Picker("Kind", selection: $kind) {
-                    ForEach(AddonKind.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+                    ForEach(AddonKind.allCases) { kind in Label { Text(kind.title) } icon: { Image.hm(kind.symbol) }.tag(kind) }
                 }
                 .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
@@ -113,8 +113,14 @@ private struct AddonRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: kind.symbol)
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            Group {
+                if let icon = PrometheusIcon(symbol: kind.symbol) {
+                    Image.prometheus(icon).resizable().scaledToFit().frame(width: 21, height: 21)
+                } else {
+                    Image(systemName: kind.symbol).font(.system(size: 15, weight: .semibold))
+                }
+            }
+            .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
                 .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {

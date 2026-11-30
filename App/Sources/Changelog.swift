@@ -140,7 +140,7 @@ enum WhatsNew {
             .fix("A freeze (and crash) in chats with very long messages"),
         ]),
         WhatsNewRelease(build: 59, items: [
-            WhatsNewItem(symbol: "checkmark.shield", text: "Projects have Rules: hard do's and don'ts Hermes follows"),
+            WhatsNewItem(symbol: "pm.shield-check", text: "Projects have Rules: hard do's and don'ts Hermes follows"),
             WhatsNewItem(symbol: "arrow.triangle.2.circlepath", text: "Projects keep growing as you come back to the same work"),
             WhatsNewItem(symbol: "bubble.left.and.text.bubble.right", text: "Projects tab: make a new project from any recent chat"),
             WhatsNewItem(symbol: "doc.text", text: "Hermes fills in Context.md, repo docs and the files you edited"),
@@ -151,8 +151,8 @@ enum WhatsNew {
         ]),
         WhatsNewRelease(build: 57, items: [
             WhatsNewItem(symbol: "arrow.triangle.branch", text: "Branch from any message: hold it, then Branch from Here"),
-            WhatsNewItem(symbol: "puzzlepiece.extension", text: "Add-ons: browse and install skills, plugins and MCP servers"),
-            WhatsNewItem(symbol: "checkmark.shield", text: "Hermes scans every skill before it installs; you approve"),
+            WhatsNewItem(symbol: "pm.puzzle", text: "Add-ons: browse and install skills, plugins and MCP servers"),
+            WhatsNewItem(symbol: "pm.shield-check", text: "Hermes scans every skill before it installs; you approve"),
             .fix("Queued and guiding messages stay in the chat until sent"),
             .fix("A blip on the Mac no longer freezes a reply in progress"),
         ]),
@@ -169,13 +169,13 @@ enum WhatsNew {
             WhatsNewItem(symbol: "externaldrive.badge.checkmark", text: "Photos past 10 and originals are kept on the Mac, not deleted"),
         ]),
         WhatsNewRelease(build: 54, items: [
-            WhatsNewItem(symbol: "folder.badge.plus", text: "Make any chat a project in one tap"),
-            WhatsNewItem(symbol: "sparkles", text: "Hermes drafts projects for topics you keep coming back to"),
+            WhatsNewItem(symbol: "pm.folder-plus", text: "Make any chat a project in one tap"),
+            WhatsNewItem(symbol: "pm.spark", text: "Hermes drafts projects for topics you keep coming back to"),
             WhatsNewItem(symbol: "checkmark.circle", text: "Keep or dismiss a project Hermes made; dismissed stays dismissed"),
-            WhatsNewItem(symbol: "sparkles", text: "Silver is brushed metal that catches the light as you tilt"),
+            WhatsNewItem(symbol: "pm.spark", text: "Silver is brushed metal that catches the light as you tilt"),
         ]),
         WhatsNewRelease(build: 52, items: [
-            WhatsNewItem(symbol: "sparkles", text: "Silver is real metal now, measured from a silk print"),
+            WhatsNewItem(symbol: "pm.spark", text: "Silver is real metal now, measured from a silk print"),
             WhatsNewItem(symbol: "light.max", text: "The glow is visible on black: a core plus a wide bloom"),
         ]),
         WhatsNewRelease(build: 51, items: [
@@ -186,10 +186,10 @@ enum WhatsNew {
             WhatsNewItem(symbol: "exclamationmark.bubble", text: "Errors say what happened, not a code"),
         ]),
         WhatsNewRelease(build: 50, items: [
-            WhatsNewItem(symbol: "sparkles", text: "Sprites: a salmon, a macaw, and optional kawaii faces"),
+            WhatsNewItem(symbol: "pm.spark", text: "Sprites: a salmon, a macaw, and optional kawaii faces"),
         ]),
         WhatsNewRelease(build: 49, items: [
-            WhatsNewItem(symbol: "sparkles", text: "Silver accent and a brighter, wider glow in Dark"),
+            WhatsNewItem(symbol: "pm.spark", text: "Silver accent and a brighter, wider glow in Dark"),
         ]),
         WhatsNewRelease(build: 48, items: [
             WhatsNewItem(symbol: "photo.stack", text: "Send 15+ photos at once; past 10 they go by path"),
@@ -220,14 +220,14 @@ enum WhatsNew {
         ]),
         WhatsNewRelease(build: 40, items: [
             WhatsNewItem(symbol: "arrow.clockwise", text: "Retry a failed reply when limits reset"),
-            WhatsNewItem(symbol: "sparkles", text: "Playful thinking lines; tap to read the thinking"),
+            WhatsNewItem(symbol: "pm.spark", text: "Playful thinking lines; tap to read the thinking"),
             WhatsNewItem(symbol: "stopwatch", text: "Timestamps on every tool step"),
             WhatsNewItem(symbol: "moon", text: "Ash dark canvas for Thermocline"),
         ]),
         WhatsNewRelease(build: 39, items: [
             WhatsNewItem(symbol: "photo.on.rectangle", text: "Images show where Hermes mentions them"),
             WhatsNewItem(symbol: "text.cursor", text: "Select text across a whole reply"),
-            WhatsNewItem(symbol: "person.2", text: "Tap a subagent to see what it's doing"),
+            WhatsNewItem(symbol: "pm.bots", text: "Tap a subagent to see what it's doing"),
             WhatsNewItem(symbol: "arrow.uturn.backward", text: "Take a message back, images included"),
             WhatsNewItem(symbol: "hand.point.left", text: "Edge swipe goes back, always"),
         ]),

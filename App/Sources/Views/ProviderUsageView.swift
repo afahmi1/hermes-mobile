@@ -297,7 +297,7 @@ private struct ProviderUsageDetail: View {
                     }.hmRows()
                 }
             } else { Text("This provider is no longer in the latest inventory. Pull to refresh.").foregroundStyle(HMDesign.text2) }
-            if let error = app.status.error { Label(error, systemImage: "wifi.exclamationmark").foregroundStyle(HMDesign.text2) }
+            if let error = app.status.error { Label(error, icon: .macOff).foregroundStyle(HMDesign.text2) }
         }
         .hmCanvas()
         .navigationTitle(ProviderUsageSection.displayName(name))

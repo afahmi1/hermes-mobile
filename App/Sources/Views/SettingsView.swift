@@ -53,7 +53,7 @@ struct SettingsView: View {
                         HStack(spacing: 14) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous).fill(HMDesign.accent.opacity(0.16))
-                                Image(systemName: "desktopcomputer").font(.title3).foregroundStyle(HMDesign.accent)
+                                PIcon(.mac, relativeTo: .title3).foregroundStyle(HMDesign.accent)
                             }
                             .frame(width: 44, height: 44)
                             VStack(alignment: .leading, spacing: 2) {
@@ -72,13 +72,13 @@ struct SettingsView: View {
                 AppearanceSection()
                 Section(header: HMHeader("Hermes")) {
                     NavigationLink { SettingsBotsList() } label: {
-                        SettingsRow("Bots", "person.2.fill", .indigo, value: botsSummary)
+                        SettingsRow("Bots", PrometheusIcon.botFilled.symbol, .indigo, value: botsSummary)
                     }
                     .accessibilityIdentifier("settings.bots")
                     .accessibilityHint("Shows every bot and whether it is reachable")
                     if capabilities?.addons == true {
                         NavigationLink { AddonsView(profile: "default") } label: {
-                            SettingsRow("Add-ons", "puzzlepiece.extension.fill", .teal, value: "Skills, plugins, MCP")
+                            SettingsRow("Add-ons", PrometheusIcon.puzzleFilled.symbol, .teal, value: "Skills, plugins, MCP")
                         }
                         .accessibilityHint("Browse and install Skills Hub skills, plugins and MCP servers")
                     }
@@ -227,7 +227,14 @@ struct SettingsRow: View {
     }
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+            Group {
+                if let icon = PrometheusIcon(symbol: symbol) {
+                    Image.prometheus(icon).resizable().scaledToFit().frame(width: 19, height: 19)
+                } else {
+                    Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
+                }
+            }
+            .foregroundStyle(.white)
                 .frame(width: 28, height: 28)
                 .background(tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             Text(title)
@@ -286,7 +293,7 @@ private struct GatewayRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: HMDesign.medium) {
-            Image(systemName: "server.rack")
+            PIcon(.mac)
                 .foregroundStyle(isCurrent ? HMDesign.accent : HMDesign.text2)
                 .frame(width: 28)
                 .accessibilityHidden(true)
@@ -315,7 +322,7 @@ private struct SettingsBotsList: View {
         List {
             if let e = app.loadError {
                 VStack(alignment: .leading, spacing: HMDesign.small) {
-                    Label(e, systemImage: "wifi.exclamationmark").foregroundStyle(HMDesign.text2)
+                    Label(e, icon: .macOff).foregroundStyle(HMDesign.text2)
                     Button("Try again") { Task { await app.refreshBots() } }.hmTouchTarget()
                 }
             }
