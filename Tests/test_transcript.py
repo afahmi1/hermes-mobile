@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Bridge"))
 import bridge_transcript as transcript
+import bridge_turns as engine
 
 
 class TranscriptProjectionTest(unittest.TestCase):
@@ -97,7 +98,9 @@ class AttachmentsBothWaysTest(unittest.TestCase):
         self.assertEqual(row["content"], "look at these")
         # The name the person picked, not the staging file's.
         self.assertEqual([m["name"] for m in row["media"]], ["Photo.jpg", "plan.pdf", "hm_send_c.mp4"])
-        self.assertEqual([m["kind"] for m in row["media"]], ["image", "file", "file"])
+        self.assertEqual([m["kind"] for m in row["media"]], ["image", "file", "video"])
+        self.assertEqual(row["media"][2]["mime"], "video/mp4")
+        self.assertGreater(row["media"][2]["size"], 0)
         for path, media in zip((shot, doc, clip), row["media"]):
             self.assertEqual(transcript.file_for_digest([("user", text)], media["digest"], [self.root]), path.resolve())
 
@@ -177,6 +180,87 @@ class SkillFileTest(unittest.TestCase):
         self.assertIn("learn", names)
         self.assertNotIn("skills", names)  # the hub browser is cli-only
         self.assertTrue(all("_" not in name for name in names))
+
+
+
+class AnyFileTypeTest(unittest.TestCase):
+    """A reply can hand the phone any file it names: no extension allowlist, no 32 MB cap. Secrets still never leave."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def named(self, name, data=b"x"):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return "MEDIA:%s" % path
+
+    def test_formats_outside_the_old_allowlist_reach_the_phone(self):
+        text = " ".join(self.named(n) for n in ("clip.webm", "song.flac", "scan.tiff", "part.stl", "scene.glb", "job.gcode"))
+        row = transcript.project_timeline_message({"role": "assistant", "id": 1, "content": text}, [self.root])
+        kinds = {m["name"]: m["kind"] for m in row["media"]}
+        self.assertEqual(kinds, {"clip.webm": "video", "song.flac": "audio", "scan.tiff": "image",
+                                 "part.stl": "model", "scene.glb": "model", "job.gcode": "file"})
+        self.assertEqual(row["media"][0]["mime"], "video/webm")
+
+    def test_a_file_over_32_megabytes_still_arrives(self):
+        big = self.root / "render.mov"
+        big.write_bytes(b"\0" * 1000)
+        import os
+        os.truncate(big, 40 * 1024 * 1024)  # sparse: 40 MB on disk accounting, no 40 MB written
+        row = transcript.project_timeline_message({"role": "assistant", "id": 1, "content": "MEDIA:%s" % big}, [self.root])
+        self.assertEqual(row["media"][0]["size"], 40 * 1024 * 1024)
+
+    def test_secrets_still_never_leave(self):
+        secret = self.root / "keys" / "id_ed25519"
+        secret.parent.mkdir()
+        secret.write_bytes(b"PRIVATE KEY")
+        env = self.root / ".env"
+        env.write_bytes(b"TOKEN=x")
+        row = transcript.project_timeline_message(
+            {"role": "assistant", "id": 1, "content": "MEDIA:%s MEDIA:%s " % (secret, env)}, [self.root])
+        self.assertFalse(row.get("media"), "a key and a .env must never be offered to the phone")
+
+
+class IntakeNotesTest(unittest.TestCase):
+    """The note the agent gets says what a file actually is, not just where it is."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def staged(self, name, mime, data=b"x"):
+        path = self.root / name
+        path.write_bytes(data)
+        return {"path": str(path), "mime": mime, "name": name, "size": path.stat().st_size, "file": True}
+
+    def test_archive_note_lists_contents_without_extracting(self):
+        import zipfile
+        path = self.root / "shots.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("a.heic", b"1"); z.writestr("b.mov", b"22")
+        item = {"path": str(path), "mime": "application/zip", "name": "shots.zip",
+                "size": path.stat().st_size, "file": True}
+        note = engine._media_notes([item])
+        self.assertIn("shots.zip", note)
+        self.assertIn("a.heic", note)
+        self.assertIn("b.mov", note)
+        self.assertIn("2 files", note)
+
+    def test_a_3d_file_is_named_as_what_it_is(self):
+        note = engine._media_notes([self.staged("bracket.stl", "application/octet-stream")])
+        self.assertIn("3D mesh (STL)", note)
+        note = engine._media_notes([self.staged("plate.gcode", "application/octet-stream")])
+        self.assertIn("3D printer instructions", note)
+
+    def test_video_note_carries_probe_facts_and_the_audio_transcript(self):
+        item = self.staged("rec.mp4", "video/mp4")
+        item["probe"] = {"width": 1920, "height": 1080, "duration": 12.4, "codec": "hevc", "fps": "30.0",
+                         "audio_tracks": 1, "audio_codecs": ["aac"]}
+        item["transcript"] = "the button is still broken"
+        note = engine._media_notes([item])
+        for fact in ("1920x1080", "12.4 seconds", "hevc", "30.0 fps", "aac", "the button is still broken"):
+            self.assertIn(fact, note)
+        self.assertNotIn("consented to auxiliary video processing", note)
 
 
 if __name__ == "__main__":
