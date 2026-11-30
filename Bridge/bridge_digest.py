@@ -1446,8 +1446,10 @@ def _listen_step(job, facts):
         cmd = [tool("ffmpeg"), "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=1",
                "-ss", "%.3f" % (k * span), "-t", "%.3f" % span, "-i", str(job.source), "-map", "0:v", "-map", "1:a:0",
                "-shortest", "-c:v", "libx264" if sys.platform != "darwin" else "h264_videotoolbox", "-b:v", "8k",
-               "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(target)]
-        _run(cmd, timeout=1800)
+               "-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-movflags", "+faststart", str(target)]
+        # 48 kHz: ffmpeg's AAC encoder spun forever on 22 kHz mono voice memos at 96 kb/s. The timeout scales with
+        # the part's length, so a stuck encoder fails the step in minutes, never the 30 the old cap allowed.
+        _run(cmd, timeout=int(120 + span * 2))
         if not target.is_file() or target.stat().st_size == 0:
             raise RuntimeError("the listening copy could not be made")
         out.append({"path": str(target.relative_to(job.dir)), "start": round(k * span, 3),
@@ -1486,7 +1488,7 @@ def _watch_step(job, facts):
                     str(int(video_bps * 1.3)), "-bufsize", str(video_bps * 2)])
             cmd = [tool("ffmpeg"), "-nostdin", "-v", "error", "-y", "-ss", "%.3f" % start, "-t", "%.3f" % span,
                    "-err_detect", "ignore_err", "-i", str(job.source), "-map", "0:v:0"]
-            cmd += (["-map", "0:a:0", "-c:a", "aac", "-b:a", "32k", "-ac", "1"] if has_audio else ["-an"])
+            cmd += (["-map", "0:a:0", "-c:a", "aac", "-b:a", "32k", "-ac", "1", "-ar", "48000"] if has_audio else ["-an"])
             cmd += ["-vf", _tonemap_chain() * bool(v.get("hdr")) + "fps=2," + scale, *enc, "-pix_fmt", "yuv420p",
                     "-movflags", "+faststart", "-progress", "pipe:1", str(target)]
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
