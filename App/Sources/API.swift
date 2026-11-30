@@ -979,6 +979,16 @@ final class API: @unchecked Sendable {
         }
         var offset = (state["offset"] as? NSNumber)?.intValue ?? 0
         var complete = state["complete"] as? Bool ?? false
+        // A real Mac: every chunk goes through the background session, so the upload keeps going when the app leaves
+        // the screen or iOS ends it. The fixtures (sample mode) answer in-process, which a background session can't use.
+        if !complete, !DemoMode.isOn, let local = a.localFile {
+            sent?(offset)
+            try await BackgroundUploads.shared.run(id: id, file: local, name: a.filename, size: size, offset: offset,
+                                                   chunk: UploadFiles.limits.chunk,
+                                                   template: try request("/m/uploads/\(id)", method: "PATCH"), progress: sent)
+            sent?(size)
+            return id
+        }
         let handle: FileHandle
         do { handle = try FileHandle(forReadingFrom: url) } catch { throw UploadProblem.missingFile(a.filename) }
         defer { try? handle.close() }

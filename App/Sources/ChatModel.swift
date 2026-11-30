@@ -1469,6 +1469,10 @@ final class ChatModel {
     /// Compatibility for the composer: true while anything is waiting to go.
     var hasOutgoing: Bool { !outgoing.isEmpty }
 
+    /// Read this chat's saved tray before adding to it from outside the chat screen (a share), so the save that
+    /// follows writes the whole list, not just the new message.
+    func prepareOutbox() async { await loadOutgoing() }
+
     private func loadOutgoing() async {
         guard let key = sendKey, outgoingLoadedFor != key else { return }
         let saved = await InboxDisk.shared.outgoing(key)
@@ -1693,7 +1697,8 @@ final class ChatModel {
     }
 
     /// Queue (Send next) or steer (Guide this reply). Returns true once it is safely on disk.
-    func enqueue(_ raw: String, mode: String, attachments: [SendAttachment]) async -> Bool {
+    /// `id`: a caller that may repeat the same message (a Share extension hand-off) passes a stable id.
+    func enqueue(_ raw: String, mode: String, attachments: [SendAttachment], id: UUID = UUID()) async -> Bool {
         flushDraft()
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return false }
@@ -1701,7 +1706,7 @@ final class ChatModel {
         if question != nil, attachments.isEmpty, !text.isEmpty { return await answerQuestion(text) }
         var pick = mode == "queue" && picked ? choice : RuntimeChoice.botDefault
         if pick.model == nil, pick.effort != nil, let bot = app?.bot(profile) { pick.model = bot.model; pick.provider = bot.provider }
-        let item = Outgoing(id: UUID(), mode: mode, text: text, attachments: attachments.isEmpty ? nil : attachments,
+        let item = Outgoing(id: id, mode: mode, text: text, attachments: attachments.isEmpty ? nil : attachments,
                             choice: pick, created: Date(), files: attachments.count)
         outgoing.append(item)
         await persistOutgoing()
