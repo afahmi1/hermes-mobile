@@ -67,6 +67,60 @@ How each step works, and why:
 - **Failures that aren't the file's fault.** If the source vanished mid-build or a tool errored, the next
   `ensure()` retries. A digest with failed steps gets one rebuild.
 
+## Every other file (`Bridge/fileworks/digest_worker.py`)
+
+Documents, archives, 3D and CAD, biology and chemistry, data and photos get a digest too. A worker reads the file
+under `fileworks-python` (Bridge/fileworks: a Python 3.12 venv, never Hermes's own environment) and writes
+`extract.md`, `facts.json` and `previews/`. The bridge OCRs the pictures the worker marks (scanned pages, photos,
+developed RAW) and writes `digest.md`. The steps are `extract`, `ocr` and `digest`, with the same cache, progress,
+mirror into the profile and drill-down folder as video.
+
+| Kind | Read | Pictures |
+| --- | --- | --- |
+| PDF | Text per page under `## Page N`, tables as Markdown, metadata. A page without a text layer is marked scanned and OCR'd. | The first 6 pages, plus every scanned page up to 30 |
+| Word, PowerPoint, Excel, HTML, EPUB, Outlook `.msg`, notebooks | MarkItDown, with slide titles and speaker notes, sheet names and sizes, and headings | First pages or slides, through LibreOffice |
+| Legacy and other suites: `.doc .ppt .xls .rtf .odt .ods .odp .pages .numbers .key` | Converted by LibreOffice first (iWork falls back to the bundle's own preview PDF) | First pages or slides |
+| Email `.eml` | Headers, the body (HTML as Markdown), and each attachment digested in place | |
+| Archives (zip, 7z, rar, tar, gz, iso...) | The full listing. Readable files inside (at most 20, 50 MB each, 200 MB in all, two levels) are unpacked under flat names inside the digest and digested. Links and programs are never unpacked. | |
+| 3D: STL, 3MF, OBJ, PLY, glTF/GLB, OFF | Size and bounds, triangles, watertight, volume, area, separate bodies | f3d render, or a matplotlib projection |
+| CAD: STEP, IGES | FreeCAD's `freecadcmd`: solids, faces, size, volume, area | Tessellated and rendered |
+| DXF | Units, size, entities by type, layers, text in the drawing | ezdxf drawing |
+| FASTA/FASTQ | Records, lengths, N50, GC%, mean quality | |
+| GenBank | Records, organism, feature counts | |
+| PDB/mmCIF | Chains, sequences, atoms, resolution, ligands | |
+| BAM/SAM/CRAM | References, sort order, read groups, programs, mapping rate of the first 100k reads | |
+| VCF/BCF | Samples, contigs, INFO/FORMAT fields, SNV and indel counts | |
+| h5ad | Cells x genes, obs columns with top values, layers, embeddings | |
+| SDF, MOL, SMILES | Formula, MW, logP, HBD/HBA, SMILES | A structure grid |
+| DICOM | Modality, size, spacing, study. Patient identifiers are named as present and never shown. | Windowed image |
+| CSV, Parquet, Arrow | DuckDB schema, row count, first rows, column statistics | |
+| SQLite | Tables and views, columns, row counts, sample rows (read only) | |
+| JSON, JSONL | Structure, fields, first records | |
+| HDF5/NetCDF, NumPy | Tree, shapes, dtypes, value ranges | |
+| GPX, GeoJSON, KML, GeoPackage, Shapefile | Distance, climb, times, CRS, bounds, features | A plot of the track or features |
+| Photos (JPEG, PNG, HEIC, TIFF, WebP...) | EXIF: camera, lens, settings, time, GPS as decimal plus a map link. Any text in the picture via OCR. | |
+| RAW (DNG, CR2/CR3, NEF, ARW...) | The same, plus a developed JPEG (camera white balance) | The developed copy |
+
+What each model gets:
+
+- **Image models.** The page, slide and render pictures are attached within the same image budget as contact
+  sheets: the first pages first, fewer when over budget, never silently.
+- **Text models.** The digest inline: 40,000 characters for text models and 20,000 for image models, cut at a
+  line, with a pointer to the rest.
+- **Small text files** (a CSV under 100 KB) also arrive as sent.
+- **Photos** are attached as before, and their details (EXIF, GPS, OCR) are added as one line each.
+- **The toolbox line.** Every message with attachments ends with one line naming `fileworks-python` and its
+  libraries, `markitdown`, and the command-line tools present. A turn uses what is installed instead of installing
+  packages mid-run.
+- **Waiting.** A message holding only photos waits at most 20 s for their details.
+
+The fileworks environment is built by `Bridge/fileworks/install.sh` on macOS and Linux, and by
+`Bridge/fileworks/install.ps1` on Windows. The PowerShell twin builds the same venv with uv, writes
+`fileworks-python.cmd` and `markitdown.cmd` to `%USERPROFILE%\.local\bin` and adds that folder to PATH, runs the
+selftest, and lists the command-line tools present or missing. `-Tools` installs the missing ones with winget.
+The bridge runs the venv's interpreter directly with `-E` and without PYTHONPATH or PYTHONHOME, so Hermes's
+packages can never shadow fileworks'.
+
 ## Tier 2: what each model gets (`Bridge/bridge_media_plan.py`)
 
 The capability probe runs in a child process inside the bot's profile and asks Hermes itself. "Images" is
@@ -135,7 +189,14 @@ when one is missing.
 
 ## Tests
 
-- **`Tests/test_media_digest.py` (33 tests).** Real digests of synthesized fixtures. The fixtures cover a screen
+- **`Tests/test_file_digest.py` (12 tests).** Covers 40 real fixtures from `Tests/file_fixtures.py`, with every kind
+  above. Each fixture carries a fact the digest must contain. The tests also cover:
+  - OCR of a scanned page;
+  - archive safety (an entry naming `../escape.txt`, a program inside the zip);
+  - DICOM identifiers withheld;
+  - photo GPS and OCR;
+  - the text and image notes, the preview budget, a damaged file and an empty file.
+- **`Tests/test_media_digest.py` (34 tests).** Real digests of synthesized fixtures. The fixtures cover a screen
   recording with speech and changing URLs, silent video, VFR, rotation, HLG HDR, cut-off index, cut-off tail, an
   empty file, music, and voice memos in m4a, mp3 and caf. The tests also cover:
   - key frame selection on synthetic frames, transcript cleaning, image costs and budgets, and condensing;
@@ -171,3 +232,39 @@ when one is missing.
   - `winget install UB-Mannheim.TesseractOCR`
   - faster-whisper in a venv with CUDA for the 2080 Ti, then set `HM_FASTER_WHISPER_PYTHON`
   - `winget install yt-dlp`
+- **Atomic writes from several threads need unique temporary names.** The build, `ensure()` and `export()` all
+  write `status.json`. With one shared `status.json.tmp`, one writer renamed another's file away, and a deck's
+  digest failed in the acceptance run.
+- **PowerShell variable names are case-insensitive.** In `install.ps1`, `$tools` was the `-Tools` switch.
+- **Library drift seen while building:**
+  - DuckDB relations no longer return results (`execute()` does).
+  - gemmi's `InfoMap` has no `.get`.
+  - anndata in backed mode lists a phantom `None` layer.
+  - LibreOffice can't render EPUB.
+- **Hermes reuses a chat with the same title.** The acceptance driver titles each chat with the file, the model
+  and a random suffix.
+
+## Acceptance (2026-11-29, on this Mac)
+
+`Tests/media_e2e.py` ran this branch's bridge on a spare port with its own state folder against the live gateway.
+It uploaded and sent like the phone, and read the reply.
+
+**10 minute 4K HEVC screen recording.** Asked "what happens at 4:20 and what URL is on screen?". The four sends
+were made in sequence. The first one waited for the digest; the other three reused it from cache.
+
+| Model | Tier | Answer | Time |
+| --- | --- | --- | --- |
+| Claude Opus 5.5 | images | Deploy of release 4.20, `https://atlas-demo.dev/releases/v4-20?build=7731`. Checked the 4:20 frame with `hm_media at`. | 72 s, including the digest |
+| DeepSeek V4 Pro | text | Same. Pulled the frame and looked at it with `vision_analyze`. | 59 s |
+| GPT-5.5 | images | Same | 57 s |
+| Gemini 2.5 Flash | video | Same, from the sheets and timeline | 36 s |
+
+**Documents**, each asked of DeepSeek V4 Pro and Claude Opus 5.5:
+
+| File | Question | Result |
+| --- | --- | --- |
+| Scanned invoice PDF (text only as pixels) | Total due and where to pay | `$412.50`, `scan.atlas-demo.dev/invoice/88`: both models, via OCR |
+| Slide deck | Titles in order and the first slide's speaker note | Launch plan, Timeline, Risks; "Mention the waitlist": both models |
+
+In the deck run, the status race above failed that digest. Claude read the file itself with the toolbox it was
+told about, and still answered correctly. The race is fixed and covered by a test.

@@ -47,6 +47,11 @@ def media_check():
                        "elsewhere)")
     if not ocr:
         missing.append("OCR (brew install tesseract, or the Xcode command line tools on a Mac)")
+    files = bridge_digest.fileworks()
+    detail += (" Documents, archives, 3D, bio, data and photos are read by fileworks (%s)." % files if files else
+               " Documents and other files go to the agent by path only: fileworks isn't installed.")
+    if not files:
+        missing.append("fileworks (Bridge/fileworks/install.sh; Windows: Bridge\\fileworks\\install.ps1)")
     return (WARN if missing else OK), detail, ("Install " + " and ".join(missing)) if missing else ""
 
 

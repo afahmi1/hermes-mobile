@@ -54,8 +54,10 @@ AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aac", ".caf", ".ogg", ".oga", ".opus", ".
 
 STEPS_VIDEO = ("probe", "transcript", "frames", "ocr", "sheets", "watch", "digest")
 STEPS_AUDIO = ("probe", "transcript", "digest")
-WEIGHTS = {"probe": 2, "transcript": 40, "frames": 25, "ocr": 15, "sheets": 4, "watch": 10, "digest": 4}
-LABELS = {"probe": "reading", "transcript": "transcript", "frames": "key frames", "ocr": "screen text",
+STEPS_FILE = ("extract", "ocr", "digest")
+WEIGHTS = {"probe": 2, "transcript": 40, "frames": 25, "ocr": 15, "sheets": 4, "watch": 10, "digest": 4,
+           "extract": 80}
+LABELS = {"extract": "reading", "probe": "reading", "transcript": "transcript", "frames": "key frames", "ocr": "screen text",
           "sheets": "contact sheets", "watch": "video copy", "digest": "summary"}
 
 
@@ -178,9 +180,14 @@ def parse_time(text) -> float:
 
 
 def _write_json(path: Path, data):
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False))
-    os.replace(tmp, path)
+    """Atomic: a unique temporary file per write, because several threads write status.json (the build, ensure(),
+    export()). A shared ".tmp" name let one writer rename another's file away mid-write."""
+    tmp = path.with_name("%s.%d.%d.%s.tmp" % (path.name, os.getpid(), threading.get_ident(), os.urandom(4).hex()))
+    try:
+        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _read_json(path: Path, default=None):
@@ -194,15 +201,56 @@ def _run(args, timeout=None, **kw):
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout, **kw)
 
 
+FILE_KINDS = ("document", "archive", "model3d", "bio", "data", "image")
+KIND_WORDS = {"document": "document", "archive": "archive", "model3d": "3D model", "bio": "file", "data": "data file",
+              "image": "image", "video": "video", "audio": "audio"}
+WORKER = Path(__file__).resolve().parent / "fileworks" / "digest_worker.py"
+
+
+def _worker_kinds():
+    """The worker's extension table, read without importing anything heavy (it only imports the stdlib)."""
+    if "_kinds" not in _TOOLS:
+        try:
+            sys.path.insert(0, str(WORKER.parent))
+            import digest_worker
+            _TOOLS["_kinds"] = digest_worker.kind_of
+        except Exception:
+            _TOOLS["_kinds"] = lambda path: None
+        finally:
+            if sys.path and sys.path[0] == str(WORKER.parent):
+                sys.path.pop(0)
+    return _TOOLS["_kinds"]
+
+
+def fileworks():
+    """The fileworks environment's Python (Bridge/fileworks/install.sh), or None. Every non-media digest runs in it,
+    never in Hermes's own environment."""
+    if "_fileworks" not in _TOOLS:
+        # The venv's own interpreter first (run with -E and a clean environment, see _build_file); the shim on PATH
+        # is for people and agents. FILEWORKS_HOME moves the environment, as install.sh / install.ps1 allow.
+        root = Path(os.environ.get("FILEWORKS_HOME") or Path.home() / ".local" / "share" / "fileworks")
+        candidates = [os.environ.get("HM_FILEWORKS_PYTHON"), root / "venv" / "bin" / "python",
+                      root / "venv" / "Scripts" / "python.exe", tool("fileworks-python")]
+        found = next((str(c) for c in candidates if c and Path(c).is_file()), None)
+        _TOOLS["_fileworks"] = found if found and WORKER.is_file() else None
+    return _TOOLS["_fileworks"]
+
+
 def classify(path, mime=None):
-    """'video', 'audio' or None, from the type the phone named and the file's extension. ffprobe decides later."""
+    """'video' or 'audio' (ffprobe decides later), else the fileworks kind ('document', 'archive', 'model3d', 'bio',
+    'data', 'image') when the fileworks environment is installed, else None."""
     mime = str(mime or "").lower()
     ext = Path(str(path)).suffix.lower()
     if mime.startswith("video/") or ext in VIDEO_EXT:
         return "video"
     if mime.startswith("audio/") or ext in AUDIO_EXT:
         return "audio"
-    return None
+    if fileworks() is None:
+        return None
+    kind = _worker_kinds()(Path(str(path)))
+    if kind is None and mime.startswith("image/"):
+        kind = "image"
+    return kind
 
 
 # ---------------------------------------------------------------- probe
@@ -410,7 +458,7 @@ class Job:
 
 def label(status) -> str:
     """What the phone shows while it waits: 'Preparing video: transcript 40%'."""
-    kind = status.get("kind") or "media"
+    kind = KIND_WORDS.get(status.get("kind"), status.get("kind") or "media")
     if status.get("state") == "done":
         return "Prepared %s" % kind
     if status.get("state") == "failed":
@@ -513,7 +561,7 @@ def _build(job: Job):
 
 def _build_inner(job: Job):
     previous = job.status
-    steps = STEPS_VIDEO if job.kind == "video" else STEPS_AUDIO
+    steps = STEPS_VIDEO if job.kind == "video" else STEPS_AUDIO if job.kind == "audio" else STEPS_FILE
     job.status = {"version": VERSION, "sha": job.sha, "name": job.name, "kind": job.kind, "state": "running",
                   "steps": {s: "pending" for s in steps}, "notes": [], "error": None, "started": time.time(),
                   "sources": previous.get("sources") or [str(job.source)], "names": previous.get("names") or [],
@@ -521,6 +569,8 @@ def _build_inner(job: Job):
                   "python": sys.executable, "tools": str(Path(__file__).resolve().parent),
                   "rebuilt": bool(previous.get("failed_steps") or previous.get("retry")),
                   "captions": previous.get("captions")}
+    if job.kind in FILE_KINDS:
+        return _build_file(job)
     job.step("probe", "running")
     try:
         facts = probe(job.source)
@@ -1413,6 +1463,93 @@ def _watch_step(job, facts):
         out.append({"path": str(target.relative_to(job.dir)), "start": round(start, 3), "end": round(start + span, 3),
                     "bytes": target.stat().st_size})
     _write_json(job.dir / "watch.json", {"parts": out, "fps": 2, "max_edge": 1280})
+
+
+# ---------------------------------------------------------------- every other file (fileworks)
+
+def _build_file(job: Job):
+    """Documents, archives, 3D, bio and chemistry, data and images: the fileworks worker reads the file (in its own
+    Python), this side reads the pictures it marks (scanned pages, photos) and writes digest.md."""
+    if job.source.stat().st_size == 0:
+        for s in STEPS_FILE:
+            job.status["steps"][s] = "skipped"
+        job.save(state="failed", error="The file is empty (0 bytes).", finished=time.time())
+        (job.dir / "digest.md").write_text("# %s\n\nThe file is empty (0 bytes).\n" % job.name)
+        return
+    job.step("extract", "running")
+    for old in ("previews", "inner", "contents", "attachments"):
+        shutil.rmtree(job.dir / old, ignore_errors=True)
+    py = fileworks()
+    cmd = ([py, "-E"] if not py.endswith((".cmd", "fileworks-python")) else [py]) + [
+        str(WORKER), str(job.source), str(job.dir), "--kind", job.kind, "--pages", "6"]
+    # Never hand the worker the bridge's Python settings: Hermes's packages would shadow fileworks' own.
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
+    env["PYTHONWARNINGS"] = "ignore"
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                            encoding="utf-8", errors="replace")
+    errors = []
+    reader = threading.Thread(target=lambda: errors.extend(proc.stderr.read().splitlines()[-5:]), daemon=True)
+    reader.start()
+    deadline = time.monotonic() + float(os.environ.get("HM_FILEWORKS_TIMEOUT") or 900)
+    with proc.stdout:
+        for line in proc.stdout:
+            item = _read_json_text(line)
+            if "progress" in item:
+                job.tick("extract", float(item["progress"]))
+            if time.monotonic() > deadline:
+                proc.kill()
+                break
+    proc.wait()
+    reader.join(timeout=5)
+    proc.stderr.close()
+    facts = _read_json(job.dir / "facts.json")
+    if not facts:
+        job.step("extract", "failed")
+        job.status["steps"].update(ocr="skipped", digest="skipped")
+        job.save(state="failed", retry=True, finished=time.time(),
+                 error="The file could not be read (%s)." % ((errors or ["the reader stopped"])[-1][:200]))
+        return
+    for problem in facts.get("problems") or []:
+        job.note(problem)
+    job.step("extract", "done")
+    marked = facts.get("needs_ocr") or []
+    if marked:
+        job.step("ocr", "running")
+        texts, engine = ocr_images([job.dir / m["path"] for m in marked])
+        found = [{"label": m["label"], "path": m["path"], "lines": texts.get(str(job.dir / m["path"]), [])} for m in marked]
+        _write_json(job.dir / "ocr.json", {"engine": engine, "images": found})
+        job.step("ocr", "done" if engine else "skipped")
+        if not engine:
+            job.note("no OCR engine on this computer, so text in pictures is missing")
+    else:
+        job.step("ocr", "skipped")
+    job.step("digest", "running")
+    _write_file_markdown(job, facts)
+    job.step("digest", "done")
+    job.save(state="done", finished=time.time(), failed_steps=[s for s, v in job.status["steps"].items() if v == "failed"],
+             summary=facts.get("summary"))
+
+
+def _write_file_markdown(job, facts):
+    lines = ["# %s" % job.name, "", facts.get("summary") or "", ""]
+    if facts.get("problems"):
+        lines += ["Not everything could be read: " + "; ".join(facts["problems"]), ""]
+    previews = facts.get("previews") or []
+    if previews:
+        lines += ["Pictures in previews/: " + ", ".join("%s (%s)" % (Path(p["path"]).name, p["label"]) for p in previews), ""]
+    body = (job.dir / "extract.md").read_text() if (job.dir / "extract.md").is_file() else ""
+    lines.append(body.strip())
+    ocr = _read_json(job.dir / "ocr.json", {}) or {}
+    shown = [i for i in ocr.get("images") or [] if i.get("lines")]
+    if shown:
+        lines += ["", "## Text read from the pictures (OCR, %s)" % ocr.get("engine"), ""]
+        for item in shown:
+            lines += ["### %s" % item["label"], "", "\n".join(item["lines"]), ""]
+    (job.dir / "digest.md").write_text("\n".join(lines).strip() + "\n")
+
+
+def file_facts(directory):
+    return _read_json(Path(directory) / "facts.json", {}) or {}
 
 
 # ---------------------------------------------------------------- reading a digest back

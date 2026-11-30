@@ -1,0 +1,934 @@
+{
+ "_about": "Fallback ways to open a file, by kind. Offered to an agent only as 'if you have no better way'. A recipe is shown when everything in `needs` exists on this machine; otherwise its `install` line is shown. {f} is the file path, {out} a scratch folder. Order: cheapest and most general first. A recipe with `only` applies just to those extensions. When a file has a known kind, only the cheap `file` check is added from `any`.",
+ "kinds": {
+  "video": {
+   "ext": [
+    "mp4",
+    "mov",
+    "m4v",
+    "mkv",
+    "webm",
+    "avi",
+    "mts",
+    "m2ts",
+    "3gp",
+    "wmv",
+    "flv",
+    "mpg",
+    "mpeg",
+    "ts",
+    "hevc"
+   ],
+   "recipes": [
+    {
+     "does": "facts: duration, size, fps, codec, HDR, audio, tracks",
+     "needs": [
+      "ffprobe"
+     ],
+     "run": "ffprobe -v error -show_format -show_streams -of json {f}",
+     "install": "brew install ffmpeg"
+    },
+    {
+     "does": "contact sheets: a frame every 10 s, 4x4 per sheet; cell n (0-15, row by row) of sheet k (1, 2, ...) is at (k-1)*160 + n*10 s",
+     "needs": [
+      "ffmpeg"
+     ],
+     "run": "ffmpeg -v error -i {f} -vf \"fps=1/10,scale=480:-2,tile=4x4\" -fps_mode vfr {out}/sheet_%03d.jpg",
+     "install": "brew install ffmpeg"
+    },
+    {
+     "does": "one frame at every scene change",
+     "needs": [
+      "ffmpeg"
+     ],
+     "run": "ffmpeg -v error -i {f} -vf \"select='eq(n\\,0)+gt(scene\\,0.3)',scale=768:-2\" -fps_mode vfr -frame_pts 1 {out}/scene_%06d.jpg",
+     "install": "brew install ffmpeg"
+    },
+    {
+     "does": "the exact screen at a moment (change -ss)",
+     "needs": [
+      "ffmpeg"
+     ],
+     "run": "ffmpeg -v error -ss 00:00:05 -i {f} -frames:v 1 -y {out}/at.png",
+     "install": "brew install ffmpeg"
+    },
+    {
+     "does": "speech to text with timestamps",
+     "needs": [
+      "ffmpeg",
+      "mlx_whisper"
+     ],
+     "run": "ffmpeg -v error -i {f} -vn -ac 1 -ar 16000 {out}/audio.wav && env -u PYTHONPATH -u PYTHONHOME mlx_whisper {out}/audio.wav --output-dir {out} --output-format vtt",
+     "install": "uv tool install mlx-whisper (Apple silicon) or brew install whisper-cpp"
+    },
+    {
+     "does": "on-screen text of a frame (screen recordings)",
+     "needs": [
+      "ffmpeg",
+      "tesseract"
+     ],
+     "run": "ffmpeg -v error -ss 00:00:05 -i {f} -frames:v 1 -y {out}/ocr.png && tesseract {out}/ocr.png -",
+     "install": "brew install tesseract"
+    }
+   ]
+  },
+  "audio": {
+   "ext": [
+    "mp3",
+    "m4a",
+    "aac",
+    "wav",
+    "aif",
+    "aiff",
+    "flac",
+    "ogg",
+    "opus",
+    "caf",
+    "amr",
+    "wma",
+    "alac"
+   ],
+   "recipes": [
+    {
+     "does": "facts and tags",
+     "needs": [
+      "mediainfo"
+     ],
+     "run": "mediainfo {f}",
+     "install": "brew install mediainfo"
+    },
+    {
+     "does": "speech to text with timestamps",
+     "needs": [
+      "ffmpeg",
+      "mlx_whisper"
+     ],
+     "run": "ffmpeg -v error -i {f} -ac 1 -ar 16000 {out}/a.wav && env -u PYTHONPATH -u PYTHONHOME mlx_whisper {out}/a.wav --output-dir {out} --output-format vtt",
+     "install": "uv tool install mlx-whisper"
+    },
+    {
+     "does": "loudness, silence, clipping",
+     "needs": [
+      "ffmpeg",
+      "sox"
+     ],
+     "run": "ffmpeg -v error -i {f} -f wav - | sox -t wav - -n stats",
+     "install": "brew install sox"
+    },
+    {
+     "does": "a waveform picture",
+     "needs": [
+      "ffmpeg"
+     ],
+     "run": "ffmpeg -v error -i {f} -filter_complex showwavespic=s=1600x300 -frames:v 1 {out}/wave.png",
+     "install": "brew install ffmpeg"
+    }
+   ]
+  },
+  "image": {
+   "ext": [
+    "jpg",
+    "jpeg",
+    "png",
+    "heic",
+    "heif",
+    "avif",
+    "webp",
+    "gif",
+    "tif",
+    "tiff",
+    "bmp",
+    "svg",
+    "jxl",
+    "ico",
+    "psd"
+   ],
+   "recipes": [
+    {
+     "does": "every bit of metadata: camera, GPS, time, edits",
+     "needs": [
+      "exiftool"
+     ],
+     "run": "exiftool -j -G {f}",
+     "install": "brew install exiftool"
+    },
+    {
+     "does": "text in the image",
+     "needs": [
+      "tesseract"
+     ],
+     "run": "tesseract {f} -",
+     "install": "brew install tesseract"
+    },
+    {
+     "does": "a smaller copy to look at (huge images in little memory)",
+     "needs": [
+      "vips"
+     ],
+     "run": "vips thumbnail {f} {out}/view.jpg 2048",
+     "install": "brew install vips"
+    },
+    {
+     "does": "convert anything to PNG",
+     "needs": [
+      "magick"
+     ],
+     "run": "magick {f}[0] {out}/view.png",
+     "install": "brew install imagemagick"
+    }
+   ]
+  },
+  "raw": {
+   "ext": [
+    "dng",
+    "cr2",
+    "cr3",
+    "nef",
+    "arw",
+    "raf",
+    "orf",
+    "rw2",
+    "pef",
+    "srw"
+   ],
+   "recipes": [
+    {
+     "does": "develop to an image you can see",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import rawpy,imageio;imageio.imwrite('{out}/raw.jpg', rawpy.imread('{f}').postprocess())\"",
+     "install": "Bridge/fileworks/install.sh"
+    },
+    {
+     "does": "camera metadata",
+     "needs": [
+      "exiftool"
+     ],
+     "run": "exiftool {f}",
+     "install": "brew install exiftool"
+    }
+   ]
+  },
+  "pdf": {
+   "ext": [
+    "pdf"
+   ],
+   "recipes": [
+    {
+     "does": "text, page by page, layout kept",
+     "needs": [
+      "pdftotext"
+     ],
+     "run": "pdftotext -layout {f} -",
+     "install": "brew install poppler"
+    },
+    {
+     "does": "Markdown with tables and headings",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -m markitdown {f}",
+     "install": "Bridge/fileworks/install.sh"
+    },
+    {
+     "does": "pages as images (charts, scans, slides)",
+     "needs": [
+      "pdftoppm"
+     ],
+     "run": "pdftoppm -r 110 -png -f 1 -l 5 {f} {out}/page",
+     "install": "brew install poppler"
+    },
+    {
+     "does": "a scan with no text: add a text layer",
+     "needs": [
+      "ocrmypdf"
+     ],
+     "run": "env -u PYTHONPATH -u PYTHONHOME ocrmypdf --skip-text {f} {out}/ocr.pdf",
+     "install": "brew install ocrmypdf"
+    },
+    {
+     "does": "page count, title, encryption",
+     "needs": [
+      "pdfinfo"
+     ],
+     "run": "pdfinfo {f}",
+     "install": "brew install poppler"
+    },
+    {
+     "does": "a broken PDF",
+     "needs": [
+      "mutool"
+     ],
+     "run": "mutool clean {f} {out}/fixed.pdf",
+     "install": "brew install mupdf-tools"
+    }
+   ]
+  },
+  "spreadsheet": {
+   "ext": [
+    "xlsx",
+    "xlsm",
+    "xls",
+    "xlsb",
+    "ods",
+    "numbers",
+    "csv",
+    "tsv"
+   ],
+   "recipes": [
+    {
+     "does": "sheet names, size, first rows, with SQL on any size",
+     "needs": [
+      "duckdb"
+     ],
+     "run": "duckdb -c \"INSTALL excel; LOAD excel; DESCRIBE SELECT * FROM read_xlsx('{f}'); SELECT * FROM read_xlsx('{f}') LIMIT 20;\"",
+     "install": "brew install duckdb"
+    },
+    {
+     "does": "whole workbook as Markdown tables",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -m markitdown {f}",
+     "install": "Bridge/fileworks/install.sh"
+    },
+    {
+     "does": "formulas, formats and every sheet, streaming (big files)",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import openpyxl;wb=openpyxl.load_workbook('{f}',read_only=True);[print(ws.title, ws.max_row, ws.max_column) for ws in wb]\"",
+     "install": "Bridge/fileworks/install.sh"
+    },
+    {
+     "does": "a multi-gigabyte CSV: stats per column",
+     "needs": [
+      "qsv"
+     ],
+     "run": "qsv stats --everything {f} | qsv table",
+     "install": "brew install qsv",
+     "only": [
+      "csv",
+      "tsv"
+     ]
+    },
+    {
+     "does": "Numbers or odd formats: convert first",
+     "needs": [
+      "soffice"
+     ],
+     "run": "soffice --headless --convert-to xlsx --outdir {out} {f}",
+     "install": "brew install --cask libreoffice",
+     "only": [
+      "numbers",
+      "xls",
+      "xlsb",
+      "ods"
+     ]
+    }
+   ]
+  },
+  "document": {
+   "ext": [
+    "docx",
+    "doc",
+    "odt",
+    "rtf",
+    "pages",
+    "epub",
+    "html",
+    "htm",
+    "md",
+    "txt",
+    "tex",
+    "rst"
+   ],
+   "recipes": [
+    {
+     "does": "Markdown with headings, lists and tables",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -m markitdown {f}",
+     "install": "Bridge/fileworks/install.sh"
+    },
+    {
+     "does": "any format to any format",
+     "needs": [
+      "pandoc"
+     ],
+     "run": "pandoc {f} -t gfm",
+     "install": "brew install pandoc"
+    },
+    {
+     "does": "old .doc, .pages, odd formats: convert first",
+     "needs": [
+      "soffice"
+     ],
+     "run": "soffice --headless --convert-to docx --outdir {out} {f}",
+     "install": "brew install --cask libreoffice",
+     "only": [
+      "doc",
+      "pages",
+      "odt",
+      "rtf"
+     ]
+    },
+    {
+     "does": "pages as images (layout matters)",
+     "needs": [
+      "soffice",
+      "pdftoppm"
+     ],
+     "run": "soffice --headless --convert-to pdf --outdir {out}/pdf {f} && pdftoppm -r 100 -png -l 3 \"$(ls -t {out}/pdf/*.pdf | head -1)\" {out}/page",
+     "install": "brew install --cask libreoffice; brew install poppler"
+    }
+   ]
+  },
+  "slides": {
+   "ext": [
+    "pptx",
+    "ppt",
+    "key",
+    "odp"
+   ],
+   "recipes": [
+    {
+     "does": "every slide's text and notes as Markdown",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -m markitdown {f}",
+     "install": "Bridge/fileworks/install.sh"
+    },
+    {
+     "does": "slides as images",
+     "needs": [
+      "soffice",
+      "pdftoppm"
+     ],
+     "run": "soffice --headless --convert-to pdf --outdir {out}/pdf {f} && pdftoppm -r 80 -png \"$(ls -t {out}/pdf/*.pdf | head -1)\" {out}/slide",
+     "install": "brew install --cask libreoffice; brew install poppler"
+    },
+    {
+     "does": "edit or build a deck",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"from pptx import Presentation;p=Presentation('{f}');print(len(p.slides),'slides')\"",
+     "install": "Bridge/fileworks/install.sh"
+    }
+   ]
+  },
+  "email": {
+   "ext": [
+    "eml",
+    "msg",
+    "mbox"
+   ],
+   "recipes": [
+    {
+     "does": "headers, body and attachments",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -m markitdown {f}",
+     "install": "Bridge/fileworks/install.sh"
+    },
+    {
+     "does": "Outlook .msg with attachments saved",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -m extract_msg --out {out} {f}",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "msg"
+     ]
+    }
+   ]
+  },
+  "archive": {
+   "ext": [
+    "zip",
+    "7z",
+    "rar",
+    "tar",
+    "gz",
+    "tgz",
+    "bz2",
+    "xz",
+    "zst",
+    "dmg",
+    "iso",
+    "cab",
+    "sit",
+    "lz4"
+   ],
+   "recipes": [
+    {
+     "does": "list what's inside without unpacking",
+     "needs": [
+      "7zz"
+     ],
+     "run": "7zz l {f}",
+     "install": "brew install sevenzip"
+    },
+    {
+     "does": "unpack anything",
+     "needs": [
+      "unar"
+     ],
+     "run": "unar -o {out} {f}",
+     "install": "brew install unar"
+    },
+    {
+     "does": "search inside the archive's documents",
+     "needs": [
+      "rga"
+     ],
+     "run": "rga 'term' {f}",
+     "install": "brew install ripgrep-all"
+    }
+   ]
+  },
+  "data": {
+   "ext": [
+    "parquet",
+    "json",
+    "jsonl",
+    "ndjson",
+    "arrow",
+    "feather",
+    "avro",
+    "orc",
+    "sqlite",
+    "db",
+    "duckdb",
+    "h5",
+    "hdf5",
+    "nc",
+    "xml",
+    "yaml",
+    "yml",
+    "toml"
+   ],
+   "recipes": [
+    {
+     "does": "schema and a sample, SQL on any size",
+     "needs": [
+      "duckdb"
+     ],
+     "run": "duckdb -c \"DESCRIBE SELECT * FROM '{f}'; SELECT * FROM '{f}' LIMIT 20;\"",
+     "install": "brew install duckdb",
+     "only": [
+      "parquet",
+      "json",
+      "jsonl",
+      "ndjson",
+      "csv",
+      "arrow",
+      "feather",
+      "avro",
+      "orc",
+      "duckdb"
+     ]
+    },
+    {
+     "does": "SQLite tables and counts",
+     "needs": [
+      "sqlite-utils"
+     ],
+     "run": "sqlite-utils tables {f} --counts --columns",
+     "install": "brew install sqlite-utils",
+     "only": [
+      "sqlite",
+      "db"
+     ]
+    },
+    {
+     "does": "JSON shape",
+     "needs": [
+      "jq"
+     ],
+     "run": "jq 'paths | map(tostring) | join(\".\")' {f} | sort -u | head -100",
+     "install": "brew install jq",
+     "only": [
+      "json",
+      "jsonl",
+      "ndjson"
+     ]
+    },
+    {
+     "does": "YAML, XML, TOML",
+     "needs": [
+      "yq"
+     ],
+     "run": "yq -o json {f} | head -200",
+     "install": "brew install yq",
+     "only": [
+      "yaml",
+      "yml",
+      "xml",
+      "toml"
+     ]
+    },
+    {
+     "does": "HDF5 / NetCDF structure",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import h5py;h5py.File('{f}').visit(print)\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "h5",
+      "hdf5",
+      "nc"
+     ]
+    }
+   ]
+  },
+  "notebook": {
+   "ext": [
+    "ipynb"
+   ],
+   "recipes": [
+    {
+     "does": "cells and outputs as Markdown",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -m markitdown {f}",
+     "install": "Bridge/fileworks/install.sh"
+    }
+   ]
+  },
+  "3d": {
+   "ext": [
+    "stl",
+    "3mf",
+    "obj",
+    "ply",
+    "glb",
+    "gltf",
+    "fbx",
+    "dae",
+    "step",
+    "stp",
+    "iges",
+    "igs",
+    "usdz",
+    "off"
+   ],
+   "recipes": [
+    {
+     "does": "dimensions, volume, watertight, triangles",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import trimesh;m=trimesh.load('{f}',force='mesh');print(m.extents, m.volume, m.is_watertight, len(m.faces))\"",
+     "install": "Bridge/fileworks/install.sh"
+    },
+    {
+     "does": "a rendered picture of the model",
+     "needs": [
+      "f3d"
+     ],
+     "run": "f3d {f} --output {out}/model.png --resolution 1200,900",
+     "install": "brew install f3d"
+    },
+    {
+     "does": "convert between 40+ 3D formats",
+     "needs": [
+      "assimp"
+     ],
+     "run": "assimp export {f} {out}/model.glb",
+     "install": "brew install assimp"
+    }
+   ]
+  },
+  "cad2d": {
+   "ext": [
+    "dxf",
+    "dwg",
+    "svg",
+    "gcode",
+    "nc"
+   ],
+   "recipes": [
+    {
+     "does": "DXF layers and entities",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import ezdxf,collections;d=ezdxf.readfile('{f}');print(collections.Counter(e.dxftype() for e in d.modelspace()))\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "dxf"
+     ]
+    },
+    {
+     "does": "G-code: print time, filament, layers (slicer comments)",
+     "needs": [
+      "rg"
+     ],
+     "run": "rg -i 'estimated|filament|layer_count|total layers|printing time' {f} | head -40",
+     "install": "brew install ripgrep",
+     "only": [
+      "gcode",
+      "nc"
+     ]
+    }
+   ]
+  },
+  "bio": {
+   "ext": [
+    "fasta",
+    "fa",
+    "fna",
+    "faa",
+    "fastq",
+    "fq",
+    "gb",
+    "gbk",
+    "genbank",
+    "pdb",
+    "cif",
+    "mmcif",
+    "sam",
+    "bam",
+    "cram",
+    "vcf",
+    "bcf",
+    "bed",
+    "gff",
+    "gff3",
+    "gtf",
+    "h5ad",
+    "loom",
+    "dcm",
+    "nii",
+    "sdf",
+    "mol",
+    "mol2",
+    "smi",
+    "xyz",
+    "smiles"
+   ],
+   "recipes": [
+    {
+     "does": "sequences: count, lengths, first records",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"from Bio import SeqIO;import sys;r=list(SeqIO.parse('{f}','fasta'));print(len(r),[len(x) for x in r[:10]])\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "fasta",
+      "fa",
+      "fna",
+      "faa",
+      "fastq",
+      "fq",
+      "gb",
+      "gbk",
+      "genbank"
+     ]
+    },
+    {
+     "does": "structures: chains, residues, ligands",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import gemmi;s=gemmi.read_structure('{f}');print(s);[print(ch.name,len(ch)) for ch in s[0]]\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "pdb",
+      "cif",
+      "mmcif"
+     ]
+    },
+    {
+     "does": "BAM/VCF header and counts",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import pysam;f=pysam.VariantFile('{f}') if '{f}'.lower().endswith(('.vcf','.vcf.gz','.bcf')) else pysam.AlignmentFile('{f}',check_sq=False);print(f.header)\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "sam",
+      "bam",
+      "cram",
+      "vcf",
+      "bcf"
+     ]
+    },
+    {
+     "does": "single-cell h5ad: cells, genes, obs columns",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import anndata;a=anndata.read_h5ad('{f}',backed='r');print(a)\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "h5ad",
+      "loom"
+     ]
+    },
+    {
+     "does": "molecules: atoms, formula, weight",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"from rdkit import Chem;from rdkit.Chem import Descriptors,rdMolDescriptors as R;f='{f}';ms=[m for m in (Chem.SmilesMolSupplier(f,titleLine=False) if f.lower().endswith(('.smi','.smiles')) else Chem.SDMolSupplier(f)) if m];print(len(ms),[(R.CalcMolFormula(m),round(Descriptors.MolWt(m),1)) for m in ms[:10]])\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "sdf",
+      "mol",
+      "smi",
+      "smiles"
+     ]
+    },
+    {
+     "does": "DICOM: patient-free tags and the image",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import pydicom;d=pydicom.dcmread('{f}');print(d.Modality, d.Rows, d.Columns)\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "dcm"
+     ]
+    }
+   ]
+  },
+  "geo": {
+   "ext": [
+    "gpx",
+    "kml",
+    "kmz",
+    "geojson",
+    "shp",
+    "gpkg",
+    "tif",
+    "tiff",
+    "fit"
+   ],
+   "recipes": [
+    {
+     "does": "layers, features, bounds, projection",
+     "needs": [
+      "ogrinfo"
+     ],
+     "run": "ogrinfo -so -al {f}",
+     "install": "brew install gdal",
+     "only": [
+      "kml",
+      "kmz",
+      "geojson",
+      "shp",
+      "gpkg",
+      "gpx"
+     ]
+    },
+    {
+     "does": "vector layers, feature count, bounds, projection (bundled GDAL)",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import pyogrio;f='{f}';[print(n,pyogrio.read_info(f,layer=n)) for n,_ in pyogrio.list_layers(f)]\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "kml",
+      "geojson",
+      "shp",
+      "gpkg",
+      "gpx",
+      "fgb"
+     ]
+    },
+    {
+     "does": "raster size, bands, projection (bundled GDAL)",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import rasterio;r=rasterio.open('{f}');print(r.width,r.height,r.count,r.crs,r.bounds)\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "tif",
+      "tiff"
+     ]
+    },
+    {
+     "does": "a raster's size, bands and projection",
+     "needs": [
+      "gdalinfo"
+     ],
+     "run": "gdalinfo {f}",
+     "install": "brew install gdal",
+     "only": [
+      "tif",
+      "tiff"
+     ]
+    },
+    {
+     "does": "GPX tracks: distance, time, elevation",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -c \"import gpxpy;g=gpxpy.parse(open('{f}'));print(g.length_3d(), g.get_duration(), g.get_uphill_downhill())\"",
+     "install": "Bridge/fileworks/install.sh",
+     "only": [
+      "gpx"
+     ]
+    }
+   ]
+  },
+  "any": {
+   "ext": [],
+   "recipes": [
+    {
+     "does": "what is this file really (by its bytes, not its name)",
+     "needs": [
+      "file"
+     ],
+     "run": "file -b {f}; file -b --mime-type {f}",
+     "install": "built in"
+    },
+    {
+     "does": "metadata of anything",
+     "needs": [
+      "exiftool"
+     ],
+     "run": "exiftool {f}",
+     "install": "brew install exiftool"
+    },
+    {
+     "does": "readable text inside a binary",
+     "needs": [
+      "strings"
+     ],
+     "run": "strings -n 8 {f} | head -200",
+     "install": "built in"
+    },
+    {
+     "does": "search inside documents and archives",
+     "needs": [
+      "rga"
+     ],
+     "run": "rga -i 'term' {f}",
+     "install": "brew install ripgrep-all"
+    },
+    {
+     "does": "convert almost anything to Markdown",
+     "needs": [
+      "fileworks-python"
+     ],
+     "run": "fileworks-python -m markitdown {f}",
+     "install": "Bridge/fileworks/install.sh"
+    }
+   ]
+  }
+ }
+}

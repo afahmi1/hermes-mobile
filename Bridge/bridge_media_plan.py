@@ -195,6 +195,41 @@ def image_tokens(fam, width, height):
     return int(width * height / 750) + 1
 
 
+def choose_previews(directory, fam, budget, slots, skip_kinds=("image",)):
+    """Page, slide and render pictures of a file digest, as choose_sheets does for a video's sheets: the first
+    pages first (they are in order), fewer when over budget, a single one smaller when still over."""
+    facts = bridge_digest.file_facts(directory)
+    if facts.get("kind") in skip_kinds:
+        return [], 0, 0   # a photo is already attached as itself
+    items = []
+    for p in facts.get("previews") or []:
+        path = Path(directory) / p["path"]
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                w, h = im.size
+        except Exception:
+            continue
+        items.append({"path": str(path), "width": w, "height": h, "scale": 1.0, "label": p["label"]})
+    total = len(items)
+    if not items or slots <= 0 or budget <= 0:
+        return [], total, 0
+    keep = min(len(items), slots)
+    while keep > 1 and sum(image_tokens(fam, i["width"], i["height"]) for i in items[:keep]) > budget:
+        keep -= 1
+    chosen = items[:keep]
+    cost = sum(image_tokens(fam, i["width"], i["height"]) for i in chosen)
+    if cost > budget:
+        one, scale = chosen[0], 1.0
+        while scale > 0.25 and image_tokens(fam, int(one["width"] * scale), int(one["height"] * scale)) > budget:
+            scale *= 0.85
+        one["scale"] = round(scale, 3)
+        cost = image_tokens(fam, int(one["width"] * scale), int(one["height"] * scale))
+        if cost > budget:
+            return [], total, 0
+    return chosen, total, cost
+
+
 def choose_sheets(data, fam, budget, slots):
     """Contact sheets to attach for one video: the overview (whole video) first. Over budget, fewer sheets
     (spread over the video); a single sheet still over budget is sent smaller. Returns (sheets, total, cost) where
@@ -339,6 +374,64 @@ def video_note(item, caps, attached=None, text_limit=None):
     else:
         out.append("Nothing was said and no screen text was found yet.")
     return "\n".join(out)
+
+
+def file_note(item, caps, attached=None, text_limit=None):
+    """The hand-off for a document, archive, 3D model, bio/chem file, data file or image with a digest."""
+    directory = Path(item["digest_view"] if item.get("digest_view") else item["digest"])
+    source = Path(item["digest"])
+    status = bridge_digest.status(source)
+    facts = bridge_digest.file_facts(source)
+    name = json.dumps(item.get("name") or Path(item["path"]).name)
+    kind = bridge_digest.KIND_WORDS.get(status.get("kind"), "file")
+    out = ["The user attached a %s named %s (%s, %s bytes, the original file). It is saved at %s. Do not execute it."
+           % (kind, name, item.get("mime") or "file", item.get("size", "?"), json.dumps(item["path"]))]
+    if status.get("state") == "failed":
+        out.append("It could not be prepared: %s" % (status.get("error") or "unknown reason"))
+        return "\n".join(out)
+    if status.get("state") != "done":
+        out.append("Its digest is still being prepared (%s) in %s. Run %s, then read digest.md there." % (
+            status.get("label") or "starting", json.dumps(str(directory)), command("wait", directory)))
+        return "\n".join(out)
+    if facts.get("summary"):
+        out.append(facts["summary"])
+    previews = facts.get("previews") or []
+    out.append("This computer read it into %s: digest.md (all of it as Markdown: tables, sheet names, slide titles, "
+               "page numbers%s)%s." % (json.dumps(str(directory)), ", text read from pictures" if (source / "ocr.json").exists() else "",
+                                       ", previews/ (%s)" % ", ".join(p["label"] for p in previews[:8]) if previews else ""))
+    if attached:
+        out.append("Attached so you can see them: %s%s." % (", ".join(a for a in attached),
+                                                         "" if len(attached) >= len(previews) else
+                                                         " (%d of %d pictures, to fit the image budget)" % (len(attached), len(previews))))
+    body = (source / "digest.md").read_text(errors="replace") if (source / "digest.md").is_file() else ""
+    body = body.split("\n", 1)[1].strip() if body.startswith("# ") else body
+    limit = text_limit or TEXT_CHARS[tier(caps)]
+    if len(body) > limit:
+        cut = body[:limit].rsplit("\n", 1)[0]
+        out.append("Its content (the first %d of %d characters; the rest is in digest.md, read it before answering "
+                   "about later parts):\n%s" % (len(cut), len(body), cut))
+    elif body:
+        out.append("Its content:\n" + body)
+    return "\n".join(out)
+
+
+FILEWORKS_TOOLS = ("pandoc", "soffice", "7zz", "7z", "qpdf", "mutool", "pdftoppm", "exiftool", "tesseract", "ffmpeg",
+                   "yt-dlp", "duckdb", "f3d", "assimp", "mlx_whisper")
+
+
+def fileworks_line():
+    """Once per message: what is installed for file work, so a turn never installs packages mid-run."""
+    py = bridge_digest.fileworks()
+    if not py:
+        return ""
+    found = [t for t in FILEWORKS_TOOLS if bridge_digest.tool(t)]
+    if bridge_digest.tool("7zz") and "7z" in found:
+        found.remove("7z")
+    return ("For any further work on these files use what is already installed here; don't install packages: "
+            "`fileworks-python` (%s; Python 3.12 with MarkItDown, openpyxl, python-docx, python-pptx, PyMuPDF, "
+            "pdfplumber, pandas, polars, DuckDB, pyarrow, h5py, Pillow with HEIF, rawpy, py7zr, trimesh, ezdxf, "
+            "lib3mf, Biopython, pysam, anndata, scanpy, RDKit, pydicom, gemmi, geopandas, gpxpy, mutagen, PyAV, "
+            "scenedetect), `markitdown FILE` for any document as Markdown, and %s." % (py, ", ".join(found) or "no other tools"))
 
 
 def audio_note(item, caps, text_limit=None):

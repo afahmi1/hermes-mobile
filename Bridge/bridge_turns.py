@@ -1073,8 +1073,9 @@ def attach_sheets(home, media, caps):
     Hermes's per-message image count. Returns the new staged items (marked sheet_of)."""
     if bridge_media_plan.tier(caps) == "text":
         return []
-    videos = [m for m in media if m.get("digest") and bridge_digest.classify(m["path"], m.get("mime")) == "video"
-              and not m.get("sheet_of")]
+    videos = [m for m in media if m.get("digest") and not m.get("sheet_of")
+              and bridge_digest.status(m["digest"]).get("kind") not in ("audio", "image")
+              and bridge_digest.status(m["digest"]).get("state") == "done"]
     if not videos:
         return []
     room = bridge_media.native_image_limit() - sum(1 for m in media if m["mime"] == bridge_media.JPEG
@@ -1082,6 +1083,18 @@ def attach_sheets(home, media, caps):
     budget = bridge_media_plan.IMAGE_TOKENS // len(videos)
     out = []
     for item in videos:
+        if bridge_digest.status(item["digest"]).get("kind") in bridge_digest.FILE_KINDS:
+            chosen, _total, _cost = bridge_media_plan.choose_previews(item["digest"], caps.get("family"), budget, room)
+            for preview in chosen:
+                try:
+                    staged = bridge_media_plan.stage_sheet(preview, bridge_media._image_dir(home))
+                except Exception:
+                    continue
+                out.append({"path": str(staged), "mime": bridge_media.JPEG if staged.suffix == ".jpg" else "image/png",
+                            "name": preview["label"], "size": staged.stat().st_size, "native": True,
+                            "sheet_of": item["path"], "label": preview["label"]})
+                room -= 1
+            continue
         data = bridge_digest.load(item["digest"])
         chosen, _total, _cost = bridge_media_plan.choose_sheets(data, caps.get("family"), budget, room)
         for sheet in chosen:
@@ -1116,8 +1129,11 @@ async def _prepare_media(turn):
                 last.update(steps=steps, percent=percent)
                 turn.push("status", text=label, progress=True)
 
-        await asyncio.to_thread(bridge_media_plan.wait_all, items, bridge_media_plan.WAIT_SECONDS, progress,
-                                lambda: turn.stop_requested)
+        # Photos only: their details are a bonus, never worth holding the message long.
+        photos_only = all(bridge_digest.status(i["digest"]).get("kind") == "image" for i in items)
+        await asyncio.to_thread(bridge_media_plan.wait_all, items,
+                                min(bridge_media_plan.WAIT_SECONDS, 20) if photos_only else bridge_media_plan.WAIT_SECONDS,
+                                progress, lambda: turn.stop_requested)
         if turn.stop_requested:
             turn.push("run.cancelled")
             return "cancelled"
@@ -1156,13 +1172,28 @@ def _media_notes(media, images_by_path=False, caps=None):
     with a digest are handed over by bridge_media_plan for the model in `caps` (text-only when unknown)."""
     text = ""
     plan_caps = caps or {"images": "text", "video_input": False, "video_tool": False, "family": "other"}
+    photo_details = []
     for item in media:
         if item.get("sheet_of"):
-            continue  # a contact sheet the bridge attached: described with its video
-        if item.get("digest") and not (item["mime"] == bridge_media.MP4 and not item.get("file")):
+            continue  # a contact sheet or preview the bridge attached: described with its file
+        kind = bridge_digest.status(item["digest"]).get("kind") if item.get("digest") else None
+        if kind == "image":
+            photo_details.append(item)  # described as a photo below, its details after
+        elif item.get("digest") and kind in bridge_digest.FILE_KINDS:
             try:
-                if bridge_digest.classify(item["path"], item.get("mime")) == "audio" or (
-                        bridge_digest.status(item["digest"]).get("kind") == "audio"):
+                labels = [m.get("label") or "preview" for m in media if m.get("sheet_of") == item["path"]] \
+                    if not images_by_path else []
+                text += "\n\n" + bridge_media_plan.file_note(item, plan_caps, attached=labels)
+                raw = _inline_text(item)
+                if raw is not None:
+                    text += "\n[Content of %s, as sent]:\n%s" % (item.get("name") or Path(item["path"]).name, raw)
+                continue
+            except Exception as exc:
+                print("file note fell back: %s" % type(exc).__name__, file=sys.stderr, flush=True)
+        if item.get("digest") and kind not in bridge_digest.FILE_KINDS and not (
+                item["mime"] == bridge_media.MP4 and not item.get("file")):
+            try:
+                if bridge_digest.classify(item["path"], item.get("mime")) == "audio" or kind == "audio":
                     text += "\n\n" + bridge_media_plan.audio_note(item, plan_caps)
                 else:
                     sheets = [m for m in media if m.get("sheet_of") == item["path"]] if not images_by_path else []
@@ -1260,7 +1291,35 @@ def _media_notes(media, images_by_path=False, caps=None):
                                                                  json.dumps(item["path"])))
             continue
         text += "\n\n" + _document_note(item, name)
+    details = [_photo_detail(item) for item in photo_details]
+    details = [d for d in details if d]
+    if details:
+        text += "\n\nAbout the photos (read on this computer):\n" + "\n".join(details)
+    if media and any(not m.get("sheet_of") for m in media):
+        line = bridge_media_plan.fileworks_line()
+        if line:
+            text += "\n\n" + line
     return text
+
+
+def _photo_detail(item):
+    """One line for a photo with a digest: camera, time, place (EXIF/GPS), and any text in it (OCR)."""
+    try:
+        facts = bridge_digest.file_facts(item["digest"])
+        if not facts:
+            return ""
+        ocr = bridge_digest._read_json(Path(item["digest"]) / "ocr.json", {}) or {}
+        lines = [l for i in ocr.get("images") or [] for l in i.get("lines") or []]
+        name = item.get("name") or Path(item["path"]).name
+        text = "- %s: %s" % (name, (facts.get("summary") or "").removeprefix("Image, "))
+        if lines:
+            shown = " | ".join(lines)
+            text += " Text in it: " + (shown if len(shown) <= 1500 else shown[:1499] + "…")
+        if facts.get("previews") and Path(item["path"]).suffix.lower().lstrip(".") in {"dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2"}:
+            text += " Developed copy: %s" % (Path(item.get("digest_view") or item["digest"]) / facts["previews"][0]["path"])
+        return text
+    except Exception:
+        return ""
 
 
 # Hermes's own inbound-document conventions (gateway/run.py _build_document_context_note, Telegram's

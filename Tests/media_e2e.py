@@ -125,7 +125,9 @@ def run(bridge, video, mime, question, model, provider, bot):
     started = time.time()
     uid, sha = bridge.upload(video, mime)
     uploaded = time.time()
-    request = {"title": "[universal media acceptance] %s" % model, "request_id": uuid.uuid4().hex}
+    # A title per file and run: Hermes reuses a chat with the same title, which would carry over context.
+    request = {"title": "[universal media acceptance] %s %s %s" % (Path(video).name, model, uuid.uuid4().hex[:6]),
+               "request_id": uuid.uuid4().hex}
     for attempt in range(24):  # like the phone, ride out a gateway that is reloading (up to 6 minutes)
         status, chat = bridge.call("POST", "/m/chat/%s/new" % bot, request)
         if status == 201 or status < 500:

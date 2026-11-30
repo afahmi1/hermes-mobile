@@ -50,6 +50,31 @@ class TimeTests(unittest.TestCase):
             bd.parse_time("soon")
 
 
+class StatusWriteTests(unittest.TestCase):
+    def test_concurrent_status_writes_never_collide(self):
+        """The build thread, ensure() and export() all write status.json; one shared temp name lost a digest."""
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "status.json"
+            errors = []
+
+            def writer(n):
+                try:
+                    for k in range(200):
+                        bd._write_json(target, {"writer": n, "k": k})
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=writer, args=(n,)) for n in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(errors, [])
+            self.assertIn("writer", json.loads(target.read_text()))
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["status.json"])
+
+
 class KeyframeSelectionTests(unittest.TestCase):
     """select_keyframes on tiny grey frames, the way _decode_small hands them over."""
 
