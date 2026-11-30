@@ -1,0 +1,40 @@
+# fileworks command-line tools: free, open source, from Homebrew core. `brew bundle --file Bridge/fileworks/Brewfile`
+# Each one makes a class of file readable without writing code.
+
+brew "ffmpeg"          # video and audio: probe, frames, audio, convert
+brew "mediainfo"       # one-line facts about any media file
+brew "exiftool"        # metadata of everything: EXIF, GPS, XMP, PDF, Office, video
+brew "tesseract"       # OCR
+brew "tesseract-lang"  # OCR languages
+brew "ocrmypdf"        # adds a text layer to scanned PDFs
+brew "poppler"         # pdftotext, pdftoppm, pdfinfo, pdfimages
+brew "mupdf-tools"     # mutool: fast PDF text, render, repair
+brew "ghostscript"     # PDF and PostScript repair and render
+brew "qpdf"            # PDF structure, decrypt, linearize
+brew "djvulibre"       # DjVu scans
+brew "pandoc"          # documents between 40+ formats
+brew "imagemagick"     # convert and inspect any image
+brew "vips"            # huge images (gigapixel) in little memory
+brew "libheif"         # HEIC/AVIF
+brew "libraw"          # camera RAW (dcraw_emu)
+brew "webp"            # WebP
+brew "gifsicle"        # GIF
+brew "sox"             # audio convert, trim, stats
+brew "whisper.cpp"     # local speech to text (model downloaded separately, with approval)
+brew "yt-dlp"          # video links
+brew "duckdb"          # SQL straight on CSV, Parquet, JSON, Excel, of any size
+brew "qsv"             # fast CSV toolkit for multi-gigabyte files
+brew "miller"          # mlr: CSV/TSV/JSON like awk with names
+brew "jq"              # JSON
+brew "yq"              # YAML, XML, TOML
+brew "xmlstarlet"      # XML
+brew "sqlite-utils"    # inspect and query SQLite
+brew "visidata"        # look through any table in the terminal
+brew "sevenzip"        # 7zz: every archive format
+brew "unar"            # rar, sit, and odd archives
+brew "ripgrep-all"     # rga: search inside PDFs, Office files, zips, ebooks
+# gdal: optional (conflicts with fbthrift on some Macs); fileworks-python bundles GDAL through pyogrio and rasterio
+brew "assimp"          # 3D models: 40+ formats to inspect or convert
+brew "glow"            # read Markdown in the terminal
+cask "libreoffice"     # soffice --headless: Office, iWork-ish and odd documents to PDF or text
+brew "f3d"            # render a 3D model (STL, STEP, glTF, 3MF) to a PNG

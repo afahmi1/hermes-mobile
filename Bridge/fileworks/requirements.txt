@@ -1,0 +1,91 @@
+# fileworks: the libraries an agent needs to open, read and write any file a person sends.
+# Installed by Bridge/fileworks/install.sh into its own venv (Python 3.12), never into Hermes' runtime.
+# No package here downloads ML models at install time. Model-backed tools (docling layout models,
+# whisper weights) are opt-in and need approval first.
+
+# Anything to Markdown (Microsoft): pdf, docx, pptx, xlsx, html, epub, zip, images, audio
+markitdown[all]
+
+# Office and documents
+openpyxl
+xlsxwriter
+xlrd
+pyxlsb
+python-calamine
+python-docx
+python-pptx
+mammoth
+odfpy
+striprtf
+extract-msg
+ebooklib
+nbformat
+pandoc-attributes
+
+# PDF
+pymupdf
+pypdf
+pdfplumber
+pikepdf
+reportlab
+
+# Data
+pandas
+polars
+duckdb
+pyarrow
+h5py
+netCDF4
+openpyxl
+msgpack
+pyyaml
+tomli-w
+lxml
+beautifulsoup4
+
+# Images, RAW, metadata
+pillow
+pillow-heif
+rawpy
+imageio
+opencv-python-headless
+piexif
+pytesseract
+
+# Audio and video
+pydub
+soundfile
+mutagen
+av
+scenedetect
+
+# Archives
+py7zr
+rarfile
+zstandard
+
+# 3D, CAD, print
+trimesh
+numpy-stl
+pygltflib
+ezdxf
+lib3mf
+
+# Biology and chemistry
+biopython
+pysam
+anndata
+scanpy
+pydicom
+nibabel
+rdkit
+gemmi
+mdtraj
+
+# Geo
+shapely
+geopandas
+gpxpy
+simplekml
+rasterio
+pyogrio
