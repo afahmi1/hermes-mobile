@@ -35,7 +35,7 @@ struct SentPhotosTests {
         let later = BatchPlan.text("ignored", range: 10..<19, total: 19, first: false)
         precondition(later == "Photos 11 to 19 of 19, continuing my earlier message.", later)
 
-        // Small copies: one per photo, 600 px on the long side, upright JPEGs; files get none.
+        // Phone copies: one per photo, SentPreviews.pixels (2048) on the long side, upright JPEGs; files get none.
         let big = jpeg(4032, 3024, shade: 0.2)
         let photo = SendAttachment(mime: "image/jpeg", filename: "IMG_1.jpg", base64: big.base64EncodedString())
         let doc = SendAttachment(mime: "application/pdf", filename: "a.pdf", base64: Data("%PDF".utf8).base64EncodedString())
@@ -44,7 +44,8 @@ struct SentPhotosTests {
         precondition(urls.count == 2, "\(urls.count)")
         let src = CGImageSourceCreateWithURL(urls[0] as CFURL, nil)!
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as! [CFString: Any]
-        precondition(max(props[kCGImagePropertyPixelWidth] as! Int, props[kCGImagePropertyPixelHeight] as! Int) == 600)
+        precondition(max(props[kCGImagePropertyPixelWidth] as! Int, props[kCGImagePropertyPixelHeight] as! Int) == SentPreviews.pixels)
+        precondition(SentPreviews.pixels >= 2048, "sharp enough to open full screen")
         precondition(SentPreviews.files(send: send) == urls, "found again by the send")
 
         // After a reload the message has the Mac's id, not the send's: matched by its words.

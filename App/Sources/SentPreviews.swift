@@ -19,7 +19,9 @@ enum SentPreviews {
         var created: Date
     }
 
-    static let pixels = 600
+    /// Sharp on a phone screen even full screen and a little zoomed (the old 600 looked blurry the moment it opened).
+    /// Full screen still fetches the Mac's original when it can.
+    static let pixels = 2048
     private static let lock = NSLock()
     nonisolated(unsafe) private static var loaded: [Entry]?
 
@@ -133,7 +135,7 @@ enum SentPreviews {
                                       kCGImageSourceThumbnailMaxPixelSize: pixels]
         guard let source, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumb as CFDictionary),
               let dest = CGImageDestinationCreateWithURL(out as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return false }
-        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
         return CGImageDestinationFinalize(dest)
     }
 

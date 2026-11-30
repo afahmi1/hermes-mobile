@@ -757,14 +757,27 @@ struct ChatScreen: View {
     }
 
     private var composer: some View {
-        VStack(spacing: HMDesign.micro) {
+        VStack(spacing: 0) {
             if let s = chat.status {
-                // Pinned above the queued messages and the field while a reply runs, where a typing indicator
-                // goes. Part of the bottom inset, so the transcript's last line is never under it.
+                // The working row reads as part of the chat, not the message box: it sits on the transcript's own
+                // background, pinned to the bottom of the chat, just above the box's top line. It is still part of
+                // the bottom inset, so the last message is never hidden under it.
                 ThinkingStatus(chat: chat, status: s)
-                    .padding(.horizontal, 16).padding(.top, 2)
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        LinearGradient(colors: [HMDesign.canvas.opacity(0), HMDesign.canvas.opacity(0.92), HMDesign.canvas],
+                                       startPoint: .top, endPoint: .bottom)
+                    )
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
+            composerBox
+        }
+        .animation(reduceMotion ? nil : HMMotion.standard, value: chat.status != nil)
+    }
+
+    private var composerBox: some View {
+        VStack(spacing: HMDesign.micro) {
             if let e = chat.error {
                 HStack(alignment: .top) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(HMDesign.caution).accessibilityHidden(true)
@@ -910,7 +923,6 @@ struct ChatScreen: View {
             }
         }
         .padding(.top, HMDesign.micro)
-        .animation(reduceMotion ? nil : HMMotion.standard, value: chat.status != nil)
         .hmBar(.top)
     }
 
@@ -2302,18 +2314,50 @@ struct MessageRow: View {
     private var replySplit: (quote: String?, body: String) { ReplyQuote.split(item.text) }
 
     private func userBubble(_ words: String) -> some View {
-        Text(words)
+        let folded = userIsLong && !showFull
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(words)
+                // A folded message fades out over its last lines, so it reads as continuing, not as ending early.
+                .mask {
+                    if folded {
+                        LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.78),
+                                               .init(color: .black.opacity(0.15), location: 1)],
+                                       startPoint: .top, endPoint: .bottom)
+                    } else { Color.black }
+                }
+            if userIsLong {
+                // Inside the bubble, right under the text it opens: never a separate line floating below.
+                Button { withAnimation(HMMotion.standard) { showFull.toggle() } } label: {
+                    HStack(spacing: 4) {
+                        Text(showFull ? "Show less" : "Show full message")
+                        Image(systemName: showFull ? "chevron.up" : "chevron.down").font(.caption2.weight(.bold))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(HMDesign.bubbleText.opacity(0.8))
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(showFull ? "Folds the message" : "Shows the whole message")
+            }
+        }
             .padding(.horizontal, HMDesign.gutter).padding(.vertical, HMDesign.medium)
             .foregroundStyle(HMDesign.bubbleText)
             .hmBubble(bubbleShape)
             .overlay(bubbleShape.strokeBorder(HMTheme.isThermocline ? Thermocline.text : HMDesign.accent,
                                               lineWidth: highlighted ? 2 : 0))
     }
-    private var userIsLong: Bool { item.text.count > 700 || item.text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } > 14 }
+    /// Fold only what really is long, and show a real screenful when folded (about 18 lines), cut at a word.
+    private var userIsLong: Bool { item.text.count > 1400 || item.text.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } > 24 }
     private var userText: String {
         guard userIsLong, !showFull else { return item.text }
-        let head = item.text.split(separator: "\n", omittingEmptySubsequences: false).prefix(10).joined(separator: "\n")
-        return String(head.prefix(600)) + "…"
+        let head = item.text.split(separator: "\n", omittingEmptySubsequences: false).prefix(18).joined(separator: "\n")
+        var cut = String(head.prefix(1000))
+        if cut.count < head.count, let space = cut.lastIndex(where: { $0 == " " || $0 == "\n" }),
+           cut.distance(from: cut.startIndex, to: space) > 800 {
+            cut = String(cut[..<space])
+        }
+        return cut + "…"
     }
 
     /// The outgoing bubble: Thermocline's 18 pt continuous corners; Classic keeps its 20 pt shape.
@@ -2355,11 +2399,6 @@ struct MessageRow: View {
                             }
                                 .contextMenu { LazyMenu { messageMenu } }
                         }
-                    }
-                    if userIsLong {
-                        Button(showFull ? "Show less" : "Show full message") { withAnimation(HMMotion.standard) { showFull.toggle() } }
-                            .font(.caption.weight(.semibold)).foregroundStyle(HMDesign.text2)
-                            .frame(minHeight: HMDesign.touch)
                     }
                     TranscriptImages(refs: item.media, profile: profile, session: session, alignment: .trailing,
                                      previews: item.previews,
@@ -2524,6 +2563,8 @@ struct MessageRow: View {
             }
             .foregroundStyle(HMDesign.text2)
             .padding(.horizontal, 18)
+            // The work a turn did belongs to the message above it: pull it up so it reads as attached.
+            .padding(.top, -HMDesign.small)
         case .activity where !item.entries.isEmpty:
             ActivityCard(item: item, expanded: $activityExpanded)
                 .padding(.horizontal, 12)
@@ -2735,6 +2776,8 @@ private struct TranscriptImages: View {
     /// Upload progress over the photos while this message is still going up (0...1).
     var upload: Double? = nil
     @State private var preview: UIImage?
+    /// The Mac's file behind the opened photo, so full screen can load it at full resolution.
+    @State private var previewDigest: String?
 
     private var images: [ChatMediaRef] { session == nil ? [] : refs.filter { $0.kind == "image" } }
     private var files: [ChatMediaRef] { session == nil ? [] : refs.filter { $0.kind != "image" } }
@@ -2797,8 +2840,18 @@ private struct TranscriptImages: View {
                 }
             }
             .animation(HMMotion.standard, value: upload == nil)
-            .fullScreenCover(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
-                if let preview { FullImagePreview(image: preview) }
+            .fullScreenCover(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil; previewDigest = nil } })) {
+                if let preview {
+                    FullImagePreview(image: preview, sharper: previewDigest.flatMap { digest in
+                        session.map { session in
+                            {
+                                guard let data = try? await API.shared.chatMedia(profile: profile, session: session, digest: digest)
+                                else { return nil }
+                                return await Task.detached(priority: .userInitiated) { FullImagePreview.decode(data) }.value
+                            }
+                        }
+                    })
+                }
             }
         }
     }
@@ -2807,7 +2860,7 @@ private struct TranscriptImages: View {
         switch tile {
         case .remote(let ref, let fallback):
             TranscriptImage(profile: profile, session: session ?? "", digest: ref.digest, name: ref.name,
-                            tileHeight: height, fallback: fallback) { preview = $0 }
+                            tileHeight: height, fallback: fallback) { previewDigest = ref.digest; preview = $0 }
         case .local(let url):
             LocalPhoto(url: url, tileHeight: height) { preview = $0 }
                 .overlay {
@@ -2852,11 +2905,19 @@ private struct LocalPhoto: View {
 
     var body: some View {
         Group {
-            if let image { PhotoTile(image: image, name: url.lastPathComponent, tileHeight: tileHeight, open: open) }
+            if let image {
+                // The tile is a small decode; opening it hands full screen the whole 2048 px copy.
+                PhotoTile(image: image, name: url.lastPathComponent, tileHeight: tileHeight) { small in
+                    open(UIImage(contentsOfFile: url.path) ?? small)
+                }
+            }
             else { RoundedRectangle(cornerRadius: 12).fill(HMDesign.card).frame(width: 110, height: tileHeight ?? 110) }
         }
         .task(id: url) {
-            let loaded = await Task.detached(priority: .userInitiated) { UIImage(contentsOfFile: url.path) }.value
+            let loaded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                return FullImagePreview.decode(data, maxPixels: 800)
+            }.value
             image = loaded
         }
     }
@@ -2932,7 +2993,9 @@ private struct TranscriptImage: View {
             guard image == nil, !failed else { return }
             do {
                 let data = try await API.shared.chatMedia(profile: profile, session: session, digest: digest)
-                if let decoded = UIImage(data: data) { image = decoded } else { failed = true }
+                // A tile is at most 240 pt: decode for that, not a 48 MP original. Full screen fetches it sharp.
+                let decoded = await Task.detached(priority: .userInitiated) { FullImagePreview.decode(data, maxPixels: 1200) }.value
+                if let decoded { image = decoded } else { failed = true }
             } catch {
                 failed = true
             }

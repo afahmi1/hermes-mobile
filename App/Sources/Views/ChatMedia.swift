@@ -763,16 +763,22 @@ struct AttachmentChip: View {
 }
 
 /// A dismissible full-screen look at one decoded image. Tap the image or the close button.
+/// A photo full screen: pinch or double-tap to zoom. Opens at once on whatever copy is at hand, then swaps in the
+/// full-resolution file from the Mac when `sharper` can fetch it (the phone keeps only a smaller copy of what it sent).
 struct FullImagePreview: View {
     let image: UIImage
+    var sharper: (() async -> UIImage?)? = nil
+    @State private var best: UIImage?
+    @State private var loading = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            Image(uiImage: image).resizable().scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ZoomableImage(image: best ?? image)
+                .ignoresSafeArea()
                 .accessibilityLabel("Attached photo")
+                .accessibilityHint("Pinch or double-tap to zoom")
         }
         .overlay(alignment: .topTrailing) {
             Button { dismiss() } label: {
@@ -781,6 +787,90 @@ struct FullImagePreview: View {
             }
             .accessibilityLabel("Close preview")
         }
-        .onTapGesture { dismiss() }
+        .overlay(alignment: .bottom) {
+            if loading {
+                HStack(spacing: 6) {
+                    ProgressView().tint(.white).controlSize(.small)
+                    Text("Loading full resolution").font(.caption).foregroundStyle(.white.opacity(0.85))
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, 24)
+                .transition(.opacity)
+            }
+        }
+        .task {
+            guard let sharper, best == nil else { return }
+            loading = true
+            let full = await sharper()
+            withAnimation(.easeOut(duration: 0.2)) {
+                if let full, full.size.width * full.scale > image.size.width * image.scale { best = full }
+                loading = false
+            }
+        }
+    }
+
+    /// Decodes image data for full-screen viewing: sharp enough to zoom into (4096 px on the long side), without
+    /// decoding a 48 MP original at full size (that alone would take ~190 MB).
+    static func decode(_ data: Data, maxPixels: Int = 4096) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceShouldCacheImmediately: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: maxPixels]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
+/// UIScrollView zoom: pinch, double-tap to zoom in or back out, centered while smaller than the screen.
+private struct ZoomableImage: UIViewRepresentable {
+    let image: UIImage
+
+    func makeUIView(context: Context) -> ZoomView { ZoomView() }
+    func updateUIView(_ view: ZoomView, context: Context) { view.show(image) }
+
+    final class ZoomView: UIScrollView, UIScrollViewDelegate {
+        private let imageView = UIImageView()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            delegate = self
+            minimumZoomScale = 1
+            maximumZoomScale = 8
+            showsVerticalScrollIndicator = false
+            showsHorizontalScrollIndicator = false
+            contentInsetAdjustmentBehavior = .never
+            imageView.contentMode = .scaleAspectFit
+            addSubview(imageView)
+            let double = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
+            double.numberOfTapsRequired = 2
+            addGestureRecognizer(double)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        func show(_ image: UIImage) {
+            guard imageView.image !== image else { return }
+            imageView.image = image
+            setNeedsLayout()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard zoomScale == 1 else { return }
+            imageView.frame = bounds
+            contentSize = bounds.size
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+        @objc private func doubleTap(_ tap: UITapGestureRecognizer) {
+            if zoomScale > 1 { setZoomScale(1, animated: true); return }
+            let point = tap.location(in: imageView)
+            let size = CGSize(width: bounds.width / 3, height: bounds.height / 3)
+            zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height),
+                 animated: true)
+        }
     }
 }
