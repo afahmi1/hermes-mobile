@@ -624,7 +624,7 @@ def _place(raw, target, copy):
 def stage(frames, home):
     paths = []
     try:
-        for name, _, raw, mime in frames:
+        for name, digest, raw, mime in frames:
             if mime == JPEG:
                 import uuid
                 target = _place(raw, Path(_image_dir(home)) / ("hm_send_%s.jpg" % uuid.uuid4().hex[:12]), copy=True)
@@ -634,6 +634,8 @@ def stage(frames, home):
             label = JPEG if original else mime
             target = _place(raw, Path(_attachments_dir(home)) / _disk_name(name, label), copy=False)
             item = {"path": str(target), "mime": label, "name": name, "size": target.stat().st_size}
+            if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+                item["sha256"] = digest  # the media digest (bridge_digest) is keyed by it: no second hash of 2 GB
             paths.append(item)
             if original:
                 item["native"] = False  # too large to attach as it is; the model looks at the copy below
