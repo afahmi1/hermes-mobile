@@ -315,3 +315,17 @@ were made in sequence. The first one waited for the digest; the other three reus
 
 In the deck run, the status race above failed that digest. Claude read the file itself with the toolbox it was
 told about, and still answered correctly. The race is fixed and covered by a test. Rerun on the fix, the digest finished, the phone showed "Preparing document: reading 48%", and Claude answered from the digest with no tool calls (34 s).
+
+## Final live check (native first, 2026-11-29)
+
+There was one live check, then its chat was archived. Gemini 2.5 Flash was sent the 10 minute 1080p recording
+(21.8 MB, inside `video_analyze`'s limit) and asked what happens at 4:20 and what URL is on screen.
+
+- **Routing was as designed.** The real capability probe gave video `tool` and audio `video_tool`. The note Gemini
+  received began "PRIMARY: watch the original first: call video_analyze with video_url set to" the original file,
+  with two contact sheets attached as backup. The phone showed "Preparing video: ..." while the digest was built.
+- **The answer was correct:** release 4.20 deployed, `https://atlas-demo.dev/releases/v4-20?build=7731`, in 29 s.
+- **The model did not call `video_analyze`.** It answered from the backup sheets and timeline, which already held
+  the answer. Gateway sessions get the `cli` toolset, where the tool is enabled, so it was offered. So the
+  "watch the original" path is proven up to the instruction the model receives, but not through a real
+  `video_analyze` call. A question the backup can't answer (motion, sound) would exercise it.
