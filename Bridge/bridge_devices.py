@@ -1,6 +1,7 @@
 """Persistent device grants and single-use pair codes for one Hermes Mobile bridge."""
 from contextlib import closing, contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -30,6 +31,11 @@ class Devices:
                 CREATE TABLE IF NOT EXISTS push_tokens (
                     device_id TEXT PRIMARY KEY, token TEXT NOT NULL, env TEXT NOT NULL,
                     account TEXT NOT NULL, updated INTEGER NOT NULL, topic TEXT);
+                -- Which kinds of notification each device wants (bridge_push.CATEGORIES), as JSON.
+                CREATE TABLE IF NOT EXISTS push_prefs (device_id TEXT PRIMARY KEY, prefs TEXT NOT NULL);
+                -- Chats with a notified event nobody has opened yet: the app icon's badge. Shared by every
+                -- device, like a messaging app's read state: opening a chat anywhere clears it everywhere.
+                CREATE TABLE IF NOT EXISTS push_unread (chat TEXT PRIMARY KEY, at REAL NOT NULL);
             """)
             # Registries from before the app reported its bundle ID (the APNs topic) gain the column in place.
             if "topic" not in {row[1] for row in db.execute("PRAGMA table_info(push_tokens)")}:
@@ -53,6 +59,7 @@ class Devices:
                     return False
             db.execute("DELETE FROM devices WHERE expires<=?", (time.time(),))
             db.execute("DELETE FROM push_tokens WHERE device_id NOT IN (SELECT id FROM devices)")
+            db.execute("DELETE FROM push_prefs WHERE device_id NOT IN (SELECT id FROM devices)")
             db.execute("INSERT INTO devices(id,name,issued,expires,method) VALUES(?,?,?,?,?)",
                        (claims["did"], claims["dev"], claims["issued"], claims["exp"], claims["method"]))
             return True
@@ -94,6 +101,7 @@ class Devices:
     def revoke(self, key):
         with closing(self.connect()) as db, db:
             db.execute("DELETE FROM push_tokens WHERE device_id=?", (key,))
+            db.execute("DELETE FROM push_prefs WHERE device_id=?", (key,))
             return db.execute("UPDATE devices SET revoked=1 WHERE id=? AND revoked=0", (key,)).rowcount == 1
 
     def set_push_token(self, key, token, env, account, topic=None):
@@ -127,6 +135,43 @@ class Devices:
             sql = "SELECT device_id,token,env,account,topic FROM push_tokens"
             rows = db.execute(sql + (" WHERE device_id=?" if key else ""), (key,) if key else ())
             return [dict(row) for row in rows]
+
+    def push_prefs(self, key):
+        """The device's saved notification choices ({} when it never chose: every category on)."""
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT prefs FROM push_prefs WHERE device_id=?", (key,)).fetchone()
+        try:
+            prefs = json.loads(row[0]) if row else {}
+        except ValueError:
+            prefs = {}
+        return prefs if isinstance(prefs, dict) else {}
+
+    def set_push_prefs(self, key, prefs):
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT OR REPLACE INTO push_prefs(device_id, prefs) VALUES(?,?)",
+                       (key, json.dumps(prefs, sort_keys=True)))
+
+    UNREAD_DAYS = 7  # a chat nobody opened in a week no longer counts toward the badge
+
+    def mark_unread(self, chat, now=None):
+        """Counts `chat` as unread. Returns the number of unread chats (the badge)."""
+        now = time.time() if now is None else now
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT OR REPLACE INTO push_unread(chat, at) VALUES(?,?)", (chat, now))
+            db.execute("DELETE FROM push_unread WHERE at<?", (now - self.UNREAD_DAYS * 86400,))
+            return db.execute("SELECT COUNT(*) FROM push_unread").fetchone()[0]
+
+    def mark_read(self, chat):
+        """The chat was opened (or written to): it no longer counts. Returns the badge and whether it was unread."""
+        with closing(self.connect()) as db, db:
+            was = db.execute("DELETE FROM push_unread WHERE chat=?", (chat,)).rowcount > 0
+            return db.execute("SELECT COUNT(*) FROM push_unread").fetchone()[0], was
+
+    def unread(self, now=None):
+        now = time.time() if now is None else now
+        with closing(self.connect()) as db:
+            return db.execute("SELECT COUNT(*) FROM push_unread WHERE at>=?",
+                              (now - self.UNREAD_DAYS * 86400,)).fetchone()[0]
 
     def offer(self):
         code = secrets.token_urlsafe(18)

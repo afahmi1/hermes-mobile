@@ -82,6 +82,7 @@ struct HermesMobileApp: App {
                     app.retryDraftStorage()
                     Task {
                         await API.shared.refreshConnections()
+                        PushRegistration.shared.sync()
                         ActionQueue.shared.wake()
                         app.resumeLiveRuns()
                         NotificationCenter.default.post(name: .hermesForeground, object: nil)
@@ -116,6 +117,7 @@ struct HermesMobileApp: App {
                     // Never send a notification reply to an old path if its gateway could not be opened.
                     guard destination.open(in: app) else { return }
                     selectedTab = 0
+                    NotificationCenter.default.post(name: .hermesNotificationOpened, object: destination)
                     if let text, let ref = app.inboxPath.last {
                         let chat = app.chat(for: ref)
                         Task { _ = await chat.enqueue(text, mode: "queue", attachments: []) }
@@ -127,6 +129,11 @@ struct HermesMobileApp: App {
                 // Every open chat's draft is written now and its backup sent to the Mac before iOS suspends us.
                 app.parkDrafts()
                 app.publishShareDirectory()  // the Share extension lists the chats seen here
+            }
+            if now == .inactive && old == .active {
+                // Notification Center, the app switcher, a call: the chat isn't being read any more, so the Mac
+                // pushes from now on. Becoming active again reports "on screen" at once.
+                PushRegistration.shared.presence(away: true, following: app.hasLiveRuns)
             }
             if now == .background {
                 backgroundedAt = Date()

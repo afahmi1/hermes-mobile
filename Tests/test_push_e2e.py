@@ -3,8 +3,9 @@
 The bridge runs as its own process (Tests/push_e2e_bridge.py: the shipped code with only Hermes's gateway scripted)
 on a spare port with throwaway state, a throwaway P-256 APNs key and HERMES_MOBILE_APNS_HOST pointing at
 Tests/mock_apns.mjs. A phone is played over HTTP with a real device grant. Proves what APNs receives (path, topic,
-push type, collapse id, payload, an ES256 JWT that verifies), presence suppression, one push per reply, a push for
-Hermes's questions, a 410 dropping the token, `--push-test` and `--doctor`, and no secret in any output.
+push type, expiry, collapse id, payload with title, first line and badge, an ES256 JWT that verifies), that only the
+chat on screen is suppressed, one push per reply, a time-sensitive push for Hermes's questions, every phone told, a 410
+dropping the token, `--push-log`, `--push-test` and `--doctor`, and no secret in any output.
 
 Set HERMES_PUSH_E2E_EVIDENCE=<dir> to keep a redacted copy of every request APNs saw and the bridge's log."""
 import sys
@@ -204,8 +205,11 @@ class PushEndToEnd(unittest.TestCase):
         code, reply = self.call("POST", "/m/push/token", body, token)
         self.assertEqual((200, True), (code, reply.get("enabled")))
 
-    def presence(self, away, following=True, token=None):
-        self.assertEqual(200, self.call("POST", "/m/push/presence", {"away": away, "following": following}, token)[0])
+    def presence(self, away, following=True, token=None, visible=None):
+        body = {"away": away, "following": following}
+        if visible:
+            body["visible"] = {"profile": "default", "session": visible}
+        self.assertEqual(200, self.call("POST", "/m/push/presence", body, token)[0])
 
     def verify_jwt(self, bearer):
         from cryptography.hazmat.primitives import hashes, serialization
@@ -240,16 +244,23 @@ class PushEndToEnd(unittest.TestCase):
         h = r["headers"]
         self.assertEqual((TOPIC, "alert", "10", "application/json"),
                          (h["apns-topic"], h["apns-push-type"], h["apns-priority"], h["content-type"]))
-        self.assertEqual(bridge_push.collapse_id(ACCOUNT, "default", "e2e-away"), h["apns-collapse-id"])
+        self.assertEqual(bridge_push.collapse_id(ACCOUNT, "default", "e2e-away", turn + ":run.completed"),
+                         h["apns-collapse-id"])
+        self.assertLess(abs(int(h["apns-expiration"]) - (time.time() + 24 * 3600)), 120)
         self.verify_jwt(h["authorization"])
-        self.assertEqual({"aps": {"alert": {"title": "Hermes", "body": "Your reply is ready."}, "sound": "default",
-                                  "category": "reply",
+        self.assertEqual({"aps": {"alert": {"title": "Hermes", "subtitle": "Hermes", "body": "Done."},
+                                  "sound": "default", "category": "reply", "badge": 1,
+                                  "interruption-level": "active", "relevance-score": 0.5,
                                   "thread-id": bridge_push.destination_identifier(ACCOUNT, "default", "e2e-away")},
-                          "account": ACCOUNT, "profile": "default", "session": "e2e-away"}, json.loads(r["body"]))
+                          "account": ACCOUNT, "profile": "default", "session": "e2e-away", "kind": "reply"},
+                         json.loads(r["body"]))
+        log = self.cli("--push-log")
+        self.assertIn("delivered", log)
+        self.assertIn("default/e2e-away", log)
 
-    def test_2_watching_in_the_foreground_gets_no_push(self):
+    def test_2_the_chat_on_screen_gets_no_push_another_chat_does(self):
         self.register()
-        self.presence(False)
+        self.presence(False, visible="e2e-present")
         mark = len(self.apns())
         turn = self.send("e2e-present", "Run the tests [after 1.0]")
         reader = self.watch(turn)
@@ -257,25 +268,27 @@ class PushEndToEnd(unittest.TestCase):
         reader.join(10)
         time.sleep(1.5)
         self.assertEqual([], self.since(mark))
+        turn = self.send("e2e-elsewhere", "Meanwhile [after 0.3]")  # the app shows a banner for another chat
+        self.wait_done(turn)
+        got = wait_for(lambda: self.since(mark), timeout=10)
+        self.assertEqual(["e2e-elsewhere"], [json.loads(r["body"])["session"] for r in got])
+        self.assertIn("suppressed, the chat is on screen", (self.root / "bridge.log").read_text())
+        code, read = self.call("POST", "/m/push/read", {"profile": "default", "session": "e2e-elsewhere"})
+        self.assertEqual(200, code)
+        self.assertEqual(1, read["badge"])  # e2e-away from the first case is still unread
+        self.presence(True)
 
-    def test_3_attached_but_no_longer_following_is_pushed_and_grace_is_respected(self):
+    def test_3_leaving_pushes_at_once_even_with_a_stream_open(self):
+        # The old rule waited out a 35 s grace window for an app "still following", and trusted an open stream as
+        # "watching": iOS keeps that socket for minutes after it suspends the app.
         self.register()
-        self.presence(True, following=False)  # the app's background time ran out; its socket still looks open
+        self.presence(True, following=True)
         mark = len(self.apns())
         turn = self.send("e2e-handoff", "Long job [after 1.0]")
         reader = self.watch(turn)
         self.wait_done(turn)
         reader.join(10)
         self.assertEqual(1, len(wait_for(lambda: self.since(mark), timeout=10)))
-        self.presence(True)  # just left, still following: the app notifies on its own inside the grace window
-        mark = len(self.apns())
-        turn = self.send("e2e-grace", "Quick one [after 0.5]")
-        reader = self.watch(turn)
-        self.wait_done(turn)
-        reader.join(10)
-        time.sleep(1.5)
-        self.assertEqual([], self.since(mark))
-        self.presence(False)
 
     def test_4_a_question_from_hermes_pushes_too(self):
         self.register()
@@ -285,23 +298,26 @@ class PushEndToEnd(unittest.TestCase):
         got = wait_for(lambda: len(self.since(mark)) >= 2 and self.since(mark), timeout=10)
         time.sleep(1)
         got = self.since(mark)
-        self.assertEqual(["Hermes has a question", "Hermes"],
-                         [json.loads(r["body"])["aps"]["alert"]["title"] for r in got])
-        self.assertEqual(1, len({r["headers"]["apns-collapse-id"] for r in got}))  # one notification per chat
+        bodies = [json.loads(r["body"])["aps"] for r in got]
+        self.assertEqual(["Hermes has a question", "Hermes"], [b["alert"]["subtitle"] for b in bodies])
+        self.assertEqual(("Which branch?", "time-sensitive"), (bodies[0]["alert"]["body"], bodies[0]["interruption-level"]))
+        self.assertEqual(2, len({r["headers"]["apns-collapse-id"] for r in got}))  # both stay, stacked in the thread
+        self.assertEqual(1, len({b["thread-id"] for b in bodies}))
 
-    def test_5_unregistered_token_is_dropped(self):
+    def test_5_unregistered_token_is_dropped_and_every_phone_is_told(self):
         self.register(token=self.second, push_token=DEAD_TOKEN)
         mark = len(self.apns())
         turn = self.send("e2e-dead", "Ping [after 0.2]", token=self.second)
         self.wait_done(turn, token=self.second)
-        got = wait_for(lambda: self.since(mark), timeout=10)
-        self.assertEqual(["/3/device/" + DEAD_TOKEN], [r["path"] for r in got])
+        got = wait_for(lambda: len(self.since(mark)) >= 2 and self.since(mark), timeout=10)
+        self.assertEqual({"/3/device/" + DEAD_TOKEN, "/3/device/" + PHONE_TOKEN}, {r["path"] for r in got})
 
         def remaining():
             with closing(sqlite3.connect(self.state / "devices" / "devices.sqlite3")) as db:
                 return [row[0] for row in db.execute("SELECT token FROM push_tokens")]
         self.assertTrue(wait_for(lambda: DEAD_TOKEN not in remaining(), timeout=5))
         self.assertIn(PHONE_TOKEN, remaining())
+        self.assertIn("dropped", self.cli("--push-log"))
 
     def test_6_push_test_and_doctor_report_without_secrets(self):
         self.register()

@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
@@ -81,6 +82,13 @@ struct SettingsView: View {
                             SettingsRow("Add-ons", "puzzlepiece.extension.fill", .teal, value: "Skills, plugins, MCP")
                         }
                         .accessibilityHint("Browse and install Skills Hub skills, plugins and MCP servers")
+                    }
+                    if capabilities?.announces == true {
+                        NavigationLink { NotificationSettingsView() } label: {
+                            SettingsRow("Notifications", "bell.badge.fill", .red)
+                        }
+                        .accessibilityIdentifier("settings.notifications")
+                        .accessibilityHint("Choose which notifications this phone gets")
                     }
                     if let caps = capabilities, caps.features.contains("device_grants") {
                         NavigationLink { DeviceAccessView(capabilities: caps) } label: {
@@ -194,6 +202,81 @@ private struct DraftsSection: View {
             } header: { HMHeader("Drafts") } footer: {
                 Text("Unsent drafts stay when you sign out and come back when you sign in again.")
             }.hmRows()
+        }
+    }
+}
+
+/// What this phone hears about. The Mac keeps the choice per device and applies it to every push, so turning
+/// replies off here doesn't change what an iPad signed in to the same Mac gets.
+struct NotificationSettingsView: View {
+    @State private var prefs: PushPrefs?
+    @State private var error: String?
+    @State private var saveSeq = 0
+    @State private var systemStatus: UNAuthorizationStatus = .authorized
+    @State private var badgeDisabled = false
+
+    var body: some View {
+        Form {
+            if systemStatus == .denied {
+                Section {
+                    Label("Notifications are turned off for Prometheus in iOS Settings.", systemImage: "bell.slash.fill")
+                        .foregroundStyle(.secondary)
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Open iOS Settings") { UIApplication.shared.open(url) }
+                    }
+                }.hmRows()
+            } else if badgeDisabled {
+                Section {
+                    Label("Badges are off in iOS Settings, so the app icon won't show unread chats.", systemImage: "app.badge")
+                        .foregroundStyle(.secondary)
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Open iOS Settings") { UIApplication.shared.open(url) }
+                    }
+                }.hmRows()
+            }
+            if let prefs {
+                Section {
+                    toggle("Replies", "A chat's reply finished, wherever you sent it from", \.replies, prefs)
+                    toggle("Failures", "A run stopped before it could finish", \.failures, prefs)
+                    toggle("Approvals and questions", "Hermes is waiting on you. These break through Focus.", \.approvals, prefs)
+                    toggle("Long tasks", "A background job, subagent or scheduled task finished", \.tasks, prefs)
+                } footer: {
+                    Text("Notifications come from your Mac, so they arrive whether or not the app is open. The chat you are reading never notifies. The app icon shows how many chats have news you haven't opened.")
+                }.hmRows()
+            } else if let error {
+                Section { Text(error).foregroundStyle(.secondary) }.hmRows()
+            } else {
+                Section { ProgressView() }.hmRows()
+            }
+        }
+        .hmCanvas()
+        .navigationTitle("Notifications")
+        .task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            systemStatus = settings.authorizationStatus
+            badgeDisabled = settings.authorizationStatus == .authorized && settings.badgeSetting == .disabled
+            do { prefs = try await API.shared.pushPrefs() } catch { self.error = "Couldn't reach your Mac. Try again in a moment." }
+        }
+    }
+
+    private func toggle(_ title: String, _ detail: String, _ key: WritableKeyPath<PushPrefs, Bool>, _ current: PushPrefs) -> some View {
+        Toggle(isOn: Binding(get: { current[keyPath: key] }, set: { on in
+            var next = current
+            next[keyPath: key] = on
+            prefs = next
+            saveSeq &+= 1
+            let seq = saveSeq
+            Task {
+                // The Mac's answer is what it will apply; ignore stale answers if another toggle ran since.
+                let saved = try? await API.shared.setPushPrefs(next)
+                guard seq == saveSeq else { return }
+                prefs = saved ?? current
+            }
+        })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.footnote).foregroundStyle(.secondary)
+            }
         }
     }
 }

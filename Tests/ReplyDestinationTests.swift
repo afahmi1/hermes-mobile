@@ -19,10 +19,17 @@ func run() async {
     check(real.collapseID != ReplyDestination(account: real.account, profile: real.profile, session: "other").collapseID, "chats differ")
 
     // A tap opens the chat named by the notification's userInfo. The bridge's push payload carries the same keys
-    // at its top level (bridge_push.payload); its --push-test payload has none and must open nothing.
-    let push: [AnyHashable: Any] = ["aps": ["alert": ["title": "Frost"]], "account": real.account,
-                                    "profile": "frostbyte", "session": real.session]
+    // at its top level (bridge_push.alert_payload); its --push-test payload has none and must open nothing.
+    let push: [AnyHashable: Any] = ["aps": ["alert": ["title": "Plate J", "subtitle": "Frost", "body": "Done."],
+                                            "badge": 2, "thread-id": real.identifier, "interruption-level": "active"],
+                                    "account": real.account, "profile": "frostbyte", "session": real.session,
+                                    "kind": "reply"]
     check(ReplyDestination(userInfo: push) == real, "a push opens its chat")
+    for kind in ["failure", "approval", "question", "task"] {
+        var other = push
+        other["kind"] = kind
+        check(ReplyDestination(userInfo: other) == real, "a \(kind) push opens its chat too")
+    }
     check(ReplyDestination(userInfo: real.userInfo) == real, "a local notification round-trips")
     check(ReplyDestination(userInfo: ["aps": ["alert": ["title": "Prometheus"]]]) == nil, "the test push opens no chat")
     check(ReplyDestination(userInfo: ["account": "a", "profile": "", "session": "s"]) == nil, "an empty field opens nothing")
@@ -38,7 +45,7 @@ func run() async {
     check(ForegroundPolicy.shows(elsewhere, visibleChat: real), "the same chat id on another gateway is another chat")
     check(ForegroundPolicy.shows(real, visibleChat: real, away: true), "a reply to the last visible chat still shows while away")
 
-    // What each notification says. Generic events use the bridge's words (bridge_push.COPY).
+    // What each local notification says (only when the Mac can't push; the bridge writes its own).
     check(ReplyEvent.question.title(bot: "Frost") == "Frost has a question", "question title")
     check(ReplyEvent.question.fallback == "Open the chat to answer.", "question body")
     check(ReplyEvent.approval.title(bot: "Frost") == "Frost needs your approval", "approval title")
@@ -57,7 +64,23 @@ func run() async {
     check(notifier.visibleChat == other, "the chat that appeared last stays visible")
     notifier.unwatch(other)
     check(notifier.visibleChat == nil, "leaving clears it")
-    print("Reply destination, foreground policy and notification copy tests passed")
+    // Routing a tap: the chat named by the push opens on its own (not stacked on whatever was open), on the
+    // gateway signed in now; a push from a gateway this phone no longer knows opens nothing.
+    let server = URL(string: "https://mac.example.invalid")!
+    API.activate(GatewayLogin(server: server, token: UUID().uuidString))
+    let app = AppModel()
+    let account = API.shared.accountID!
+    app.inboxPath = [ChatRef(profile: "default", sessionId: "reading-this")]
+    let tapped = ReplyDestination(userInfo: ["aps": ["alert": ["title": "Plate J"]], "account": account,
+                                             "profile": "frostbyte", "session": "20261129_120000_abcdef", "kind": "task"])!
+    check(tapped.open(in: app), "a tap on this gateway's notification opens")
+    check(app.inboxPath == [ChatRef(profile: "frostbyte", sessionId: "20261129_120000_abcdef")],
+          "it opens exactly that chat: \(app.inboxPath)")
+    let stranger = ReplyDestination(account: "unknown-gateway", profile: "frostbyte", session: "s")
+    check(!stranger.open(in: app), "a gateway this phone doesn't know opens nothing")
+    check(app.inboxPath == [ChatRef(profile: "frostbyte", sessionId: "20261129_120000_abcdef")], "and changes nothing")
+
+    print("Reply destination, tap routing, foreground policy and notification copy tests passed")
 }
 
 @main
