@@ -277,7 +277,7 @@ on Telegram, Discord or iMessage are not pushed: those already reach you. Every 
 in the app under Settings, Notifications.
 
 The only thing that holds a push back is the phone showing that very chat. The app reports which chat is on screen
-when it becomes active and every 20 seconds after; the bridge forgets a report 45 seconds old, and the app says when it
+when it becomes active and every 4 seconds after; the bridge forgets a report 10 seconds old, and the app says when it
 leaves (background or inactive), so a suspended or killed app can't swallow notifications. The badge on the app icon is
 the number of chats with a notification you haven't opened; opening a chat on any phone, or writing in it anywhere,
 clears it.

@@ -237,6 +237,33 @@ class Watching(unittest.TestCase):
         self.later(watch.QUIET + 1)
         self.assertEqual(["Before the restart.", "While the bridge was down, just now."], [b[2] for b in self.bodies()])
 
+    def test_restart_during_quiet_spell_keeps_only_outstanding_reply(self):
+        self.hermes.session("done", title="Done")
+        self.hermes.say("chat", "assistant", "Waiting for quiet.", "stop")
+        self.hermes.say("done", "assistant", "Already settled.", "stop", at=self.now[0] - 10)
+        self.later()
+        self.watcher = self.make()
+        self.later(watch.QUIET)
+        self.watcher = self.make()
+        self.later()
+        self.assertEqual(["Already settled.", "Waiting for quiet."], [b[2] for b in self.bodies()])
+
+    def test_restart_with_pending_background_result(self):
+        self.hermes.say("chat", "user", "Finished processing.", kind="process_complete")
+        self.later()
+        self.watcher = self.make()
+        self.later(watch.TASK_WAIT)
+        self.assertEqual(["task"], [b[0] for b in self.bodies()])
+
+    def test_restart_while_waiting_for_lease_release(self):
+        self.hermes.lease("chat", self.now[0])
+        self.hermes.say("chat", "assistant", "Checked it twice.", "tool_calls")
+        self.later()
+        self.hermes.release("chat")
+        self.watcher = self.make()
+        self.later()
+        self.assertEqual(["Checked it twice."], [b[2] for b in self.bodies()])
+
     def test_a_missing_or_broken_database_never_raises(self):
         self.homes = {"default": self.hermes.home, "ghost": Path(self.dir.name) / "nowhere"}
         (self.hermes.home / "state.db").write_bytes(b"not a database")

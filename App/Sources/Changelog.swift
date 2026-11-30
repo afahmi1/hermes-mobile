@@ -42,6 +42,11 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 76, items: [
+            WhatsNewItem(symbol: "bell.badge", text: "Missed alerts still arrive after the Mac restarts"),
+            .fix("Long, emoji-heavy replies no longer drop their notification"),
+            .fix("Mothership's chat lists load every profile, every time"),
+        ]),
         WhatsNewRelease(build: 75, items: [
             WhatsNewItem(symbol: "pm.spark", text: "Notifications when a reply finishes, even if the app was closed"),
             WhatsNewItem(symbol: "pm.shield-check", text: "Alerts for questions, approvals, failures and finished tasks"),

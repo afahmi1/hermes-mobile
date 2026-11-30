@@ -139,7 +139,7 @@ class Watcher:
         self.cursors = self._load()  # profile -> {"mid": last message id read}
         self.leases = {}  # profile -> {conversation id: acquired at}
         self.pending = {}  # (profile, chat key) -> final-looking row waiting for its turn to end
-        self.tasks = {}  # (profile, chat key) -> (when a background result arrived, session)
+        self.tasks = {}  # (profile, chat key) -> (when a background result arrived, session, message id)
         # The newest assistant text in each chat, whatever its finish_reason: what a turn whose lease ends with
         # nothing final-looking said last (a turn can end on a tool-call message or a row with no reason).
         self.last_text = {}
@@ -206,10 +206,13 @@ class Watcher:
                 self.cursors[profile] = {"mid": top}
                 self.leases[profile] = leases or {}
                 return True
-            moved = False
             if cursor["mid"] > top:  # state.db was reset or replaced: never stay stuck above MAX(id)
-                cursor["mid"] = top
-                moved = True
+                cursor = {"mid": top}
+                for holds in (self.pending, self.tasks, self.last_text):
+                    for key in list(holds):
+                        if key[0] == profile:
+                            del holds[key]
+                self.leases.pop(profile, None)
             m_cols = {r[1] for r in con.execute("PRAGMA table_info(messages)")}
             s_cols = {r[1] for r in con.execute("PRAGMA table_info(sessions)")}
             active_expr = "COALESCE(m.active, 1) AS active" if "active" in m_cols else "1 AS active"
@@ -219,15 +222,21 @@ class Watcher:
                 hidden_expr = hidden_expr.replace("COALESCE(s.hidden, 0)", "COALESCE(s.hidden, 0) + COALESCE(s.archived, 0)") \
                     if "hidden" in s_cols else "COALESCE(s.archived, 0) AS session_hidden"
             mcfg_expr = "s.model_config AS model_config" if "model_config" in s_cols else "NULL AS model_config"
-            rows = [dict(r) for r in con.execute(
-                "SELECT m.id, m.session_id, m.role, m.content, m.finish_reason, m.timestamp, m.display_kind, s.source, "
-                "%s, %s, %s, %s FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id > ? ORDER BY m.id LIMIT ?"
-                % (active_expr, comp_expr, hidden_expr, mcfg_expr),
-                (cursor["mid"], BATCH))]
-        if rows:
-            cursor["mid"] = rows[-1]["id"]
-            moved = True
-        before = self.leases.get(profile, {})
+            select = ("SELECT m.id, m.session_id, m.role, m.content, m.finish_reason, m.timestamp, "
+                      "m.display_kind, s.source, %s, %s, %s, %s FROM messages m "
+                      "JOIN sessions s ON s.id = m.session_id WHERE " %
+                      (active_expr, comp_expr, hidden_expr, mcfg_expr))
+            before = self.leases.get(profile)
+            if before is None:
+                before = cursor.get("leases", {})
+                # Only restore unsettled rows. Re-read them from Hermes so the checkpoint contains no chat text.
+                for mid, fallback in cursor.get("waiting", []):
+                    row = con.execute(select + "m.id=?", (mid,)).fetchone()
+                    if row is not None:
+                        self._row(profile, dict(row), now, set())
+                        if fallback:
+                            self.pending.pop((profile, self._key(profile, row["session_id"])), None)
+            rows = [dict(r) for r in con.execute(select + "m.id > ? ORDER BY m.id LIMIT ?", (cursor["mid"], BATCH))]
         current = leases if leases is not None else {}
         self.leases[profile] = current
         before_keys = {self._key(profile, conv) for conv in before}
@@ -236,7 +245,24 @@ class Watcher:
         for row in rows:
             self._row(profile, row, now, before_keys)
         self._settle(profile, now, ended, running, before)
-        return moved
+        waiting = [[hold["row"]["id"], False] for (p, chat), hold in self.pending.items() if p == profile]
+        waiting.extend([mid, False] for (p, chat), (_, _, mid) in self.tasks.items() if p == profile)
+        for key, last in list(self.last_text.items()):
+            p, chat = key
+            if p != profile or key in self.pending:
+                continue
+            if chat in running:
+                waiting.append([last["row"]["id"], True])
+            else:
+                del self.last_text[key]
+        checkpoint = {"mid": rows[-1]["id"] if rows else cursor["mid"]}
+        if waiting:
+            checkpoint["waiting"] = sorted(waiting)
+        if current:
+            checkpoint["leases"] = current
+        changed = checkpoint != self.cursors[profile]
+        self.cursors[profile] = checkpoint
+        return changed
 
     def _row(self, profile, row, now, before_keys):
         source = (row.get("source") or "").removeprefix("gateway:")
@@ -254,7 +280,7 @@ class Watcher:
             if kind in TASK_KINDS and not stale and chat not in before_keys:
                 # A result that starts a turn of its own (even if its lease is already held on this tick).
                 # One that lands while an earlier turn is already running stays part of that turn.
-                self.tasks[(profile, chat)] = (at, row["session_id"])
+                self.tasks[(profile, chat)] = (at, row["session_id"], row["id"])
             elif kind in READ_KINDS and text:
                 self.pusher.devices.mark_read(chat)  # the person wrote here: they have seen it
                 self.pending.pop((profile, chat), None)
@@ -310,10 +336,10 @@ class Watcher:
             finished = now if chat in ended else min(now, row.get("timestamp") or now)
             worked = max(0, int(finished - started)) if started else None
             self._announce(profile, chat, row, hold, worked, task is not None)
-        for (p, chat), (at, session) in list(self.tasks.items()):
+        for (p, chat), (at, session, mid) in list(self.tasks.items()):
             if p == profile and chat not in running and now - at >= TASK_WAIT:
                 del self.tasks[(p, chat)]  # the result started no reply: say it finished, on its own
-                self.pusher.announce_soon(self._alert("task", profile, session, chat, None, "bg:%s:%d" % (chat, int(at))))
+                self.pusher.announce_soon(self._alert("task", profile, session, chat, None, "bg:%d" % mid))
 
     def _announce(self, profile, chat, row, hold, worked, task):
         source = hold["source"]

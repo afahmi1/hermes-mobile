@@ -46,7 +46,8 @@ class Schedule:
         os.makedirs(self.dir, 0o700, exist_ok=True)
         os.chmod(self.dir, 0o700)
         self.path = os.path.join(self.dir, "schedule.db")
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        # O_NOFOLLOW is POSIX-only; Windows relies on the per-user %LOCALAPPDATA% ACL (see bridge_owner).
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         os.close(fd)
         os.chmod(self.path, 0o600)
         self.lock = threading.Lock()
