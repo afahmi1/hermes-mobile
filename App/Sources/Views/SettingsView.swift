@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
@@ -210,9 +211,29 @@ private struct DraftsSection: View {
 struct NotificationSettingsView: View {
     @State private var prefs: PushPrefs?
     @State private var error: String?
+    @State private var saveSeq = 0
+    @State private var systemStatus: UNAuthorizationStatus = .authorized
+    @State private var badgeDisabled = false
 
     var body: some View {
         Form {
+            if systemStatus == .denied {
+                Section {
+                    Label("Notifications are turned off for Prometheus in iOS Settings.", systemImage: "bell.slash.fill")
+                        .foregroundStyle(.secondary)
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Open iOS Settings") { UIApplication.shared.open(url) }
+                    }
+                }.hmRows()
+            } else if badgeDisabled {
+                Section {
+                    Label("Badges are off in iOS Settings, so the app icon won't show unread chats.", systemImage: "app.badge")
+                        .foregroundStyle(.secondary)
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Open iOS Settings") { UIApplication.shared.open(url) }
+                    }
+                }.hmRows()
+            }
             if let prefs {
                 Section {
                     toggle("Replies", "A chat's reply finished, wherever you sent it from", \.replies, prefs)
@@ -231,6 +252,9 @@ struct NotificationSettingsView: View {
         .hmCanvas()
         .navigationTitle("Notifications")
         .task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            systemStatus = settings.authorizationStatus
+            badgeDisabled = settings.authorizationStatus == .authorized && settings.badgeSetting == .disabled
             do { prefs = try await API.shared.pushPrefs() } catch { self.error = "Couldn't reach your Mac. Try again in a moment." }
         }
     }
@@ -240,9 +264,13 @@ struct NotificationSettingsView: View {
             var next = current
             next[keyPath: key] = on
             prefs = next
+            saveSeq &+= 1
+            let seq = saveSeq
             Task {
-                // The Mac's answer is what it will apply; a failed save goes back to what it had.
-                if let saved = try? await API.shared.setPushPrefs(next) { prefs = saved } else { prefs = current }
+                // The Mac's answer is what it will apply; ignore stale answers if another toggle ran since.
+                let saved = try? await API.shared.setPushPrefs(next)
+                guard seq == saveSeq else { return }
+                prefs = saved ?? current
             }
         })) {
             VStack(alignment: .leading, spacing: 2) {

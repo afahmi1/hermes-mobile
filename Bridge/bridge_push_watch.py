@@ -30,20 +30,32 @@ import time
 
 import bridge_push
 
-FINAL_REASONS = ("stop", "verification_required", "end_turn")
+FINAL_REASONS = ("stop", "verification_required", "end_turn", "length")
 # Sessions whose replies are someone else's to announce.
 QUIET_SOURCES = {"subagent", "tool", "oneshot", "telegram", "discord", "slack", "whatsapp", "signal", "bluebubbles",
                  "imessage", "email", "sms", "matrix", "mattermost", "feishu", "dingtalk", "wecom", "homeassistant"}
 TASK_SOURCES = {"cron"}
 TASK_KINDS = {"process_complete", "async_delegation_complete"}
-# What Hermes writes when a turn dies. Other rows without a finish_reason are ordinary replies.
+# What Hermes writes when a turn dies (besides display_kind == "failed_turn"). Other rows without a finish_reason
+# are ordinary replies.
 FAILURE_MARKERS = ("This turn did not complete", "Gateway shutting down", "Your request was not processed",
-                   "this turn was interrupted")
+                   "this turn was interrupted", "Operation interrupted:")
 READ_KINDS = {None, "", "steer"}  # user rows a person typed (the rest are Hermes talking to itself)
 QUIET = 4.0  # seconds a final-looking row must stand, with no lease, before it counts as the end of a turn
 TASK_WAIT = 120.0  # a background result with no reply after this long is announced on its own
 CATCH_UP = 10 * 60  # after a restart, rows older than this are skipped instead of announced late
 BATCH = 500
+
+
+def _is_delegate(model_config):
+    """Delegated subagent sessions can carry source cli/desktop/tui; model_config marks them with _delegate_from."""
+    if not model_config or "_delegate_from" not in model_config:
+        return False
+    try:
+        data = json.loads(model_config)
+        return isinstance(data, dict) and data.get("_delegate_from") is not None
+    except ValueError:
+        return False
 
 
 def _connect(home):
@@ -128,6 +140,9 @@ class Watcher:
         self.leases = {}  # profile -> {conversation id: acquired at}
         self.pending = {}  # (profile, chat key) -> final-looking row waiting for its turn to end
         self.tasks = {}  # (profile, chat key) -> (when a background result arrived, session)
+        # The newest assistant text in each chat, whatever its finish_reason: what a turn whose lease ends with
+        # nothing final-looking said last (a turn can end on a tool-call message or a row with no reason).
+        self.last_text = {}
         self.stopping = threading.Event()
 
     def _load(self):
@@ -186,31 +201,48 @@ class Watcher:
             except sqlite3.OperationalError:
                 leases = None  # a Hermes without turn leases: the quiet spell alone decides
             cursor = self.cursors.get(profile)
+            top = con.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
             if cursor is None:  # first sight of this bot: start from now, never announce history
-                top = con.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
                 self.cursors[profile] = {"mid": top}
                 self.leases[profile] = leases or {}
                 return True
+            moved = False
+            if cursor["mid"] > top:  # state.db was reset or replaced: never stay stuck above MAX(id)
+                cursor["mid"] = top
+                moved = True
+            m_cols = {r[1] for r in con.execute("PRAGMA table_info(messages)")}
+            s_cols = {r[1] for r in con.execute("PRAGMA table_info(sessions)")}
+            active_expr = "COALESCE(m.active, 1) AS active" if "active" in m_cols else "1 AS active"
+            comp_expr = "COALESCE(m._compressed_summary, 0) AS compressed_summary" if "_compressed_summary" in m_cols else "0 AS compressed_summary"
+            hidden_expr = "COALESCE(s.hidden, 0) AS session_hidden" if "hidden" in s_cols else "0 AS session_hidden"
+            if "archived" in s_cols:  # an archived chat is put away: it doesn't notify either
+                hidden_expr = hidden_expr.replace("COALESCE(s.hidden, 0)", "COALESCE(s.hidden, 0) + COALESCE(s.archived, 0)") \
+                    if "hidden" in s_cols else "COALESCE(s.archived, 0) AS session_hidden"
+            mcfg_expr = "s.model_config AS model_config" if "model_config" in s_cols else "NULL AS model_config"
             rows = [dict(r) for r in con.execute(
-                "SELECT m.id, m.session_id, m.role, m.content, m.finish_reason, m.timestamp, m.display_kind, s.source "
-                "FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id > ? ORDER BY m.id LIMIT ?",
+                "SELECT m.id, m.session_id, m.role, m.content, m.finish_reason, m.timestamp, m.display_kind, s.source, "
+                "%s, %s, %s, %s FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id > ? ORDER BY m.id LIMIT ?"
+                % (active_expr, comp_expr, hidden_expr, mcfg_expr),
                 (cursor["mid"], BATCH))]
-        moved = bool(rows)
         if rows:
             cursor["mid"] = rows[-1]["id"]
+            moved = True
         before = self.leases.get(profile, {})
         current = leases if leases is not None else {}
         self.leases[profile] = current
+        before_keys = {self._key(profile, conv) for conv in before}
         ended = {self._key(profile, conv) for conv in set(before) - set(current)}
         running = {self._key(profile, conv): at for conv, at in current.items()}
         for row in rows:
-            self._row(profile, row, now, running, ended)
+            self._row(profile, row, now, before_keys)
         self._settle(profile, now, ended, running, before)
         return moved
 
-    def _row(self, profile, row, now, running, ended):
+    def _row(self, profile, row, now, before_keys):
         source = (row.get("source") or "").removeprefix("gateway:")
-        if source in QUIET_SOURCES:
+        if source in QUIET_SOURCES or row.get("session_hidden") or _is_delegate(row.get("model_config")):
+            return
+        if not row.get("active", 1) or row.get("compressed_summary"):
             return
         chat = self._key(profile, row["session_id"])
         # When Hermes wrote it: quiet spells count from there, not from whenever this tick happened to look.
@@ -219,38 +251,56 @@ class Watcher:
         text = (row.get("content") or "").strip()
         if row["role"] == "user":
             kind = row.get("display_kind")
-            if kind in TASK_KINDS and not stale and chat not in running and chat not in ended:
-                # A result that starts a turn of its own. One that lands in a running turn is part of that turn.
+            if kind in TASK_KINDS and not stale and chat not in before_keys:
+                # A result that starts a turn of its own (even if its lease is already held on this tick).
+                # One that lands while an earlier turn is already running stays part of that turn.
                 self.tasks[(profile, chat)] = (at, row["session_id"])
             elif kind in READ_KINDS and text:
                 self.pusher.devices.mark_read(chat)  # the person wrote here: they have seen it
                 self.pending.pop((profile, chat), None)
+                self.last_text.pop((profile, chat), None)
             return
-        if row["role"] == "tool" or (row["role"] == "assistant" and not text):
+        if row["role"] == "tool":
             # The turn is still working: an earlier final-looking row was not its last word.
-            hold = self.pending.get((profile, chat))
-            if hold:
-                hold["last_activity"] = max(hold["last_activity"], at)
+            self.pending.pop((profile, chat), None)
             return
-        if row["role"] != "assistant" or stale:
+        if row["role"] != "assistant" or stale or row.get("display_kind") == "hidden":
             return
         reason = row.get("finish_reason")
-        failed = reason is None and any(marker in text for marker in FAILURE_MARKERS)
-        if reason is not None and reason not in FINAL_REASONS:
-            hold = self.pending.get((profile, chat))
-            if hold:
-                hold["last_activity"] = max(hold["last_activity"], at)  # tool_calls with text: still going
+        if text:
+            self.last_text[(profile, chat)] = {"row": row, "source": source}
+        if not text:
+            if reason == "tool_calls":
+                self.pending.pop((profile, chat), None)
+            return
+        failed = row.get("display_kind") == "failed_turn" or (
+            reason is None and any(marker in text for marker in FAILURE_MARKERS))
+        if not failed and reason is not None and reason not in FINAL_REASONS:
+            self.pending.pop((profile, chat), None)  # tool_calls with text: still going
             return
         self.pending[(profile, chat)] = {"row": row, "seen": now, "last_activity": at, "failed": failed,
                                          "source": source}
 
     def _settle(self, profile, now, ended, running, before):
+        for chat in ended:
+            last = self.last_text.get((profile, chat))
+            if (profile, chat) in self.pending or not last:
+                continue
+            started = next((at for conv, at in before.items() if self._key(profile, conv) == chat), None)
+            written = last["row"].get("timestamp") or now
+            if started is not None and written >= started - 1:
+                # The lease ended and nothing final-looking came after the last words: those were the reply.
+                text = (last["row"].get("content") or "").strip()
+                failed = any(marker in text for marker in FAILURE_MARKERS)
+                self.pending[(profile, chat)] = {"row": last["row"], "seen": now, "last_activity": written,
+                                                 "failed": failed, "source": last["source"]}
         for (p, chat), hold in list(self.pending.items()):
             if p != profile or chat in running:
                 continue  # its turn still holds the lease: keep the newest final-looking row and wait
             if chat not in ended and now - hold["last_activity"] < QUIET:
                 continue
             del self.pending[(p, chat)]
+            self.last_text.pop((p, chat), None)
             row = hold["row"]
             if self.pusher.claimed(profile, chat, row.get("timestamp") or now):
                 self.tasks.pop((profile, chat), None)
@@ -258,7 +308,8 @@ class Watcher:
             started = next((at for conv, at in before.items() if self._key(profile, conv) == chat), None)
             task = self.tasks.pop((profile, chat), None)
             finished = now if chat in ended else min(now, row.get("timestamp") or now)
-            self._announce(profile, chat, row, hold, int(finished - started) if started else None, task is not None)
+            worked = max(0, int(finished - started)) if started else None
+            self._announce(profile, chat, row, hold, worked, task is not None)
         for (p, chat), (at, session) in list(self.tasks.items()):
             if p == profile and chat not in running and now - at >= TASK_WAIT:
                 del self.tasks[(p, chat)]  # the result started no reply: say it finished, on its own

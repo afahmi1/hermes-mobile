@@ -139,9 +139,10 @@ class Alert:
 
 
 def alert_payload(alert, account, badge=None):
+    root = alert.chat.split("/", 1)[1] if "/" in alert.chat else alert.session
     aps = {"alert": {"title": short(alert.title, TITLE_LIMIT), "body": short(alert.body, BODY_LIMIT)},
            "sound": "default", "category": "reply",
-           "thread-id": destination_identifier(account, alert.profile, alert.session),
+           "thread-id": destination_identifier(account, alert.profile, root),
            "interruption-level": "time-sensitive" if alert.kind in TIME_SENSITIVE else "active",
            "relevance-score": 1.0 if alert.kind in TIME_SENSITIVE else 0.5}
     if alert.subtitle:
@@ -312,6 +313,7 @@ class Pusher:
         chat = None
         if not away and visible:
             chat = chat_key(visible[0], self._root(visible[0], visible[1]))
+            self.devices.mark_read(chat)  # viewing the chat reads it even if /m/push/read raced cold launch
         with self.lock:
             self.seen[device] = (not away, self.clock(), chat)
 
@@ -419,10 +421,17 @@ class Pusher:
                 return []
             now = self.clock()
             plan = []
+            someone_reading = False
             for row in rows:
                 here, visible = self.here(row["device_id"], now)
+                if here and visible == alert.chat:
+                    someone_reading = True
                 plan.append((row,) + decide(alert, self.devices.push_prefs(row["device_id"]), here, visible))
-            badge = self.devices.mark_unread(alert.chat, now) if any(ok for _, ok, _ in plan) else None
+            # Only mark the chat unread if at least one phone gets notified and nobody is actively reading it.
+            if any(ok for _, ok, _ in plan):
+                badge = self.devices.unread(now) if someone_reading else self.devices.mark_unread(alert.chat, now)
+            else:
+                badge = None
             out = []
             for row, ok, why in plan:
                 if not ok:

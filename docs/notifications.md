@@ -49,6 +49,31 @@ none of this was visible.
 - When the bridge announces (`push_v2` capability) and the Mac can push, the app posts no local notification of its own.
 - Every decision goes to `bridge.log` and `STATE_DIR/push/log.jsonl`; `hermes_mobile_bridge.py --push-log` prints them.
 
+## Edge cases found in the audit (November 30)
+
+Checked against the real `state.db` (all sessions, and a week of turn endings) and a 24 hour replay through the watcher:
+
+- **Delegated subagents hide under ordinary sources.** 548 sessions with `_delegate_from` in `model_config` carry
+  source `cli`, `desktop` or `tui`. They are skipped, like `source = 'subagent'`, along with hidden and archived chats,
+  inactive rows and compression summaries.
+- **A turn can end on text that isn't `stop`.** It can end on a tool-call message with text or a row with no finish
+  reason. When a lease ends with nothing final-looking pending, the turn's last assistant text is announced.
+- **Failures** are also recognized by `display_kind = 'failed_turn'` and "Operation interrupted:", and `length` counts
+  as a finish.
+- **A background result can arrive with its turn's lease already held** in the same tick. It is still a long task.
+- **A database reset or replace** (cursor above `MAX(id)`) rewinds the cursor instead of going silent.
+- **Reading a chat clears its badge** even when the app's read request lost a race at cold launch: an "on screen"
+  report reads it too. A chat being read on another device does not become unread.
+- **One `thread-id` per chat across compression segments.**
+- **App:**
+  - A notification tap jumps an already-open chat to its newest message.
+  - Returning to a chat clears its delivered notifications.
+  - A presence report that failed is retried when the app has moved on.
+  - Settings says when iOS has notifications or badges turned off.
+
+Replay result: 28 notifications over 24 hours (19 replies, 8 long tasks, 1 failure), none duplicated, none from
+subagents or archived chats.
+
 No Notification Service Extension: the payload already carries the text, so an extension would add a signed target and
 a decryption step for nothing.
 

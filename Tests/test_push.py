@@ -609,6 +609,20 @@ class Delivery(unittest.TestCase):
         self.assertEqual({bridge_push.TEST_COLLAPSE_ID}, {s[1]["apns-collapse-id"] for s in self.sent})
         self.assertEqual([{"aps"}, {"aps"}], [set(s[2]) for s in self.sent])
 
+    def test_viewing_a_chat_in_presence_marks_it_read(self):
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "Done."})
+        self.assertEqual(1, self.pusher.badge())
+        self.pusher.presence("dev1", False, visible=("frostbyte", "session-1"))
+        self.assertEqual(0, self.pusher.badge())
+
+    def test_active_reader_on_one_device_does_not_mark_chat_unread_for_badge(self):
+        self.add_ipad()
+        self.pusher.presence("dev1", False, visible=("frostbyte", "session-1"))  # iPhone is reading it; iPad is away
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "Reply."})
+        self.assertEqual(1, len(self.sent))  # iPad was notified
+        self.assertEqual(0, self.pusher.badge())  # but the chat is not stuck unread because iPhone is reading it
+        self.assertEqual(0, self.sent[0][2]["aps"]["badge"])
+
 
 class Config(unittest.TestCase):
     def test_env(self):

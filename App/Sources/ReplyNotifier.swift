@@ -157,6 +157,7 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     func returned() {
         away = false
         endGrace()
+        if let chat = visibleChat { clearDelivered(chat) }
     }
 
     /// Give the background time back as soon as nothing is running.

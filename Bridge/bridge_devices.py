@@ -59,6 +59,7 @@ class Devices:
                     return False
             db.execute("DELETE FROM devices WHERE expires<=?", (time.time(),))
             db.execute("DELETE FROM push_tokens WHERE device_id NOT IN (SELECT id FROM devices)")
+            db.execute("DELETE FROM push_prefs WHERE device_id NOT IN (SELECT id FROM devices)")
             db.execute("INSERT INTO devices(id,name,issued,expires,method) VALUES(?,?,?,?,?)",
                        (claims["did"], claims["dev"], claims["issued"], claims["exp"], claims["method"]))
             return True

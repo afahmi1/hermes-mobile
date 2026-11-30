@@ -100,8 +100,10 @@ final class PushRegistration {
     }
 
     /// A chat was opened: it is read on every device, and the badge follows.
+    /// Does not wait on `macCanPush`: on a cold launch from a notification tap, APNs registration may still be
+    /// in flight when the chat appears. Pre-v2 bridges simply return 404 and the try? ignores it.
     func read(_ chat: ReplyDestination) {
-        guard chat.account == API.shared.accountID, macCanPush else { return }
+        guard chat.account == API.shared.accountID else { return }
         let api = API.shared
         Task {
             if let badge = try? await api.pushRead(profile: chat.profile, session: chat.session), API.shared === api {
@@ -121,7 +123,7 @@ final class PushRegistration {
                 try? await Task.sleep(for: Self.heartbeat)
                 guard !Task.isCancelled, let self else { return }
                 self.confirmed = nil  // the same report again: it renews the bridge's lease
-                self.report()
+                if self.token != nil && !self.macCanPush { self.sync() } else { self.report() }
             }
         }
     }
@@ -152,12 +154,12 @@ final class PushRegistration {
             do {
                 let badge = try await api.pushPresence(away: target.away, following: target.following, visible: visible)
                 ok = true
-                if let badge, API.shared === api, sent?.enabled == true { Self.setBadge(badge) }
+                if let badge, API.shared === api { Self.setBadge(badge) }
             } catch {}
             reporting = false
             if ok, API.shared === api { confirmed = (account, target) }
             time.end()
-            if ok { report() }  // the app may have moved on while this was in flight
+            if ok || wanted != target { report() }  // retry if the app moved on (e.g. backgrounded) while in flight
         }
     }
 }

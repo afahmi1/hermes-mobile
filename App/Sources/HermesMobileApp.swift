@@ -82,6 +82,7 @@ struct HermesMobileApp: App {
                     app.retryDraftStorage()
                     Task {
                         await API.shared.refreshConnections()
+                        PushRegistration.shared.sync()
                         ActionQueue.shared.wake()
                         app.resumeLiveRuns()
                         NotificationCenter.default.post(name: .hermesForeground, object: nil)
@@ -116,6 +117,7 @@ struct HermesMobileApp: App {
                     // Never send a notification reply to an old path if its gateway could not be opened.
                     guard destination.open(in: app) else { return }
                     selectedTab = 0
+                    NotificationCenter.default.post(name: .hermesNotificationOpened, object: destination)
                     if let text, let ref = app.inboxPath.last {
                         let chat = app.chat(for: ref)
                         Task { _ = await chat.enqueue(text, mode: "queue", attachments: []) }

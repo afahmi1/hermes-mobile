@@ -22,7 +22,7 @@ TOKEN = "ab" * 32
 ACCOUNT = "9f" * 32
 SCHEMA = """
 CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, parent_session_id TEXT, started_at REAL NOT NULL,
-    ended_at REAL, end_reason TEXT, title TEXT);
+    ended_at REAL, end_reason TEXT, title TEXT, archived INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL,
     content TEXT, finish_reason TEXT, timestamp REAL NOT NULL, display_kind TEXT);
 CREATE TABLE session_turn_leases (conversation_id TEXT PRIMARY KEY, holder TEXT NOT NULL, acquired_at REAL NOT NULL,
@@ -242,6 +242,108 @@ class Watching(unittest.TestCase):
         (self.hermes.home / "state.db").write_bytes(b"not a database")
         self.later(watch.QUIET + 1)
         self.assertEqual([], self.sent)
+
+    def test_delegate_sessions_hidden_rows_and_inactive_rows_are_ignored(self):
+        # Real Hermes state.db has model_config/hidden on sessions and active/_compressed_summary on messages.
+        self.hermes.run("ALTER TABLE sessions ADD COLUMN model_config TEXT")
+        self.hermes.run("ALTER TABLE sessions ADD COLUMN hidden INTEGER DEFAULT 0")
+        self.hermes.run("ALTER TABLE messages ADD COLUMN active INTEGER DEFAULT 1")
+        self.hermes.run("ALTER TABLE messages ADD COLUMN _compressed_summary INTEGER DEFAULT 0")
+        self.hermes.run("INSERT INTO sessions(id, source, started_at, model_config) VALUES(?,?,?,?)",
+                        "del1", "desktop", 0, json.dumps({"_delegate_from": "chat"}))
+        self.hermes.say("del1", "assistant", "Subagent report.", "stop")
+        self.hermes.run("INSERT INTO sessions(id, source, started_at, hidden) VALUES(?,?,?,?)",
+                        "hid1", "desktop", 0, 1)
+        self.hermes.say("hid1", "assistant", "Hidden session reply.", "stop")
+        self.hermes.say("chat", "assistant", "[This response was interrupted by a user correction.]", kind="hidden")
+        mid = self.hermes.say("chat", "assistant", "Rewound reply.", "stop")
+        self.hermes.run("UPDATE messages SET active=0 WHERE id=?", mid)
+        mid2 = self.hermes.say("chat", "assistant", "Summary.", "stop")
+        self.hermes.run("UPDATE messages SET _compressed_summary=1 WHERE id=?", mid2)
+        self.later(watch.QUIET + 1)
+        self.assertEqual([], self.sent)
+
+    def test_failed_turn_display_kind_and_length_finish_reason(self):
+        self.hermes.say("chat", "assistant", "Something broke.", kind="failed_turn")
+        self.later(watch.QUIET + 1)
+        self.assertEqual([("failure", "Plate J", "Something broke.")], self.bodies())
+        self.hermes.say("chat", "assistant", "Long reply that hit max tokens.", "length")
+        self.later(watch.QUIET + 1)
+        self.assertEqual([("failure", "Plate J", "Something broke."),
+                          ("reply", "Plate J", "Long reply that hit max tokens.")], self.bodies())
+
+    def test_background_result_with_lease_already_acquired_still_announces_as_task(self):
+        # Hermes acquires the turn lease before inserting async_delegation_complete, so the lease is already held
+        # on the first tick that sees the row.
+        self.hermes.lease("chat", self.now[0])
+        self.hermes.say("chat", "user", "[ASYNC DELEGATION BATCH COMPLETE]", kind="async_delegation_complete")
+        self.later()
+        self.hermes.say("chat", "assistant", "Both subagents finished.", "stop")
+        self.hermes.release("chat")
+        self.later()
+        self.assertEqual([("task", "Plate J", "Both subagents finished.")], self.bodies())
+
+    def test_tool_work_clears_stale_pending_row_without_leases(self):
+        self.homes = {"old": Path(self.dir.name) / "old2"}
+        old = Hermes(self.homes["old"], leases=False, clock=lambda: self.now[0])
+        old.session("c3", title="Slow Tool")
+        self.watcher.tick()
+        old.say("c3", "assistant", "Let me check that.", "verification_required")
+        self.later(1)
+        old.say("c3", "tool", "{}")
+        self.later(watch.QUIET + 10)  # slow tool: must not leak the stale pre-tool row
+        self.assertEqual([], self.sent)
+        old.say("c3", "assistant", "Verified and done.", "stop")
+        self.later(watch.QUIET + 1)
+        self.assertEqual([("reply", "Slow Tool", "Verified and done.")], self.bodies())
+
+    def test_a_turn_that_ends_on_a_tool_call_message_still_announces_its_last_words(self):
+        # 94 turns in a week of real data ended with a tool_calls row carrying text, or a row with no reason.
+        self.hermes.lease("chat", self.now[0])
+        self.later()
+        self.hermes.say("chat", "assistant", "Checked twice, nothing changed, so I'm closing this out.", "tool_calls")
+        self.hermes.say("chat", "tool", "{}")
+        self.later(5)
+        self.assertEqual([], self.sent)  # still running
+        self.hermes.release("chat")
+        self.later()
+        self.assertEqual([("reply", "Plate J", "Checked twice, nothing changed, so I'm closing this out.")],
+                         self.bodies())
+        self.hermes.lease("chat", self.now[0])  # a later turn that writes nothing new announces nothing
+        self.later()
+        self.hermes.release("chat")
+        self.later(watch.QUIET + 1)
+        self.assertEqual(1, len(self.sent))
+
+    def test_archived_chats_do_not_notify(self):
+        self.hermes.session("old", title="Put away")
+        self.hermes.run("UPDATE sessions SET archived=1 WHERE id='old'")
+        self.hermes.say("old", "assistant", "A cron reply in an archived chat.", "stop")
+        self.later(1)
+        self.later(watch.QUIET + 1)
+        self.assertEqual([], self.sent)
+
+    def test_db_reset_recovers_cursor_instead_of_going_silent(self):
+        self.hermes.say("chat", "assistant", "First.", "stop")
+        self.later(watch.QUIET + 1)
+        self.assertEqual(1, len(self.sent))
+        # Simulate state.db being recreated with lower message IDs.
+        (self.hermes.home / "state.db").unlink()
+        self.hermes = Hermes(self.hermes.home, clock=lambda: self.now[0])
+        self.hermes.session("fresh", title="Fresh")
+        self.later()  # resets cursor to 0
+        self.hermes.say("fresh", "assistant", "After reset.", "stop")
+        self.later(watch.QUIET + 1)
+        self.assertEqual(["First.", "After reset."], [b[2] for b in self.bodies()])
+
+    def test_compressed_chat_keeps_one_thread_id_across_segments(self):
+        self.hermes.say("chat", "assistant", "Before compression.", "stop")
+        self.later(watch.QUIET + 1)
+        self.hermes.run("UPDATE sessions SET end_reason='compression' WHERE id='chat'")
+        self.hermes.session("chat-2", parent="chat")
+        self.hermes.say("chat-2", "assistant", "After compression.", "stop")
+        self.later(watch.QUIET + 1)
+        self.assertEqual(self.sent[0]["aps"]["thread-id"], self.sent[1]["aps"]["thread-id"])
 
 
 if __name__ == "__main__":

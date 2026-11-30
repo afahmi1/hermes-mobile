@@ -395,6 +395,11 @@ struct ChatScreen: View {
             let wasAtBottom = followLatest
             Task { await chat.load(quiet: true); if wasAtBottom { landTick &+= 1 } }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .hermesNotificationOpened)) { note in
+            guard let tapped = note.object as? ReplyDestination, tapped == chat.notificationDestination else { return }
+            followLatest = true
+            Task { await chat.load(quiet: true); landTick &+= 1 }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .hermesCopied)) { note in
             let text = note.object as? String ?? "Copied"
             withAnimation(HMMotion.standard) { toast = text }
