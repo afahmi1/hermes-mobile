@@ -30,7 +30,7 @@ import bridge_phone_context as phone_context
 import json
 import os
 import sys
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import threading
 import time
 import uuid
@@ -140,10 +140,10 @@ async def _resume(c, sid):
     return await _rpc(c, "session.resume", session_id=sid, **_resume_options())
 
 
-async def _mutate(c, sid, operation, payload, ask=False):
+async def _mutate(c, sid, operation, payload):
     """One fenced session mutation. A guarded model (cost or capability warning) comes back as
-    confirmation_required with Hermes's own warning text when `ask` is set, so the phone can show it;
-    otherwise (a pick the person already made before the first send) it is confirmed. A revision conflict
+    confirmation_required with Hermes's warning by default. Only the explicit picker confirmation
+    may retry with the confirmation token. A revision conflict
     (another device changed the chat at the same moment) is re-read and retried once."""
     for attempt in (1, 2):
         snap = await _resume(c, sid)
@@ -152,13 +152,11 @@ async def _mutate(c, sid, operation, payload, ask=False):
         try:
             res = await _rpc(c, "session.mutate", request_id=uuid.uuid4().hex, payload=payload, **fence) or {}
             if res.get("status") == "confirmation_required":
-                if ask:
-                    warnings = res.get("warnings") or []
-                    title = warnings[0].get("title") if len(warnings) == 1 and isinstance(warnings[0], dict) else None
-                    return {"status": "confirmation_required", "title": title or "Model selection warning",
-                            "message": str(res.get("confirm_message") or "This model needs a confirmation.")[:1200]}
-                res = await _rpc(c, "session.mutate", request_id=uuid.uuid4().hex,
-                                 payload={**payload, "confirm": res.get("confirm")}, **fence) or {}
+                warnings = res.get("warnings") or []
+                title = warnings[0].get("title") if len(warnings) == 1 and isinstance(warnings[0], dict) else None
+                return {"status": "confirmation_required", "title": title or "Model selection warning",
+                        "message": str(res.get("confirm_message") or "This model needs a confirmation.")[:1200],
+                        "token": res.get("confirm")}
             return res
         except TurnError as exc:
             if attempt == 1 and "revision_conflict" in str(exc):
@@ -278,23 +276,32 @@ async def _prepare_pick(c, turn):
         turn.push("notice", text="Hermes couldn't switch to %s right now, so this reply uses the chat's current "
                   "model." % change["model"][:80])
         return {}
+    if (applied.get("model") or {}).get("status") == "confirmation_required":
+        raise TurnError(applied["model"]["message"] + " Confirm the switch in the model picker before sending.", 409)
     # A committed switch also rides the admission, as before; an unchanged model needs no override.
     turn.runtime = _admission_runtime(turn.choice) if change.get("model") else {}
     return applied
 
 
-async def _apply(c, sid, choice: dict, ask=False) -> dict:
+async def _apply(c, sid, choice: dict, confirmation=None) -> dict:
     applied = {}
     if choice.get("model"):
         payload = {"model": choice["model"], **({"provider": choice["provider"]} if choice.get("provider") else {})}
         if choice.get("effort"):
             # The gateway commits (or defers) a model plus reasoning as one fenced mutation.
             payload["reasoning"] = choice["effort"]
-        applied["model"] = await _mutate(c, sid, "model", payload, ask=ask)
+        if isinstance(confirmation, str) and confirmation:
+            payload["confirm"] = confirmation
+        applied["model"] = await _mutate(c, sid, "model", payload)
         if applied["model"].get("status") == "confirmation_required":
             return applied  # nothing written; the effort rides the confirmed retry
     elif choice.get("reset_model"):
-        applied["model"] = await _mutate(c, sid, "model", {"model": "reset"})
+        payload = {"model": "reset"}
+        if isinstance(confirmation, str) and confirmation:
+            payload["confirm"] = confirmation
+        applied["model"] = await _mutate(c, sid, "model", payload)
+        if applied["model"].get("status") == "confirmation_required":
+            return applied
     if choice.get("effort") and not choice.get("model"):
         applied["reasoning"] = await _mutate(c, sid, "reasoning", {"effort": choice["effort"]})
     elif choice.get("reset_effort"):
@@ -384,13 +391,13 @@ def create_session(home, profile, title=None, request_id=None, cwd=None):
     return run(_create(home, profile, title, request_id, cwd))
 
 
-async def _set_runtime(home, sid, choice, ask):
+async def _set_runtime(home, sid, choice, confirmation):
     change = _real_change(choice, await asyncio.to_thread(_session_setting, home, sid))
     if not change:
         return {}  # already the chat's own setting: nothing to write, nothing to re-resolve
     async with connect(home) as c:
         try:
-            return await _apply(c, sid, change, ask=ask)
+            return await _apply(c, sid, change, confirmation=confirmation)
         except TurnError as exc:
             if not change.get("model") or not _unresolvable(exc):
                 raise
@@ -411,11 +418,11 @@ def picked_after(turn) -> bool:
 def set_runtime(home, sid, choice):
     """Change a chat's model/effort from the picker. A guarded model is not applied until the phone shows
     Hermes's warning and the person confirms (`confirm: true` on the retry)."""
-    ask = not (isinstance(choice, dict) and choice.get("confirm") is True)
+    confirmation = choice.get("confirmation_token") if isinstance(choice, dict) and choice.get("confirm") is True else None
     choice = clean_choice(choice)
     if not choice:
         raise TurnError("Nothing to change.")
-    out = run(_set_runtime(home, sid, choice, ask))
+    out = run(_set_runtime(home, sid, choice, confirmation))
     status = (out.get("model") or {}).get("status") if isinstance(out, dict) else None
     if status != "confirmation_required":
         _PICKED_AT[(str(home), sid)] = time.time()
@@ -557,6 +564,7 @@ class Turn:
     def __init__(self, profile, home, sid, text, choice, workspace=None):
         self.id = "turn_" + uuid.uuid4().hex
         self.profile, self.home, self.sid, self.text, self.choice = profile, home, sid, text, choice
+        self.gateway_cursor = None
         self.replay_epoch = uuid.uuid4().hex
         self._frames = OrderedDict()  # absolute sequence -> (monotonic insertion time, wire bytes)
         self._wire_bytes = 0
@@ -955,7 +963,8 @@ def _image_facts(item):
             facts["frames"] = max(facts["frames"], _sequence_frames(path))
         return facts
     except Exception:
-        return {}
+        # The sequence track is readable even without the optional image decoder.
+        return {"frames": _sequence_frames(path)} if path.suffix.lower() == ".heics" else {}
 
 
 def _sequence_frames(path, timeout=20):
@@ -1451,8 +1460,20 @@ async def _drive_connection(turn: Turn):
         turn.push("run.failed", error="The original send expired. Check the saved chat before sending again.")
         return
     async with connect(turn.home) as c:
+        backlog = deque()
+        if turn.gateway_cursor and turn.admission:
+            epoch, seq = turn.gateway_cursor
+            replay = await _rpc(c, "session.events.since", session_id=turn.canonical_sid,
+                                replay_epoch=epoch, last_sequence=seq)
+            if not replay.get("snapshot_required"):
+                backlog.extend({"method": "event", "params": event} for event in replay.get("events", []))
+            else:
+                turn.gateway_cursor = None
+        # On reconnect Hermes delivers frames between the replay read and this subscription.
         snapshot = await _resume(c, turn.sid)
         canonical = snapshot.get("session_id") or turn.sid
+        if turn.gateway_cursor is None and snapshot.get("replay_epoch") and isinstance(snapshot.get("last_sequence"), int):
+            turn.gateway_cursor = snapshot["replay_epoch"], snapshot["last_sequence"]
         if turn.ledger0 is None:
             turn.ledger0 = await asyncio.to_thread(_ledger_for, turn.profile, canonical) or {}
         if turn.prepared and turn.canonical_sid != canonical:
@@ -1476,7 +1497,10 @@ async def _drive_connection(turn: Turn):
         # writing for a phone. Under every id the turn may run as.
         await asyncio.to_thread(phone_context.mark, turn, turn.sid, canonical, snapshot.get("stored_session_id"))
         if following_queue:
-            if await _recover_gap(c, turn, snapshot):
+            if backlog:
+                # Rebuild the missed steps before settling an already-terminal receipt.
+                backlog.append(None)
+            elif await _recover_gap(c, turn, snapshot):
                 return
             for prompt in snapshot.get("prompts") or []:
                 if (prompt.get("kind") == "clarify" and prompt.get("prompt_id") and turn.generation is not None
@@ -1507,13 +1531,23 @@ async def _drive_connection(turn: Turn):
                     return
         turn.client = c
         extra = {"project_context": turn.workspace["summary"]} if (turn.workspace or {}).get("summary") else {}
-        turn.push("run.started", requested=turn.choice, applied=bool(applied), **extra)
+        model_receipt = applied.get("model") or {}
+        model_status = model_receipt.get("status") or ("applied" if model_receipt.get("revision") is not None else None)
+        turn.push("run.started", requested=turn.choice, applied=model_status == "applied",
+                  model_status=model_status, **extra)
         deadline = turn.started + 3 * 3600
         while time.time() < deadline:
             if turn.retired:
                 return  # cancelled or replaced from the phone: whoever retired it already told the phone
             try:
-                frame = await asyncio.wait_for(c.events.get(), 20 if following_queue or turn.journal else 1800)
+                if backlog:
+                    frame = backlog.popleft()
+                    if frame is None:
+                        if await _recover_gap(c, turn):
+                            return
+                        continue
+                else:
+                    frame = await asyncio.wait_for(c.events.get(), 20 if following_queue or turn.journal else 1800)
             except asyncio.TimeoutError:
                 if not following_queue and not turn.journal:
                     raise
@@ -1541,6 +1575,13 @@ async def _drive_connection(turn: Turn):
                     turn.push("notice", text="Hermes asked a question it needs answered in the desktop app: "
                               + str(p.get("question") or p.get("prompt") or "")[:300])
                 continue
+            if p.get("session_id") and p["session_id"] != canonical:
+                continue
+            seq, epoch = p.get("seq"), p.get("replay_epoch")
+            if isinstance(seq, int) and isinstance(epoch, str):
+                if turn.gateway_cursor and epoch == turn.gateway_cursor[0] and seq <= turn.gateway_cursor[1]:
+                    continue
+                turn.gateway_cursor = epoch, seq
             # Only this turn's own frames: the session may run other turns (a desktop prompt, a queued
             # one ahead of ours) on the same subscription.
             admission = p.get("admission_id") or pl.get("admission_id")
@@ -1567,7 +1608,7 @@ async def _drive_connection(turn: Turn):
                 preview = pl.get("preview") if isinstance(pl.get("preview"), str) else ""
                 turn.push("tool.completed", tool_name=_tool_name(pl),
                           ok=not pl.get("is_error") and not pl.get("error"),
-                          preview=" ".join(preview.split())[:160])
+                          preview="" if _tool_name(pl) in ("skill_manage", "skill_view") else " ".join(preview.split())[:160])
             elif isinstance(t, str) and t.startswith("subagent."):
                 title = pl.get("title") or pl.get("goal") or pl.get("name") or "Background task"
                 detail = pl.get("error") or pl.get("status") or ""
@@ -1603,6 +1644,8 @@ async def _drive_connection(turn: Turn):
             elif t == "session.replay_gap":
                 if await _recover_gap(c, turn):
                     return
+                if turn.gateway_cursor and turn.admission:
+                    raise ConnectionError("The session subscription needs replay.")
             elif t == "message.complete":
                 if not pl.get("admission_id") and not pl.get("outcome") and not pl.get("status"):
                     continue  # an interim summary, not this turn's end
@@ -2116,19 +2159,43 @@ def check_steers(turn, force=False):
 
 
 def _live_preview(pl):
-    """Hermes's preview for a starting tool, or ours when it has none: a skill edit lists its operations, which
-    Hermes's single-key preview can't show ("Skills · created x; updated x/references/y.md")."""
-    preview = str(pl.get("preview") or "")
-    if preview.strip() or _tool_name(pl) != "skill_manage":
-        return preview
-    args = pl.get("args") if pl.get("args") is not None else pl.get("arguments", pl.get("input"))
-    if isinstance(args, dict):
-        args = json.dumps(args)
-    try:
+    name = _tool_name(pl)
+    if name in ("skill_manage", "skill_view"):
         import bridge_transcript
-        return bridge_transcript._arg_preview(args) if isinstance(args, str) else ""
-    except Exception:
-        return ""
+        return bridge_transcript.skill_preview(name, pl.get("args") or pl.get("arguments") or pl.get("input"))
+    return str(pl.get("preview") or "")
+
+
+async def session_activity(home, sid, epoch, sequence):
+    """Read the canonical replay without subscribing, responding or resuming a chat."""
+    async with connect(home) as client:
+        async def read(epoch, seq):
+            return await _rpc(client, "session.events.since", session_id=sid, last_sequence=seq,
+                              **({"replay_epoch": epoch} if epoch else {}))
+        page = await read(epoch, sequence)
+        if page.get("snapshot_required"):
+            page = await read(page["replay_epoch"], 0)
+        gap = bool(page.get("snapshot_required"))
+        if gap:
+            # The ring lost its prefix. Recover recent retained work when possible.
+            page = await read(page["replay_epoch"], max(0, page["last_sequence"] - 32))
+    rows = []
+    for frame in page.get("events", []):
+        if frame.get("session_id") != sid:
+            continue
+        payload = frame.get("payload") or {}
+        kind = frame.get("type")
+        label = None
+        if kind in ("tool.start", "tool.started"):
+            name = _tool_name(payload)
+            label = (_live_preview(payload) if name in ("skill_view", "skill_manage") else "") or name
+        elif kind == "message.complete":
+            label = "Reply updated"
+        if label:
+            rows.append({"seq": frame["seq"], "label": label[:200]})
+    return {"epoch": page["replay_epoch"], "sequence": page["last_sequence"], "rows": rows[-100:],
+            "gap": gap,
+            "pending": bool(page.get("open_requests"))}
 
 
 def follow_up(turn, mode, text, submission=None, choice=None, attachments=None):

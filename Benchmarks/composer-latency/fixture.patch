@@ -1,0 +1,104 @@
+--- a/App/Sources/ChatModel.swift
++++ b/App/Sources/ChatModel.swift
+@@ -2342,6 +2342,7 @@
+
+     /// Returns true when the run is over.
+     private func handle(_ ev: RunEvent) -> Bool {
++        PasteTextView.benchEventCount += 1
+         switch ev.name {
+         case "approval.resolved":
+             if let id = ev.string("request_id") { resolveApproval(id) }
+--- a/App/Sources/DemoServer.swift
++++ b/App/Sources/DemoServer.swift
+@@ -310,6 +310,15 @@
+         for event in events where (event["seq"] as? Int ?? 0) > (last ?? -1) {
+             send(event)
+         }
++        if UserDefaults.standard.bool(forKey: "HMInputBusy") {
++            var next = events.count
++            let incoming = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
++                self?.send(["seq": next, "event": "message.delta", "delta": " more"])
++                next += 1
++            }
++            RunLoop.current.add(incoming, forMode: .common)
++            sampleTimers.append(incoming)
++        }
+         let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+             guard let self else { return }
+             self.client?.urlProtocol(self, didLoad: Data(": keepalive\n\n".utf8))
+--- a/App/Sources/Views/ChatView.swift
++++ b/App/Sources/Views/ChatView.swift
+@@ -2131,6 +2131,8 @@
+         /// What the field last showed or was told to show.
+         var current = ""
+         func textViewDidChange(_ textView: UITextView) {
++            let inputAt = CACurrentMediaTime()
++            defer { (textView as? PasteTextView)?.benchChanged(inputAt) }
+             let view = textView as? PasteTextView
+             let now = textView.text ?? ""          // one copy per edit, not one per comparison
+             view?.shortHeight = nil
+@@ -2141,6 +2143,56 @@
+ }
+
+ final class PasteTextView: UITextView {
++    static var benchEventCount = 0
++    var probeTap: Double = 0
++    var probeHandled: Double = 0
++    var count = 0
++    var rows: [[String: Double]] = []
++    var link: CADisplayLink?
++    var lastFrame = 0.0
++    var worstFrame = 0.0
++    lazy var benchButton: UIButton = {
++        let button = UIButton(type: .system)
++        button.setTitle("Input probe", for: .normal)
++        button.addTarget(self, action: #selector(probePress(_:event:)), for: .touchUpInside)
++        return button
++    }()
++    func mountInputProbe() {
++        guard DemoMode.isOn, UserDefaults.standard.bool(forKey: "HMInputProbe") else { return }
++        guard let window else { benchButton.removeFromSuperview(); return }
++        benchButton.frame = CGRect(x: 18, y: 145, width: 100, height: 42)
++        window.addSubview(benchButton)
++    }
++    @objc func probePress(_ sender: UIButton, event: UIEvent) {
++        guard DemoMode.isOn, UserDefaults.standard.bool(forKey: "HMInputProbe"),
++              let touch = event.allTouches?.first else { return }
++        becomeFirstResponder()
++        if link == nil {
++            link = CADisplayLink(target: self, selector: #selector(benchFrame))
++            link?.add(to: .main, forMode: .common)
++        }
++        probeTap = touch.timestamp
++        probeHandled = CACurrentMediaTime()
++        count += 1
++        typingAttributes[.foregroundColor] = UIColor.magenta
++        insertText("██")
++    }
++    @objc func benchFrame(_ display: CADisplayLink) {
++        if lastFrame > 0 { worstFrame = max(worstFrame, display.timestamp - lastFrame) }
++        lastFrame = display.timestamp
++    }
++    func benchChanged(_ changed: Double) {
++        guard probeTap > 0 else { return }
++        let ended = CACurrentMediaTime()
++        rows.append(["trial": Double(count), "tap": probeTap, "handled": probeHandled, "change": changed,
++                     "delegate_end": ended, "events": Double(Self.benchEventCount), "max_frame_interval": worstFrame])
++        let data = try! JSONSerialization.data(withJSONObject: rows)
++        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("input-probe.json")
++        DispatchQueue.global().async { try? data.write(to: url, options: .atomic) }
++        probeTap = 0
++        worstFrame = 0
++    }
++
+     var onPasteText: ((String) -> Void)?
+     var onPasteImage: ((UIImage) -> Void)?
+     var onPasteFile: ((NSItemProvider, UTType) -> Void)?
+@@ -2148,6 +2200,7 @@
+
+     override func didMoveToWindow() {
+         super.didMoveToWindow()
++        mountInputProbe()
+         if focusOnAppearance, window != nil {
+             focusOnAppearance = false
+             becomeFirstResponder()

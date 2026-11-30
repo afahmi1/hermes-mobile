@@ -120,11 +120,16 @@ struct HermesMobileApp: App {
                     NotificationCenter.default.post(name: .hermesNotificationOpened, object: destination)
                     if let text, let ref = app.inboxPath.last {
                         let chat = app.chat(for: ref)
-                        Task { _ = await chat.enqueue(text, mode: "queue", attachments: []) }
+                        Task {
+                            if !(await chat.enqueue(text, mode: "queue", attachments: [])) {
+                                chat.draft += (chat.draft.isEmpty ? "" : "\n\n") + text
+                                chat.flushDraft()
+                            }
+                        }
                     }
                 }
         }
-        .onChange(of: phase) { old, now in
+        .onChange(of: phase, initial: true) { old, now in
             if now != .active {
                 // Every open chat's draft is written now and its backup sent to the Mac before iOS suspends us.
                 app.parkDrafts()

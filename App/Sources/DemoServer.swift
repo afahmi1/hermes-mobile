@@ -79,6 +79,13 @@ final class DemoURLProtocol: URLProtocol {
             if let turn = Self.stateLock.withLock({ Self.sampleTurns[id] }) { return sampleStream(id, turn) }
             return stream(after: request.value(forHTTPHeaderField: "Last-Event-ID").flatMap(Int.init))
         }
+        if method == "GET", path == "/m/chat/default/\(DemoMode.chatID)/activity" {
+            let rows = [["seq": 1, "label": "read weather"], ["seq": 2, "label": "created forecast"],
+                        ["seq": 3, "label": "updated forecast"]]
+            let after = Int(q("after") ?? "") ?? 0
+            return respond(200, ["epoch": "demo", "sequence": 3, "gap": false, "pending": DemoMode.approval,
+                                 "rows": rows.filter { ($0["seq"] as? Int ?? 0) > after }])
+        }
         let parts = path.split(separator: "/").map(String.init)
         let body: Any?
         switch (method, parts.first == "m" ? Array(parts.dropFirst()) : parts) {

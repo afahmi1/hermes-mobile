@@ -3434,6 +3434,18 @@ class H(BaseHTTPRequestHandler):
         if turns is None:
             return self.send(503, {"error": "Turn engine unavailable: %s" % TURNS_ERROR})
         try:
+            match = re.fullmatch(r"/m/chat/([^/]+)/([^/]+)/activity", path)
+            if match and self.command == "GET":
+                pid, sid = match.groups()
+                seq = q.get("after", "0")
+                if pid not in profile_ids() or not re.fullmatch(r"[0-9]{1,16}", seq):
+                    return self.send(400, {"error": "Invalid activity request."})
+                try:
+                    page = turns.run(turns.session_activity(profile_home(pid), sid, q.get("epoch"), int(seq)),
+                                     timeout=5, cancel=True)
+                except TimeoutError:
+                    return self.send(504, {"error": "Session activity timed out."})
+                return self.send(200, page)
             if path == "/m/turns" and self.command == "GET":
                 return self.send(200, {"turns": turns.live_turns()})
             m = re.match(r"^/m/turns/(turn_[0-9a-f]{32})(/events|/stop|/approval|/clarify|/queue|/queue-with-runtime|/steer)?$", path)

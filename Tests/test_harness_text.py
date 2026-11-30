@@ -56,16 +56,15 @@ class ModelGuardTests(unittest.IsolatedAsyncioTestCase):
                    "warnings": [{"title": "Expensive model"}]}
         rpc = AsyncMock(side_effect=[{"revision": 3, "execution_generation": 1}, refusal])
         with patch.object(engine, "_rpc", rpc):
-            out = await engine._apply(object(), "chat", {"model": "big", "effort": "high"}, ask=True)
+            out = await engine._apply(object(), "chat", {"model": "big", "effort": "high"})
         self.assertEqual(out["model"], {"status": "confirmation_required", "title": "Expensive model",
-                                        "message": "This model costs $75/M output."})
+                                        "message": "This model costs $75/M output.", "token": "tok"})
         self.assertEqual(rpc.await_count, 2)  # resume + the refused mutate; no confirm, no reasoning write
 
     async def test_confirmed_pick_sends_the_token(self):
-        refusal = {"status": "confirmation_required", "confirm": "tok", "confirm_message": "warn"}
-        rpc = AsyncMock(side_effect=[{"revision": 3, "execution_generation": 1}, refusal, {"status": "applied"}])
+        rpc = AsyncMock(side_effect=[{"revision": 3, "execution_generation": 1}, {"status": "applied"}])
         with patch.object(engine, "_rpc", rpc):
-            out = await engine._apply(object(), "chat", {"model": "big"}, ask=False)
+            out = await engine._apply(object(), "chat", {"model": "big"}, confirmation="tok")
         self.assertEqual(out["model"], {"status": "applied"})
         self.assertEqual(rpc.await_args.kwargs["payload"]["confirm"], "tok")
 
@@ -83,8 +82,8 @@ class ModelGuardTests(unittest.IsolatedAsyncioTestCase):
         inner = MagicMock(return_value="coroutine")
         with patch.object(engine, "_set_runtime", inner), patch.object(engine, "run", side_effect=lambda value: value):
             engine.set_runtime(".", "chat", {"model": "m"})
-            engine.set_runtime(".", "chat", {"model": "m", "confirm": True})
-        self.assertEqual([c.args[3] for c in inner.call_args_list], [True, False])
+            engine.set_runtime(".", "chat", {"model": "m", "confirm": True, "confirmation_token": "tok"})
+        self.assertEqual([c.args[3] for c in inner.call_args_list], [None, "tok"])
         self.assertEqual(inner.call_args_list[1].args[2], {"model": "m"})  # confirm is not a model field
 
 

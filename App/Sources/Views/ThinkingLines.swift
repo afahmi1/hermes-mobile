@@ -156,7 +156,7 @@ struct ThinkingStatus: View {
 
     var body: some View {
         let playful = ThinkingWords(rawValue: wordsRaw) != .plain
-        let displayed = kawaiiFaces ? status : KawaiiFilter.strip(status)
+        let displayed = chat.showingSavedActivity && ThinkingLines.isGeneric(status) ? "Showing saved activity" : (kawaiiFaces ? status : KawaiiFilter.strip(status))
         let status = displayed.isEmpty ? "Thinking…" : displayed
         let specific = !ThinkingLines.isGeneric(status)
         let preview = self.preview
@@ -168,7 +168,7 @@ struct ThinkingStatus: View {
                     ThinkingIndicator(size: 16, activity: status)
                         .fixedSize()
                         .layoutPriority(3)
-                    if playful {
+                    if playful && !chat.showingSavedActivity {
                         TimelineView(.periodic(from: .now, by: 1)) { ctx in
                             let line = ThinkingLines.line(tick: chat.activityTick, at: ctx.date, seed: seed)
                             ZStack(alignment: .leading) {

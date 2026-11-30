@@ -207,7 +207,7 @@ final class ChatModel {
     var items: [ChatItem] = []
     var title: String?
     var isLoading = false
-    var isRunning = false { didSet { if isRunning && !oldValue { runStarted = Date(); thinkingText = "" } } }
+    var isRunning = false { didSet { if isRunning && !oldValue { runStarted = Date(); thinkingText = ""; savedLiveRows = nil } } }
     /// When this reply started, for notification duration and per-run heads-up deduplication.
     @ObservationIgnored private(set) var runStarted: Date?
     var slashBusy = false
@@ -831,8 +831,62 @@ final class ChatModel {
         follow()
     }
 
+    private var savedLiveRows: [ChatItem]?
+    private var lastPublishedUpdate = Date.distantPast
+    var showingSavedActivity: Bool { isRunning && savedLiveRows != nil }
+    var displayedItems: [ChatItem] { isRunning ? savedLiveRows ?? items : items }
+
+    /// A phone admission may be queued behind a desktop reply. Heartbeats on the admission
+    /// socket do not carry that reply. Show durable history when that is the newer source.
+    func refreshLiveHistory() async {
+        guard isRunning, let run = runId, let sid = sessionId else { return }
+        let observed = lastPublishedUpdate
+        guard Date().timeIntervalSince(observed) > 12,
+              let page = try? await api.timeline(profile: profile, session: sid, validator: nil),
+              !Task.isCancelled, app != nil, runId == run, sessionId == sid, isRunning, lastPublishedUpdate == observed,
+              let rows = page.rows, let newest = rows.last?.id,
+              newest > (stored.last?.id ?? 0) else { return }
+        let older = rows.first?.id.flatMap { id in stored.firstIndex(where: { $0.id == id }) }
+        savedLiveRows = Self.transcript(Array(stored.prefix(older ?? 0)) + rows)
+    }
+
+    private var activitySession: String?
+    private var activityEpoch: String?
+    private var activitySequence = 0
+    var sessionActions: [API.SessionActivity.Row] = []
+    var sessionRequestPending = false
+    var sessionActivityGap = false
+
+    func refreshSessionActivity() async {
+        guard let sid = sessionId else { return }
+        if sid != activitySession {
+            activitySession = sid
+            activityEpoch = nil
+            activitySequence = 0
+            sessionActions = []
+            sessionRequestPending = false
+            sessionActivityGap = false
+        }
+        let epoch = activityEpoch, sequence = activitySequence
+        let result = try? await api.activity(profile: profile, session: sid, epoch: epoch, after: sequence)
+        guard !Task.isCancelled, app != nil, sessionId == sid, activityEpoch == epoch, activitySequence == sequence else { return }
+        guard let page = result else {
+            sessionRequestPending = false
+            return
+        }
+        if page.epoch != epoch || page.gap {
+            sessionActions = []
+            sessionActivityGap = page.gap
+        }
+        let floor = sessionActions.last?.seq ?? 0
+        sessionActions = Array((sessionActions + page.rows.filter { $0.seq > floor }).suffix(100))
+        activityEpoch = page.epoch
+        activitySequence = page.sequence
+        sessionRequestPending = page.pending
+    }
+
     func refreshServed() async {
-        guard let sid = sessionId, let s = try? await api.served(profile: profile, session: sid), app != nil else { return }
+        guard let sid = sessionId, let s = try? await api.served(profile: profile, session: sid), sessionId == sid, app != nil else { return }
         lastRuntimeRead = Date()
         served = s
         // Hermes's session setting is the truth. Adopt it unless the user just picked something here,
@@ -878,6 +932,7 @@ final class ChatModel {
     static func transcript(_ msgs: [StoredMessage]) -> [ChatItem] {
         var out: [ChatItem] = []
         var toolGroup: Int?
+        var matchedCalls = Set<String>()
         for (i, m) in msgs.enumerated() {
             if m.displayKind == "hidden" { continue }
             let key = m.id.map(String.init) ?? "i\(i)"
@@ -941,8 +996,9 @@ final class ChatModel {
                 }
             case "tool":
                 guard let toolGroup, let idx = out[toolGroup].activities.firstIndex(where: {
-                    $0.result.isEmpty && (m.toolName == nil || m.toolName == $0.name || m.toolName?.isEmpty == true)
+                    !matchedCalls.contains($0.id) && (m.toolName == nil || m.toolName == $0.name || m.toolName?.isEmpty == true)
                 }) else { continue }
+                matchedCalls.insert(out[toolGroup].activities[idx].id)
                 if m.ok == false { out[toolGroup].activities[idx].state = "failed" }
                 if let preview = m.preview, !preview.isEmpty { out[toolGroup].activities[idx].result = preview }
                 out[toolGroup].activities[idx].ended = m.timestamp
@@ -976,19 +1032,20 @@ final class ChatModel {
         let choice: RuntimeChoice
         let title: String
         let message: String
+        let token: String?
     }
     var runtimeConfirmation: RuntimeConfirmation?
 
-    func apply(_ new: RuntimeChoice, confirm: Bool = false) async {
+    func apply(_ new: RuntimeChoice, confirm: Bool = false, token: String? = nil) async {
         guard new != choice || confirm, !savingRuntime else { return }
         guard let sid = sessionId else { choice = new; picked = !new.isDefault; return }
         savingRuntime = true
         defer { savingRuntime = false }
         let previous = lastPolicy ?? choice
         do {
-            let lock = try await api.lockRuntime(profile: profile, session: sid, choice: new, previous: previous, confirm: confirm)
-            if case .needsConfirmation(let title, let message) = lock {
-                runtimeConfirmation = RuntimeConfirmation(choice: new, title: title, message: message)
+            let lock = try await api.lockRuntime(profile: profile, session: sid, choice: new, previous: previous, confirm: confirm, token: token)
+            if case .needsConfirmation(let title, let message, let token) = lock {
+                runtimeConfirmation = RuntimeConfirmation(choice: new, title: title, message: message, token: token)
                 return
             }
             let deferred = lock == .nextTurn
@@ -1006,7 +1063,7 @@ final class ChatModel {
             RecentModels.record(new, profile: profile)
             if !items.isEmpty {
                 // Local marker only: not sent to Hermes, and it may vanish when history reloads.
-                let text = new.isDefault ? "Back to bot default" : "Switched to " + [new.model ?? "bot default model", new.effort.flatMap { Effort(rawValue: $0)?.label }].compactMap { $0 }.joined(separator: " · ")
+                let text = new.isDefault ? "Requested bot default" : (deferred ? "Requested " : "Switched to ") + [new.model ?? "bot default model", new.effort.flatMap { Effort(rawValue: $0)?.label }].compactMap { $0 }.joined(separator: " · ")
                 items.append(ChatItem(id: "n-switch-\(UUID().uuidString)", kind: .notice, text: text))
             }
             if deferred || isRunning {
@@ -1476,7 +1533,7 @@ final class ChatModel {
     private func loadOutgoing() async {
         guard let key = sendKey, outgoingLoadedFor != key else { return }
         let saved = await InboxDisk.shared.outgoing(key)
-        guard key == sendKey else { return }
+        guard key == sendKey, outgoingLoadedFor != key else { return }
         outgoingLoadedFor = key
         // Anything typed before the chat had an id (the first seconds of a new chat) joins the saved list.
         let fresh = outgoing.filter { o in !saved.contains { $0.id == o.id } }
@@ -1495,8 +1552,9 @@ final class ChatModel {
         if !outgoing.isEmpty { await pump() }
     }
 
-    private func persistOutgoing() async {
-        guard let key = sendKey else { return }   // a brand-new chat: saved as soon as it has an id
+    @discardableResult
+    private func persistOutgoing() async -> Bool {
+        guard let key = sendKey else { return false }   // a brand-new chat: saved as soon as it has an id
         let saving = outgoing
         do {
             try await InboxDisk.shared.saveOutgoing(saving, key: key)
@@ -1505,8 +1563,11 @@ final class ChatModel {
             let left = outgoingFiles.subtracting(now)
             outgoingFiles = now
             if !left.isEmpty { releaseUploads(names: left) }
+            return true
+        } catch {
+            self.error = "Couldn't save your queued message on this phone. Please try again."
+            return false
         }
-        catch { self.error = "Couldn't save your queued message on this phone. Keep the app open until it sends." }
     }
 
     /// Upload files the saved tray last pointed at.
@@ -1708,8 +1769,17 @@ final class ChatModel {
         if pick.model == nil, pick.effort != nil, let bot = app?.bot(profile) { pick.model = bot.model; pick.provider = bot.provider }
         let item = Outgoing(id: id, mode: mode, text: text, attachments: attachments.isEmpty ? nil : attachments,
                             choice: pick, created: Date(), files: attachments.count)
+        guard let key = sendKey else {
+            error = "The chat is still opening. Please try again."
+            return false
+        }
+        await loadOutgoing()
+        guard key == sendKey else { return false }
         outgoing.append(item)
-        await persistOutgoing()
+        guard await persistOutgoing() else {
+            outgoing.removeAll { $0.id == id }
+            return false
+        }
         if attachments.contains(where: { $0.mime.hasPrefix("image/") }) {
             let id = item.id.uuidString, session = sessionId
             Task.detached(priority: .utility) { SentPreviews.make(send: id, session: session, text: text, attachments: attachments) }
@@ -2289,7 +2359,7 @@ final class ChatModel {
                         streamHeard = Date()
                         if ev.name == "stream.open" || ev.name == "stream.alive" {
                             // Connected again: say what the reply is doing, not "Reconnecting…" until text arrives.
-                            if ev.name == "stream.open" { recovery.connected() }
+                            // Only an accepted event or checkpoint resets the replay retry budget.
                             if status == "Reconnecting…" || status?.hasPrefix("Offline") == true {
                                 status = workingStatus ?? "Working…"
                             }
@@ -2342,6 +2412,10 @@ final class ChatModel {
 
     /// Returns true when the run is over.
     private func handle(_ ev: RunEvent) -> Bool {
+        if ["message.delta", "assistant.delta", "tool.started", "tool.start", "tool.completed", "run.completed"].contains(ev.name) {
+            lastPublishedUpdate = Date()
+            savedLiveRows = nil
+        }
         switch ev.name {
         case "approval.resolved":
             if let id = ev.string("request_id") { resolveApproval(id) }
@@ -2406,10 +2480,6 @@ final class ChatModel {
             if streamingIndex == nil && status != "Thinking…" { status = "Thinking…"; activityTick &+= 1 }
         case "status":
             if let text = ev.string("text"), !text.isEmpty {
-                // Status events are complete labels, not reasoning deltas. Keep each on its own line.
-                if !ev.isProgress {
-                    appendThinking((thinkingText.isEmpty || thinkingText.last?.isNewline == true ? "" : "\n") + text + "\n")
-                }
                 if streamingIndex == nil { status = text }
             } else if streamingIndex == nil {
                 status = "Thinking…"
@@ -2446,6 +2516,7 @@ final class ChatModel {
             status = "Waiting for your approval"
             notify(.approval, detail: (ev.string("description")).flatMap { Headline.of($0) })
         case "run.completed":
+            flushText()
             confirmedPrimary = true
             var answeredItem = streamingIndex
             if let out = ev.string("output"), !out.isEmpty, streamingIndex == nil {

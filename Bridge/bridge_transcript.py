@@ -210,6 +210,34 @@ def _skill_ops(data):
     return _clip(text, 180)
 
 
+def skill_preview(tool, raw):
+    """Only skill identifiers and recognized verbs may leave the gateway."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return ""
+    if not isinstance(raw, dict):
+        return ""
+    ops = raw.get("operations", [raw])
+    if not isinstance(ops, list):
+        return ""
+    labels = []
+    for op in ops[:3]:
+        if not isinstance(op, dict):
+            continue
+        name = op.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", name):
+            continue
+        action = op.get("action")
+        verb = _SKILL_VERBS.get(action) if isinstance(action, str) else None
+        if tool == "skill_view":
+            verb = "read"
+        if verb:
+            labels.append(f"{verb} {name}")
+    return "; ".join(labels)
+
+
 def _tool_calls(calls):
     rows = []
     if not isinstance(calls, list):
@@ -221,7 +249,8 @@ def _tool_calls(calls):
         if not isinstance(fn, dict) or not isinstance(fn.get("name"), str):
             continue
         row = {"function": {"name": fn["name"]}}
-        preview = _arg_preview(fn.get("arguments"))
+        preview = (skill_preview(fn["name"], fn.get("arguments")) if fn["name"] in ("skill_manage", "skill_view")
+                   else _arg_preview(fn.get("arguments")))
         if preview:
             row["preview"] = preview
         rows.append(row)
@@ -726,6 +755,9 @@ def project_timeline_message(message, roots=None, assistant_roots=()):
     if role == "assistant":
         roots += list(assistant_roots)
     body = content_text(message.get("content"))
+    if role == "tool" and message.get("tool_name") in ("skill_view", "skill_manage"):
+        return {**{k: message[k] for k in ("id", "timestamp") if k in message},
+                "role": role, "tool_name": message["tool_name"], "ok": not _failed_result(body)}
     shown, media = _refs(body, roots, bare=role == "assistant")
     parts, shown = content_parts(shown)
     row = {k: message[k] for k in ("id", "timestamp") if k in message}
