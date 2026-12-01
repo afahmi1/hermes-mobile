@@ -17,6 +17,10 @@ struct HistoryRefreshTests {
             }
             let merged = try await HistoryPaging.refresh(stored: loaded, first: page(0), fetch: page)
             precondition(merged.rows == all && !merged.hasOlder)
+            let window = Array(loaded[50...])
+            let kept = try await HistoryPaging.refresh(stored: window, first: page(0), fetch: page)
+            precondition(kept.rows == Array(all[50...]) && kept.hasOlder)
+            precondition(page(kept.offset).data.contains { $0.id == 50 })
             let replay = try await HistoryPaging.refresh(stored: merged.rows, first: page(0), fetch: page)
             precondition(replay.rows == all && replay.offset == merged.offset)
         }

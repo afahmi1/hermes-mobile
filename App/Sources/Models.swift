@@ -490,7 +490,14 @@ enum HistoryPaging {
         while true {
             let next = page.nextOffset ?? offset + 100
             let more = page.hasMore ?? (page.data.count == 100)
-            if !more || stored.isEmpty || (oldest != nil && page.data.contains { $0.id == oldest }) {
+            let boundary = oldest.flatMap { id in page.data.firstIndex { $0.id == id } }
+            if !more || stored.isEmpty || boundary != nil {
+                // A raw page can straddle the reader's oldest row. Leave its older
+                // portion behind Load Earlier and revisit this offset on that tap.
+                let straddles = (boundary ?? 0) > 0
+                if let boundary, straddles {
+                    pages[pages.count - 1] = Array(page.data[boundary...])
+                }
                 let fresh = pages.reversed().flatMap { $0 }
                 var ids = Set<Int>()
                 var anonymous = Set<StoredMessage>()
@@ -499,7 +506,7 @@ enum HistoryPaging {
                     return anonymous.insert(row).inserted
                 }
                 let unique = fresh.filter(unseen)
-                return (stored.filter(unseen) + unique, next, more)
+                return (stored.filter(unseen) + unique, straddles ? offset : next, straddles || more)
             }
             guard next > offset else { throw APIError.badResponse }
             try Task.checkCancellation()
