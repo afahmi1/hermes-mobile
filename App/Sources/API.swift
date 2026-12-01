@@ -828,6 +828,16 @@ final class API: @unchecked Sendable {
         try await send(try request("/m/chat/\(Self.esc(profile))/\(Self.esc(session))/media/\(Self.esc(digest))"))
     }
 
+    /// Map large GIFs from a temporary file so the transcript need not buffer the whole response in RAM.
+    func chatGIF(profile: String, session chat: String, digest: String) async throws -> Data {
+        let request = try mediaRequest(profile: profile, session: chat, digest: digest)
+        let (file, response) = try await session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let http = response as? HTTPURLResponse else { throw APIError.badResponse }
+        guard http.statusCode == 200 else { throw APIError.http(http.statusCode, "") }
+        return try Data(contentsOf: file, options: .alwaysMapped)
+    }
+
     /// A request the player can stream: the bridge serves Range, so video scrubs without downloading whole.
     func mediaRequest(profile: String, session: String, digest: String) throws -> URLRequest {
         try request("/m/chat/\(Self.esc(profile))/\(Self.esc(session))/media/\(Self.esc(digest))")

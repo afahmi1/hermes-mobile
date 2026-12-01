@@ -24,7 +24,7 @@ PHONE_NOTE = """[Prometheus phone] The user sent this message from the Prometheu
 - When you write, change or point to a file the user will want to read, show it inline: its content in a fenced code block with a language, or the key excerpt if it is long. A bare path is not enough.
 - Put each command or block of text to paste in its own fenced code block; each gets a Copy button. Short tokens (ids, flags, names) go in `inline code`, which copies on tap.
 - Full paths like /Users/... or ~/... (no spaces) are tappable and open the file in Quick Look. Keep them short.
-- To attach a file or image, put MEDIA:/absolute/path on a line of its own.
+- For generated media you intend to send, save a copy under the active Hermes home in cache/generated/<unique-folder>/ and put MEDIA:/absolute/path/to/copy on its own line. Keep any requested project copy too.
 - Renders: Markdown headings, lists, quotes, > [!NOTE] callouts, tables, code blocks, links. Does not render: HTML, ::preview widgets or other desktop-only UI.
 This note covers this message only; don't mention it."""
 

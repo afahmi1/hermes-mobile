@@ -70,6 +70,27 @@ class StoreReaderTest(unittest.TestCase):
         missing = self.both(lambda: bridge.native_timeline_page("default", "missing", 100, 0, True))
         self.assertEqual(missing, (None, None))
 
+    def test_generated_reply_survives_scratch_removal_and_long_history(self):
+        source = self.home / "cache/scratch/clip.mp4"
+        saved = self.home / "cache/generated/turn/clip.mp4"
+        for path in (source, saved):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"fixture")
+        with closing(self.SessionDB(self.home / "state.db")) as db:
+            db.append_message("chat", "assistant", f"MEDIA:{saved}")
+            for n in range(1001):
+                db.append_message("chat", "assistant", f"later {n}")
+        source.unlink()
+        digest = bridge.transcript._digest(saved.resolve())
+
+        def find(sid):
+            rows = bridge._session_body_rows("default", sid, all_pages=True)
+            with closing(rows):
+                return bridge.transcript.file_for_digest(rows, digest, [self.home])
+
+        self.assertEqual(self.both(lambda: find("chat")), (saved.resolve(), saved.resolve()))
+        self.assertEqual(self.both(lambda: find("other")), (None, None))
+
     def test_reader_is_closed_after_each_read(self):
         closed = []
         real = bridge.StoreReader.close

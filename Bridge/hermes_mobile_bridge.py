@@ -2268,24 +2268,32 @@ def resume_target(db, session_id, path=None):
 
 
 def session_bodies(pid, session_id):
-    """Raw transcript text for one chat, so a media digest can be re-derived instead of trusted."""
+    return list(_session_body_rows(pid, session_id, all_pages=False))
+
+
+def _session_body_rows(pid, session_id, *, all_pages):
+    """Read older pages only when a requested attachment was absent from newer history."""
     if not NATIVE_INBOX or not session_id or any(c in session_id for c in "/\\\x00") or len(session_id) > 200:
-        return []
+        return
     from gateway.platforms.api_server import APIServerAdapter
     path = profile_home(pid) / "state.db"
     if not path.is_file():
-        return []
+        return
     with closing(open_session_db(path)) as db:
         if not db.get_session(session_id):
-            return []
+            return
         active = resume_target(db, session_id, path)
-        rows = db.get_messages(active, limit=1000, offset=0, latest=True,
-                               include_compacted=True, include_ancestors=True)
-        out = []
-        for row in rows:
-            shaped = APIServerAdapter._message_response(row)
-            out.append((shaped.get("role") or row.get("role") or "user", transcript.content_text(shaped.get("content"))))
-        return out
+        offset = 0
+        while True:
+            rows = db.get_messages(active, limit=1000, offset=offset, latest=True,
+                                   include_compacted=True, include_ancestors=True)
+            for row in rows:
+                shaped = APIServerAdapter._message_response(row)
+                yield shaped.get("role") or row.get("role") or "user", transcript.content_text(shaped.get("content"))
+            if not all_pages or len(rows) < 1000:
+                return
+            offset += len(rows)
+
 
 
 def native_timeline_page(pid, session_id, limit, offset, latest):
@@ -2354,13 +2362,16 @@ class H(BaseHTTPRequestHandler):
         if header.startswith("bytes=") and "," not in header:
             spec = header[6:]
             try:
-                a, _, b = spec.partition("-")
+                match = re.fullmatch(r"([0-9]*)-([0-9]*)", spec)
+                if not match or not any(match.groups()):
+                    raise ValueError
+                a, b = match.groups()
                 if a == "" and b:  # the last N bytes
                     n = int(b)
                     start = max(0, size - n)
                 else:
                     start = int(a or 0)
-                    end = int(b) if b else size - 1
+                    end = min(int(b), size - 1) if b else size - 1
                 if not 0 <= start <= end < size:
                     raise ValueError
                 status = 206
@@ -3503,16 +3514,17 @@ class H(BaseHTTPRequestHandler):
             preview = re.fullmatch(r"/m/chat/([^/]+)/([^/]+)/media/([0-9a-f]{64})", path)
             by_path = re.fullmatch(r"/m/chat/([^/]+)/([^/]+)/file", path)
             if preview or by_path:
-                if self.command != "GET":
+                if self.command not in ("GET", "HEAD"):
                     return self.send(405, {"error": "method not allowed"})
                 pid, sid = (preview or by_path).groups()[:2]
                 if pid not in profile_ids():
                     return self.send(404, {"error": "unknown bot"})
-                if by_path:
-                    # A path Hermes wrote in a reply, tapped on the phone. Same guards as attachments.
-                    found = transcript.file_for_path(session_bodies(pid, sid), q.get("path") or "", user_media_roots(), assistant_media_roots())
-                else:
-                    found = transcript.file_for_digest(session_bodies(pid, sid), preview.group(3), user_media_roots(), assistant_media_roots())
+                with closing(_session_body_rows(pid, sid, all_pages=True)) as bodies:
+                    roots, reply_roots = user_media_roots(), assistant_media_roots()
+                    if by_path:
+                        found = transcript.file_for_path(bodies, q.get("path") or "", roots, reply_roots)
+                    else:
+                        found = transcript.file_for_digest(bodies, preview.group(3), roots, reply_roots)
                 if found is None:
                     return self.send(404, {"error": "That file is not in this chat."})
                 ctype = transcript._mime(found)
@@ -3783,6 +3795,11 @@ class H(BaseHTTPRequestHandler):
     def send_response(self, code, message=None):
         self._replied = True
         super().send_response(code, message)
+
+    def do_HEAD(self):
+        if re.fullmatch(r"/m/chat/[^/]+/[^/]+/(?:media/[0-9a-f]{64}|file)", urlsplit(self.path).path):
+            return self._guarded()
+        return self.send(405, {"error": "method not allowed"})
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = lambda self: self._guarded()
 

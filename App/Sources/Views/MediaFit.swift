@@ -1,3 +1,5 @@
+import Combine
+import AVFoundation
 import ImageIO
 import SwiftUI
 
@@ -53,5 +55,89 @@ extension View {
         } else {
             self
         }
+    }
+}
+
+/// ImageIO keeps the compressed source. Decode only the frame being displayed.
+actor GIFFrames {
+    private let source: CGImageSource
+    let count: Int
+
+    init?(_ data: Data) {
+        guard data.starts(with: Data("GIF8".utf8)),
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) > 1 else { return nil }
+        self.source = source
+        count = CGImageSourceGetCount(source)
+    }
+
+    func frame(_ index: Int, pixels: Int) -> (UIImage, Double)? {
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: pixels,
+                                        kCGImageSourceShouldCacheImmediately: true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+        let gif = props?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] ?? gif?[kCGImagePropertyGIFDelayTime]) as? Double ?? 0.1
+        return (UIImage(cgImage: cg), delay > 0 ? max(0.01, delay) : 0.1)
+    }
+}
+
+struct GIFPlayback: View {
+    let frames: GIFFrames
+    let poster: UIImage
+    let pixels: Int
+    let playing: Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var index = 0
+    @State private var current: UIImage?
+
+    var body: some View {
+        Image(uiImage: current ?? poster).resizable()
+            .task(id: playing && phase == .active) {
+                guard playing && phase == .active else { return }
+                var deadline = ContinuousClock.now
+                while !Task.isCancelled, let (image, seconds) = await frames.frame(index, pixels: pixels) {
+                    guard !Task.isCancelled else { return }
+                    current = image
+                    deadline = max(deadline, .now - .milliseconds(50)) + .seconds(seconds)
+                    try? await Task.sleep(until: deadline, clock: .continuous)
+                    index = (index + 1) % frames.count
+                }
+            }
+    }
+}
+
+
+@MainActor final class AttachmentPlayback: ObservableObject {
+    @Published private(set) var player: AVPlayer?
+    @Published private(set) var playing = false
+    private var observation: AnyCancellable?
+    private var asset: AVURLAsset?
+
+    func start(_ request: URLRequest) {
+        if let player, player.currentItem?.status != .failed, player.status != .failed {
+            if let item = player.currentItem, item.duration.isNumeric, player.currentTime() >= item.duration {
+                player.seek(to: .zero)
+            }
+            player.play()
+            return
+        }
+        if player != nil { asset = nil }
+        guard let item = asset(for: request) else { return }
+        let next = AVPlayer(playerItem: AVPlayerItem(asset: item))
+        observation = next.publisher(for: \.timeControlStatus)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in self?.playing = status != .paused }
+        player = next
+        next.play()
+    }
+
+    func asset(for request: URLRequest) -> AVURLAsset? {
+        if let asset { return asset }
+        guard let url = request.url else { return nil }
+        let next = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": request.allHTTPHeaderFields ?? [:]])
+        asset = next
+        return next
     }
 }

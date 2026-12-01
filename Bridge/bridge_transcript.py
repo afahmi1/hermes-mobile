@@ -543,6 +543,8 @@ def safe_file(raw, roots):
     text = (raw or "").strip().strip("\"'").strip()
     if text.startswith("file://"):
         text = text[7:]
+    if text.startswith("~/"):
+        text = str(Path.home() / text[2:])
     if not text.startswith("/") or "\x00" in text:
         return None
     try:
