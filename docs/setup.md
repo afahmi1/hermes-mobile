@@ -1,7 +1,6 @@
-# Setup runbook (for people and for agents)
+# Connect Prometheus to Hermes Agent
 
-For anyone, human or AI agent, asked to "set this app up for me and my Hermes". Steps are ordered and each one has a
-check.
+Install the Prometheus bridge on the computer that runs Hermes Agent, then connect the iPhone app over Tailscale. If you only want to try the interface, choose **Explore a Sample** in the app instead.
 
 ## What the pieces are
 
@@ -18,8 +17,13 @@ iPhone app (App/)  ──HTTPS over Tailscale──▶  bridge (Bridge/, port 91
 
 ## Steps
 
-0. **Preflight.** Hermes Agent is installed and its gateway is running (`hermes gateway run`, the desktop app, or the
-   gateway service). Tailscale is installed and signed in, on the same tailnet, on both the host and the phone.
+0. **Before installing**, start the Hermes gateway if it isn’t already running. Install Tailscale on the computer and iPhone and sign them into the same tailnet. Clone this repository on the computer that runs Hermes:
+
+   ```sh
+   git clone https://github.com/afahmi1/hermes-mobile.git
+   cd hermes-mobile
+   ```
+
 1. **Install the bridge service.**
 
    | OS | Command | Service |
@@ -180,25 +184,3 @@ or update a different machine over SSH.
 * **A message says "Saved on this phone".** The phone can't reach the bridge. Check Tailscale on both ends. Nothing is
   lost; see [delivery.md](delivery.md).
 * **"Hermes restarted mid-reply".** The gateway restarted during a reply. Queued messages are safe. Tap Continue.
-
-## Working on the code
-
-* **Restarts.** Don't restart someone's gateway or bridge while replies are running. Check that
-  `~/.hermes/gateway_state.json` shows `active_agents == 0` first.
-* **Git.** Branch from `main` and open a PR. Never push to `main`.
-* **Python tests.** Use Hermes's Python:
-  `source Bridge/hermes-python.sh && hermes_python && cd Tests && "$PY" -m unittest discover -p 'test_*.py'`
-  (run from inside `Tests/`: the modules import `_isolation`, which only resolves there)
-* **Swift tests.** `bash Tests/run-swift.sh <simulator-udid> > build/swift.log; echo $?`. Don't pipe it: piping hides the exit code.
-* **Delivery contract.** [delivery.md](delivery.md) says where every outgoing message lives and what survives what.
-  Keep it true. `Tests/test_queue_controls.py` proves the bridge side.
-* **How replies render.** [message-format.md](message-format.md).
-* **TestFlight.** Builds come from `main` only. The full flow is in the README's
-  [Release flow](../README.md#release-flow-testflight):
-  1. In the PR, bump `CURRENT_PROJECT_VERSION` in `App/Config/Base.xcconfig` and add the build's What's new entry
-     (repairs as `.fix`), then run both suites.
-  2. Merge to `main`, then archive from a checkout where `HEAD` equals `origin/main`, with `-allowProvisioningUpdates`
-     and an App Store Connect API key.
-  3. Export with `App/ExportOptions.plist`.
-  4. Add the build to every internal tester group. Not all groups get builds automatically.
-  5. Update the bridge on every machine (above).
