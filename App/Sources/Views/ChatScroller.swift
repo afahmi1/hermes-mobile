@@ -12,6 +12,7 @@ import UIKit
 /// swipe-back changed the layout. Setting `contentOffset` from `contentSize` works on every version.
 @MainActor
 final class ChatScroller {
+    var readingRow: String?
     weak var scrollView: UIScrollView? {
         didSet {
             #if DEBUG

@@ -706,6 +706,7 @@ final class ChatModel {
             guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
             if let cached {
                 stored = cached.messages
+                historyOffset = 100
                 hasOlder = cached.hasOlder
                 items = transcriptWithReceipts()
                 cachedAt = cached.savedAt
@@ -715,7 +716,6 @@ final class ChatModel {
         do {
             let page = try await api.timeline(profile: profile, session: sid, validator: lastPage == nil ? nil : timelineValidator)
             guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
-            timelineValidator = page.validator
             cachedAt = nil
             let msgs = page.rows ?? lastPage ?? []
             if page.rows != nil, lastPage != msgs, let key {
@@ -723,19 +723,16 @@ final class ChatModel {
                 Task { await InboxDisk.shared.saveTranscript(msgs, at: date, key: key, hasOlder: msgs.count == 100) }
             }
             if msgs != lastPage {
-                if msgs.count == 100, let anchor = msgs.first?.id,
-                   let index = stored.firstIndex(where: { $0.id == anchor }) {
-                    stored.replaceSubrange(index..., with: msgs)
-                } else {
-                    stored = msgs
-                    let paging = HistoryPaging.first(count: msgs.count, hasMore: page.hasMore, nextOffset: page.nextOffset)
-                    historyOffset = paging.offset
-                    hasOlder = paging.hasOlder
-                    fillsScreen = true
-                }
+                let fresh = try await refreshedWindow(MessagesPage(data: msgs, hasMore: page.hasMore, nextOffset: page.nextOffset), session: sid)
+                guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
+                fillsScreen = stored.isEmpty
+                stored = fresh.rows
+                historyOffset = fresh.offset
+                hasOlder = fresh.hasOlder
                 lastPage = msgs
                 items = transcriptWithReceipts()
             }
+            timelineValidator = page.validator
             if !quiet { error = nil }
         } catch {
             if !quiet { self.error = error.localizedDescription }
@@ -784,14 +781,25 @@ final class ChatModel {
         var pages = 0
         while hasOlder, pages < 5, conversation() < 10 {
             let before = stored.count
-            await loadOlder()
+            await loadOlder(duringFill: true)
             pages += 1
             if stored.count == before { break }
         }
     }
 
-    func loadOlder() async {
-        guard let sid = sessionId, hasOlder, !loadingOlder, !loadingTranscript else { return }
+    /// Offset counts raw rows, including hidden ones. Read through the oldest loaded
+    /// row so the new cursor is valid even if entire pages were added during a turn.
+    private func refreshedWindow(_ first: MessagesPage, session: String) async throws
+        -> (rows: [StoredMessage], offset: Int, hasOlder: Bool) {
+        try await HistoryPaging.refresh(stored: stored, first: first) { offset in
+            try await self.api.messages(profile: self.profile, session: session, offset: offset)
+        }
+    }
+
+    func loadOlder() async { await loadOlder(duringFill: false) }
+
+    private func loadOlder(duringFill: Bool) async {
+        guard let sid = sessionId, hasOlder, !loadingOlder, duringFill || !loadingTranscript else { return }
         loadingOlder = true
         defer { loadingOlder = false }
         let offset = historyOffset
@@ -2287,6 +2295,14 @@ final class ChatModel {
                                    description: raw["description"] as? String ?? "Hermes wants to run a command.",
                                    choices: raw["choices"] as? [String] ?? ["once", "deny"], requestId: id)
         }
+        // A manual prepend and a checkpoint both replace the raw paging cursor.
+        // Finish the in-flight read before taking a new snapshot of the window.
+        while loadingOlder || loadingTranscript {
+            try await Task.sleep(for: .milliseconds(25))
+            guard runId == run, sessionId == sid else { throw CancellationError() }
+        }
+        loadingTranscript = true
+        defer { loadingTranscript = false }
         replaceApprovals(approvals)
         let page = try await api.messages(profile: profile, session: sid)
         try Task.checkCancellation()
@@ -2294,14 +2310,12 @@ final class ChatModel {
         closeStreamingBubble()
         liveToolGroup = nil
         let rows = page.data
-        if let id = rows.first?.id, let index = stored.firstIndex(where: { $0.id == id }) {
-            stored.replaceSubrange(index..., with: rows)
-        } else {
-            stored = rows
-            let paging = HistoryPaging.first(count: rows.count, hasMore: page.hasMore, nextOffset: page.nextOffset)
-            historyOffset = paging.offset
-            hasOlder = paging.hasOlder
-        }
+        let fresh = try await refreshedWindow(page, session: sid)
+        try Task.checkCancellation()
+        guard runId == run, sessionId == sid else { throw CancellationError() }
+        stored = fresh.rows
+        historyOffset = fresh.offset
+        hasOlder = fresh.hasOlder
         lastPage = rows
         items = transcriptWithReceipts()
         recovery.restore(checkpoint: seq, epoch: ev.replayEpoch)

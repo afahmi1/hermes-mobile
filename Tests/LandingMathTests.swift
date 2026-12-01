@@ -34,8 +34,8 @@ struct LandingMathTests {
         let rescued = ChatLanding.step(from: nil, to: lost, following: true, userScrolling: false)
         check(rescued.snap && rescued.rescue, "lost below a short page: snap and land")
         check(!ChatLanding.step(from: nil, to: lost, following: true, userScrolling: true).snap, "never fight a finger")
-        check(ChatLanding.step(from: nil, to: lost, following: false, userScrolling: false) == .init(snap: false, rescue: true),
-              "not following: only the rescue")
+        check(ChatLanding.step(from: nil, to: lost, following: false, userScrolling: false) == .init(restoreReader: true),
+              "reading history: never land at the end")
 
         // The working row and a queued card appearing above the message box shrink the band by their height
         // (logged: insetBottom 86 -> 164, band 616 -> 538). The content stays put, so the last 78 pt slide under
