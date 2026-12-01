@@ -53,6 +53,17 @@ class ReplyFileTests(unittest.TestCase):
         self.assertIsNone(t.file_for_digest([said], digest, [self.hermes], [self.home]))
         self.assertEqual(t.file_for_digest([("assistant", said)], digest, [self.hermes], [self.home]), pdf)
 
+    def test_home_relative_marker_resolves_only_for_an_authorized_role(self):
+        marker = "MEDIA:~/Desktop/proj/report.pdf"
+        digest = t._digest(self.files["Desktop/proj/report.pdf"])
+        with patch.object(Path, "home", return_value=self.home):
+            projected = t.project_timeline_message({"id": 1, "role": "assistant", "content": marker},
+                                                   [self.hermes], [self.home])
+            self.assertEqual(projected["media"][0]["digest"], digest)
+            self.assertEqual(t.file_for_digest([("assistant", marker)], digest, [self.hermes], [self.home]),
+                             self.files["Desktop/proj/report.pdf"])
+            self.assertIsNone(t.file_for_digest([("user", marker)], digest, [self.hermes], [self.home]))
+
     def test_timeline_cards_use_the_same_rule(self):
         pdf = self.files["Desktop/proj/report.pdf"]
         reply = t.project_timeline_message({"id": 1, "role": "assistant", "content": "Here it is\nMEDIA:%s" % pdf},

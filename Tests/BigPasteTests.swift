@@ -76,19 +76,26 @@ struct BigPasteTests {
         var errors = 0, callbacks = 0
         var last = ""
         let versions = (0..<20).map { [PastedText(text: big(2_000, tag: "v\($0)-"))] }
+        let firstStarted = DispatchSemaphore(value: 0)
+        let releaseFirst = DispatchSemaphore(value: 0)
         for (i, pastes) in versions.enumerated() {
             last = pastes[0].text
             // The first save is slow, so the later ones queue up behind it, as typing does behind a big write.
             disk.writeLater(part: .pastes, account: account, scope: scope, id: UUID(),
                             encode: {
                                 seen.note()
-                                if i == 0 { Thread.sleep(forTimeInterval: 0.2) }
+                                if i == 0 {
+                                    firstStarted.signal()
+                                    releaseFirst.wait()
+                                }
                                 return try JSONEncoder().encode(pastes)
                             }) { error in
                 callbacks += 1
                 if error != nil { errors += 1 }
             }
+            if i == 0 { precondition(firstStarted.wait(timeout: .now() + 10) == .success) }
         }
+        releaseFirst.signal()
         disk.settleWrites()
         try await Task.sleep(for: .milliseconds(50))   // completions hop back to the main thread
         precondition(seen.onMain == 0, "a large paste was encoded on the main thread")

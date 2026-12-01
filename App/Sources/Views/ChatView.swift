@@ -3044,24 +3044,44 @@ private struct TranscriptImage: View {
     @State private var local: UIImage?
     @State private var failed = false
 
+    @State private var frames: GIFFrames?
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var playingOverride: Bool?
+    private var playing: Bool { playingOverride ?? !reduceMotion }
+
+    private var motionButton: some View {
+        Button { playingOverride = !playing } label: {
+            Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill")
+                .font(.title2).padding(6).background(.thinMaterial, in: Circle())
+        }
+        .accessibilityLabel("\(playing ? "Pause" : "Play") animation \(name)")
+    }
+
+    @ViewBuilder private func picture(_ image: UIImage) -> some View {
+        if let frames, !expanded { GIFPlayback(frames: frames, poster: image, pixels: 720, playing: playing).scaledToFill() }
+        else { Image(uiImage: image).resizable().scaledToFill() }
+    }
+
     var body: some View {
         Group {
             if let image {
-                Button { open(image) } label: {
+                Button { if frames != nil { expanded = true } else { open(image) } } label: {
                     if let h = tileHeight {
-                        Image(uiImage: image).resizable().scaledToFill()
+                        picture(image)
                             .frame(width: min(240, max(90, h * image.size.width / max(image.size.height, 1))), height: h)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     } else {
                         // Never blown up past its real size; same box as the phone's copy shown before it.
                         let box = MediaFit.photo(local?.size ?? image.size)
-                        Image(uiImage: image).resizable().scaledToFill()
+                        picture(image)
                             .frame(width: box.width, height: box.height)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(name)
+                .accessibilityLabel(frames == nil ? name : "Animated image \(name)")
+                .overlay(alignment: .bottomTrailing) { if frames != nil { motionButton } }
             } else if let local {
                 PhotoTile(image: local, name: name, tileHeight: tileHeight, open: open)
             } else if failed {
@@ -3070,16 +3090,42 @@ private struct TranscriptImage: View {
                 ProgressView().frame(width: 44, height: 44)
             }
         }
+        .accessibilityHidden(expanded)
+        .fullScreenCover(isPresented: $expanded) {
+            if let frames, let image {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.ignoresSafeArea()
+                    GIFPlayback(frames: frames, poster: image, pixels: 1600, playing: playing).scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    motionButton.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    Button { expanded = false } label: { Image(systemName: "xmark.circle.fill").font(.title).padding() }
+                        .accessibilityLabel("Close preview")
+                }
+            }
+        }
+        .onChange(of: reduceMotion) { _, _ in playingOverride = nil }
         .task {
             if let fallback, local == nil {
                 local = await Task.detached(priority: .userInitiated) { UIImage(contentsOfFile: fallback.path) }.value
             }
             guard image == nil, !failed else { return }
             do {
-                let data = try await API.shared.chatMedia(profile: profile, session: session, digest: digest)
+                let data: Data
+                if name.lowercased().hasSuffix(".gif") {
+                    data = try await API.shared.chatGIF(profile: profile, session: session, digest: digest)
+                } else {
+                    data = try await API.shared.chatMedia(profile: profile, session: session, digest: digest)
+                }
                 // A tile is at most 240 pt: decode for that, not a 48 MP original. Full screen fetches it sharp.
-                let decoded = await Task.detached(priority: .userInitiated) { FullImagePreview.decode(data, maxPixels: 1200) }.value
-                if let decoded { image = decoded } else { failed = true }
+                if let animation = GIFFrames(data),
+                   let (poster, _) = await animation.frame(animation.count / 2, pixels: 1200) {
+                    frames = animation
+                    image = poster
+                } else {
+                    image = await Task.detached(priority: .userInitiated) { FullImagePreview.decode(data, maxPixels: 1200) }.value
+                    failed = image == nil
+                }
+            } catch where Task.isCancelled { return
             } catch {
                 failed = true
             }

@@ -42,6 +42,11 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 78, items: [
+            .fix("Animated GIFs play in chat and fullscreen"),
+            .fix("Videos keep their place when you leave fullscreen"),
+            .fix("Older replies can still open saved media"),
+        ]),
         WhatsNewRelease(build: 77, items: [
             .fix("Notification replies keep previously queued messages"),
             .fix("Repeated skill actions show their own results"),
