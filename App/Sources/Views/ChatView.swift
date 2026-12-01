@@ -3058,6 +3058,22 @@ private struct TranscriptImage: View {
         .accessibilityLabel("\(playing ? "Pause" : "Play") animation \(name)")
     }
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private func inlineMotionButton(overlay: Bool) -> some View {
+        Button { playingOverride = !playing } label: {
+            Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill")
+                .font(.body.weight(.medium))
+                .foregroundStyle(overlay ? Color.white : Color.primary)
+                .padding(3)
+                .background(overlay ? Color.black.opacity(contrast == .increased ? 0.85 : 0.42) : .clear, in: Circle())
+                .opacity(contrast == .increased ? 1 : 0.8)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(playing ? "Pause" : "Play") animation \(name)")
+    }
+
     @ViewBuilder private func picture(_ image: UIImage) -> some View {
         if let frames, !expanded { GIFPlayback(frames: frames, poster: image, pixels: 720, playing: playing).scaledToFill() }
         else { Image(uiImage: image).resizable().scaledToFill() }
@@ -3066,7 +3082,7 @@ private struct TranscriptImage: View {
     var body: some View {
         Group {
             if let image {
-                Button { if frames != nil { expanded = true } else { open(image) } } label: {
+                let tile = Button { if frames != nil { expanded = true } else { open(image) } } label: {
                     if let h = tileHeight {
                         picture(image)
                             .frame(width: min(240, max(90, h * image.size.width / max(image.size.height, 1))), height: h)
@@ -3081,7 +3097,13 @@ private struct TranscriptImage: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(frames == nil ? name : "Animated image \(name)")
-                .overlay(alignment: .bottomTrailing) { if frames != nil { motionButton } }
+                if frames != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) { tile; inlineMotionButton(overlay: false) }
+                            .fixedSize(horizontal: true, vertical: false)
+                        tile.overlay(alignment: .trailing) { inlineMotionButton(overlay: true) }
+                    }
+                } else { tile }
             } else if let local {
                 PhotoTile(image: local, name: name, tileHeight: tileHeight, open: open)
             } else if failed {

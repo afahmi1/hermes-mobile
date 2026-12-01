@@ -42,6 +42,9 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 79, items: [
+            .fix("GIF playback controls sit beside the image when space allows"),
+        ]),
         WhatsNewRelease(build: 78, items: [
             .fix("Animated GIFs play in chat and fullscreen"),
             .fix("Videos keep their place when you leave fullscreen"),
