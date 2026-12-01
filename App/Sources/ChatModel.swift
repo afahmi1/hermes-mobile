@@ -706,6 +706,7 @@ final class ChatModel {
             guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
             if let cached {
                 stored = cached.messages
+                historyOffset = 100
                 hasOlder = cached.hasOlder
                 items = transcriptWithReceipts()
                 cachedAt = cached.savedAt
@@ -780,7 +781,7 @@ final class ChatModel {
         var pages = 0
         while hasOlder, pages < 5, conversation() < 10 {
             let before = stored.count
-            await loadOlder()
+            await loadOlder(duringFill: true)
             pages += 1
             if stored.count == before { break }
         }
@@ -795,8 +796,10 @@ final class ChatModel {
         }
     }
 
-    func loadOlder() async {
-        guard let sid = sessionId, hasOlder, !loadingOlder, !loadingTranscript else { return }
+    func loadOlder() async { await loadOlder(duringFill: false) }
+
+    private func loadOlder(duringFill: Bool) async {
+        guard let sid = sessionId, hasOlder, !loadingOlder, duringFill || !loadingTranscript else { return }
         loadingOlder = true
         defer { loadingOlder = false }
         let offset = historyOffset
@@ -2292,6 +2295,14 @@ final class ChatModel {
                                    description: raw["description"] as? String ?? "Hermes wants to run a command.",
                                    choices: raw["choices"] as? [String] ?? ["once", "deny"], requestId: id)
         }
+        // A manual prepend and a checkpoint both replace the raw paging cursor.
+        // Finish the in-flight read before taking a new snapshot of the window.
+        while loadingOlder || loadingTranscript {
+            try await Task.sleep(for: .milliseconds(25))
+            guard runId == run, sessionId == sid else { throw CancellationError() }
+        }
+        loadingTranscript = true
+        defer { loadingTranscript = false }
         replaceApprovals(approvals)
         let page = try await api.messages(profile: profile, session: sid)
         try Task.checkCancellation()
