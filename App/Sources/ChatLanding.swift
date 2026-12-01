@@ -82,6 +82,7 @@ enum ChatLanding {
         /// Scroll to the measured end of the content now.
         var snap = false
         /// The list is lost below its content: run a full landing.
+        var restoreReader = false
         var rescue = false
     }
 
@@ -90,8 +91,11 @@ enum ChatLanding {
         guard !userScrolling else { return Step() }
         let gap = gap(new)
         var step = Step()
+        guard following else {
+            step.restoreReader = gap < rescuePastEnd && old.map { Self.gap($0) >= rescuePastEnd } != false
+            return step
+        }
         if gap < rescuePastEnd { step.rescue = true }
-        guard following else { return step }
         if gap < snapPastEnd { step.snap = true }
         // Short of the end inside the follow zone: the lazy list measured its rows after a scroll aimed at their
         // estimated heights, or a scroll used the message box's height from before a queued card appeared. The

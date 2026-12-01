@@ -3,9 +3,9 @@
 // Your Apple team and bundle ID do NOT go here. Copy Signing.xcconfig.example to
 // Signing.xcconfig (git-ignored) and set them there; it overrides the defaults below.
 
-MARKETING_VERSION = 1.0.1
+MARKETING_VERSION = 1.0.2
 // Bump for every upload to App Store Connect (or pass CURRENT_PROJECT_VERSION=N to xcodebuild).
-CURRENT_PROJECT_VERSION = 79
+CURRENT_PROJECT_VERSION = 80
 
 // Defaults, overridden by Signing.xcconfig.
 DEVELOPMENT_TEAM =

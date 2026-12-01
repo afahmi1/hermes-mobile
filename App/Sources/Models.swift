@@ -480,6 +480,36 @@ struct MessagesPage: Codable {
 /// How far back the transcript can still go. A projected page is often shorter than the 100 raw
 /// rows the bridge fetched (hidden tool rows are dropped), so a short page is not the end.
 enum HistoryPaging {
+    static func refresh(stored: [StoredMessage], first: MessagesPage,
+                        fetch: (Int) async throws -> MessagesPage) async throws
+        -> (rows: [StoredMessage], offset: Int, hasOlder: Bool) {
+        var pages = [first.data]
+        var page = first
+        var offset = 0
+        let oldest = stored.first?.id
+        while true {
+            let next = page.nextOffset ?? offset + 100
+            let more = page.hasMore ?? (page.data.count == 100)
+            if !more || stored.isEmpty || (oldest != nil && page.data.contains { $0.id == oldest }) {
+                let fresh = pages.reversed().flatMap { $0 }
+                var ids = Set<Int>()
+                var anonymous = Set<StoredMessage>()
+                func unseen(_ row: StoredMessage) -> Bool {
+                    if let id = row.id { return ids.insert(id).inserted }
+                    return anonymous.insert(row).inserted
+                }
+                let unique = fresh.filter(unseen)
+                return (stored.filter(unseen) + unique, next, more)
+            }
+            guard next > offset else { throw APIError.badResponse }
+            try Task.checkCancellation()
+            offset = next
+            page = try await fetch(offset)
+            if !page.data.isEmpty, page.data == pages.last { throw APIError.badResponse }
+            pages.append(page.data)
+        }
+    }
+
     static func first(count: Int, limit: Int = 100, hasMore: Bool?, nextOffset: Int?) -> (offset: Int, hasOlder: Bool) {
         if let hasMore { return (nextOffset ?? limit, hasMore) }
         return (limit, count == limit)

@@ -317,6 +317,26 @@ final class DemoURLProtocol: URLProtocol {
         for event in events where (event["seq"] as? Int ?? 0) > (last ?? -1) {
             send(event)
         }
+        #if DEBUG
+        if let dir = UserDefaults.standard.string(forKey: "HMDemoDir"),
+           UserDefaults.standard.bool(forKey: "HMDemoHistoryReplay") {
+            let replay = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
+                guard FileManager.default.fileExists(atPath: dir + "/checkpoint") else { return }
+                timer.invalidate()
+                var seq = events.count
+                for index in 1...160 {
+                    self?.send(["event": "tool.started", "seq": seq, "tool_name": "terminal", "preview": "Step " + String(index)])
+                    seq += 1
+                    self?.send(["event": "tool.completed", "seq": seq, "tool_name": "terminal"])
+                    seq += 1
+                }
+                self?.send(["event": "stream.checkpoint", "seq": seq, "turn_id": DemoMode.runID,
+                            "session_id": DemoMode.chatID, "approvals": []])
+            }
+            RunLoop.current.add(replay, forMode: .common)
+            sampleTimers.append(replay)
+        }
+        #endif
         let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.client?.urlProtocol(self, didLoad: Data(": keepalive\n\n".utf8))

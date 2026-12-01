@@ -224,7 +224,9 @@ struct ChatScreen: View {
                 if !listShown { listShown = true }
             }
             .modifier(ReadingPosition(followLatest: $followLatest, away: $awayFromLatest, threshold: latestThreshold,
-                                      jumpTick: latestJump, snapTick: landSnap, scroller: scroller, pastEnd: { land(proxy) }))
+                                      jumpTick: latestJump, snapTick: landSnap, scroller: scroller, restoreReader: {
+                                          if let id = scroller.readingRow { proxy.scrollTo(id, anchor: .top) }
+                                      }, pastEnd: { land(proxy) }))
             .modifier(LatestControl(away: awayFromLatest, count: chat.displayedItems.count,
                                     unseen: $unseenSinceAway) {
                 followLatest = true
@@ -1209,6 +1211,13 @@ struct ChatScreen: View {
                 }
             }
             .offset(x: revealTimes ? -Self.timePeek : 0)
+            .onGeometryChange(for: Bool.self) { geometry in
+                let frame = geometry.frame(in: .scrollView)
+                let top = scroller.scrollView?.adjustedContentInset.top ?? 0
+                return frame.minY <= top && frame.maxY >= top
+            } action: { crossesTop in
+                if crossesTop { scroller.readingRow = item.id }
+            }
             .id(item.id)
 
     }
@@ -1224,7 +1233,7 @@ struct ChatScreen: View {
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "HMLogGeo") { NSLog("HMGEO land") }
         #endif
-        followLatest = true
+        guard followLatest else { return }
         landing?.cancel()
         if scroller.settle(keepGoing: { followLatest }) { return }
         proxy.scrollTo("bottom", anchor: .bottom)
@@ -4162,6 +4171,7 @@ struct ReadingPosition: ViewModifier {
     /// Moves the UIKit scroll view to the measured end; the `ScrollPosition` snap is only its fallback.
     var scroller: ChatScroller?
     /// The list parked itself past its last row (a blank screen): land again.
+    var restoreReader: () -> Void = {}
     var pastEnd: () -> Void = {}
     /// True while your finger or a flick is moving the list. Growing content alone never stops following.
     @State private var userScrolling = false
@@ -4181,7 +4191,7 @@ struct ReadingPosition: ViewModifier {
                 // Following the newest message, content that changes size (the saved copy replaced by the fresh page,
                 // the message box growing with a long draft) keeps the BOTTOM in place. Anchoring the top there is
                 // what left chats parked below their last message, looking blank until you scrolled up.
-                .defaultScrollAnchor(followLatest ? .bottom : .top, for: .sizeChanges)
+                .defaultScrollAnchor(followLatest ? .bottom : nil, for: .sizeChanges)
                 // Distance from the bottom of what you can see (the top of the message box) to the end of the content:
                 // 0 at the bottom, negative when parked below the last message.
                 .onScrollGeometryChange(for: ChatLanding.Geometry.self) { geo in
@@ -4205,9 +4215,9 @@ struct ReadingPosition: ViewModifier {
                     if far != away { away = far }
                     let bottom = gap < ChatLanding.followZone
                     if bottom != atBottom { atBottom = bottom }
-                    if bottom { if !followLatest { followLatest = true } }
-                    else if userScrolling { followLatest = false }
+                    if userScrolling { followLatest = bottom && gap >= ChatLanding.snapPastEnd }
                     track.gap = gap
+                    if step.restoreReader { restoreReader() }
                     if step.snap {
                         // Parked below the last message (the blank screen on open), or the band above the message
                         // box changed height (the working row or a queued card): go to the real end of the content.
@@ -4229,7 +4239,7 @@ struct ReadingPosition: ViewModifier {
                             Task { @MainActor in
                                 try? await Task.sleep(for: .seconds(1.05))
                                 track.rescueQueued = false
-                                if track.gap < ChatLanding.rescuePastEnd, !userScrolling { lastRescue = Date(); pastEnd() }
+                                if followLatest, track.gap < ChatLanding.rescuePastEnd, !userScrolling { lastRescue = Date(); pastEnd() }
                             }
                         }
                     }
@@ -4237,7 +4247,6 @@ struct ReadingPosition: ViewModifier {
                 .onScrollPhaseChange { _, phase in
                     userScrolling = phase == .interacting || phase == .decelerating
                     if userScrolling && !atBottom { followLatest = false }
-                    if phase == .idle && atBottom { followLatest = true }
                 }
         } else {
             content.defaultScrollAnchor(.bottom)
