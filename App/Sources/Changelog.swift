@@ -42,6 +42,11 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 77, items: [
+            .fix("Notification replies keep previously queued messages"),
+            .fix("Repeated skill actions show their own results"),
+            WhatsNewItem(symbol: "arrow.triangle.2.circlepath", text: "See desktop chat activity while a phone reply is open"),
+        ]),
         WhatsNewRelease(build: 76, items: [
             WhatsNewItem(symbol: "bell.badge", text: "Missed alerts still arrive after the Mac restarts"),
             .fix("Long, emoji-heavy replies no longer drop their notification"),

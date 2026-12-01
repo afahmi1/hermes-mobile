@@ -752,6 +752,24 @@ final class API: @unchecked Sendable {
     func catalog(profile: String, fetch: CatalogFetch = .cached) async throws -> ModelCatalog {
         try await get(fetch.path(escapedProfile: Self.esc(profile)), as: ModelCatalog.self)
     }
+    struct SessionActivity: Decodable {
+        struct Row: Decodable, Identifiable {
+            let seq: Int
+            let label: String
+            var id: Int { seq }
+        }
+        let epoch: String
+        let sequence: Int
+        let rows: [Row]
+        let gap: Bool
+        let pending: Bool
+    }
+
+    func activity(profile: String, session: String, epoch: String?, after: Int) async throws -> SessionActivity {
+        let path = "/m/chat/\(Self.esc(profile))/\(Self.esc(session))/activity?after=\(after)"
+        return try await get(path + (epoch.map { "&epoch=" + Self.esc($0) } ?? ""), as: SessionActivity.self)
+    }
+
     func served(profile: String, session: String) async throws -> ServedRuntime {
         try await get("/m/runtime/\(Self.esc(profile))/\(Self.esc(session))", as: ServedRuntime.self)
     }
@@ -932,22 +950,22 @@ final class API: @unchecked Sendable {
     /// Persist the chat's model/provider/effort on the session in Hermes (`session.mutate`), exactly
     /// what the desktop's picker does, so every device sees it and the next turn runs on it.
     /// `previous` is what the chat had; fields cleared since then are reset to the bot's own setting.
-    enum RuntimeLock: Equatable { case saved, nextTurn, needsConfirmation(title: String, message: String) }
+    enum RuntimeLock: Equatable { case saved, nextTurn, needsConfirmation(title: String, message: String, token: String?) }
 
     /// Save a model/effort pick on the chat. A guarded model (Hermes's cost or capability warning) comes back
     /// as needsConfirmation with Hermes's own text; send it again with `confirm` once the person agrees.
     func lockRuntime(profile: String, session: String, choice: RuntimeChoice, previous: RuntimeChoice? = nil,
-                     confirm: Bool = false) async throws -> RuntimeLock {
+                     confirm: Bool = false, token: String? = nil) async throws -> RuntimeLock {
         var body = Self.choiceBody(choice, previous: previous)
         guard !body.isEmpty else { return .saved }
-        if confirm { body["confirm"] = true }
+        if confirm { body["confirm"] = true; body["confirmation_token"] = token }
         let result = try await json("/m/chat/\(Self.esc(profile))/\(Self.esc(session))/runtime", method: "POST", body: body)
         switch result["timing"] as? String {
         case "next_turn": return .nextTurn
         case "confirm":
             let guardInfo = result["confirm"] as? [String: Any] ?? [:]
             return .needsConfirmation(title: guardInfo["title"] as? String ?? "Model selection warning",
-                                      message: guardInfo["message"] as? String ?? "This model needs a confirmation.")
+                                      message: guardInfo["message"] as? String ?? "This model needs a confirmation.", token: guardInfo["token"] as? String)
         default: return .saved
         }
     }

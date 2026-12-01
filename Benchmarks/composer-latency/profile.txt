@@ -1,0 +1,19 @@
+Main-thread call-tree excerpts. Inclusive sample counts can overlap. Each run lasted 8 seconds.
+
+75-quiet — 661 main-thread samples; 432 in the run-loop port wait at +156.
+   432  __CFRunLoopServiceMachPort
+    41  CA::Transaction::commit()
+     1  ComposerField.Coordinator.textViewDidChange(_:)
+75-busy — 659 main-thread samples; 229 in the run-loop port wait at +156.
+   229  __CFRunLoopServiceMachPort
+    90  CA::Transaction::commit()
+     3  -[UIScrollView layoutSubviews]
+     1  partial apply for closure #1 in ChatModel.handle(_:)
+76-quiet — 663 main-thread samples; 417 in the run-loop port wait at +156.
+   417  __CFRunLoopServiceMachPort
+    34  CA::Transaction::commit()
+     1  -[UIButtonLegacyVisualProvider layoutSubviews]
+76-busy — 657 main-thread samples; 285 in the run-loop port wait at +156.
+   285  __CFRunLoopServiceMachPort
+    78  CA::Transaction::commit()
+     2  -[UIScrollView layoutSubviews]

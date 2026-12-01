@@ -167,7 +167,7 @@ struct ChatScreen: View {
                 // Older history is lazy; the newest messages are drawn eagerly. Opening a chat lands on its end, and
                 // on iOS 27 the lazy stack could sit there without drawing anything (SwiftUI still laying out the top
                 // of the chat): a blank chat until you scrolled. Rows that are always drawn can't be missing.
-                let tailStart = max(0, chat.items.count - Self.eagerTail)
+                let tailStart = max(0, chat.displayedItems.count - Self.eagerTail)
                 VStack(spacing: HMDesign.medium) {
                 LazyVStack(spacing: HMDesign.medium) {
                     if staleNote, let saved = chat.cachedAt {
@@ -179,7 +179,7 @@ struct ChatScreen: View {
                     if chat.hasOlder {
                         Button(chat.loadingOlder ? "Loading earlier messages…" : "Load earlier messages") {
                             followLatest = false
-                            let anchor = chat.items.first?.id
+                            let anchor = chat.displayedItems.first?.id
                             Task {
                                 await chat.loadOlder()
                                 if let anchor { await bringIntoView(anchor, anchor: .top, proxy: proxy, animated: false) }
@@ -187,13 +187,13 @@ struct ChatScreen: View {
                         }
                         .font(HMDesign.metadata).frame(minHeight: HMDesign.touch).disabled(chat.loadingOlder)
                     }
-                    if chat.items.isEmpty && !chat.isLoading {
+                    if chat.displayedItems.isEmpty && !chat.isLoading {
                         emptyState.padding(.vertical, HMDesign.section)
                     }
-                    ForEach(chat.items[..<tailStart]) { item in messageRow(item) }
+                    ForEach(chat.displayedItems[..<tailStart]) { item in messageRow(item) }
                 }
                 VStack(spacing: HMDesign.medium) {
-                    ForEach(chat.items[tailStart...]) { item in messageRow(item) }
+                    ForEach(chat.displayedItems[tailStart...]) { item in messageRow(item) }
                     if !backgroundTasks.isEmpty {
                         // Like the desktop: each subagent is a card you can open and watch.
                         VStack(alignment: .leading, spacing: 8) {
@@ -215,7 +215,7 @@ struct ChatScreen: View {
                 .background(ScrollViewFinder(scroller: scroller))
             }
             .scrollDismissesKeyboard(.interactively)
-            .opacity(listShown || chat.items.isEmpty ? 1 : 0)
+            .opacity(listShown || chat.displayedItems.isEmpty ? 1 : 0)
             .task(id: chat.sessionId) {
                 scroller.onLanded = {
                     if !listShown { withAnimation(.easeOut(duration: 0.12)) { listShown = true } }
@@ -225,7 +225,7 @@ struct ChatScreen: View {
             }
             .modifier(ReadingPosition(followLatest: $followLatest, away: $awayFromLatest, threshold: latestThreshold,
                                       jumpTick: latestJump, snapTick: landSnap, scroller: scroller, pastEnd: { land(proxy) }))
-            .modifier(LatestControl(away: awayFromLatest, count: chat.items.count,
+            .modifier(LatestControl(away: awayFromLatest, count: chat.displayedItems.count,
                                     unseen: $unseenSinceAway) {
                 followLatest = true
                 if scroller.jump(keepGoing: { followLatest }) {
@@ -252,7 +252,7 @@ struct ChatScreen: View {
             .onChange(of: chat.textRevision) { _, _ in
                 if followLatest, !scroller.snapNow() { proxy.scrollTo("bottom", anchor: .bottom) }
             }
-            .onChange(of: chat.items.last?.id) { _, _ in
+            .onChange(of: chat.displayedItems.last?.id) { _, _ in
                 if followLatest, !scroller.settle(keepGoing: { followLatest }) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             // Land on the newest message after a reload, and when coming back to the chat. A lazy list that
@@ -282,7 +282,7 @@ struct ChatScreen: View {
                     PasteProbe.time("ingest") { if PasteSplit.collapse(pasted) { chat.absorbPaste(pasted) } }
                     PasteProbe.markNextFrame("ingest first frame")
                 }
-                await PerfHarness.run(proxy) { chat.items.map(\.id) }
+                await PerfHarness.run(proxy) { chat.displayedItems.map(\.id) }
             }
             #endif
             .onAppear {
@@ -299,8 +299,8 @@ struct ChatScreen: View {
             // screen until you scroll). Land on the newest message once a page is in, then again after the rows
             // have measured themselves. Keyed on the newest row, not on "empty": the cached copy shown at open is
             // replaced by the fresh page (different row heights) without the list ever being empty in between.
-            .task(id: chat.items.last?.id) {
-                guard !chat.items.isEmpty, followLatest else { return }
+            .task(id: chat.displayedItems.last?.id) {
+                guard !chat.displayedItems.isEmpty, followLatest else { return }
                 land(proxy)
             }
             .overlay { if chat.isLoading { ProgressView("Loading messages…") } }
@@ -418,7 +418,7 @@ struct ChatScreen: View {
         .alert(chat.runtimeConfirmation?.title ?? "Model selection warning",
                isPresented: Binding(get: { chat.runtimeConfirmation != nil }, set: { if !$0 { chat.runtimeConfirmation = nil } }),
                presenting: chat.runtimeConfirmation) { pending in
-            Button("Use this model") { Task { await chat.apply(pending.choice, confirm: true) } }
+            Button("Use this model") { Task { await chat.apply(pending.choice, confirm: true, token: pending.token) } }
             Button("Keep current", role: .cancel) {}
         } message: { pending in Text(pending.message) }
         .sheet(isPresented: $showCommands) {
@@ -611,6 +611,10 @@ struct ChatScreen: View {
         if chat.savingRuntime { return "Saving model…" }
         let c = chat.choice
         let who = ModelName.short(c.model ?? bot?.model ?? "Default model").components(separatedBy: " · ").first ?? ""
+        if let requested = c.model, let configured = chat.served?.policyChoice?.model,
+           !ModelName.same(requested, configured) {
+            return "\(who) requested · \(ModelName.short(configured)) configured"
+        }
         if chat.isRunning, chat.runtimeNotice != nil { return "Next · " + who }
         // A fallback (or an older answer) wrote the last reply: say both, so the header never claims a model
         // that didn't answer. "Grok 4.7 answered · Opus 5.5 next".
@@ -768,6 +772,20 @@ struct ChatScreen: View {
 
     private var composer: some View {
         VStack(spacing: 0) {
+            if chat.sessionRequestPending {
+                Label("A request is waiting on the desktop", systemImage: "hand.raised")
+                    .font(.subheadline)
+            }
+            if !chat.sessionActions.isEmpty || chat.sessionActivityGap {
+                DisclosureGroup("Session activity") {
+                    ScrollView {
+                        VStack(alignment: .leading) {
+                            if chat.sessionActivityGap { Text("Earlier live events expired. Saved steps appear in the chat.") }
+                            ForEach(chat.sessionActions) { Text($0.label) }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 140)
+                }.font(.caption).padding(.horizontal)
+            }
             if let s = chat.status {
                 // The working row reads as part of the chat, not the message box: it sits on the transcript's own
                 // background, pinned to the bottom of the chat, just above the box's top line. It is still part of
@@ -1162,7 +1180,7 @@ struct ChatScreen: View {
     @ViewBuilder
     private func messageRow(_ item: ChatItem) -> some View {
         // Cached by the item list, so every row reads the same computed marks.
-        let marks = markCache.marks(for: chat.items)
+        let marks = markCache.marks(for: chat.displayedItems)
         let days = marks.days
         let timeMarks = marks.times
         if let day = days[item.id] { DaySeparator(date: day) }
@@ -1236,8 +1254,8 @@ struct ChatScreen: View {
     /// Scrolls a row into view in a way iOS 27 honors: first move near it by its place in the list so the lazy stack
     /// draws it, then scrollTo(id) twice (the second after the rows around it have measured themselves).
     private func bringIntoView(_ itemID: String, anchor: UnitPoint, proxy: ScrollViewProxy, animated: Bool = true) async {
-        if let index = chat.items.firstIndex(where: { $0.id == itemID }), chat.items.count > 1 {
-            scroller.approach(fraction: Double(index) / Double(chat.items.count - 1))
+        if let index = chat.displayedItems.firstIndex(where: { $0.id == itemID }), chat.displayedItems.count > 1 {
+            scroller.approach(fraction: Double(index) / Double(chat.displayedItems.count - 1))
             await Task.yield()
         }
         proxy.scrollTo(itemID, anchor: anchor)
@@ -1812,6 +1830,11 @@ struct ChatScreen: View {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(8))
             guard !Task.isCancelled else { return }
+            await chat.refreshSessionActivity()
+            if chat.isRunning {
+                await chat.refreshLiveHistory()
+                await chat.refreshServed()
+            }
             if !chat.scheduled.isEmpty { await chat.refreshScheduled() }
             if !chat.isRunning && chat.sessionId != nil { await chat.load(quiet: true) }
         }
@@ -2471,7 +2494,7 @@ struct MessageRow: View {
             VStack(alignment: .leading, spacing: 6) {
                 if ChatModel.isFailedTurn(item.text), let chat {
                     FailedTurnCard(chat: chat, itemID: item.id, text: item.text,
-                                   isLatest: item.id == chat.items.last(where: { $0.kind == .assistant })?.id)
+                                   isLatest: item.id == chat.displayedItems.last(where: { $0.kind == .assistant })?.id)
                 } else {
                 // Long-press selects text (like T3); the menu has Copy, Copy as Markdown and Reply with quote.
                 // Images sit where Hermes put them in the reply when the bridge says where.
