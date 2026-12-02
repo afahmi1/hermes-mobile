@@ -1288,13 +1288,17 @@ struct ChatScreen: View {
         try? await Task.sleep(for: .milliseconds(120))
         guard generation == scroller.navigationGeneration else { return }
         withAnimation(animated && !reduceMotion ? .easeInOut(duration: 0.25) : nil) { proxy.scrollTo(itemID, anchor: anchor) }
+        if animated && !reduceMotion { try? await Task.sleep(for: .milliseconds(260)) }
+        if generation == scroller.navigationGeneration { scroller.finishRowMove() }
     }
 
     /// Load earlier pages until a stored message is here, scroll it to the middle and flash it. False when it's gone.
     @discardableResult
     private func reveal(_ itemID: String, proxy: ScrollViewProxy) async -> Bool {
         follow = follow.applying(.read)
+        let generation = scroller.navigationGeneration
         guard await chat.reveal(itemID: itemID) else { return false }
+        guard generation == scroller.navigationGeneration else { return true }
         await bringIntoView(itemID, anchor: .center, proxy: proxy)
         highlighted = itemID
         Task {
@@ -4195,7 +4199,6 @@ struct ReadingPosition: ViewModifier {
     /// True while your finger or a flick is moving the list. Growing content alone never stops following.
     @State private var farFromEnd = false
     @State private var userScrolling = false
-    @State private var atBottom = true
     @State private var lastRescue = Date.distantPast
     /// Scroll bookkeeping that must not re-render anything (a plain reference, not observed state).
     @State private var track = Track()
@@ -4208,10 +4211,9 @@ struct ReadingPosition: ViewModifier {
             content
                 .modifier(SnapToEnd(trigger: snapToEnd, jump: jumpTick, land: snapTick, scroller: scroller))
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                // Following the newest message, content that changes size (the saved copy replaced by the fresh page,
-                // the message box growing with a long draft) keeps the BOTTOM in place. Anchoring the top there is
-                // what left chats parked below their last message, looking blank until you scrolled up.
-                .defaultScrollAnchor(followLatest ? .bottom : nil, for: .sizeChanges)
+                // Geometry drives footer growth. Changing the native size anchor on touch-down
+                // can apply a second offset adjustment during the first frames of the drag.
+                .defaultScrollAnchor(nil, for: .sizeChanges)
                 // Distance from the bottom of what you can see (the top of the message box) to the end of the content:
                 // 0 at the bottom, negative when parked below the last message.
                 .onScrollGeometryChange(for: ChatLanding.Geometry.self) { geo in
@@ -4228,16 +4230,17 @@ struct ReadingPosition: ViewModifier {
                                                 insetTop: geo.contentInsets.top, container: geo.containerSize.height)
                 } action: { _, geometry in
                     let gap = ChatLanding.gap(geometry)
-                    let step = ChatLanding.step(from: track.geometry, to: geometry, following: followLatest,
-                                                userScrolling: userScrolling || follow == .navigating || scroller?.animatingJump == true)
+                    let oldGeometry = track.geometry
+                    let step = ChatLanding.step(from: oldGeometry, to: geometry, following: followLatest,
+                                                userScrolling: userScrolling || follow == .navigating || scroller?.movingProgrammatically == true)
                     track.geometry = geometry
                     let far = gap > threshold
                     if far != farFromEnd { farFromEnd = far; if !far { away = false } }
-                    let bottom = gap < ChatLanding.followZone
-                    if bottom != atBottom { atBottom = bottom }
                     track.gap = gap
                     if step.restoreReader { restoreReader() }
-                    if step.snap {
+                    let contentGrew = geometry.content > (oldGeometry?.content ?? geometry.content) + 1
+                    let followGrowth = followLatest && contentGrew && gap > 1 && !userScrolling && scroller?.touching != true
+                    if step.snap || followGrowth {
                         // Parked below the last message (the blank screen on open), or the band above the message
                         // box changed height (the working row or a queued card): go to the real end of the content.
                         // This uses the measured content size, not the lazy list's estimated row heights.
@@ -4270,15 +4273,14 @@ struct ReadingPosition: ViewModifier {
                     if !Task.isCancelled { away = true }
                 }
                 .onScrollPhaseChange { _, phase in
-                    guard scroller?.animatingJump != true else { return }
+                    guard scroller?.movingProgrammatically != true else { return }
                     userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
                     if phase == .tracking || phase == .interacting {
                         if follow != .navigating {
-                            scroller?.cancel()
-                            follow = follow.applying(.navigate)
+                            scroller?.beginNavigation()
                         }
                     } else if phase == .idle {
-                        follow = follow.applying(.finishNavigation(atEnd: atBottom && track.gap >= ChatLanding.snapPastEnd))
+                        scroller?.finishNavigation()
                     }
                 }
         } else {

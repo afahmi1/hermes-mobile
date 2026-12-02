@@ -46,41 +46,56 @@ final class ChatScroller {
     }
     var navigationChanged: ((TimelineFollow.Event) -> Void)?
     private var release: Task<Void, Never>?
+    private var fingerDown = false
+    private var navigationActive = false
     private var touchObserver: TouchObserver?
     private(set) var animatingJump = false
+    private(set) var movingToRow = false
+    var movingProgrammatically: Bool { animatingJump || movingToRow }
 
     /// Observe the original touch without recognizing a gesture or delaying row controls.
     private final class TouchObserver: UIGestureRecognizer {
         weak var owner: ChatScroller?
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            owner?.fingerDown = true
             owner?.beginNavigation()
         }
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
             state = .failed
+            owner?.fingerDown = false
             owner?.finishNavigation()
         }
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
             state = .failed
+            owner?.fingerDown = false
             owner?.finishNavigation()
         }
         override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
         override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     }
 
-    private func beginNavigation() {
-        let interruptAnimation = animatingJump
+    func beginNavigation() {
+        navigationActive = true
+        let interruptAnimation = movingProgrammatically
         cancel()
         if interruptAnimation, #available(iOS 17.4, *) { scrollView?.stopScrollingAndZooming() }
         navigationChanged?(.navigate)
     }
 
-    private func finishNavigation() {
+    func finishNavigation() {
+        guard navigationActive else { return }
         release?.cancel()
         release = Task { @MainActor [weak self] in
+            var previousOffset: CGPoint?
             repeat {
-                try? await Task.sleep(for: .milliseconds(16))
+                try? await Task.sleep(for: .milliseconds(32))
                 guard !Task.isCancelled, let self else { return }
                 if !touching, let s = scrollView {
+                    guard previousOffset == s.contentOffset else {
+                        previousOffset = s.contentOffset
+                        continue
+                    }
+                    navigationActive = false
                     let gap = end(s) - s.contentOffset.y
                     navigationChanged?(.finishNavigation(atEnd: gap >= ChatLanding.snapPastEnd && gap < ChatLanding.followZone))
                     return
@@ -96,11 +111,12 @@ final class ChatScroller {
             NSLog("HMGEO row %@ top=%.2f holding=%d touching=%d", id, top, holding, touching)
         }
         #endif
-        if holding, !touching, readingRow != nil, readingRow != id {
+        let holding = holding && !navigationActive && !movingToRow && !touching
+        if holding, readingRow != nil, readingRow != id {
             recoverReadingRowIfNeeded()
             return
         }
-        if holding, !touching, readingRow == id, let readingTop {
+        if holding, readingRow == id, let readingTop {
             recoverRow?.cancel()
             recoverRow = nil
             heldRowIsPositioned = abs(top - readingTop) <= 2
@@ -149,7 +165,7 @@ final class ChatScroller {
     /// A finger on the list, or a flick still moving it. Never fight either.
     var touching: Bool {
         guard let s = scrollView else { return false }
-        return s.isTracking || s.isDragging || s.isDecelerating
+        return fingerDown || s.isTracking || s.isDragging || s.isDecelerating
     }
 
     private func end(_ s: UIScrollView) -> CGFloat {
@@ -303,6 +319,7 @@ final class ChatScroller {
     @discardableResult func approach(fraction: Double) -> Bool {
         guard let s = scrollView else { return false }
         cancel()
+        movingToRow = true
         let top = -s.adjustedContentInset.top
         let y = top + CGFloat(min(max(fraction, 0), 1)) * max(0, end(s) - top)
         s.setContentOffset(CGPoint(x: s.contentOffset.x, y: y), animated: false)
@@ -310,9 +327,12 @@ final class ChatScroller {
         return true
     }
 
+    func finishRowMove() { movingToRow = false }
+
     func cancel() {
         navigationGeneration &+= 1
         release?.cancel()
+        movingToRow = false
         recoverRow?.cancel()
         recoverRow = nil
         animatingJump = false
