@@ -298,7 +298,34 @@ def jobs_status():
 
 
 # ---------------------------------------------------------------- bots
+_model_default_cache = {}
+_model_default_lock = threading.Lock()
+
+
 def _model_default(cfg: Path):
+    """Default model and provider from one config.yaml, parsed again only when the file changes.
+
+    Every /api/status call asks this for every bot, and a full YAML parse of a 100 KB config costs
+    about 0.1 s of CPU. The desktop widget polls every 10 s, so the parse alone kept one core near
+    9% busy around the clock. Keyed on (mtime_ns, size): an edit shows on the next call and nothing
+    is served stale."""
+    try:
+        st = cfg.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return _read_model_default(cfg)
+    key = str(cfg)
+    with _model_default_lock:
+        hit = _model_default_cache.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    value = _read_model_default(cfg)
+    with _model_default_lock:
+        _model_default_cache[key] = (stamp, value)
+    return value
+
+
+def _read_model_default(cfg: Path):
     try:
         text = cfg.read_text()
     except Exception:
