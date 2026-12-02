@@ -42,6 +42,9 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 81, items: [
+            .fix("Keep control of scrolling while a reply streams"),
+        ]),
         WhatsNewRelease(build: 80, items: [
             .fix("Keep your place in chat history while a reply arrives"),
         ]),

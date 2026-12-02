@@ -12,7 +12,24 @@ import UIKit
 /// swipe-back changed the layout. Setting `contentOffset` from `contentSize` works on every version.
 @MainActor
 final class ChatScroller {
+    private(set) var navigationGeneration = 0
     var readingRow: String?
+    private var readingTop: CGFloat?
+
+    func observeRow(_ id: String, top: CGFloat?, holding: Bool) {
+        guard let top, let scrollView else { return }
+        if holding, !touching, readingRow == id, let readingTop {
+            let offset = ChatLanding.restoredOffset(current: scrollView.contentOffset.y,
+                                                    measuredTop: top, savedTop: readingTop,
+                                                    minimum: -scrollView.adjustedContentInset.top,
+                                                    maximum: end(scrollView))
+            move(scrollView, to: offset)
+        } else if !holding || readingRow == nil {
+            readingRow = id
+            readingTop = top
+        }
+    }
+
     weak var scrollView: UIScrollView? {
         didSet {
             #if DEBUG
@@ -194,6 +211,7 @@ final class ChatScroller {
     }
 
     func cancel() {
+        navigationGeneration &+= 1
         settling?.cancel()
         pending = nil
     }

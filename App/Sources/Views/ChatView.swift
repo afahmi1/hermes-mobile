@@ -35,7 +35,8 @@ struct ChatScreen: View {
     var projectScope: WorkspaceScope?
     /// Off for every send; switched back off after each one.
     @State private var includeProjectContext = false
-    @State private var followLatest = true
+    @State private var follow: TimelineFollow = .following
+    private var followLatest: Bool { follow == .following }
     /// Points above the newest message (from `ReadingPosition`), and how many rows arrived while you were up there.
     /// Scrolled far enough above the newest message to show the Latest button. A Bool on purpose: a distance that
     /// changes every scroll frame would rebuild this whole (possibly thousand-message) screen 60 times a second.
@@ -178,7 +179,7 @@ struct ChatScreen: View {
                     }
                     if chat.hasOlder {
                         Button(chat.loadingOlder ? "Loading earlier messages…" : "Load earlier messages") {
-                            followLatest = false
+                            follow = follow.applying(.read)
                             let anchor = chat.displayedItems.first?.id
                             Task {
                                 await chat.loadOlder()
@@ -221,15 +222,15 @@ struct ChatScreen: View {
                     if !listShown { withAnimation(.easeOut(duration: 0.12)) { listShown = true } }
                 }
                 try? await Task.sleep(for: .milliseconds(1500))
-                if !listShown { listShown = true }
+                if !Task.isCancelled, !listShown { listShown = true }
             }
-            .modifier(ReadingPosition(followLatest: $followLatest, away: $awayFromLatest, threshold: latestThreshold,
+            .modifier(ReadingPosition(follow: $follow, away: $awayFromLatest, threshold: latestThreshold,
                                       jumpTick: latestJump, snapTick: landSnap, scroller: scroller, restoreReader: {
                                           if let id = scroller.readingRow { proxy.scrollTo(id, anchor: .top) }
                                       }, pastEnd: { land(proxy) }))
             .modifier(LatestControl(away: awayFromLatest, count: chat.displayedItems.count,
                                     unseen: $unseenSinceAway) {
-                followLatest = true
+                follow = follow.applying(.follow)
                 if scroller.jump(keepGoing: { followLatest }) {
                     // UIKit offset from the measured size (see ChatScroller).
                 } else if #available(iOS 18.0, *) {
@@ -252,10 +253,10 @@ struct ChatScreen: View {
             // Following a streaming reply: the measured end, not the bottom marker's estimated place (which parks the
             // lazy list below its content once the rows near it measure themselves shorter).
             .onChange(of: chat.textRevision) { _, _ in
-                if followLatest, !scroller.snapNow() { proxy.scrollTo("bottom", anchor: .bottom) }
+                if followLatest, !scroller.touching, !scroller.snapNow() { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: chat.displayedItems.last?.id) { _, _ in
-                if followLatest, !scroller.settle(keepGoing: { followLatest }) { proxy.scrollTo("bottom", anchor: .bottom) }
+                if followLatest { land(proxy) }
             }
             // Land on the newest message after a reload, and when coming back to the chat. A lazy list that
             // gets a whole transcript at once can otherwise sit past its content: a blank screen until you scroll.
@@ -292,19 +293,12 @@ struct ChatScreen: View {
                 if let sid = chat.sessionId { ChatSeen.mark(chat.profile + "|" + sid) }
             }
             .onDisappear {
+                landing?.cancel()
                 scroller.cancel()
                 chat.flushDraft()
                 if let sid = chat.sessionId { ChatSeen.mark(chat.profile + "|" + sid) }
             }
             .onChange(of: scenePhase) { _, phase in if phase != .active { chat.flushDraft() } }
-            // A long transcript arriving all at once can leave a lazy list parked below its content (a blank
-            // screen until you scroll). Land on the newest message once a page is in, then again after the rows
-            // have measured themselves. Keyed on the newest row, not on "empty": the cached copy shown at open is
-            // replaced by the fresh page (different row heights) without the list ever being empty in between.
-            .task(id: chat.displayedItems.last?.id) {
-                guard !chat.displayedItems.isEmpty, followLatest else { return }
-                land(proxy)
-            }
             .overlay { if chat.isLoading { ProgressView("Loading messages…") } }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if finding {
@@ -403,7 +397,7 @@ struct ChatScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .hermesNotificationOpened)) { note in
             guard let tapped = note.object as? ReplyDestination, tapped == chat.notificationDestination else { return }
-            followLatest = true
+            follow = follow.applying(.follow)
             Task { await chat.load(quiet: true); landTick &+= 1 }
         }
         .onReceive(NotificationCenter.default.publisher(for: .hermesCopied)) { note in
@@ -1211,12 +1205,13 @@ struct ChatScreen: View {
                 }
             }
             .offset(x: revealTimes ? -Self.timePeek : 0)
-            .onGeometryChange(for: Bool.self) { geometry in
+            .onGeometryChange(for: CGFloat?.self) { geometry in
                 let frame = geometry.frame(in: .scrollView)
                 let top = scroller.scrollView?.adjustedContentInset.top ?? 0
-                return frame.minY <= top && frame.maxY >= top
-            } action: { crossesTop in
-                if crossesTop { scroller.readingRow = item.id }
+                let tracked = follow == .reading && scroller.readingRow == item.id
+                return tracked || (frame.minY <= top && frame.maxY >= top) ? frame.minY - top : nil
+            } action: { top in
+                scroller.observeRow(item.id, top: top, holding: follow == .reading)
             }
             .id(item.id)
 
@@ -1233,13 +1228,14 @@ struct ChatScreen: View {
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "HMLogGeo") { NSLog("HMGEO land") }
         #endif
-        guard followLatest else { return }
+        guard followLatest, !scroller.touching else { return }
         landing?.cancel()
         if scroller.settle(keepGoing: { followLatest }) { return }
         proxy.scrollTo("bottom", anchor: .bottom)
+        let generation = scroller.navigationGeneration
         landing = Task {
             try? await Task.sleep(for: .milliseconds(350))   // rows have measured themselves by now
-            guard !Task.isCancelled, followLatest else { return }
+            guard !Task.isCancelled, generation == scroller.navigationGeneration, followLatest, !scroller.touching else { return }
             if #available(iOS 18.0, *) {
                 // The measured end of the content. Scrolling to the bottom marker again aimed with the message box's
                 // height from before a queued card or the working row appeared, and settled up to 110 pt short:
@@ -1263,19 +1259,22 @@ struct ChatScreen: View {
     /// Scrolls a row into view in a way iOS 27 honors: first move near it by its place in the list so the lazy stack
     /// draws it, then scrollTo(id) twice (the second after the rows around it have measured themselves).
     private func bringIntoView(_ itemID: String, anchor: UnitPoint, proxy: ScrollViewProxy, animated: Bool = true) async {
+        let generation = scroller.navigationGeneration
         if let index = chat.displayedItems.firstIndex(where: { $0.id == itemID }), chat.displayedItems.count > 1 {
             scroller.approach(fraction: Double(index) / Double(chat.displayedItems.count - 1))
             await Task.yield()
         }
+        guard generation == scroller.navigationGeneration else { return }
         proxy.scrollTo(itemID, anchor: anchor)
         try? await Task.sleep(for: .milliseconds(120))
+        guard generation == scroller.navigationGeneration else { return }
         withAnimation(animated && !reduceMotion ? .easeInOut(duration: 0.25) : nil) { proxy.scrollTo(itemID, anchor: anchor) }
     }
 
     /// Load earlier pages until a stored message is here, scroll it to the middle and flash it. False when it's gone.
     @discardableResult
     private func reveal(_ itemID: String, proxy: ScrollViewProxy) async -> Bool {
-        followLatest = false
+        follow = follow.applying(.read)
         guard await chat.reveal(itemID: itemID) else { return false }
         await bringIntoView(itemID, anchor: .center, proxy: proxy)
         highlighted = itemID
@@ -1781,7 +1780,7 @@ struct ChatScreen: View {
         let others = attachments.filter { !$0.mime.hasPrefix("image/") }
         let batches = BatchPlan.split(photos.count, perMessage: perMessage)
         let draftAtSend = chat.draft, pastedAtSend = chat.pastedTexts
-        followLatest = true
+        follow = follow.applying(.follow)
         sendTick += 1
         Task {
             for (n, range) in batches.enumerated() {
@@ -1814,14 +1813,14 @@ struct ChatScreen: View {
             return
         }
         if attachments.isEmpty, chat.acceptsSlash(text) {
-            followLatest = true
+            follow = follow.applying(.follow)
             sendTick += 1
             Task { await chat.runSlash(text) }
             return
         }
         // The draft and pasted text are cleared by ChatModel.send only after the outbox is staged,
         // so a failed send keeps the composer intact instead of wiping it up front.
-        followLatest = true
+        follow = follow.applying(.follow)
         sendTick += 1
         let context = ProjectContext.chosen(scope: projectScope?.projectID, optedIn: includeProjectContext && !chat.isRunning)
         let opted = includeProjectContext
@@ -4159,7 +4158,8 @@ struct QuoteCard: View {
 /// 80 pt of the bottom follows, anywhere else holds still, however you got there (drag, flick, scroll-to-top tap).
 /// The list starts at the bottom, but growing content (a streaming reply, an older page) doesn't drag you down.
 struct ReadingPosition: ViewModifier {
-    @Binding var followLatest: Bool
+    @Binding var follow: TimelineFollow
+    private var followLatest: Bool { follow == .following }
     /// Further above the newest message than `threshold` points. Drives the Latest button. Written only when it
     /// flips, never per frame: every write re-renders the chat screen.
     @Binding var away: Bool
@@ -4174,6 +4174,7 @@ struct ReadingPosition: ViewModifier {
     var restoreReader: () -> Void = {}
     var pastEnd: () -> Void = {}
     /// True while your finger or a flick is moving the list. Growing content alone never stops following.
+    @State private var farFromEnd = false
     @State private var userScrolling = false
     @State private var atBottom = true
     @State private var lastRescue = Date.distantPast
@@ -4212,10 +4213,9 @@ struct ReadingPosition: ViewModifier {
                                                 userScrolling: userScrolling)
                     track.geometry = geometry
                     let far = gap > threshold
-                    if far != away { away = far }
+                    if far != farFromEnd { farFromEnd = far; if !far { away = false } }
                     let bottom = gap < ChatLanding.followZone
                     if bottom != atBottom { atBottom = bottom }
-                    if userScrolling { followLatest = bottom && gap >= ChatLanding.snapPastEnd }
                     track.gap = gap
                     if step.restoreReader { restoreReader() }
                     if step.snap {
@@ -4225,8 +4225,8 @@ struct ReadingPosition: ViewModifier {
                         #if DEBUG
                         if UserDefaults.standard.bool(forKey: "HMLogGeo") { NSLog("HMGEO snap gap=%.0f", gap) }
                         #endif
-                        let following = $followLatest
-                        if scroller?.settle(keepGoing: { following.wrappedValue }) != true { snapToEnd.toggle() }
+                        let following = $follow
+                        if scroller?.settle(keepGoing: { following.wrappedValue == .following }) != true { snapToEnd.toggle() }
                     }
                     if step.rescue {
                         if Date().timeIntervalSince(lastRescue) > 1 {
@@ -4236,17 +4236,28 @@ struct ReadingPosition: ViewModifier {
                             // Throttled, and the geometry may never change again: look once more shortly.
                             track.rescueQueued = true
                             let track = track
+                            let generation = scroller?.navigationGeneration
                             Task { @MainActor in
                                 try? await Task.sleep(for: .seconds(1.05))
                                 track.rescueQueued = false
-                                if followLatest, track.gap < ChatLanding.rescuePastEnd, !userScrolling { lastRescue = Date(); pastEnd() }
+                                if generation == scroller?.navigationGeneration, followLatest, track.gap < ChatLanding.rescuePastEnd, !userScrolling { lastRescue = Date(); pastEnd() }
                             }
                         }
                     }
                 }
+                .task(id: farFromEnd) {
+                    guard farFromEnd else { return }
+                    try? await Task.sleep(for: .milliseconds(150))
+                    if !Task.isCancelled { away = true }
+                }
                 .onScrollPhaseChange { _, phase in
-                    userScrolling = phase == .interacting || phase == .decelerating
-                    if userScrolling && !atBottom { followLatest = false }
+                    userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+                    if phase == .tracking || phase == .interacting {
+                        scroller?.cancel()
+                        follow = follow.applying(.navigate)
+                    } else if phase == .idle {
+                        follow = follow.applying(.finishNavigation(atEnd: atBottom && track.gap >= ChatLanding.snapPastEnd))
+                    }
                 }
         } else {
             content.defaultScrollAnchor(.bottom)
@@ -4273,9 +4284,13 @@ private struct SnapToEnd: ViewModifier {
                 let p = $position
                 scroller?.swiftEnd = { p.wrappedValue.scrollTo(edge: .bottom) }
             }
-            .onChange(of: trigger) { _, _ in position.scrollTo(edge: .bottom) }
+            .onChange(of: trigger) { _, _ in
+                if scroller?.touching != true { position.scrollTo(edge: .bottom) }
+            }
             .onChange(of: jump) { _, _ in withAnimation(HMMotion.standard) { position.scrollTo(edge: .bottom) } }
-            .onChange(of: land) { _, _ in position.scrollTo(edge: .bottom) }
+            .onChange(of: land) { _, _ in
+                if scroller?.touching != true { position.scrollTo(edge: .bottom) }
+            }
     }
 }
 
