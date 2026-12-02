@@ -107,16 +107,16 @@ def cmd_create(args):
     if args.rules:
         body["rules"] = _rules_text(args.rules)
     status, job = _request("/m/local/autoprojects/from-chat", body, state_dir, port)
-    return _wait(status, job, state_dir, port, args)
+    return _wait(status, job, state_dir, port, args, "Making the project")
 
 
 def cmd_refresh(args):
     state_dir, port = _state_dir(), _port()
     status, job = _request("/m/local/autoprojects/refresh", {"project": args.project}, state_dir, port)
-    return _wait(status, job, state_dir, port, args)
+    return _wait(status, job, state_dir, port, args, "Refreshing the project")
 
 
-def _wait(status, job, state_dir, port, args):
+def _wait(status, job, state_dir, port, args, doing="Making the project"):
     if status != 202 or not isinstance(job, dict):
         print("The bridge couldn't start this (HTTP %d)." % status, file=sys.stderr)
         if isinstance(job, dict) and job.get("error"):
@@ -138,7 +138,7 @@ def _wait(status, job, state_dir, port, args):
             print("  chats linked: %d, files kept: %d%s" % (result.get("chats") or 0, result.get("files") or 0,
                                                             (", wrote " + ", ".join(filled)) if filled else ""))
         return 0
-    print("Making the project failed: %s" % (cur.get("error") or "unknown error"), file=sys.stderr)
+    print("%s failed: %s" % (doing, cur.get("error") or "unknown error"), file=sys.stderr)
     return 1
 
 

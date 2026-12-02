@@ -1913,6 +1913,9 @@ def refresh_project(env, pid, stage=lambda name: None):
     plan = plan_growth(list(views.values()), free, scan).get(pid) or {"strong": [], "maybe": []}
     fresh = plan["strong"] + plan["maybe"]
     known = _stale(view, scan)[:4] if view.ours else []
+    if not fresh and not known and not view.chats:  # nothing to read: asking the model could never help
+        raise AutoError("This project has no chats yet, so there is nothing to refresh. Open a chat in it, or run "
+                        "hm-project create from a chat about it.", 409, "no_chats")
     stage("drafting")
     result = refresh(env, view, fresh, known)
     if result is None:

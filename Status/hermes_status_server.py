@@ -299,6 +299,7 @@ def jobs_status():
 
 # ---------------------------------------------------------------- bots
 _model_default_cache = {}
+_cron_model_cache = {}
 _model_default_lock = threading.Lock()
 
 
@@ -309,19 +310,32 @@ def _model_default(cfg: Path):
     about 0.1 s of CPU. The desktop widget polls every 10 s, so the parse alone kept one core near
     9% busy around the clock. Keyed on (mtime_ns, size): an edit shows on the next call and nothing
     is served stale."""
+    return _once_per_edit(_model_default_cache, cfg, _read_model_default)
+
+
+def _cron_model(cfg: Path):
+    """The model and provider a cron run uses when its job names none: `cron.model` and
+    `cron.model_provider` in that bot's config. Parsed once per edit, and only asked for while such a
+    run is in flight."""
+    return _once_per_edit(_cron_model_cache, cfg, _read_cron_model)
+
+
+def _once_per_edit(cache, cfg: Path, read):
+    """`read(cfg)`, run again only when the file changes. A file that cannot be stat'ed is read every
+    time and never cached."""
     try:
         st = cfg.stat()
         stamp = (st.st_mtime_ns, st.st_size)
     except OSError:
-        return _read_model_default(cfg)
+        return read(cfg)
     key = str(cfg)
     with _model_default_lock:
-        hit = _model_default_cache.get(key)
+        hit = cache.get(key)
     if hit and hit[0] == stamp:
         return hit[1]
-    value = _read_model_default(cfg)
+    value = read(cfg)
     with _model_default_lock:
-        _model_default_cache[key] = (stamp, value)
+        cache[key] = (stamp, value)
     return value
 
 
@@ -340,8 +354,33 @@ def _read_model_default(cfg: Path):
         pass
     except Exception:
         return "", ""
-    # Stdlib-only installations: match direct children of the root model map.
-    match = re.search(r"^model:[ \t]*(?:#[^\n]*)?\n((?:[ \t]+[^\n]*\n?|\n)*)", text, re.M)
+    values = _root_map(text, "model")
+    return values.get("default") or values.get("model", ""), values.get("provider", "")
+
+
+def _read_cron_model(cfg: Path):
+    try:
+        text = cfg.read_text()
+    except Exception:
+        return "", ""
+    try:
+        import yaml
+        config = yaml.safe_load(text)
+        cron = config.get("cron") if isinstance(config, dict) else None
+        if isinstance(cron, dict):
+            return str(cron.get("model") or ""), str(cron.get("model_provider") or "")
+        return "", ""
+    except (ImportError, ValueError):
+        pass
+    except Exception:
+        return "", ""
+    values = _root_map(text, "cron")
+    return values.get("model", ""), values.get("model_provider", "")
+
+
+def _root_map(text, name):
+    """Stdlib-only installations: the direct children of one root-level map, as strings."""
+    match = re.search(r"^%s:[ \t]*(?:#[^\n]*)?\n((?:[ \t]+[^\n]*\n?|\n)*)" % re.escape(name), text, re.M)
     values = {}
     indent = None
     for line in (match.group(1).splitlines() if match else []):
@@ -350,7 +389,7 @@ def _read_model_default(cfg: Path):
             indent = len(field[1]) if indent is None else indent
             if len(field[1]) == indent:
                 values[field[2]] = field[3].strip().strip("\"'")
-    return values.get("default") or values.get("model", ""), values.get("provider", "")
+    return values
 
 
 def _fleet_meta():
@@ -419,6 +458,15 @@ def _created_at(h: Path):
 
 
 # ---------------------------------------------------------------- agents
+def _cron_route(job, home):
+    """What a cron run is really on. A job that names no model runs on its bot's `cron.model`, not on the
+    bot's chat model. Only a bot with no `cron.model` falls back to the chat model."""
+    if job.get("model") or home is None:
+        return job
+    model, provider = _cron_model(Path(home) / "config.yaml")
+    return {"model": model, "provider": provider or job.get("provider")} if model else job
+
+
 def agents_status(jobs_payload):
     """What is running right now, across every profile: live chats (the gateway's session leases),
     subagents that are still working, and cron runs in flight."""
@@ -458,8 +506,8 @@ def agents_status(jobs_payload):
         prof = r.get("profile")
         job = jobs.get((prof, r.get("job_id")), {})
         state = sessions.get(prof)
-        route = (state.model_route({}, job, None) if state and not job.get("script_only")
-                 else {"model": None, "provider": None})
+        route = (state.model_route({}, _cron_route(job, profiles.get(prof)), None)
+                 if state and not job.get("script_only") else {"model": None, "provider": None})
         agents.append({
             **route, "kind": "cron", "source": "cron", "source_label": "Cron", "profile": prof,
             "job_id": r.get("job_id"), "title": r.get("name") or r.get("job_id") or "Cron run", "status": r.get("status"),
@@ -871,6 +919,15 @@ def _refresh_providers(force):
 
 
 # ---------------------------------------------------------------- server
+# The only static files the server hands out: the two vendored Thermocline files. A request is served
+# only when its name is a key here, so no path the client sends is ever joined onto a directory.
+VENDOR_PREFIX = "/vendor/thermocline/"
+VENDOR_FILES = {
+    "thermocline.css": "text/css; charset=utf-8",
+    "thermocline-picker.js": "text/javascript; charset=utf-8",
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -887,6 +944,9 @@ class Handler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path in ("/", "/index.html"):
             return self.send(200, (HERE / "dashboard.html").read_bytes(), "text/html; charset=utf-8")
+        if path.startswith(VENDOR_PREFIX) and path[len(VENDOR_PREFIX):] in VENDOR_FILES:
+            name = path[len(VENDOR_PREFIX):]
+            return self.send(200, (HERE / "vendor" / "thermocline" / name).read_bytes(), VENDOR_FILES[name])
         if path == "/api/status":
             payload = full_status(force="refresh=providers" in query)
             return self.send(200, json.dumps(payload, default=str).encode(), "application/json")

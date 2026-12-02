@@ -1,0 +1,190 @@
+/* Thermocline v1.4 tokens.
+   Bare stylesheet: dark default, light via prefers-color-scheme. [data-theme=light|dark] forces a scope (nests; works under an opposite root).
+   Picker contract on <html>: data-theme="thermocline" (Classic removes it and sets data-tc-classic, which switches ALL globals below off),
+   data-mode="system|light|dark", data-accent="crown|wing|gold|cheek|chestnut|plum|green|silver". Mode/accent stay set on Classic for the site's own CSS.
+   Explicit data-accent sets tint, fill/on-fill, spark and link (= tint). Use --tc-on-lead-fill on fills; --tc-on-lead is legacy ink on tint. */
+:root{
+  --tc-font-ui:"Geist","Inter",-apple-system,"SF Pro Text",system-ui,sans-serif;
+  --tc-font-mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,monospace;
+  --tc-r-xs:4px;--tc-r-sm:8px;--tc-r-md:12px;--tc-r-lg:18px;--tc-r-xl:28px;--tc-r-full:9999px;
+  --tc-s-1:4px;--tc-s-2:8px;--tc-s-3:12px;--tc-s-4:16px;--tc-s-5:24px;--tc-s-6:32px;--tc-s-7:48px;--tc-s-8:64px;--tc-s-9:96px;
+  --tc-dur-micro:120ms;--tc-dur:200ms;--tc-dur-large:320ms;
+  --tc-ease-enter:cubic-bezier(0.2,0.8,0.2,1);--tc-ease-exit:cubic-bezier(0.4,0,1,1);
+  --tc-halo-opacity:25%;--tc-halo-radius:20px;
+}
+
+
+:where(:root:not([data-tc-classic])),[data-theme=dark]{
+  color-scheme:dark;
+  --tc-bg:#000000;--tc-surface-1:#151515;--tc-surface-2:#222222;--tc-surface-3:#2D2D2D;
+  --tc-text:#EBE7DE;--tc-text-2:#B5AEA5;--tc-text-3:#9D959D;
+  --tc-line:rgba(235,231,222,0.10);--tc-line-strong:rgba(235,231,222,0.18);
+  --tc-lead:#5FA4B9;--tc-on-lead:#13181D;--tc-link:#5FA4B9;--tc-macaw-mid:#37949D;
+  --tc-lead-fill:#186377;--tc-on-lead-fill:#EBE7DE;
+  --tc-spark:#F4B21F;--tc-danger:#E62F10;--tc-success:#A3C54F;
+  --tc-secondary:#D0986A;--tc-warm:#ED732D;--tc-plum:#B985B7;
+  --tc-e1:inset 0 1px 0 rgba(235,231,222,0.04),0 1px 2px rgba(0,0,0,0.50),0 2px 6px rgba(0,0,0,0.35);
+  --tc-e2:inset 0 1px 0 rgba(235,231,222,0.05),0 2px 4px rgba(0,0,0,0.45),0 8px 24px rgba(0,0,0,0.50);
+  --tc-e3:inset 0 1px 0 rgba(235,231,222,0.06),0 4px 8px rgba(0,0,0,0.40),0 18px 48px rgba(0,0,0,0.60);
+  --tc-glass-bg:color-mix(in srgb,var(--tc-surface-1) 86%,transparent);--tc-glass-border:rgba(235,231,222,0.12);
+  --tc-glass-hi:inset 0 1px 0 rgba(235,231,222,0.08);--tc-glass-filter:blur(24px);
+  --tc-glow:none;--tc-paper-paint:none;--tc-grain-opacity:0;
+  --tc-halo-strength:var(--tc-halo-opacity);
+  --tc-disc-on:#13181D;--tc-disc-crown:#5FA4B9;--tc-disc-gold:#F4B21F;--tc-disc-chestnut:#D0986A;
+  --tc-wash:transparent;--tc-bar:rgba(157,149,157,0.35);
+}
+@media (prefers-color-scheme:light){
+:root:not([data-theme]):not([data-tc-classic]),[data-theme=thermocline]:not([data-mode=light]):not([data-mode=dark]){
+  color-scheme:light;
+  --tc-bg:#E4E0D7;--tc-surface-1:#EEEAE1;--tc-surface-2:#F5F1E7;--tc-surface-3:#DCD8CF;
+  --tc-text:#13181D;--tc-text-2:#474047;--tc-text-3:#645C64;
+  --tc-line:rgba(19,24,29,0.10);--tc-line-strong:rgba(19,24,29,0.18);
+  --tc-lead:#186377;--tc-on-lead:#EBE7DE;--tc-link:#186377;--tc-macaw-mid:#2D8591;
+  --tc-lead-fill:#186377;--tc-on-lead-fill:#EBE7DE;
+  --tc-spark:#AE6B00;--tc-danger:#CE0A04;--tc-success:#4B6801;
+  --tc-secondary:#693D24;--tc-warm:#A73B00;--tc-plum:#6C3D6B;
+  --tc-e1:0 1px 2px rgba(19,24,29,0.10),0 1px 1px rgba(19,24,29,0.05);
+  --tc-e2:0 2px 4px rgba(19,24,29,0.07),0 8px 20px rgba(19,24,29,0.10);
+  --tc-e3:0 4px 8px rgba(19,24,29,0.07),0 20px 44px rgba(19,24,29,0.15);
+  --tc-glass-bg:rgba(238,234,225,0.62);--tc-glass-border:rgba(19,24,29,0.09);
+  --tc-glass-hi:inset 0 1px 0 rgba(255,255,255,0.7);--tc-glass-filter:blur(24px) saturate(160%);
+  --tc-glow:0 0 24px -4px color-mix(in srgb,var(--tc-lead) 25%,transparent);
+  --tc-wash:color-mix(in srgb,var(--tc-lead) 4%,transparent);--tc-bar:rgba(100,92,100,0.35);
+  --tc-paper-paint:initial;--tc-grain-opacity:0.025; /* fall back to the caller's Light paper blooms */
+  --tc-halo-strength:0%;
+  --tc-disc-on:#EBE7DE;--tc-disc-crown:#186377;--tc-disc-gold:#875300;--tc-disc-chestnut:#693D24;
+}
+}
+[data-theme=light],[data-theme=thermocline][data-mode=light]{
+  color-scheme:light;
+  --tc-bg:#E4E0D7;--tc-surface-1:#EEEAE1;--tc-surface-2:#F5F1E7;--tc-surface-3:#DCD8CF;
+  --tc-text:#13181D;--tc-text-2:#474047;--tc-text-3:#645C64;
+  --tc-line:rgba(19,24,29,0.10);--tc-line-strong:rgba(19,24,29,0.18);
+  --tc-lead:#186377;--tc-on-lead:#EBE7DE;--tc-link:#186377;--tc-macaw-mid:#2D8591;
+  --tc-lead-fill:#186377;--tc-on-lead-fill:#EBE7DE;
+  --tc-spark:#AE6B00;--tc-danger:#CE0A04;--tc-success:#4B6801;
+  --tc-secondary:#693D24;--tc-warm:#A73B00;--tc-plum:#6C3D6B;
+  --tc-e1:0 1px 2px rgba(19,24,29,0.10),0 1px 1px rgba(19,24,29,0.05);
+  --tc-e2:0 2px 4px rgba(19,24,29,0.07),0 8px 20px rgba(19,24,29,0.10);
+  --tc-e3:0 4px 8px rgba(19,24,29,0.07),0 20px 44px rgba(19,24,29,0.15);
+  --tc-glass-bg:rgba(238,234,225,0.62);--tc-glass-border:rgba(19,24,29,0.09);
+  --tc-glass-hi:inset 0 1px 0 rgba(255,255,255,0.7);--tc-glass-filter:blur(24px) saturate(160%);
+  --tc-glow:0 0 24px -4px color-mix(in srgb,var(--tc-lead) 25%,transparent);
+  --tc-wash:color-mix(in srgb,var(--tc-lead) 4%,transparent);--tc-bar:rgba(100,92,100,0.35);
+  --tc-paper-paint:initial;--tc-grain-opacity:0.025; /* fall back to the caller's Light paper blooms */
+  --tc-halo-strength:0%;
+  --tc-disc-on:#EBE7DE;--tc-disc-crown:#186377;--tc-disc-gold:#875300;--tc-disc-chestnut:#693D24;
+}
+
+/* Accents. Dark values first (explicit dark, system/bare default); light values override (explicit light, system under prefers-color-scheme:light). Nested [data-theme][data-accent] needs no ancestor state. */
+[data-theme=dark][data-accent="crown"],[data-theme=thermocline]:not([data-mode=light])[data-accent="crown"],:root:not([data-theme]):not([data-tc-classic])[data-accent="crown"]{--tc-lead:#5FA4B9;--tc-on-lead:#13181D;--tc-link:#5FA4B9;--tc-spark:#F4B21F;--tc-lead-fill:#186377;--tc-on-lead-fill:#EBE7DE;}
+[data-theme=dark][data-accent="wing"],[data-theme=thermocline]:not([data-mode=light])[data-accent="wing"],:root:not([data-theme]):not([data-tc-classic])[data-accent="wing"]{--tc-lead:#6EAFCB;--tc-on-lead:#13181D;--tc-link:#6EAFCB;--tc-spark:#F4B21F;--tc-lead-fill:#02516A;--tc-on-lead-fill:#EBE7DE;}
+[data-theme=dark][data-accent="gold"],[data-theme=thermocline]:not([data-mode=light])[data-accent="gold"],:root:not([data-theme]):not([data-tc-classic])[data-accent="gold"]{--tc-lead:#F4B21F;--tc-on-lead:#13181D;--tc-link:#F4B21F;--tc-spark:#5FA4B9;--tc-lead-fill:#F4B21F;--tc-on-lead-fill:#13181D;}
+[data-theme=dark][data-accent="cheek"],[data-theme=thermocline]:not([data-mode=light])[data-accent="cheek"],:root:not([data-theme]):not([data-tc-classic])[data-accent="cheek"]{--tc-lead:#ED732D;--tc-on-lead:#13181D;--tc-link:#ED732D;--tc-spark:#F4B21F;--tc-lead-fill:#ED732D;--tc-on-lead-fill:#13181D;}
+[data-theme=dark][data-accent="chestnut"],[data-theme=thermocline]:not([data-mode=light])[data-accent="chestnut"],:root:not([data-theme]):not([data-tc-classic])[data-accent="chestnut"]{--tc-lead:#D0986A;--tc-on-lead:#13181D;--tc-link:#D0986A;--tc-spark:#F4B21F;--tc-secondary:#B985B7;--tc-lead-fill:#D0986A;--tc-on-lead-fill:#13181D;}
+[data-theme=dark][data-accent="plum"],[data-theme=thermocline]:not([data-mode=light])[data-accent="plum"],:root:not([data-theme]):not([data-tc-classic])[data-accent="plum"]{--tc-lead:#B985B7;--tc-on-lead:#13181D;--tc-link:#B985B7;--tc-spark:#F4B21F;--tc-lead-fill:#B985B7;--tc-on-lead-fill:#13181D;}
+[data-theme=dark][data-accent="green"],[data-theme=thermocline]:not([data-mode=light])[data-accent="green"],:root:not([data-theme]):not([data-tc-classic])[data-accent="green"]{--tc-lead:#A3C54F;--tc-on-lead:#13181D;--tc-link:#A3C54F;--tc-spark:#F4B21F;--tc-lead-fill:#A3C54F;--tc-on-lead-fill:#13181D;}
+[data-theme=dark][data-accent="silver"],[data-theme=thermocline]:not([data-mode=light])[data-accent="silver"],:root:not([data-theme]):not([data-tc-classic])[data-accent="silver"]{--tc-lead:#ABBBBC;--tc-on-lead:#13181D;--tc-link:#ABBBBC;--tc-spark:#F4B21F;--tc-lead-fill:#ABBBBC;--tc-on-lead-fill:#13181D;}
+[data-theme=light][data-accent="crown"],[data-theme=thermocline][data-mode=light][data-accent="crown"]{--tc-lead:#186377;--tc-on-lead:#EBE7DE;--tc-link:#186377;--tc-spark:#AE6B00;--tc-lead-fill:#186377;--tc-on-lead-fill:#EBE7DE;}
+[data-theme=light][data-accent="wing"],[data-theme=thermocline][data-mode=light][data-accent="wing"]{--tc-lead:#02516A;--tc-on-lead:#EBE7DE;--tc-link:#02516A;--tc-spark:#AE6B00;--tc-lead-fill:#02516A;--tc-on-lead-fill:#EBE7DE;}
+[data-theme=light][data-accent="gold"],[data-theme=thermocline][data-mode=light][data-accent="gold"]{--tc-lead:#875300;--tc-on-lead:#EBE7DE;--tc-link:#875300;--tc-spark:#186377;--tc-lead-fill:#875300;--tc-on-lead-fill:#EBE7DE;}
+[data-theme=light][data-accent="cheek"],[data-theme=thermocline][data-mode=light][data-accent="cheek"]{--tc-lead:#A73B00;--tc-on-lead:#EBE7DE;--tc-link:#A73B00;--tc-spark:#AE6B00;--tc-lead-fill:#A73B00;--tc-on-lead-fill:#EBE7DE;}
+[data-theme=light][data-accent="chestnut"],[data-theme=thermocline][data-mode=light][data-accent="chestnut"]{--tc-lead:#693D24;--tc-on-lead:#EBE7DE;--tc-link:#693D24;--tc-spark:#AE6B00;--tc-secondary:#6C3D6B;--tc-lead-fill:#693D24;--tc-on-lead-fill:#EBE7DE;}
+[data-theme=light][data-accent="plum"],[data-theme=thermocline][data-mode=light][data-accent="plum"]{--tc-lead:#6C3D6B;--tc-on-lead:#EBE7DE;--tc-link:#6C3D6B;--tc-spark:#AE6B00;--tc-lead-fill:#6C3D6B;--tc-on-lead-fill:#EBE7DE;}
+[data-theme=light][data-accent="green"],[data-theme=thermocline][data-mode=light][data-accent="green"]{--tc-lead:#4B6801;--tc-on-lead:#EBE7DE;--tc-link:#4B6801;--tc-spark:#AE6B00;--tc-lead-fill:#4B6801;--tc-on-lead-fill:#EBE7DE;}
+[data-theme=light][data-accent="silver"],[data-theme=thermocline][data-mode=light][data-accent="silver"]{--tc-lead:#526162;--tc-on-lead:#EBE7DE;--tc-link:#526162;--tc-spark:#AE6B00;--tc-lead-fill:#526162;--tc-on-lead-fill:#EBE7DE;}
+@media (prefers-color-scheme:light){
+:root:not([data-theme]):not([data-tc-classic])[data-accent="crown"],[data-theme=thermocline]:not([data-mode=light]):not([data-mode=dark])[data-accent="crown"]{--tc-lead:#186377;--tc-on-lead:#EBE7DE;--tc-link:#186377;--tc-spark:#AE6B00;--tc-lead-fill:#186377;--tc-on-lead-fill:#EBE7DE;}
+:root:not([data-theme]):not([data-tc-classic])[data-accent="wing"],[data-theme=thermocline]:not([data-mode=light]):not([data-mode=dark])[data-accent="wing"]{--tc-lead:#02516A;--tc-on-lead:#EBE7DE;--tc-link:#02516A;--tc-spark:#AE6B00;--tc-lead-fill:#02516A;--tc-on-lead-fill:#EBE7DE;}
+:root:not([data-theme]):not([data-tc-classic])[data-accent="gold"],[data-theme=thermocline]:not([data-mode=light]):not([data-mode=dark])[data-accent="gold"]{--tc-lead:#875300;--tc-on-lead:#EBE7DE;--tc-link:#875300;--tc-spark:#186377;--tc-lead-fill:#875300;--tc-on-lead-fill:#EBE7DE;}
+:root:not([data-theme]):not([data-tc-classic])[data-accent="cheek"],[data-theme=thermocline]:not([data-mode=light]):not([data-mode=dark])[data-accent="cheek"]{--tc-lead:#A73B00;--tc-on-lead:#EBE7DE;--tc-link:#A73B00;--tc-spark:#AE6B00;--tc-lead-fill:#A73B00;--tc-on-lead-fill:#EBE7DE;}
+:root:not([data-theme]):not([data-tc-classic])[data-accent="chestnut"],[data-theme=thermocline]:not([data-mode=light]):not([data-mode=dark])[data-accent="chestnut"]{--tc-lead:#693D24;--tc-on-lead:#EBE7DE;--tc-link:#693D24;--tc-spark:#AE6B00;--tc-secondary:#6C3D6B;--tc-lead-fill:#693D24;--tc-on-lead-fill:#EBE7DE;}
+:root:not([data-theme]):not([data-tc-classic])[data-accent="plum"],[data-theme=thermocline]:not([data-mode=light]):not([data-mode=dark])[data-accent="plum"]{--tc-lead:#6C3D6B;--tc-on-lead:#EBE7DE;--tc-link:#6C3D6B;--tc-spark:#AE6B00;--tc-lead-fill:#6C3D6B;--tc-on-lead-fill:#EBE7DE;}
+:root:not([data-theme]):not([data-tc-classic])[data-accent="green"],[data-theme=thermocline]:not([data-mode=light]):not([data-mode=dark])[data-accent="green"]{--tc-lead:#4B6801;--tc-on-lead:#EBE7DE;--tc-link:#4B6801;--tc-spark:#AE6B00;--tc-lead-fill:#4B6801;--tc-on-lead-fill:#EBE7DE;}
+:root:not([data-theme]):not([data-tc-classic])[data-accent="silver"],[data-theme=thermocline]:not([data-mode=light]):not([data-mode=dark])[data-accent="silver"]{--tc-lead:#526162;--tc-on-lead:#EBE7DE;--tc-link:#526162;--tc-spark:#AE6B00;--tc-lead-fill:#526162;--tc-on-lead-fill:#EBE7DE;}
+}
+
+/* Motion: reduced-motion wins over inherited and explicit (element-level) setups. */
+@media (prefers-reduced-motion:reduce){:root,:root *{--tc-dur-micro:0ms !important;--tc-dur:0ms !important;--tc-dur-large:0ms !important}}
+:where(:root:not([data-tc-classic])) body{background:var(--tc-bg);color:var(--tc-text);font-family:var(--tc-font-ui);font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+:where(:root:not([data-tc-classic])) :is(h1,h2,h3){font-weight:500;letter-spacing:-0.025em;line-height:1.1}
+:where(:root:not([data-tc-classic])) a{color:var(--tc-link)}
+.tc-mono,:where(:root:not([data-tc-classic])) code{font-family:var(--tc-font-mono);font-variant-numeric:tabular-nums}
+.tc-label{font:500 11px/1.4 var(--tc-font-mono);text-transform:uppercase;letter-spacing:0.12em;color:var(--tc-text-3)}
+
+/* Solid accent components. Keep tint for links/focus, fill and on-fill for controls. */
+:where(.tc-button-primary,.tc-chip[aria-selected=true],.tc-chip[aria-pressed=true],.tc-bubble,.tc-send){
+  background-color:var(--tc-lead-fill);color:var(--tc-on-lead-fill)
+}
+
+/* v1.3: the Dark canvas is flat #000000 again and carries no blooms. The class stays as a
+   harmless no-op so existing markup keeps working; Light paper effects stay with the host. */
+.tc-depth{}
+
+/* Halo colored fills only (v1.4, 25%): the user bubble, primary/send buttons, selected chips and
+   identity discs. Never on text, never on neutral cards/glass/popovers/dialogs, never inside a
+   haloed element or neutral glass. .tc-halo stays for an app's own colored fill; an identity disc
+   supplies its own halo color. */
+@property --_tc-halo{syntax:"*";inherits:false}
+:where(.tc-halo,.tc-glass,:focus-visible){--_tc-halo:initial}
+:where(.tc-halo,.tc-button-primary,.tc-chip[aria-selected=true],.tc-chip[aria-pressed=true],.tc-bubble,.tc-send,.tc-identity){
+  --_tc-halo:0 0 var(--tc-halo-radius) color-mix(in oklab,var(--tc-halo-color,var(--tc-lead)) var(--tc-halo-strength,0%),transparent)
+}
+:where(.tc-halo,.tc-glass,.tc-button-primary,.tc-chip[aria-selected=true],.tc-chip[aria-pressed=true],.tc-bubble,.tc-send,.tc-identity) :where(.tc-halo,.tc-button-primary,.tc-chip[aria-selected=true],.tc-chip[aria-pressed=true],.tc-bubble,.tc-send,.tc-identity){
+  --_tc-halo:initial
+}
+:where(.tc-halo,.tc-button-primary,.tc-chip[aria-selected=true],.tc-chip[aria-pressed=true],.tc-bubble,.tc-send,.tc-identity){box-shadow:var(--_tc-halo,none)}
+/* Neutral surfaces never glow in Dark, even with an explicit .tc-halo (his call, v1.3). */
+.tc-glass{--_tc-halo:0 0 transparent}
+.tc-identity{display:inline-grid;place-items:center;border:1px solid var(--tc-line);border-radius:var(--tc-r-full);
+  inline-size:var(--tc-disc-size,40px);block-size:var(--tc-disc-size,40px);box-sizing:border-box;
+  background-color:var(--tc-disc-color,var(--tc-disc-crown));color:var(--tc-disc-on);
+  --tc-halo-color:var(--tc-disc-color,var(--tc-disc-crown))}
+.tc-identity[data-series=crown],.tc-identity[data-series=link]{--tc-disc-color:var(--tc-disc-crown)}
+.tc-identity[data-series=green]{--tc-disc-color:var(--tc-success)}
+.tc-identity[data-series=gold]{--tc-disc-color:var(--tc-disc-gold)}
+.tc-identity[data-series=chestnut]{--tc-disc-color:var(--tc-disc-chestnut)}
+.tc-identity[data-series=plum]{--tc-disc-color:var(--tc-plum)}
+.tc-identity[data-series=cheek]{--tc-disc-color:var(--tc-warm)}
+
+/* Focus ring */
+:where(:root:not([data-tc-classic])) :focus-visible{outline:none;box-shadow:0 0 0 1px var(--tc-lead),0 0 0 4px color-mix(in srgb,var(--tc-lead) 22%,transparent),var(--_tc-halo,0 0 transparent)}
+
+/* Glass: one layer at a time, never nested */
+.tc-glass{background:var(--tc-glass-bg);-webkit-backdrop-filter:var(--tc-glass-filter);backdrop-filter:var(--tc-glass-filter);
+  border:1px solid var(--tc-glass-border);box-shadow:var(--tc-glass-hi),var(--tc-e2),var(--_tc-halo,0 0 transparent);border-radius:var(--tc-r-md)}
+.tc-glass .tc-glass{-webkit-backdrop-filter:none;backdrop-filter:none}
+
+/* Lateral line divider: five pores then a hairline. Add .tc-spark-dot to tint the last pore. */
+.tc-lateral{display:flex;align-items:center;gap:8px;height:8px;margin:var(--tc-s-5) 0}
+.tc-lateral::before{content:"";width:30px;height:4px;flex:none;
+  background:radial-gradient(circle at center,var(--tc-text-3) 1.5px,transparent 2px) 0 50%/6px 4px repeat-x}
+.tc-lateral::after{content:"";flex:1;height:1px;background:var(--tc-line-strong)}
+.tc-lateral.tc-spark-dot::before{background:
+  radial-gradient(circle at center,var(--tc-spark) 1.5px,transparent 2px) 24px 50%/6px 4px no-repeat,
+  radial-gradient(circle at center,var(--tc-text-3) 1.5px,transparent 2px) 0 50%/6px 4px repeat-x}
+
+/* Finch bars: 2px on, 2px off. Track by default; child <i style="--p:60%"> fills in lead. */
+.tc-bars{position:relative;height:8px;border-radius:var(--tc-r-xs);
+  background:repeating-linear-gradient(90deg,var(--tc-bar) 0 2px,transparent 2px 4px)}
+.tc-bars>i{position:absolute;inset:0 auto 0 0;width:var(--p,0%);transition:width var(--tc-dur-large) var(--tc-ease-enter);
+  background:repeating-linear-gradient(90deg,var(--tc-lead) 0 2px,transparent 2px 4px)}
+.tc-bars.tc-hatch{height:100%}
+
+/* Wash and grain are invisible on the OLED dark canvas. */
+.tc-wash{background:linear-gradient(180deg,var(--tc-wash),transparent 45%),var(--tc-bg)}
+
+/* Grain: 2.5% noise, background layers only. Parent needs position:relative. */
+.tc-grain{position:relative}
+.tc-grain::after{content:"";position:absolute;inset:0;pointer-events:none;opacity:var(--tc-grain-opacity,0.025);
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")}
+
+/* Elevation helpers and motion */
+.tc-e1{box-shadow:var(--tc-e1)}.tc-e2{box-shadow:var(--tc-e2)}.tc-e3{box-shadow:var(--tc-e3)}
+.tc-enter{animation:tc-in var(--tc-dur) var(--tc-ease-enter) both}
+.tc-exit{animation:tc-out var(--tc-dur) var(--tc-ease-exit) both}
+@keyframes tc-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes tc-out{from{opacity:1}to{opacity:0;transform:translateY(8px)}}
+
+/* Transparency: solid surface-1 + hairline instead of blur. */
+@media (prefers-reduced-transparency:reduce){.tc-glass,.tc-glass .tc-glass{background:var(--tc-surface-1);-webkit-backdrop-filter:none;backdrop-filter:none;border-color:var(--tc-line-strong);box-shadow:var(--tc-e2),var(--_tc-halo,0 0 transparent)}}

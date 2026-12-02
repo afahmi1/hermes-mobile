@@ -1,8 +1,10 @@
+import http.client
 import json
 import os
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import closing
@@ -136,6 +138,28 @@ class RunningAgentTests(unittest.TestCase):
         [cron] = self.running(jobs={"jobs": [job], "live": [{"profile": "default", "job_id": "job"}]})
         self.assertEqual((cron["kind"], cron["model"], cron["provider"]), ("cron", "test/cron", "test"))
 
+    def test_cron_without_a_job_model_runs_on_the_bots_cron_model_not_its_chat_model(self):
+        (self.home / "config.yaml").write_text(
+            "model:\n  default: test/chat\n  provider: chat\n"
+            "cron:\n  catch_up_missed: true  # a comment after a value\n\n"
+            "  model: test/cheap\n  model_provider: cheap\n  nested:\n    model: wrong\nterminal:\n  backend: local\n")
+        jobs = {"jobs": [{"profile": "default", "id": "job"}], "live": [{"profile": "default", "job_id": "job"}]}
+        [cron] = self.running(jobs=jobs)
+        self.assertEqual((cron["kind"], cron["model"], cron["provider"]), ("cron", "test/cheap", "cheap"))
+
+    def test_cron_falls_back_to_the_chat_model_when_the_bot_sets_no_cron_model(self):
+        (self.home / "config.yaml").write_text(
+            "model:\n  default: test/chat\n  provider: chat\ncron:\n  catch_up_missed: true\n")
+        jobs = {"jobs": [{"profile": "default", "id": "job"}], "live": [{"profile": "default", "job_id": "job"}]}
+        [cron] = self.running(jobs=jobs)
+        self.assertEqual((cron["model"], cron["provider"]), ("test/chat", "chat"))
+
+    def test_a_job_with_its_own_model_ignores_the_bots_cron_model(self):
+        (self.home / "config.yaml").write_text("cron:\n  model: test/cheap\n  model_provider: cheap\n")
+        job = {"profile": "default", "id": "job", "model": "test/cron", "provider": "test"}
+        [cron] = self.running(jobs={"jobs": [job], "live": [{"profile": "default", "job_id": "job"}]})
+        self.assertEqual((cron["model"], cron["provider"]), ("test/cron", "test"))
+
 
 class ProviderTests(unittest.TestCase):
     def test_platform_report_from_previous_process_is_not_a_live_incident(self):
@@ -238,3 +262,60 @@ class ModelDefaultCacheTests(unittest.TestCase):
         self.assertNotIn(str(cfg), status_server._model_default_cache)
         cfg.write_text("model:\n  default: late\n  provider: p\n")
         self.assertEqual(status_server._model_default(cfg), ("late", "p"))
+
+
+class VendorRouteTests(unittest.TestCase):
+    """The server hands out exactly the two vendored Thermocline files and nothing else."""
+
+    @classmethod
+    def setUpClass(cls):
+        from http.server import ThreadingHTTPServer
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), status_server.Handler)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def get(self, path):
+        # http.client sends the path as given, so "../" is not tidied away before the server sees it.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("GET", path)
+            r = conn.getresponse()
+            return r.status, r.getheader("Content-Type"), r.read()
+        finally:
+            conn.close()
+
+    def test_serves_the_two_vendored_files_with_their_content_types(self):
+        vendor = Path(status_server.__file__).resolve().parent / "vendor" / "thermocline"
+        for name, ctype in (("thermocline.css", "text/css"), ("thermocline-picker.js", "text/javascript")):
+            code, got_type, body = self.get("/vendor/thermocline/" + name)
+            self.assertEqual(code, 200, name)
+            self.assertTrue(got_type.startswith(ctype), got_type)
+            self.assertEqual(body, (vendor / name).read_bytes())
+
+    def test_any_other_name_is_404(self):
+        for path in ("/vendor/thermocline/VENDORED.txt", "/vendor/thermocline/", "/vendor/thermocline",
+                     "/vendor/thermocline/nope.css", "/vendor/thermocline/thermocline.css/",
+                     "/vendor/thermocline/Thermocline.css", "/vendor/hermes_status_server.py"):
+            self.assertEqual(self.get(path)[0], 404, path)
+
+    def test_traversal_attempts_are_404(self):
+        for path in ("/vendor/thermocline/../hermes_status_server.py",
+                     "/vendor/thermocline/../../Tests/test_status.py",
+                     "/vendor/thermocline/..%2Fhermes_status_server.py",
+                     "/vendor/thermocline/%2e%2e/dashboard.html",
+                     "/vendor/thermocline/thermocline.css/../../dashboard.html",
+                     "/vendor/thermocline//etc/passwd"):
+            self.assertEqual(self.get(path)[0], 404, path)
+
+    def test_dashboard_loads_nothing_from_another_host(self):
+        html = self.get("/")[2].decode()
+        self.assertNotIn("http://", html.replace("http://www.w3.org/2000/svg", ""))
+        self.assertNotIn("https://", html)
+        css = self.get("/vendor/thermocline/thermocline.css")[2].decode()
+        self.assertNotIn("@import", css)
+        self.assertNotIn("googleapis", css)
