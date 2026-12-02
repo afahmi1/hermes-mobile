@@ -181,9 +181,12 @@ struct ChatScreen: View {
                         Button(chat.loadingOlder ? "Loading earlier messages…" : "Load earlier messages") {
                             follow = follow.applying(.read)
                             let anchor = chat.displayedItems.first?.id
+                            if let anchor { scroller.holdFirstRow(anchor) }
+                            let generation = scroller.navigationGeneration
                             Task {
                                 await chat.loadOlder()
-                                if let anchor { await bringIntoView(anchor, anchor: .top, proxy: proxy, animated: false) }
+                                guard generation == scroller.navigationGeneration else { return }
+                                if let anchor { proxy.scrollTo(anchor, anchor: .top) }
                             }
                         }
                         .font(HMDesign.metadata).frame(minHeight: HMDesign.touch).disabled(chat.loadingOlder)
@@ -218,6 +221,10 @@ struct ChatScreen: View {
             .scrollDismissesKeyboard(.interactively)
             .opacity(listShown || chat.displayedItems.isEmpty ? 1 : 0)
             .task(id: chat.sessionId) {
+                scroller.navigationChanged = { event in
+                    follow = follow.applying(event)
+                    if event == .navigate { landing?.cancel() }
+                }
                 scroller.onLanded = {
                     if !listShown { withAnimation(.easeOut(duration: 0.12)) { listShown = true } }
                 }
@@ -295,6 +302,9 @@ struct ChatScreen: View {
             .onDisappear {
                 landing?.cancel()
                 scroller.cancel()
+                scroller.navigationChanged = nil
+                scroller.swiftEnd = nil
+                scroller.onLanded = nil
                 chat.flushDraft()
                 if let sid = chat.sessionId { ChatSeen.mark(chat.profile + "|" + sid) }
             }
@@ -1208,9 +1218,13 @@ struct ChatScreen: View {
             .onGeometryChange(for: CGFloat?.self) { geometry in
                 let frame = geometry.frame(in: .scrollView)
                 let top = scroller.scrollView?.adjustedContentInset.top ?? 0
-                let tracked = follow == .reading && scroller.readingRow == item.id
+                let tracked = (follow == .reading && scroller.readingRow == item.id) || item.id == chat.displayedItems.first?.id
                 return tracked || (frame.minY <= top && frame.maxY >= top) ? frame.minY - top : nil
             } action: { top in
+                if item.id == chat.displayedItems.first?.id {
+                    scroller.firstRowTop = top
+                    if let top, top > 0 || top < -1, scroller.readingRow != item.id { return }
+                }
                 scroller.observeRow(item.id, top: top, holding: follow == .reading)
             }
             .id(item.id)
@@ -1259,11 +1273,11 @@ struct ChatScreen: View {
     /// Scrolls a row into view in a way iOS 27 honors: first move near it by its place in the list so the lazy stack
     /// draws it, then scrollTo(id) twice (the second after the rows around it have measured themselves).
     private func bringIntoView(_ itemID: String, anchor: UnitPoint, proxy: ScrollViewProxy, animated: Bool = true) async {
-        let generation = scroller.navigationGeneration
         if let index = chat.displayedItems.firstIndex(where: { $0.id == itemID }), chat.displayedItems.count > 1 {
             scroller.approach(fraction: Double(index) / Double(chat.displayedItems.count - 1))
-            await Task.yield()
         }
+        let generation = scroller.navigationGeneration
+        await Task.yield()
         guard generation == scroller.navigationGeneration else { return }
         proxy.scrollTo(itemID, anchor: anchor)
         try? await Task.sleep(for: .milliseconds(120))
@@ -4210,7 +4224,7 @@ struct ReadingPosition: ViewModifier {
                 } action: { _, geometry in
                     let gap = ChatLanding.gap(geometry)
                     let step = ChatLanding.step(from: track.geometry, to: geometry, following: followLatest,
-                                                userScrolling: userScrolling)
+                                                userScrolling: userScrolling || follow == .navigating || scroller?.animatingJump == true)
                     track.geometry = geometry
                     let far = gap > threshold
                     if far != farFromEnd { farFromEnd = far; if !far { away = false } }
@@ -4251,10 +4265,13 @@ struct ReadingPosition: ViewModifier {
                     if !Task.isCancelled { away = true }
                 }
                 .onScrollPhaseChange { _, phase in
+                    guard scroller?.animatingJump != true else { return }
                     userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
                     if phase == .tracking || phase == .interacting {
-                        scroller?.cancel()
-                        follow = follow.applying(.navigate)
+                        if follow != .navigating {
+                            scroller?.cancel()
+                            follow = follow.applying(.navigate)
+                        }
                     } else if phase == .idle {
                         follow = follow.applying(.finishNavigation(atEnd: atBottom && track.gap >= ChatLanding.snapPastEnd))
                     }

@@ -117,7 +117,7 @@ enum ChatLanding {
 enum TimelineFollow: Equatable {
     case following, reading, navigating
 
-    enum Event { case navigate, finishNavigation(atEnd: Bool), read, follow }
+    enum Event: Equatable { case navigate, finishNavigation(atEnd: Bool), read, follow }
 
     func applying(_ event: Event) -> Self {
         switch event {
