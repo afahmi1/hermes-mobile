@@ -454,8 +454,17 @@ def run(hermes_home: Path, port: int, profiles, profile_home, state_dir: Path | 
         cfg = yaml.safe_load((hermes_home / "config.yaml").read_text()) or {}
     except Exception:
         cfg = {}
-    auth = ((cfg.get("dashboard") or {}).get("basic_auth") or {})
-    has_login = bool(auth.get("username") and auth.get("password"))
+    auth = dict((cfg.get("dashboard") or {}).get("basic_auth") or {})
+    try:  # Hermes's .env wins over config.yaml, and it is where the hashed form usually lives
+        for line in (hermes_home / ".env").read_text().splitlines():
+            for field, name in (("username", "USERNAME"), ("password", "PASSWORD"), ("password_hash", "PASSWORD_HASH")):
+                if line.startswith("HERMES_DASHBOARD_BASIC_AUTH_%s=" % name):
+                    value = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if value:
+                        auth[field] = value
+    except (OSError, UnicodeError):
+        pass
+    has_login = bool(auth.get("username") and (auth.get("password") or auth.get("password_hash")))
     _check(r, "sign-in", OK if has_login else WARN,
            "Password sign-in is set up." if has_login else "No dashboard password; the phone can still pair with a code.",
            "" if has_login else "Pair instead: python Bridge/hermes_mobile_bridge.py --pair-code   (single use, enter it in the app)")
