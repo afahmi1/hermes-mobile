@@ -59,6 +59,16 @@ class TurnReplayTests(unittest.TestCase):
             self.assertEqual(cp["approvals"], [])
             self.assertEqual(cp["terminal"], {"event": "run.failed", "error": "lost worker"})
 
+    def test_checkpoint_preserves_only_pending_questions(self):
+        self.turn.push("clarify.request", request_id="answered", question="Already done?")
+        self.turn.push("clarify.resolved", request_id="answered")
+        self.turn.push("clarify.request", request_id="pending", question="Which branch?", execution_generation=3)
+        frame = decode(self.turn.replay(0, reset=True)[0][0])
+        self.assertEqual([("pending", "Which branch?", 3)], [(q["request_id"], q["question"], q["execution_generation"])
+                                                              for q in frame.get("questions", [])])
+        self.turn.push("run.completed", output="Done.")
+        self.assertEqual([], decode(self.turn.replay(0, reset=True)[0][0])["questions"])
+
     def test_reader_falling_behind_or_reconnecting_ahead_gets_current_watermark(self):
         # Simulate a slow connected reader after it consumed the first event.
         self.turn.push("status", text="Starting")

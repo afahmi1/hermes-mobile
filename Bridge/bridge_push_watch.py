@@ -114,6 +114,8 @@ class Lineage:
             first = self._rows(profile, "SELECT substr(content, 1, 300) AS content FROM messages WHERE session_id=? "
                                         "AND role='user' AND length(trim(content)) > 0 ORDER BY id LIMIT 1", (root,))
             title = bridge_push.short(first[0]["content"], 60) if first else None
+        if not seen:
+            return root, title  # a live segment may not have been committed to SQLite yet
         with self.lock:
             if len(self.cache) > 2000:
                 self.cache.clear()
@@ -176,7 +178,13 @@ class Watcher:
     def tick(self):
         """One pass over every bot. Never raises."""
         moved = False
-        for profile, home in sorted(self.homes().items()):
+        try:
+            self.pusher.resume_pending()
+            homes = self.homes()
+        except Exception as exc:
+            self.log("push watch: %s" % type(exc).__name__)
+            return
+        for profile, home in sorted(homes.items()):
             try:
                 moved |= self._scan(profile, home)
             except sqlite3.Error:
@@ -243,7 +251,7 @@ class Watcher:
         ended = {self._key(profile, conv) for conv in set(before) - set(current)}
         running = {self._key(profile, conv): at for conv, at in current.items()}
         for row in rows:
-            self._row(profile, row, now, before_keys)
+            self._row(profile, row, now, before_keys, running)
         self._settle(profile, now, ended, running, before)
         waiting = [[hold["row"]["id"], False] for (p, chat), hold in self.pending.items() if p == profile]
         waiting.extend([mid, False] for (p, chat), (_, _, mid) in self.tasks.items() if p == profile)
@@ -264,7 +272,7 @@ class Watcher:
         self.cursors[profile] = checkpoint
         return changed
 
-    def _row(self, profile, row, now, before_keys):
+    def _row(self, profile, row, now, before_keys, running=None):
         source = (row.get("source") or "").removeprefix("gateway:")
         if source in QUIET_SOURCES or row.get("session_hidden") or _is_delegate(row.get("model_config")):
             return
@@ -282,9 +290,21 @@ class Watcher:
                 # One that lands while an earlier turn is already running stays part of that turn.
                 self.tasks[(profile, chat)] = (at, row["session_id"], row["id"])
             elif kind in READ_KINDS and text:
+                key = (profile, chat)
+                # A second send can be written before we poll the first finished reply. Retire the
+                # first turn before replacing its candidate. A steer is not a new turn boundary.
+                hold = self.pending.get(key)
+                if kind != "steer" and hold:
+                    previous = hold["row"]
+                    written = previous.get("timestamp") or now
+                    live_since = (running or {}).get(chat)
+                    if ((hold["failed"] or previous.get("finish_reason") in ("stop", "end_turn", "length"))
+                            and (live_since is None or written < live_since)
+                            and not self.pusher.claimed(profile, chat, written)):
+                        self._announce(profile, chat, previous, hold, None, self.tasks.pop(key, None) is not None)
                 self.pusher.devices.mark_read(chat)  # the person wrote here: they have seen it
-                self.pending.pop((profile, chat), None)
-                self.last_text.pop((profile, chat), None)
+                self.pending.pop(key, None)
+                self.last_text.pop(key, None)
             return
         if row["role"] == "tool":
             # The turn is still working: an earlier final-looking row was not its last word.
@@ -325,17 +345,20 @@ class Watcher:
                 continue  # its turn still holds the lease: keep the newest final-looking row and wait
             if chat not in ended and now - hold["last_activity"] < QUIET:
                 continue
-            del self.pending[(p, chat)]
-            self.last_text.pop((p, chat), None)
             row = hold["row"]
             if self.pusher.claimed(profile, chat, row.get("timestamp") or now):
                 self.tasks.pop((profile, chat), None)
+                self.pending.pop((p, chat), None)
+                self.last_text.pop((p, chat), None)
                 continue  # a turn this bridge ran: announced already by Pusher.notify
             started = next((at for conv, at in before.items() if self._key(profile, conv) == chat), None)
-            task = self.tasks.pop((profile, chat), None)
+            task = self.tasks.get((profile, chat))
             finished = now if chat in ended else min(now, row.get("timestamp") or now)
             worked = max(0, int(finished - started)) if started else None
             self._announce(profile, chat, row, hold, worked, task is not None)
+            self.pending.pop((p, chat), None)
+            self.last_text.pop((p, chat), None)
+            self.tasks.pop((p, chat), None)
         for (p, chat), (at, session, mid) in list(self.tasks.items()):
             if p == profile and chat not in running and now - at >= TASK_WAIT:
                 del self.tasks[(p, chat)]  # the result started no reply: say it finished, on its own

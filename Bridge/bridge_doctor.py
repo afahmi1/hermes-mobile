@@ -153,7 +153,7 @@ def push_check(env=None, service=None, sign=None, readers=None) -> tuple[str, st
     source = push_env(env, service)
     have = [k for k in APNS_KEYS if (source.get(k) or "").strip()]
     if not have:
-        return WARN, "Push notifications are not configured (optional: replies still arrive while the app is open).", _push_fix()
+        return WARN, "Push notifications are not configured. Without an APNs key, alerts can only appear while the app is open or was just backgrounded.", _push_fix()
     if len(have) < len(APNS_KEYS):
         missing = ", ".join(k for k in APNS_KEYS if k not in have)
         return FAIL, "Push is half configured: %s missing, so push stays off." % missing, _push_fix()
