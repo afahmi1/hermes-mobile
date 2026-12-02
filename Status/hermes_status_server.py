@@ -871,6 +871,15 @@ def _refresh_providers(force):
 
 
 # ---------------------------------------------------------------- server
+# The only static files the server hands out: the two vendored Thermocline files. A request is served
+# only when its name is a key here, so no path the client sends is ever joined onto a directory.
+VENDOR_PREFIX = "/vendor/thermocline/"
+VENDOR_FILES = {
+    "thermocline.css": "text/css; charset=utf-8",
+    "thermocline-picker.js": "text/javascript; charset=utf-8",
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -887,6 +896,9 @@ class Handler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path in ("/", "/index.html"):
             return self.send(200, (HERE / "dashboard.html").read_bytes(), "text/html; charset=utf-8")
+        if path.startswith(VENDOR_PREFIX) and path[len(VENDOR_PREFIX):] in VENDOR_FILES:
+            name = path[len(VENDOR_PREFIX):]
+            return self.send(200, (HERE / "vendor" / "thermocline" / name).read_bytes(), VENDOR_FILES[name])
         if path == "/api/status":
             payload = full_status(force="refresh=providers" in query)
             return self.send(200, json.dumps(payload, default=str).encode(), "application/json")

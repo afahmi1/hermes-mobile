@@ -1,0 +1,9 @@
+Thermocline web files, copied (not linked) from ~/Design/thermocline/dist/.
+Source commit: 34a8a040ef75a5db3aa3edb373c3995d949ff54c (committed 2026-11-27)
+Vendored on: 2026-12-01
+Files:
+  thermocline-picker.js  byte-identical copy
+  thermocline.css        copy with one change: the first-line Google Fonts @import is removed,
+                         so the page makes no request to another host. The font stacks fall back to
+                         local fonts. The dashboard keeps its own system font stack.
+To update: copy both files again from dist/, delete the @import line, and edit this note.
