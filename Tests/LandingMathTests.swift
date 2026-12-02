@@ -111,6 +111,21 @@ struct LandingMathTests {
         var last = S.Action.wait
         for i in 0..<S.maxTicks { last = restless.observe(content: CGFloat(2000 + i * 10), offset: 0, end: 500) }
         check(restless.finished && last == .move(500), "gives up after maxTicks with a final move")
+        check(ChatLanding.restoredOffset(current: 500, measuredTop: 24, savedTop: -16,
+                                         minimum: 0, maximum: 1000) == 540, "restore partial row")
+        check(ChatLanding.restoredOffset(current: 20, measuredTop: -90, savedTop: -10,
+                                         minimum: -12, maximum: 1000) == -12, "clamp at inset")
+        let dragging = TimelineFollow.following.applying(.navigate)
+        check(dragging == .navigating, "touch interrupts following")
+        check(dragging.applying(.finishNavigation(atEnd: false)) == .reading, "release in history")
+        check(dragging.applying(.finishNavigation(atEnd: true)) == .following, "release at end")
+        check(TimelineFollow.reading.applying(.finishNavigation(atEnd: true)) == .reading, "ignore programmatic idle")
+        check(TimelineFollow.reading.applying(.follow) == .following, "explicit Latest")
+        check(TimelineFollow.following.applying(.finishNavigation(atEnd: false)) == .following,
+              "a finger lift that never began a gesture changes nothing")
+        check(TimelineFollow.reading.applying(.navigate) == .navigating, "a finger in history takes over too")
+        check(TimelineFollow.navigating.applying(.read) == .reading, "Load Earlier or a pin jump while dragging reads")
+        check(TimelineFollow.navigating.applying(.follow) == .following, "sending while dragging follows the reply")
         print("LandingMath: all checks passed")
     }
 }

@@ -331,6 +331,31 @@ class Delivery(unittest.TestCase):
                          [s[2]["aps"]["alert"]["body"] for s in self.sent])
         self.assertEqual("Frost could not finish", self.sent[1][2]["aps"]["alert"]["subtitle"])
 
+    def test_a_reply_that_says_nothing_is_not_pushed(self):
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "[SILENT]"})
+        self.assertEqual([], self.sent)
+        self.assertEqual(0, self.pusher.badge())
+        self.assertEqual("skipped", bridge_push.recent_decisions(self.journal)[-1]["outcome"])
+
+    def test_a_follow_up_in_the_same_chat_arrives_quietly(self):
+        # A reply, then the background result that lands seconds later: one buzz, both visible.
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "Plate B is printing."})
+        self.clock[0] += 11
+        self.pusher.announce(bridge_push.Alert("task", "frostbyte", "session-1", "frostbyte/session-1", "Plate J",
+                                               "Frost · background task finished", "Plate B finished.", "bg:9"))
+        first, second = self.sent[0][2]["aps"], self.sent[1][2]["aps"]
+        self.assertEqual(("default", "active"), (first.get("sound"), first["interruption-level"]))
+        self.assertEqual((None, "passive"), (second.get("sound"), second["interruption-level"]))
+        self.assertEqual(1, second["badge"])
+        self.assertIn("quietly", bridge_push.recent_decisions(self.journal)[-1]["reason"])
+        # An approval always breaks through, and a later reply makes a sound again.
+        self.pusher.notify(FakeTurn(), "approval.request", {"description": "Run rm -rf build?", "request_id": "r1"})
+        self.assertEqual(("default", "time-sensitive"),
+                         (self.sent[2][2]["aps"].get("sound"), self.sent[2][2]["aps"]["interruption-level"]))
+        self.clock[0] += bridge_push.FOLLOW_UP_QUIET
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "Done."})
+        self.assertEqual("default", self.sent[3][2]["aps"].get("sound"))
+
     def test_an_attached_stream_no_longer_holds_a_push_back(self):
         # The old rule trusted an open SSE socket as "watching". iOS keeps that socket open for minutes after it
         # suspends the app, so most finished replies never pushed.

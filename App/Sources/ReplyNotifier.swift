@@ -355,6 +355,39 @@ final class ReplyNotifier {
 }
 #endif
 
+/// Hermes's "say nothing" markers (`[SILENT]`, `NO_REPLY`): a turn with no news for the person ends on one. Hermes's
+/// own gateways drop such replies; nothing here should announce them either. Mirrors Bridge/bridge_silence.py.
+enum Silence {
+    static let markers: Set<String> = ["[SILENT]", "SILENT", "NO_REPLY", "NO REPLY", "[静默]", "静默", "[沉默]", "沉默"]
+
+    private static func canonical(_ text: String) -> String {
+        var t = String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.properties.generalCategory != .format }))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("```"), t.hasSuffix("```"), t.count >= 6 {
+            var inner = String(t.dropFirst(3).dropLast(3))
+            if let newline = inner.firstIndex(of: "\n") { inner = String(inner[inner.index(after: newline)...]) }
+            t = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        while t.count >= 2, t.hasPrefix("`"), t.hasSuffix("`") {
+            t = t.trimmingCharacters(in: CharacterSet(charactersIn: "`")).trimmingCharacters(in: .whitespaces)
+        }
+        t = t.uppercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .replacingOccurrences(of: "[ ", with: "[").replacingOccurrences(of: " ]", with: "]")
+        return t.trimmingCharacters(in: CharacterSet(charactersIn: "*_~.,;:!?。！？、 "))
+    }
+
+    /// True when a whole reply means "nothing to tell the person".
+    static func isSilent(_ text: String) -> Bool {
+        let whole = canonical(text)
+        if whole.isEmpty { return false }
+        if markers.contains(whole) { return true }
+        guard let first = text.split(whereSeparator: \.isNewline).first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+        else { return false }
+        let line = canonical(String(first))
+        return markers.contains { $0.hasPrefix("[") && line.hasPrefix($0) }
+    }
+}
+
 /// The first sentence of a reply as plain text, for a notification or widget line.
 enum Headline {
     static func of(_ markdown: String, limit: Int = 160) -> String? {

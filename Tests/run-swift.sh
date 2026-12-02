@@ -8,7 +8,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/hermes-swift-suites.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 export CFFIXED_USER_HOME="$out/test-home"
 mkdir -p "$CFFIXED_USER_HOME"
-lib=(App/Sources/{API,AppModel,InboxCache,ChatModel,KawaiiFilter,Management,ManagementAPI,Models,Projects,StatusModel,RecentModels,StreamRecovery,Workspaces,MediaStaging,ReplyNotifier,Changelog,SentPreviews,DemoServer,DraftMirror,ChatLanding,PasteEdit,BackgroundUploads,MediaFormats,PhotoExtras,SharedInbox,ShareIntake}.swift)
+lib=(App/Sources/{API,AppModel,InboxCache,ChatModel,KawaiiFilter,Management,ManagementAPI,Models,Projects,StatusModel,RecentModels,StreamRecovery,Workspaces,MediaStaging,ReplyNotifier,Changelog,SentPreviews,DemoServer,DraftMirror,ChatLanding,ScrollDiagnostics,PasteEdit,BackgroundUploads,MediaFormats,PhotoExtras,SharedInbox,ShareIntake}.swift)
 for source in Tests/*Tests.swift; do
   suite=$(basename "$source" Tests.swift)
   [[ "$suite" == MediaImport || "$suite" == PixelSprites ]] && continue

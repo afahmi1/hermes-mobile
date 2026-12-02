@@ -1,6 +1,6 @@
 # Prometheus privacy policy
 
-Last updated: November 30, 2026
+Last updated: December 1, 2026
 
 Prometheus is an iPhone app for talking to Hermes Agent, an AI agent you run on your own computer. This policy explains what the app does with your information.
 
@@ -22,6 +22,10 @@ When you sign in to your gateway, Prometheus sends it:
 Everything goes over an encrypted HTTPS connection to the address you enter. Prometheus asks you to agree to this before you first sign in.
 
 Your Hermes gateway then decides what to send to AI model providers. That is set up in Hermes, on your computer, not in this app.
+
+## Scroll diagnostics
+
+If you turn on "Share scroll diagnostics with your Mac" (Settings > Diagnostics), Prometheus sends your gateway a small report when you leave the app: how many times you scrolled chats, how often the app moved the list itself and why, how often the list jumped unexpectedly, the app version, the iPhone model family (for example iPhone17,1), the iOS version and iOS's own scroll-smoothness figure. It contains no messages, chat names or other content, and it goes only to your gateway, never to us or anyone else. The setting is on by default in TestFlight builds and off in App Store installs, and you can turn it off at any time.
 
 ## What stays on your iPhone
 

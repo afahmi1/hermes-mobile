@@ -12,6 +12,8 @@ chat) only shows up in Hermes's own database, so this polls it, read-only, every
   always wins over a final-looking row.
 - Background work reports back as a user row of display_kind `process_complete` or `async_delegation_complete`
   that starts a new turn. That turn's reply is announced as a finished long task (the "tasks" category).
+- A reply that is only Hermes's "say nothing" marker (`[SILENT]`, `NO_REPLY`, see bridge_silence) is not
+  announced: a background job checking in with no news is not news.
 - Replies in subagent, tool and messaging-platform sessions are not announced: a subagent reports into its
   parent chat, and Telegram, Discord or iMessage already told the person.
 - A person writing in a chat (anywhere) means they have read it, so it stops counting toward the badge.
@@ -29,6 +31,7 @@ import threading
 import time
 
 import bridge_push
+import bridge_silence
 
 FINAL_REASONS = ("stop", "verification_required", "end_turn", "length")
 # Sessions whose replies are someone else's to announce.
@@ -375,4 +378,5 @@ class Watcher:
         bot = self.pusher._bot(profile)
         title = self.lineage.title(profile, session) or bot
         return bridge_push.Alert(kind, profile, session, chat, title, bridge_push.subtitle_for(kind, bot, worked),
-                                 bridge_push.first_line(text) or bridge_push.FALLBACK[kind], key, origin)
+                                 bridge_push.first_line(text) or bridge_push.FALLBACK[kind], key, origin,
+                                 silent=kind in ("reply", "task") and bridge_silence.is_silent(text))

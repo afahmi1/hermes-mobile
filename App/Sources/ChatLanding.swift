@@ -3,6 +3,11 @@ import Foundation
 /// Where the transcript sits relative to its newest message, and when the list must move to stay there.
 /// Kept free of SwiftUI so the Swift suites can test the arithmetic (`Tests/LandingMathTests.swift`).
 enum ChatLanding {
+    static func restoredOffset(current: CGFloat, measuredTop: CGFloat, savedTop: CGFloat,
+                               minimum: CGFloat, maximum: CGFloat) -> CGFloat {
+        min(maximum, max(minimum, current + measuredTop - savedTop))
+    }
+
     /// The parts of SwiftUI's `ScrollGeometry` the landing needs. `container` is the visible band between the
     /// header and the message box; `offset` is measured from under the header, so the band starts at
     /// `offset + insetTop`.
@@ -106,5 +111,22 @@ enum ChatLanding {
         // below it. Following the newest message means it stays on the band's bottom edge.
         if let old, abs(old.container - new.container) > 0.5, abs(gap) > 0.5 { step.snap = true }
         return step
+    }
+}
+
+enum TimelineFollow: Equatable {
+    case following, reading, navigating
+
+    enum Event: Equatable { case navigate, finishNavigation(atEnd: Bool), read, follow }
+
+    func applying(_ event: Event) -> Self {
+        switch event {
+        case .navigate: return .navigating
+        case .finishNavigation(let atEnd):
+            guard self == .navigating else { return self }
+            return atEnd ? .following : .reading
+        case .read: return .reading
+        case .follow: return .following
+        }
     }
 }

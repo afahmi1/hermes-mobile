@@ -11,6 +11,8 @@ import os
 import re
 from pathlib import Path
 
+import bridge_silence
+
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".heics", ".tif", ".tiff", ".bmp", ".avif", ".dng"}
 _KIND = {"image": IMAGE_EXT,
          "video": {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".3gp", ".qt"},
@@ -780,6 +782,8 @@ def project_timeline_message(message, roots=None, assistant_roots=()):
         calls = _tool_calls(message.get("tool_calls"))
         if calls:
             row["tool_calls"] = calls
+        # Hermes's "say nothing" marker is a delivery decision, not words for the person (bridge_silence).
+        shown = "" if bridge_silence.is_silent(shown) else bridge_silence.strip_trailing(shown)
         if shown:
             row["content"] = shown
         elif not calls and not media:

@@ -2564,7 +2564,8 @@ final class ChatModel {
             runtimeNotice = nil
             completedTick += 1
             let replyText = answeredItem.flatMap { items.indices.contains($0) ? items[$0].text : nil } ?? ""
-            notify(.reply, detail: Headline.of(replyText))
+            // A turn that ended on Hermes's "say nothing" marker has nothing to announce.
+            if !Silence.isSilent(replyText) { notify(.reply, detail: Headline.of(replyText)) }
             return true
         case "run.failed", "error":
             confirmedPrimary = true

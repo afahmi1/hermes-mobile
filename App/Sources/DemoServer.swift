@@ -86,6 +86,18 @@ final class DemoURLProtocol: URLProtocol {
             return respond(200, ["epoch": "demo", "sequence": 3, "gap": false, "pending": DemoMode.approval,
                                  "rows": rows.filter { ($0["seq"] as? Int ?? 0) > after }])
         }
+        #if DEBUG
+        if method == "GET", path == "/m/chat/default/\(DemoMode.chatID)/media/scroll-sample",
+           let directory = UserDefaults.standard.string(forKey: "HMDemoDir"),
+           let data = FileManager.default.contents(atPath: directory + "/sample.jpeg"),
+           let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                          headerFields: ["Content-Type": "image/jpeg"]) {
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        #endif
         let parts = path.split(separator: "/").map(String.init)
         let body: Any?
         switch (method, parts.first == "m" ? Array(parts.dropFirst()) : parts) {
