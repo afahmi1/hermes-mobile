@@ -37,6 +37,7 @@ struct ChatScreen: View {
     @State private var includeProjectContext = false
     @State private var follow: TimelineFollow = .following
     private var followLatest: Bool { follow == .following }
+    @State private var heldTailID: String?
     /// Points above the newest message (from `ReadingPosition`), and how many rows arrived while you were up there.
     /// Scrolled far enough above the newest message to show the Latest button. A Bool on purpose: a distance that
     /// changes every scroll frame would rebuild this whole (possibly thousand-message) screen 60 times a second.
@@ -168,7 +169,12 @@ struct ChatScreen: View {
                 // Older history is lazy; the newest messages are drawn eagerly. Opening a chat lands on its end, and
                 // on iOS 27 the lazy stack could sit there without drawing anything (SwiftUI still laying out the top
                 // of the chat): a blank chat until you scrolled. Rows that are always drawn can't be missing.
-                let tailStart = max(0, chat.displayedItems.count - Self.eagerTail)
+                let items = chat.displayedItems
+                // Moving an existing row between these stacks destroys its SwiftUI identity.
+                // While reading, append new rows below the original eager group.
+                let tailStart = heldTailID.flatMap { id in items.firstIndex { $0.id == id } }
+                    ?? max(0, items.count - Self.eagerTail)
+                let tailEnd = min(items.count, tailStart + Self.eagerTail)
                 VStack(spacing: HMDesign.medium) {
                 LazyVStack(spacing: HMDesign.medium) {
                     if staleNote, let saved = chat.cachedAt {
@@ -194,10 +200,15 @@ struct ChatScreen: View {
                     if chat.displayedItems.isEmpty && !chat.isLoading {
                         emptyState.padding(.vertical, HMDesign.section)
                     }
-                    ForEach(chat.displayedItems[..<tailStart]) { item in messageRow(item) }
+                    ForEach(items[..<tailStart]) { item in messageRow(item) }
                 }
                 VStack(spacing: HMDesign.medium) {
-                    ForEach(chat.displayedItems[tailStart...]) { item in messageRow(item) }
+                    ForEach(items[tailStart..<tailEnd]) { item in messageRow(item) }
+                    if tailEnd < items.count {
+                        LazyVStack(spacing: HMDesign.medium) {
+                            ForEach(items[tailEnd...]) { item in messageRow(item) }
+                        }
+                    }
                     if !backgroundTasks.isEmpty {
                         // Like the desktop: each subagent is a card you can open and watch.
                         VStack(alignment: .leading, spacing: 8) {
@@ -217,6 +228,14 @@ struct ChatScreen: View {
                 // Tight at the bottom: the newest line sits just above the working row or the message box.
                 .padding(.top, 12).padding(.bottom, 4)
                 .background(ScrollViewFinder(scroller: scroller))
+            }
+            .onChange(of: follow) { old, new in
+                if new == .following {
+                    heldTailID = nil
+                } else if old == .following {
+                    let items = chat.displayedItems
+                    heldTailID = items.suffix(Self.eagerTail).first?.id
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .opacity(listShown || chat.displayedItems.isEmpty ? 1 : 0)
