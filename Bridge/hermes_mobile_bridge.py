@@ -157,18 +157,50 @@ def env_value(path, key):
     return val  # last one wins, like dotenv
 
 
-def basic_auth():
+def _dashboard_login(key):
+    """One field of Hermes's dashboard login, resolved the way Hermes resolves it: its .env wins over
+    config.yaml, and a blank value there counts as unset."""
+    env = {"username": "USERNAME", "password": "PASSWORD", "password_hash": "PASSWORD_HASH"}[key]
+    value = env_value(HERMES / ".env", "HERMES_DASHBOARD_BASIC_AUTH_" + env)
+    if value:
+        return value
     try:
         text = (HERMES / "config.yaml").read_text()
     except (OSError, UnicodeError):
         text = ""  # no readable config means no password login, not a dropped connection
     m = re.search(r"^dashboard:\n(?:[ \t]+.*\n)*?[ \t]+basic_auth:\n((?:[ \t]{4,}.*\n)+)", text, re.M)
-    block = m.group(1) if m else ""
+    mm = re.search(r"^\s+%s:\s*(.+)$" % key, m.group(1) if m else "", re.M)
+    return mm.group(1).strip().strip('"').strip("'") if mm else ""
 
-    def get(k):
-        mm = re.search(r"^\s+%s:\s*(.+)$" % k, block, re.M)
-        return mm.group(1).strip().strip('"').strip("'") if mm else ""
-    return get("username"), get("password")
+
+def basic_auth():
+    """(username, password) the phone signs in with: Hermes's dashboard login. The password is "" when Hermes
+    keeps only its hash (see basic_auth_hash)."""
+    return _dashboard_login("username"), _dashboard_login("password")
+
+
+def basic_auth_hash():
+    """The dashboard password as Hermes stores it when no plain text is kept (`scrypt$n$r$p$salt$digest`).
+    Hermes recommends this form, and a plain-text password makes its dashboard plugin hash at every start
+    (slow enough on a cold boot to cost a gateway start). Password sign-in used to need the plain text."""
+    return _dashboard_login("password_hash")
+
+
+def scrypt_matches(password, encoded):
+    """Constant-time check of `password` against Hermes's `scrypt$n$r$p$<salt b64>$<digest b64>`.
+    False for anything malformed. Mirrors `_verify_password` in Hermes's plugins/dashboard_auth/basic."""
+    try:
+        scheme, n, r, p, salt, digest = str(encoded).split("$")
+        n, r, p = int(n), int(r), int(p)
+        salt, digest = base64.b64decode(salt), base64.b64decode(digest)
+        # A power of two, and small enough that a mangled config can't ask for gigabytes.
+        if scheme != "scrypt" or n <= 1 or n & (n - 1) or n > 2 ** 17 or not 0 < r <= 16 or not 0 < p <= 4 or not digest:
+            return False
+        actual = hashlib.scrypt(str(password).encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=len(digest),
+                                maxmem=2 ** 28)
+    except (ValueError, TypeError, OverflowError, MemoryError):
+        return False
+    return hmac.compare_digest(actual, digest)
 
 
 def model_default(cfg):
@@ -3863,12 +3895,14 @@ class H(BaseHTTPRequestHandler):
                 return self.send(429, {"error": "Too many attempts. Wait a minute."})
         d = self.json_body()
         user, pw = basic_auth()
+        hashed = "" if pw else basic_auth_hash()  # a plain-text password wins, as it does in Hermes
+        given = str(d.get("password", ""))
         with LOGIN_GATE:  # one check at a time: parallel requests can't multiply the guess rate
             with FAILS_LOCK:
                 if time.time() < f["until"]:
                     return self.send(429, {"error": "Too many attempts. Wait a minute."})
-            ok = (bool(pw) and hmac.compare_digest(str(d.get("username", "")).encode(), user.encode())
-                  and hmac.compare_digest(str(d.get("password", "")).encode(), pw.encode()))
+            ok = (bool(pw or hashed) and hmac.compare_digest(str(d.get("username", "")).encode(), user.encode())
+                  and (hmac.compare_digest(given.encode(), pw.encode()) if pw else scrypt_matches(given, hashed)))
             if not ok:
                 time.sleep(0.6)
                 with FAILS_LOCK:

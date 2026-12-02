@@ -250,6 +250,57 @@ class RequestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(bridge, "HERMES", Path(tmp)):
             self.assertFalse(any(bridge.basic_auth()))
 
+    def hashed(self, password, n=2 ** 14):
+        import base64, hashlib
+        salt = b"0123456789abcdef"
+        digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=8, p=1, dklen=32, maxmem=2 ** 26)
+        return "scrypt$%d$8$1$%s$%s" % (n, base64.b64encode(salt).decode(), base64.b64encode(digest).decode())
+
+    def login(self, home, username, password):
+        request = Request("/m/login")
+        request.command = "POST"
+        request.json_body = lambda: {"username": username, "password": password, "device": "iPhone"}
+        with patch.object(bridge, "HERMES", home), patch.object(bridge.time, "sleep", lambda s: None), \
+                patch.object(bridge, "make_token", return_value="token"), patch.object(bridge, "FAILS", {}):
+            request.login()
+        return request.status()
+
+    def test_sign_in_works_when_hermes_keeps_only_a_password_hash(self):
+        """Hermes recommends storing the dashboard password as a hash. Password sign-in from the phone used to
+        need the plain text, so following that advice locked the phone out of sign-in by password."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "config.yaml").write_text(
+                "dashboard:\n  basic_auth:\n    password: ''\n    password_hash: '%s'\n    username: admin\n"
+                "  public_url: https://mac.example\nmodel:\n  default: x\n" % self.hashed("correct horse"))
+            with patch.object(bridge, "HERMES", home):
+                self.assertEqual(("admin", ""), bridge.basic_auth())
+            self.assertEqual(200, self.login(home, "admin", "correct horse"))
+            self.assertEqual(401, self.login(home, "admin", "wrong horse"))
+            self.assertEqual(401, self.login(home, "root", "correct horse"))
+            self.assertEqual(401, self.login(home, "admin", ""))
+
+    def test_hermes_env_file_wins_over_config_like_it_does_in_hermes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "config.yaml").write_text("dashboard:\n  basic_auth:\n    password: old\n    username: admin\n")
+            self.assertEqual(200, self.login(home, "admin", "old"))
+            (home / ".env").write_text("OTHER=1\nHERMES_DASHBOARD_BASIC_AUTH_PASSWORD=\n"
+                                       "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH='%s'\n" % self.hashed("from env"))
+            bridge._MTIME_CACHE.clear()
+            # A blank value in .env is unset, so the config's plain text still wins over a hash.
+            self.assertEqual(200, self.login(home, "admin", "old"))
+            (home / "config.yaml").write_text("dashboard:\n  basic_auth:\n    password: ''\n    username: admin\n")
+            self.assertEqual(200, self.login(home, "admin", "from env"))
+            self.assertEqual(401, self.login(home, "admin", "old"))
+
+    def test_a_mangled_hash_never_matches(self):
+        good = self.hashed("pw")
+        self.assertTrue(bridge.scrypt_matches("pw", good))
+        for bad in ("", "pw", "scrypt$16384$8$1$only-four", good.replace("scrypt", "bcrypt"), good.replace("$16384$", "$16383$"),
+                    good.replace("$16384$", "$%d$" % 2 ** 30), good.rsplit("$", 1)[0] + "$", None, 7):
+            self.assertFalse(bridge.scrypt_matches("pw", bad), repr(bad)[:40])
+
 
 if __name__ == "__main__":
     unittest.main()
