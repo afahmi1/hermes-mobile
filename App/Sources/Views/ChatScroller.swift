@@ -125,7 +125,9 @@ final class ChatScroller {
                                                     measuredTop: top, savedTop: readingTop,
                                                     minimum: -scrollView.adjustedContentInset.top,
                                                     maximum: end(scrollView))
-            if move(scrollView, to: offset, as: .restore) { ScrollDiagnostics.shared.restored(drift: Double(top - readingTop)) }
+            // Under half a point, not the landing tolerance: content shrinking a point a frame above the reader (a row
+            // collapsing, a reply re-measuring) otherwise walked the row 2 pt and snapped it back, a visible twitch.
+            if move(scrollView, to: offset, as: .restore, tolerance: 0.4) { ScrollDiagnostics.shared.restored(drift: Double(top - readingTop)) }
         } else if !holding || readingRow == nil {
             readingRow = id
             readingTop = top
@@ -180,8 +182,9 @@ final class ChatScroller {
     }
 
     @discardableResult
-    private func move(_ s: UIScrollView, to y: CGFloat, as reason: ScrollDiagnostics.Move) -> Bool {
-        guard abs(s.contentOffset.y - y) > ChatLanding.Settler.tolerance else { return false }
+    private func move(_ s: UIScrollView, to y: CGFloat, as reason: ScrollDiagnostics.Move,
+                      tolerance: CGFloat = ChatLanding.Settler.tolerance) -> Bool {
+        guard abs(s.contentOffset.y - y) > tolerance else { return false }
         note(reason)
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "HMLogGeo") {
