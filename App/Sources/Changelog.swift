@@ -42,11 +42,16 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 84, items: [
+            .fix("Chat stays put when a row above you changes height"),
+            .fix("Replies you asked for always make a sound"),
+            .fix("Chats recover faster while Hermes restarts"),
+        ]),
         WhatsNewRelease(build: 83, items: [
             .fix("Keep control of scrolling while a reply streams"),
             .fix("Notifications skip empty check-ins"),
             .fix("A quick follow-up in the same chat arrives quietly"),
-            WhatsNewItem(symbol: "chart.bar.xaxis", text: "Optional scroll diagnostics, sent only to your Mac"),
+            WhatsNewItem(symbol: "chart.bar.xaxis", text: "Scroll diagnostics go only to your Mac. Turn off in Settings"),
         ]),
         WhatsNewRelease(build: 82, items: [
             .fix("Get separate alerts for replies, approvals, and questions"),

@@ -18,7 +18,7 @@ import hermes_mobile_bridge as bridge
 
 def report(**over):
     base = {"v": 1, "version": "1.0.3", "build": "81", "os": "27.2", "model": "iPhone17,1", "visits": 4,
-            "gestures": 50, "fights": 0, "jumps": 1, "restore": [30, 4, 1, 0],
+            "gestures": 50, "fights": 0, "jumps": 1, "lost": 2, "restore": [30, 4, 1, 0],
             "moves": {"land": 6, "settle": 20, "restore": 35}, "hitch_ratio": 3.21}
     base.update(over)
     return base
@@ -34,16 +34,19 @@ class Validation(unittest.TestCase):
     def test_bad_reports_are_refused(self):
         for bad in (report(v=2), report(gestures=-1), report(gestures=True), report(moves={"teleport": 1}),
                     report(restore=[1, 2, 3]), report(model="x" * 80), report(version="1.0\n3"),
-                    report(hitch_ratio="fast"), report(fights=10 ** 9), [], "report"):
+                    report(hitch_ratio="fast"), report(fights=10 ** 9), report(id="x y"), report(lost=-3), [], "report"):
             self.assertIsNone(diag.clean(bad), repr(bad)[:60])
 
     def test_summary_per_build_with_rates(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "d" / "scroll.jsonl"
-            self.assertTrue(diag.store(path, report(build="80", jumps=6, restore=[10, 5, 4, 2]), "dev1abcdef", now=100))
-            self.assertTrue(diag.store(path, report(), "dev1abcdef", now=200))
-            self.assertTrue(diag.store(path, report(hitch_ratio=None), "dev1abcdef", now=300))
-            self.assertFalse(diag.store(path, report(v=0), "dev1", now=400))
+            self.assertTrue(diag.store(path, report(build="80", jumps=6, restore=[10, 5, 4, 2]), now=100))
+            self.assertTrue(diag.store(path, report(id="report-0001"), now=200))
+            self.assertTrue(diag.store(path, report(id="report-0001"), now=250))  # sent again: counted once
+            self.assertTrue(diag.store(path, report(hitch_ratio=None, lost=None), now=300))  # an older build
+            self.assertFalse(diag.store(path, report(v=0), now=400))
+            self.assertEqual(3, len(diag.read(path)))
+            self.assertFalse(any("device" in e for e in diag.read(path)), "nothing that names the phone is kept")
             self.assertEqual(0o600, stat.S_IMODE(path.stat().st_mode))
             rows = diag.summarize(diag.read(path))
             self.assertEqual(["1.0.3 (81)", "1.0.3 (80)"], [r["build"] for r in rows])
@@ -56,13 +59,14 @@ class Validation(unittest.TestCase):
             text = diag.render(rows)
             self.assertIn("unexplained jumps 2 (2.00 per 100 gestures)", text)
             self.assertIn("iOS scroll hitches: 3.21 ms/s", text)
+            self.assertIn("reader's row replaced under them 2", text)
             self.assertIn("No scroll diagnostics yet", diag.render([]))
 
     def test_the_file_stays_small(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(diag, "MAX_BYTES", 2000):
             path = Path(tmp) / "scroll.jsonl"
             for i in range(40):
-                diag.store(path, report(visits=i), "dev1", now=i)
+                diag.store(path, report(visits=i), now=i)
             self.assertLess(path.stat().st_size, 2600)
             self.assertEqual(39, diag.read(path)[-1]["visits"])
 
@@ -96,7 +100,42 @@ class HTTPDiagnostics(unittest.TestCase):
         self.assertEqual((200, {"ok": True}), self.req("POST", "/m/diagnostics/scroll", report(), token=self.token))
         stored = diag.read(self.state / "diagnostics" / "scroll.jsonl")
         self.assertEqual(1, len(stored))
-        self.assertEqual((50, 8), (stored[0]["gestures"], len(stored[0]["device"])))
+        self.assertEqual(50, stored[0]["gestures"])
+        self.assertNotIn("device", stored[0])
+        big = report(model="i" * 20, moves={"land": 1}, padding="x" * 5000)
+        self.assertEqual(413, self.req("POST", "/m/diagnostics/scroll", big, token=self.token)[0])
+
+
+class DroppedConnections(unittest.TestCase):
+    """A phone that hangs up is not a bridge failure: no traceback, no "failed" line, no reply into the void."""
+
+    def raised(self, exc_type, frame_file):
+        code = compile("def write():\n    raise exc_type('gone')\nwrite()", frame_file, "exec")
+        try:
+            exec(code, {"exc_type": exc_type})
+        except Exception as exc:
+            return exc
+
+    def test_only_the_phone_side_writer_counts_as_gone(self):
+        self.assertTrue(bridge.client_went_away(self.raised(BrokenPipeError, "/lib/python3/socketserver.py")))
+        self.assertTrue(bridge.client_went_away(self.raised(ConnectionResetError, "/lib/python3/socketserver.py")))
+        # The gateway dropping the bridge's own connection is a real failure the phone must hear about.
+        self.assertFalse(bridge.client_went_away(self.raised(ConnectionResetError, "/site/websockets/client.py")))
+        self.assertFalse(bridge.client_went_away(self.raised(ValueError, "/lib/python3/socketserver.py")))
+
+    def test_the_server_stays_quiet_about_resets_and_loud_about_bugs(self):
+        import contextlib, io
+        srv = bridge.Server(("127.0.0.1", 0), bridge.H)
+        self.addCleanup(srv.server_close)
+        for exc, loud in ((ConnectionResetError("reset"), False), (BrokenPipeError("pipe"), False),
+                          (RuntimeError("a real bug"), True)):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                try:
+                    raise exc
+                except Exception:
+                    srv.handle_error(None, ("127.0.0.1", 1))
+            self.assertEqual(loud, "Traceback" in err.getvalue(), repr(exc))
 
 
 if __name__ == "__main__":

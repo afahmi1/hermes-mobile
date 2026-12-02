@@ -126,6 +126,21 @@ struct LandingMathTests {
         check(TimelineFollow.reading.applying(.navigate) == .navigating, "a finger in history takes over too")
         check(TimelineFollow.navigating.applying(.read) == .reading, "Load Earlier or a pin jump while dragging reads")
         check(TimelineFollow.navigating.applying(.follow) == .following, "sending while dragging follows the reply")
+        // The reader's place: the edge of the top row nearer what they are looking at.
+        let sliver = ReadingAnchor.capture(row: "283", top: -400, bottom: 50, viewport: 560)
+        check(sliver.edge == .bottom && sliver.position == 50, "a sliver of a tall row is pinned by its bottom")
+        let filling = ReadingAnchor.capture(row: "9", top: -40, bottom: 500, viewport: 560)
+        check(filling.edge == .top && filling.position == -40, "a row filling the screen is pinned by its top")
+        let below = ReadingAnchor.capture(row: "1", top: 12, bottom: 90, viewport: 560)
+        check(below.edge == .top, "a row that starts on screen is pinned by its top")
+        // The catch-up from the recording: the sliver row got 21 pt shorter. Pinned by its bottom, the offset
+        // moves with it and the rows below don't; pinned by its top, nothing would have been restored.
+        let after = (top: CGFloat(-400), bottom: CGFloat(29))
+        check(ChatLanding.restoredOffset(current: 6910, measuredTop: sliver.measured(top: after.top, bottom: after.bottom),
+                                         savedTop: sliver.position, minimum: -172, maximum: 20000) == 6889,
+              "a shrinking sliver moves the offset by the change")
+        check(ReadingAnchor(row: "283", edge: .top, position: -400).measured(top: after.top, bottom: after.bottom) == -400,
+              "the top edge alone can't see that change")
         print("LandingMath: all checks passed")
     }
 }

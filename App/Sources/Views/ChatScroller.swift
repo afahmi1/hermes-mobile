@@ -13,12 +13,23 @@ import UIKit
 @MainActor
 final class ChatScroller {
     private(set) var navigationGeneration = 0
-    var readingRow: String?
-    private var readingTop: CGFloat?
+    /// The reader's place while parked in history (see `ReadingAnchor`). Nil while following, and after a jump
+    /// until the next row reports in.
+    private var anchor: ReadingAnchor?
+    var readingRow: String? { anchor?.row }
     private var heldRowIsPositioned = false
 
     func rowDisappeared(_ id: String) {
         if readingRow == id { heldRowIsPositioned = false }
+    }
+
+    /// The anchored row no longer exists (a live reply was replaced by its stored copy under a new id): let go of
+    /// it, so the row at the top now is adopted instead of a dead id being scrolled to forever.
+    func forgetReadingRow() {
+        anchor = nil
+        heldRowIsPositioned = false
+        recoverRow?.cancel()
+        recoverRow = nil
     }
 
     var viewportTop: CGFloat {
@@ -40,8 +51,7 @@ final class ChatScroller {
     }
 
     func holdFirstRow(_ id: String) {
-        readingRow = id
-        readingTop = firstRowTop
+        anchor = ReadingAnchor(row: id, edge: .top, position: firstRowTop ?? 0)
         heldRowIsPositioned = false
     }
     var navigationChanged: ((TimelineFollow.Event) -> Void)?
@@ -70,15 +80,26 @@ final class ChatScroller {
             owner?.fingerDown = false
             owner?.finishNavigation()
         }
+        /// UIKit can reset a recognizer without ending its touch (the view left the window, a system gesture took
+        /// over): a finger that is never reported up would stop every landing and restore until the next touch.
+        override func reset() {
+            super.reset()
+            guard let owner, owner.fingerDown else { return }
+            owner.fingerDown = false
+            owner.finishNavigation()
+        }
         override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
         override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     }
 
+    /// Where the list was when the finger came down, to tell a scroll from a tap.
+    private var navigationStart: CGFloat?
+
     func beginNavigation() {
-        if !navigationActive { ScrollDiagnostics.shared.gesture() }
+        if !navigationActive { navigationStart = scrollView?.contentOffset.y }
         navigationActive = true
         let interruptAnimation = movingProgrammatically
-        cancel()
+        cancel(resolvingNavigation: false)
         if interruptAnimation, #available(iOS 17.4, *) { scrollView?.stopScrollingAndZooming() }
         navigationChanged?(.navigate)
     }
@@ -96,49 +117,64 @@ final class ChatScroller {
                         previousOffset = s.contentOffset
                         continue
                     }
-                    navigationActive = false
-                    let gap = end(s) - s.contentOffset.y
-                    navigationChanged?(.finishNavigation(atEnd: gap >= ChatLanding.snapPastEnd && gap < ChatLanding.followZone))
+                    resolveNavigation(s)
                     return
                 }
             } while self?.scrollView != nil
         }
     }
 
-    func observeRow(_ id: String, top: CGFloat?, holding: Bool) {
-        guard let top, let scrollView else { return }
+    /// The gesture is over and the list has stopped: say where it ended up.
+    private func resolveNavigation(_ s: UIScrollView) {
+        navigationActive = false
+        if let start = navigationStart, abs(s.contentOffset.y - start) > 8 { ScrollDiagnostics.shared.gesture() }
+        navigationStart = nil
+        let gap = end(s) - s.contentOffset.y
+        navigationChanged?(.finishNavigation(atEnd: gap >= ChatLanding.snapPastEnd && gap < ChatLanding.followZone))
+    }
+
+    /// A row at the top of the visible band reported where it is. `top` and `bottom` are its edges below the top
+    /// of the band. While the reader is parked (`holding`) the anchored edge is put back where it was; otherwise
+    /// the row becomes the anchor.
+    func observeRow(_ id: String, top: CGFloat?, bottom: CGFloat?, holding: Bool) {
+        guard let top, let bottom, let scrollView else { return }
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "HMLogGeo") {
-            NSLog("HMGEO row %@ top=%.2f holding=%d touching=%d", id, top, holding, touching)
+            NSLog("HMGEO row %@ top=%.2f bottom=%.2f holding=%d touching=%d", id, top, bottom, holding, touching)
         }
         #endif
-        let holding = holding && !navigationActive && !movingToRow && !touching
-        if holding, readingRow != nil, readingRow != id {
+        // Our own jump to a row is in flight: where it passes through is not the reader's place, and what was
+        // their place is about to be replaced (`finishRowMove`).
+        if movingToRow { return }
+        guard holding, !navigationActive, !touching, let anchor else {
+            let viewport = scrollView.bounds.height - scrollView.adjustedContentInset.top - scrollView.adjustedContentInset.bottom
+            self.anchor = ReadingAnchor.capture(row: id, top: top, bottom: bottom, viewport: viewport)
+            heldRowIsPositioned = true
+            return
+        }
+        guard anchor.row == id else {
             recoverReadingRowIfNeeded()
             return
         }
-        if holding, readingRow == id, let readingTop {
-            recoverRow?.cancel()
-            recoverRow = nil
-            heldRowIsPositioned = abs(top - readingTop) <= 2
-            let offset = ChatLanding.restoredOffset(current: scrollView.contentOffset.y,
-                                                    measuredTop: top, savedTop: readingTop,
-                                                    minimum: -scrollView.adjustedContentInset.top,
-                                                    maximum: end(scrollView))
-            // Under half a point, not the landing tolerance: content shrinking a point a frame above the reader (a row
-            // collapsing, a reply re-measuring) otherwise walked the row 2 pt and snapped it back, a visible twitch.
-            if move(scrollView, to: offset, as: .restore, tolerance: 0.4) { ScrollDiagnostics.shared.restored(drift: Double(top - readingTop)) }
-        } else if !holding || readingRow == nil {
-            readingRow = id
-            readingTop = top
-            heldRowIsPositioned = true
+        recoverRow?.cancel()
+        recoverRow = nil
+        let measured = anchor.measured(top: top, bottom: bottom)
+        heldRowIsPositioned = abs(measured - anchor.position) <= 2
+        let offset = ChatLanding.restoredOffset(current: scrollView.contentOffset.y,
+                                                measuredTop: measured, savedTop: anchor.position,
+                                                minimum: -scrollView.adjustedContentInset.top,
+                                                maximum: end(scrollView))
+        // Under half a point, not the landing tolerance: content shrinking a point a frame above the reader (a row
+        // collapsing, a reply re-measuring) otherwise walked the row 2 pt and snapped it back, a visible twitch.
+        if move(scrollView, to: offset, as: .restore, tolerance: 0.4) {
+            ScrollDiagnostics.shared.restored(drift: Double(measured - anchor.position))
         }
     }
 
     weak var scrollView: UIScrollView? {
         didSet {
             guard scrollView !== oldValue else { return }
-            if let touchObserver { oldValue?.removeGestureRecognizer(touchObserver) }
+            if let touchObserver { oldValue?.removeGestureRecognizer(touchObserver); fingerDown = false }
             if let scrollView {
                 let observer = TouchObserver()
                 observer.owner = self
@@ -178,7 +214,8 @@ final class ChatScroller {
 
     /// The app scrolled the list (SwiftUI `scrollTo` calls made elsewhere): counted for `ScrollDiagnostics`.
     func note(_ reason: ScrollDiagnostics.Move) {
-        ScrollDiagnostics.shared.moved(reason, touching: touching)
+        // Latest and a jump to a pin or a Find hit are the person's own request, even mid-flick: not a fight.
+        ScrollDiagnostics.shared.moved(reason, touching: touching && reason != .jump && reason != .reveal)
     }
 
     @discardableResult
@@ -343,11 +380,19 @@ final class ChatScroller {
         return true
     }
 
-    func finishRowMove() { movingToRow = false }
+    /// The jump to a row landed: the reader's place is wherever that is, taken from the next row to report in.
+    func finishRowMove() {
+        movingToRow = false
+        anchor = nil
+    }
 
-    func cancel() {
+    /// Stops every pending landing, settle, restore and jump. A gesture whose end was still being waited for
+    /// (a flick decelerating) is resolved now, unless a finger is still down: left open, the list stayed
+    /// "navigating" after a pin jump mid-flick or a tab switch, and neither followed replies nor held its place.
+    func cancel(resolvingNavigation: Bool = true) {
         navigationGeneration &+= 1
         release?.cancel()
+        if resolvingNavigation, navigationActive, !fingerDown, let s = scrollView { resolveNavigation(s) }
         movingToRow = false
         recoverRow?.cancel()
         recoverRow = nil

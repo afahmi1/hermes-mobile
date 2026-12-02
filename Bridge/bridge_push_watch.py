@@ -306,6 +306,7 @@ class Watcher:
                             and not self.pusher.claimed(profile, chat, written)):
                         self._announce(profile, chat, previous, hold, None, self.tasks.pop(key, None) is not None)
                 self.pusher.devices.mark_read(chat)  # the person wrote here: they have seen it
+                self.pusher.heard(chat)  # and the reply they are now waiting for must make a sound
                 self.pending.pop(key, None)
                 self.last_text.pop(key, None)
             return
@@ -379,4 +380,5 @@ class Watcher:
         title = self.lineage.title(profile, session) or bot
         return bridge_push.Alert(kind, profile, session, chat, title, bridge_push.subtitle_for(kind, bot, worked),
                                  bridge_push.first_line(text) or bridge_push.FALLBACK[kind], key, origin,
-                                 silent=kind in ("reply", "task") and bridge_silence.is_silent(text))
+                                 silent=kind in ("reply", "task") and bridge_silence.is_silent(
+                                     text, autonomous=kind == "task" or origin in TASK_SOURCES))

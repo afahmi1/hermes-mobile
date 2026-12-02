@@ -356,6 +356,63 @@ class Delivery(unittest.TestCase):
         self.pusher.notify(FakeTurn(), "run.completed", {"output": "Done."})
         self.assertEqual("default", self.sent[3][2]["aps"].get("sound"))
 
+    def trailing(self, kind="task", key="bg:1"):
+        return bridge_push.Alert(kind, "frostbyte", "session-1", "frostbyte/session-1", "Plate J", "Frost", "News.", key)
+
+    def sounds(self):
+        return [s[2]["aps"].get("sound") for s in self.sent]
+
+    def test_the_answer_to_a_message_sent_after_the_last_buzz_sounds(self):
+        # Reply 1 buzzes. The person asks a follow-up 20 s later; its answer 40 s after that is what they wait for.
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "First answer."})
+        self.clock[0] += 20
+        asked = FakeTurn()
+        asked.started = self.clock[0]
+        self.clock[0] += 40
+        self.pusher.notify(asked, "run.completed", {"output": "Second answer."})
+        self.assertEqual(["default", "default"], self.sounds())
+
+    def test_a_failure_always_sounds(self):
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "Started the print."})
+        self.clock[0] += 15
+        self.pusher.announce(self.trailing("failure", "msg:7"))
+        self.assertEqual(["default", "default"], self.sounds())
+
+    def test_opening_the_chat_makes_the_next_alert_sound(self):
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "Done."})
+        self.clock[0] += 10
+        self.pusher.read("frostbyte", "session-1")  # they opened it: what comes next is news again
+        self.pusher.announce(self.trailing(key="bg:1"))
+        self.clock[0] += 10
+        self.pusher.announce(self.trailing(key="bg:2"))  # still trailing the one just heard
+        self.assertEqual(["default", "default", None], self.sounds())
+        # A phone that was showing the chat hid the alert itself, so its report clears the window too.
+        self.pusher.presence("dev1", away=False, visible=("frostbyte", "session-1"))
+        self.clock[0] += bridge_push.FOREGROUND_TTL + 1
+        self.pusher.announce(self.trailing(key="bg:3"))
+        self.assertEqual("default", self.sounds()[-1])
+
+    def test_quiet_is_decided_per_phone(self):
+        self.add_ipad()
+        self.devices.set_push_prefs("dev2", {"replies": False})
+        self.pusher.notify(FakeTurn(), "run.completed", {"output": "Done."})  # the iPhone buzzes, the iPad doesn't
+        self.clock[0] += 10
+        self.pusher.announce(self.trailing())
+        by_device = {s[0].rsplit("/", 1)[1]: s[2]["aps"].get("sound") for s in self.sent[1:]}
+        self.assertEqual({TOKEN: None, "cd" * 32: "default"}, by_device)
+
+    def test_a_queued_alert_keeps_when_it_was_asked(self):
+        # Every alert goes through the durable queue and is rebuilt from its saved payload before it is sent.
+        saved = []
+        real = self.devices.queue_push
+        self.devices.queue_push = lambda key, payload, *rest: (saved.append(json.loads(payload)), real(key, payload, *rest))[1]
+        turn = FakeTurn()
+        turn.started = self.clock[0] - 30
+        self.pusher.notify(turn, "run.completed", {"output": "Done."})
+        self.assertEqual(turn.started, saved[0]["asked_at"])
+        self.assertEqual(turn.started, bridge_push.Alert(**saved[0]).asked_at)
+        self.assertEqual(1, len(self.sent))
+
     def test_an_attached_stream_no_longer_holds_a_push_back(self):
         # The old rule trusted an open SSE socket as "watching". iOS keeps that socket open for minutes after it
         # suspends the app, so most finished replies never pushed.

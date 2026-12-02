@@ -5,7 +5,7 @@ import Foundation
 @MainActor
 func runScrollDiagnostics() {
     func check(_ ok: Bool, _ what: String) { precondition(ok, what) }
-    let d = ScrollDiagnostics()
+    let d = ScrollDiagnostics(sharing: true)
     var now = Date(timeIntervalSince1970: 1_000)
     d.clock = { now }
     check(d.take() == nil, "nothing counted: no report")
@@ -36,20 +36,39 @@ func runScrollDiagnostics() {
 
     let report = d.take()!
     check(d.take() == nil, "taking a report clears it")
-    let body = report.body(version: "1.0.3", build: "81", os: "27.2", model: "iPhone17,1")
+    let body = report.body(id: "r1", version: "1.0.3", build: "81", os: "27.2", model: "iPhone17,1")
     check(body["hitch_ratio"] as? Double == 4.57, "hitch ratio rounded to 2 places")
     check((body["moves"] as? [String: Int]) == ["settle": 1, "restore": 1], "moves keyed by reason")
     check(body["v"] as? Int == 1 && body["gestures"] as? Int == 1 && body["jumps"] as? Int == 1, "counts in the body")
     // The body must be valid JSON with only the keys the bridge accepts (Bridge/bridge_diagnostics.py).
     let keys = Set(body.keys)
-    check(keys == ["v", "version", "build", "os", "model", "visits", "gestures", "fights", "jumps", "restore", "moves",
-                   "hitch_ratio"], "body keys: \(keys.sorted())")
+    check(keys == ["v", "id", "version", "build", "os", "model", "visits", "gestures", "fights", "jumps", "lost",
+                   "restore", "moves", "hitch_ratio"], "body keys: \(keys.sorted())")
     check(JSONSerialization.isValidJSONObject(body), "the body serializes")
 
-    // A report that didn't reach the Mac rides along with the next one.
+    // A report whose answer never came is sent again as the same report (same id: the Mac counts it once), and
+    // what was counted meanwhile waits for the one after.
+    d.gesture(); d.anchorLost()
+    var ids = ["first", "second"]
+    let sent = d.nextToSend { ids.removeFirst() }!
+    check(sent.id == "first" && sent.report.gestures == 1 && sent.report.lost == 1, "a new report takes what was counted")
     d.gesture()
-    d.putBack(report)
-    check(d.pending.gestures == 2 && d.pending.jumps == 1 && d.pending.hitchRatio == 4.567, "put back merges")
+    let again = d.nextToSend { ids.removeFirst() }!
+    check(again.id == "first" && again.report == sent.report, "an unconfirmed report is retried unchanged")
+    d.settled("first")
+    let next = d.nextToSend { ids.removeFirst() }!
+    check(next.id == "second" && next.report.gestures == 1, "then the newer counts go, under a new id")
+    d.settled("second")
+    check(d.nextToSend() == nil, "nothing left to send")
+
+    // Off means off: nothing is counted, and turning it off drops what was.
+    d.gesture()
+    d.sharing = false
+    check(d.pending.isEmpty && d.nextToSend() == nil, "turning sharing off drops what was counted")
+    d.visit(); d.gesture(); d.moved(.land, touching: true); d.restored(drift: 50); d.anchorLost(); d.hitches(9)
+    d.step(offsetChange: 500, reading: true, touching: false)
+    check(d.pending.isEmpty, "nothing is counted while sharing is off")
+    UserDefaults.standard.removeObject(forKey: ScrollDiagnostics.defaultsKey)
     print("ScrollDiagnostics: all checks passed")
 }
 

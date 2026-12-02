@@ -10,7 +10,7 @@ import Foundation
 /// `python3 Bridge/bridge_diagnostics.py`.
 ///
 /// What the counts mean:
-/// - `gestures`: fingers put on the chat list.
+/// - `gestures`: touches that moved the chat list more than a few points (taps don't count).
 /// - `moves`: scrolls the app made itself, by reason (land on the newest message, settle while rows measure,
 ///   snap to a streaming reply, the Latest button, restore the reader's row, reveal a row, rescue from past the end).
 /// - `fights`: an app-made scroll while a finger was down or a flick was still moving. Should be 0; any is a jerk.
@@ -18,6 +18,9 @@ import Foundation
 ///   and no app-made scroll in the previous half second. The "it jumped to the last block" symptom.
 /// - `restore`: how far the reader's row had drifted when the app put it back (0-2, 2-20, 20-100, 100+ pt).
 ///   Large drifts are rows re-measuring above the reader; each one was a visible shift for a frame.
+/// - `lost`: the row holding the reader's place stopped existing (a live reply replaced by its stored copy), so
+///   the place had to be taken again from whatever was on screen.
+/// Nothing is counted while sharing is off.
 @MainActor
 final class ScrollDiagnostics {
     static let shared = ScrollDiagnostics()
@@ -32,12 +35,14 @@ final class ScrollDiagnostics {
         var moves: [Move: Int] = [:]
         var fights = 0
         var jumps = 0
+        var lost = 0
         var restore = [0, 0, 0, 0]
         /// iOS's ms of scroll hitches per second of scrolling (MetricKit), when it last reported one.
         var hitchRatio: Double?
 
         var isEmpty: Bool {
-            visits == 0 && gestures == 0 && moves.isEmpty && fights == 0 && jumps == 0 && restore.allSatisfy { $0 == 0 }
+            visits == 0 && gestures == 0 && moves.isEmpty && fights == 0 && jumps == 0 && lost == 0
+                && restore.allSatisfy { $0 == 0 }
                 && hitchRatio == nil
         }
 
@@ -47,15 +52,17 @@ final class ScrollDiagnostics {
             for (move, n) in other.moves { moves[move, default: 0] += n }
             fights += other.fights
             jumps += other.jumps
+            lost += other.lost
             restore = zip(restore, other.restore).map(+)
             hitchRatio = other.hitchRatio ?? hitchRatio
         }
 
         /// The JSON body the bridge stores (Bridge/bridge_diagnostics.py validates the same keys).
-        func body(version: String, build: String, os: String, model: String) -> [String: Any] {
-            var out: [String: Any] = ["v": 1, "version": version, "build": build, "os": os, "model": model,
+        /// `id` names this report, so one that is sent twice (the answer to the first try was lost) counts once.
+        func body(id: String, version: String, build: String, os: String, model: String) -> [String: Any] {
+            var out: [String: Any] = ["v": 1, "id": id, "version": version, "build": build, "os": os, "model": model,
                                       "visits": visits, "gestures": gestures, "fights": fights, "jumps": jumps,
-                                      "restore": restore,
+                                      "lost": lost, "restore": restore,
                                       "moves": Dictionary(uniqueKeysWithValues: moves.map { ($0.key.rawValue, $0.value) })]
             if let hitchRatio { out["hitch_ratio"] = (hitchRatio * 100).rounded() / 100 }
             return out
@@ -80,11 +87,19 @@ final class ScrollDiagnostics {
     private(set) var pending = Report()
     private(set) var lastMove = Date.distantPast
     var clock: () -> Date = Date.init
+    /// A report that was sent without hearing back, kept whole with its id so the next try is the same report.
+    private(set) var unconfirmed: (id: String, report: Report)?
 
-    /// Whether reports may leave the phone (Settings). Counting always happens in memory; it is tiny.
+    /// Whether anything is counted and sent (Settings). Turning it off drops what was counted.
     var sharing: Bool {
-        get { UserDefaults.standard.object(forKey: Self.defaultsKey) as? Bool ?? Self.onByDefault }
-        set { UserDefaults.standard.set(newValue, forKey: Self.defaultsKey) }
+        didSet {
+            UserDefaults.standard.set(sharing, forKey: Self.defaultsKey)
+            if !sharing { pending = Report(); unconfirmed = nil }
+        }
+    }
+
+    init(sharing: Bool? = nil) {
+        self.sharing = sharing ?? (UserDefaults.standard.object(forKey: Self.defaultsKey) as? Bool ?? Self.onByDefault)
     }
 
     /// TestFlight and development builds share by default; an App Store install asks first.
@@ -96,29 +111,31 @@ final class ScrollDiagnostics {
         #endif
     }
 
-    func visit() { pending.visits += 1 }
-    func gesture() { pending.gestures += 1 }
+    func visit() { if sharing { pending.visits += 1 } }
+    func gesture() { if sharing { pending.gestures += 1 } }
+    func anchorLost() { if sharing { pending.lost += 1 } }
 
     /// The app scrolled the list itself. `touching`: a finger or a flick was moving it at the time.
     func moved(_ move: Move, touching: Bool) {
+        lastMove = clock()
+        guard sharing else { return }
         pending.moves[move, default: 0] += 1
         if touching { pending.fights += 1 }
-        lastMove = clock()
     }
 
     /// The reader's row had drifted `drift` points when it was put back.
     func restored(drift: Double) {
-        pending.restore[Self.bucket(drift)] += 1
+        if sharing { pending.restore[Self.bucket(drift)] += 1 }
     }
 
     /// One geometry step while reading. Counts a jump when nothing explains a big offset change.
     func step(offsetChange: Double, reading: Bool, touching: Bool) {
-        guard reading, !touching, abs(offsetChange) > Self.jumpPoints,
+        guard sharing, reading, !touching, abs(offsetChange) > Self.jumpPoints,
               clock().timeIntervalSince(lastMove) > Self.explainWindow else { return }
         pending.jumps += 1
     }
 
-    func hitches(_ ratio: Double) { pending.hitchRatio = ratio }
+    func hitches(_ ratio: Double) { if sharing { pending.hitchRatio = ratio } }
 
     /// Everything counted since the last report, cleared. Nil when there is nothing to say.
     func take() -> Report? {
@@ -127,11 +144,20 @@ final class ScrollDiagnostics {
         return pending
     }
 
-    /// A report that didn't reach the Mac goes back in, so the next one carries it.
-    func putBack(_ report: Report) {
-        var merged = report
-        merged.merge(pending)
-        pending = merged
+    /// The next report to send: the one still waiting for its answer (same id, so the Mac counts it once), or a
+    /// new one from what was counted since. Nil when sharing is off or there is nothing to say.
+    func nextToSend(newID: () -> String = { UUID().uuidString }) -> (id: String, report: Report)? {
+        guard sharing else { return nil }
+        if let unconfirmed { return unconfirmed }
+        guard let report = take() else { return nil }
+        unconfirmed = (newID(), report)
+        return unconfirmed
+    }
+
+    /// The Mac has the report `id`, or will never take it (`keep` false): forget it. On a failed send it stays
+    /// and is tried again as the same report.
+    func settled(_ id: String) {
+        if unconfirmed?.id == id { unconfirmed = nil }
     }
 }
 
@@ -143,20 +169,29 @@ extension ScrollDiagnostics {
     /// Sends what was counted to the signed-in gateway, if sharing is on and the bridge stores reports. Called
     /// when the app leaves the foreground.
     func flush() {
-        guard sharing, !DemoMode.isOn, let report = take() else { return }
+        guard !DemoMode.isOn, let (id, report) = nextToSend() else { return }
         let api = API.shared
         let info = Bundle.main.infoDictionary
-        let body = report.body(version: info?["CFBundleShortVersionString"] as? String ?? "?",
+        let body = report.body(id: id, version: info?["CFBundleShortVersionString"] as? String ?? "?",
                                build: info?["CFBundleVersion"] as? String ?? "?",
                                os: UIDevice.current.systemVersion, model: Self.model)
+        // The app is on its way to the background: ask iOS for the few seconds the request needs.
+        var time = UIBackgroundTaskIdentifier.invalid
+        let finish = {
+            guard time != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(time)
+            time = .invalid
+        }
+        time = UIApplication.shared.beginBackgroundTask(withName: "Scroll diagnostics") { finish() }
         Task {
-            guard let caps = try? await api.capabilities(), caps.features.contains("diagnostics_v1") else {
-                return  // an older bridge: drop it rather than grow a backlog it can never take
+            defer { finish() }
+            // Only an answer from the bridge decides. A failed request keeps the report for the next try.
+            guard let caps = try? await api.capabilities() else { return }
+            guard caps.features.contains("diagnostics_v1") else {
+                return settled(id)  // an older bridge: drop it rather than grow a backlog it can never take
             }
             struct Stored: Decodable { let ok: Bool }
-            if (try? await api.postJSON("/m/diagnostics/scroll", body: body, as: Stored.self))?.ok != true {
-                putBack(report)
-            }
+            if (try? await api.postJSON("/m/diagnostics/scroll", body: body, as: Stored.self))?.ok == true { settled(id) }
         }
     }
 

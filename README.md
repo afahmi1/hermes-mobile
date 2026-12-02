@@ -252,6 +252,6 @@ asks you to agree. [Privacy policy](PRIVACY.md)
 | `Windows/` | Installer and launcher for the bridge on Windows |
 | `Status/` | Optional status dashboard for your computer (port 9230) |
 | `docs/` | Setup guide, device access, delivery and message format |
-| `Tests/` | Bridge and app test suites |
+| `Tests/` | Bridge and app test suites ([how to run them, and the one-simulator rule](docs/testing.md)) |
 
 Prometheus is an independent app for Hermes Agent. Hermes Agent is made by [Nous Research](https://nousresearch.com).

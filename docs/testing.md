@@ -1,0 +1,69 @@
+# Testing: what to run, and how to use the simulator
+
+This is how changes to Prometheus are checked before they merge. It exists because one week of work left 29
+simulators and 71 GB on a laptop: nearly every task had made its own.
+
+## Before a merge
+
+Run both suites on the commit you intend to merge, and check the exit codes (don't pipe them away):
+
+```bash
+source Bridge/hermes-python.sh && hermes_python && (cd Tests && "$PY" -m unittest discover -p 'test_*.py')
+bash Tests/run-swift.sh "$(Tests/qa-sim.sh)"
+```
+
+Rerun a timeout on its own before calling it a failure. If remote `main` moved while you worked, merge it and run
+again: the tree that merges must be the tree that passed.
+
+## One simulator, shared
+
+- The project has one simulator, named **Prometheus QA**. `Tests/qa-sim.sh` prints its UDID and creates it the
+  first time. Use that UDID for every build, suite and UI check.
+- Do not create a simulator for a task. A second one is justified only when two builds must be on screen at the
+  same moment, and it is deleted in the same session that made it.
+- `Tests/qa-sim.sh --erase` wipes it when it grows (a few GB of installs and recordings is normal, tens is not).
+  `Tests/qa-sim.sh --extras` lists leftovers from older sessions; delete them with `xcrun simctl delete <udid>`.
+- Build output goes in one derived-data folder per session, removed when the work merges.
+
+## Batch the checks
+
+A simulator run is slow (boot, install, launch, record) and each one is a chance for the tooling to fail, so do
+the most with the fewest runs.
+
+1. **Prove it without the simulator first.** Scroll arithmetic, the follow state machine, the reading anchor, the
+   silence rule and the diagnostics counters are plain Swift or Python on purpose (`ChatLanding.swift`,
+   `ScrollDiagnostics.swift`, `bridge_silence.py`). A change that can be shown there needs no UI run.
+2. **Decide what the UI run must show before starting it**, then build once, install once and check everything
+   in that one session. Rebuilding per check is the waste.
+3. **Compare old and new back to back on the same simulator**, with the same script, not on two simulators.
+4. **Read the app's own log before recording video.** `-HMLogGeo YES` prints every row position and every
+   app-made scroll (`HMGEO ...`). The log found the 21 pt catch-up drift that two rounds of video analysis had
+   only counted.
+5. Three to five trials of one scenario are enough to tell a fix from noise. If two trials disagree, read the
+   log of each instead of running ten more.
+
+## Tooling traps (each one cost a session)
+
+- **A leftover recorder blocks every later recording.** `simctl io recordVideo` that is not stopped keeps the
+  simulator's recorder, and the next one fails with "A recording is already in progress" while writing no file.
+  Stop the recorder in a `finally`/`trap`, and check with `pgrep -fl recordVideo` before recording.
+- **`axe` can quarantine input** after a failed gesture ("Device input is quarantined"). Delete the
+  `*.quarantine.json` file it names, then retry.
+- **zsh: never name a loop variable `path`.** It is tied to `PATH`, and every command after it is "not found".
+- **Someone else may push to your branch or merge to `main` while you work.** Fetch before you push, and compare
+  trees (`git rev-parse <a>^{tree}`) instead of assuming.
+- The demo fixtures are the only data a simulator run may use: `-HMDemo 1`, never a signed-in chat.
+
+## What the simulator cannot tell you
+
+Feel on a real phone. A simulator has no ProMotion, no real touch and no memory pressure. After a scroll change
+ships to TestFlight, read what the phone itself measured:
+
+```bash
+python3 Bridge/bridge_diagnostics.py
+```
+
+It reports, per build: scroll gestures, unexplained jumps per 100 gestures, app scrolls during a gesture (should be
+0), how far the reader's row had drifted when it was put back, how often the reader's row was replaced under them,
+and iOS's own scroll-hitch ratio. The phone sends it only while Settings > Diagnostics > "Share scroll diagnostics
+with your Mac" is on (on by default in TestFlight builds). See PRIVACY.md.

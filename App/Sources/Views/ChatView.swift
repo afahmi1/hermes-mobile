@@ -37,7 +37,17 @@ struct ChatScreen: View {
     @State private var includeProjectContext = false
     @State private var follow: TimelineFollow = .following
     private var followLatest: Bool { follow == .following }
+    /// An explicit "take me to the newest" (Latest, a send, a notification tap). Regroups the always-drawn rows
+    /// even when already following: a touch had frozen the group, and without this the rows that arrived since
+    /// stayed in a lazy stack at the very end of the chat.
+    private func followNow() {
+        follow = follow.applying(.follow)
+        heldTailID = nil
+    }
     @State private var heldTailID: String?
+    /// Where the held group began and how many rows there were, for when its first row's id is replaced.
+    @State private var heldTailStart = 0
+    @State private var heldTailCount = 0
     /// Points above the newest message (from `ReadingPosition`), and how many rows arrived while you were up there.
     /// Scrolled far enough above the newest message to show the Latest button. A Bool on purpose: a distance that
     /// changes every scroll frame would rebuild this whole (possibly thousand-message) screen 60 times a second.
@@ -172,8 +182,8 @@ struct ChatScreen: View {
                 let items = chat.displayedItems
                 // Moving an existing row between these stacks destroys its SwiftUI identity.
                 // While reading, append new rows below the original eager group.
-                let tailStart = heldTailID.flatMap { id in items.firstIndex { $0.id == id } }
-                    ?? max(0, items.count - Self.eagerTail)
+                let tailStart = heldTailID == nil ? max(0, items.count - Self.eagerTail)
+                    : heldTailID.flatMap { id in items.firstIndex { $0.id == id } } ?? min(items.count, heldTailStart)
                 let tailEnd = min(items.count, tailStart + Self.eagerTail)
                 VStack(spacing: HMDesign.medium) {
                 LazyVStack(spacing: HMDesign.medium) {
@@ -236,15 +246,32 @@ struct ChatScreen: View {
                     // while those rows are still off screen.
                     if old != .navigating { heldTailID = nil }
                 } else if heldTailID == nil {
-                    heldTailID = chat.displayedItems.suffix(Self.eagerTail).first?.id
+                    let items = chat.displayedItems
+                    heldTailStart = max(0, items.count - Self.eagerTail)
+                    heldTailCount = items.count
+                    heldTailID = items.suffix(Self.eagerTail).first?.id
                 }
+            }
+            // Following again with a screenful of newer rows below the held group: regroup, so the newest rows are
+            // the ones always drawn (a lazy stack at the end of the chat is the blank-landing case on iOS 27).
+            .onChange(of: chat.displayedItems.count) { _, count in
+                if followLatest, heldTailID != nil, count - heldTailCount > Self.eagerTail { heldTailID = nil }
             }
             .scrollDismissesKeyboard(.interactively)
             .opacity(listShown || chat.displayedItems.isEmpty ? 1 : 0)
             .task(id: chat.sessionId) {
-                ScrollDiagnostics.shared.visit()
+                if chat.sessionId != nil { ScrollDiagnostics.shared.visit() }
                 scroller.revealReadingRow = { id in
-                    if follow == .reading { scroller.note(.restore); proxy.scrollTo(id, anchor: .top) }
+                    guard follow == .reading else { return }
+                    guard chat.displayedItems.contains(where: { $0.id == id }) else {
+                        // A live reply was replaced by its stored copy under a new id: scrolling to the old id does
+                        // nothing, forever. Take the row at the top now as the reader's place instead.
+                        ScrollDiagnostics.shared.anchorLost()
+                        scroller.forgetReadingRow()
+                        return
+                    }
+                    scroller.note(.restore)
+                    proxy.scrollTo(id, anchor: .top)
                 }
                 scroller.navigationChanged = { event in
                     follow = follow.applying(event)
@@ -262,7 +289,7 @@ struct ChatScreen: View {
                                       }, pastEnd: { land(proxy) }))
             .modifier(LatestControl(away: awayFromLatest, count: chat.displayedItems.count,
                                     unseen: $unseenSinceAway) {
-                follow = follow.applying(.follow)
+                followNow()
                 if scroller.jump(keepGoing: { followLatest }) {
                     // UIKit offset from the measured size (see ChatScroller).
                 } else if #available(iOS 18.0, *) {
@@ -433,7 +460,7 @@ struct ChatScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .hermesNotificationOpened)) { note in
             guard let tapped = note.object as? ReplyDestination, tapped == chat.notificationDestination else { return }
-            follow = follow.applying(.follow)
+            followNow()
             Task { await chat.load(quiet: true); landTick &+= 1 }
         }
         .onReceive(NotificationCenter.default.publisher(for: .hermesCopied)) { note in
@@ -1241,17 +1268,20 @@ struct ChatScreen: View {
                 }
             }
             .offset(x: revealTimes ? -Self.timePeek : 0)
-            .onGeometryChange(for: CGFloat?.self) { geometry in
+            .onGeometryChange(for: RowEdges?.self) { geometry in
                 let frame = geometry.frame(in: .global)
                 let top = scroller.viewportTop
                 let tracked = (follow == .reading && scroller.readingRow == item.id) || item.id == chat.displayedItems.first?.id
-                return tracked || (frame.minY <= top && frame.maxY >= top) ? frame.minY - top : nil
-            } action: { top in
+                return tracked || (frame.minY <= top && frame.maxY >= top)
+                    ? RowEdges(top: frame.minY - top, bottom: frame.maxY - top) : nil
+            } action: { edges in
                 if item.id == chat.displayedItems.first?.id {
-                    scroller.firstRowTop = top
-                    if let top, top > 0 || top < -1, scroller.readingRow != item.id { return }
+                    scroller.firstRowTop = edges?.top
+                    // The first row is reported wherever it is (Load Earlier holds it). It is the reader's place
+                    // only while it crosses the top of the screen.
+                    if let edges, edges.top > 0 || edges.bottom < 0, scroller.readingRow != item.id { return }
                 }
-                scroller.observeRow(item.id, top: top, holding: follow == .reading)
+                scroller.observeRow(item.id, top: edges?.top, bottom: edges?.bottom, holding: follow == .reading)
             }
             .onDisappear { scroller.rowDisappeared(item.id) }
             .id(item.id)
@@ -1826,7 +1856,7 @@ struct ChatScreen: View {
         let others = attachments.filter { !$0.mime.hasPrefix("image/") }
         let batches = BatchPlan.split(photos.count, perMessage: perMessage)
         let draftAtSend = chat.draft, pastedAtSend = chat.pastedTexts
-        follow = follow.applying(.follow)
+        followNow()
         sendTick += 1
         Task {
             for (n, range) in batches.enumerated() {
@@ -1859,14 +1889,14 @@ struct ChatScreen: View {
             return
         }
         if attachments.isEmpty, chat.acceptsSlash(text) {
-            follow = follow.applying(.follow)
+            followNow()
             sendTick += 1
             Task { await chat.runSlash(text) }
             return
         }
         // The draft and pasted text are cleared by ChatModel.send only after the outbox is staged,
         // so a failed send keeps the composer intact instead of wiping it up front.
-        follow = follow.applying(.follow)
+        followNow()
         sendTick += 1
         let context = ProjectContext.chosen(scope: projectScope?.projectID, optedIn: includeProjectContext && !chat.isRunning)
         let opted = includeProjectContext
@@ -4308,8 +4338,12 @@ struct ReadingPosition: ViewModifier {
                     if !Task.isCancelled { away = true }
                 }
                 .onScrollPhaseChange { _, phase in
+                    let moving = phase == .tracking || phase == .interacting || phase == .decelerating
+                    // The idle that ends a flick must land even while Latest or a pin jump is animating: lost, the
+                    // list believed a finger was still on it and stopped landing and rescuing until the next touch.
+                    if !moving { userScrolling = false }
                     guard scroller?.movingProgrammatically != true else { return }
-                    userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+                    userScrolling = moving
                     if phase == .tracking || phase == .interacting {
                         if follow != .navigating {
                             scroller?.beginNavigation()
@@ -4577,6 +4611,12 @@ extension EnvironmentValues {
         get { self[NotificationTabKey.self] }
         set { self[NotificationTabKey.self] = newValue }
     }
+}
+
+/// A row's edges below the top of the chat's visible band (negative: above it).
+struct RowEdges: Equatable {
+    let top: CGFloat
+    let bottom: CGFloat
 }
 
 /// The chat on screen doesn't need a notification for its own replies; other chats still do.

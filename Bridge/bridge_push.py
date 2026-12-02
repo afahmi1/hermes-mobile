@@ -87,10 +87,13 @@ FALLBACK = {"reply": "Your reply is ready.", "failure": "Open the chat for detai
             "approval": "Open the chat to review the request.", "question": "Open the chat to answer.",
             "task": "A background task finished."}
 TEST_COPY = ("{bot}", "Push notifications from your Mac work.")
-# A second notification for the same chat this soon after the last one arrives without a sound or a screen wake:
-# a reply and the background result that follows it seconds later should buzz once, not twice. Approvals and
-# questions always break through.
+# A reply or a finished background task that lands this soon after the same phone was last buzzed for the same chat
+# arrives without a sound or a screen wake: a reply and the background result that trails it seconds later should
+# buzz once, not twice. It is only for trailing news. Anything the person may be waiting on always sounds:
+# approvals, questions and failures, the answer to a message they sent after the last buzz, and the first alert
+# after they opened or wrote in the chat (Pusher.heard).
 FOLLOW_UP_QUIET = 90
+QUIET_KINDS = ("reply", "task")
 
 
 def destination_identifier(account, profile, session):
@@ -162,11 +165,15 @@ class Alert:
     """One thing a person may want to hear about. `session` is the chat to open (the id the inbox lists);
     `chat` the lineage-stable key that unread state and the "is it on screen" check compare."""
 
-    def __init__(self, kind, profile, session, chat, title, subtitle, body, key, origin="phone", silent=False):
+    def __init__(self, kind, profile, session, chat, title, subtitle, body, key, origin="phone", silent=False,
+                 asked_at=None):
         self.kind, self.profile, self.session, self.chat = kind, profile, session, chat
         self.title, self.subtitle, self.body, self.key, self.origin = title, subtitle, body, key, origin
         # Hermes ended the turn on a "say nothing" marker (bridge_silence): there is nothing to tell anyone.
         self.silent = silent
+        # When a person asked for this (a message sent from a phone). None for news nobody asked for just now:
+        # a background result, a cron job.
+        self.asked_at = asked_at
 
     def __repr__(self):
         return "Alert(%s %s %s)" % (self.kind, self.chat, self.key)
@@ -339,7 +346,7 @@ class Pusher:
         self.status = Path(status) if status else None
         self.journal = Path(journal) if journal else None
         self.seen = {}  # device id -> (on screen, reported at, chat key on screen or None)
-        self.last_sound = {}  # chat key -> when a notification for it last made a sound
+        self.last_sound = {}  # (chat key, device id) -> when that phone was last buzzed for that chat
         self.claims = []  # (profile, session ids, started, ended): bridge turns this pusher announced
         self.lock = threading.Lock()
         self.jwt = None  # (key identity, minted at, token, rejected by APNs)
@@ -358,6 +365,8 @@ class Pusher:
             self.devices.mark_read(chat)  # viewing the chat reads it even if /m/push/read raced cold launch
         with self.lock:
             self.seen[device] = (not away, self.clock(), chat)
+            # A phone showing the chat may have hidden the last alert itself: the next one must be heard.
+            self.last_sound.pop((chat, device), None)
 
     def here(self, device, now=None):
         """(on screen, chat key on screen) from a report no older than FOREGROUND_TTL."""
@@ -370,7 +379,15 @@ class Pusher:
 
     def read(self, profile, session):
         """A device opened this chat: it stops counting toward the badge everywhere. Returns the badge."""
-        return self.devices.mark_read(chat_key(profile, self._root(profile, session)))[0]
+        chat = chat_key(profile, self._root(profile, session))
+        self.heard(chat)
+        return self.devices.mark_read(chat)[0]
+
+    def heard(self, chat):
+        """A person opened or wrote in `chat`: whatever comes next is news to them again, on every phone."""
+        with self.lock:
+            for key in [k for k in self.last_sound if k[0] == chat]:
+                del self.last_sound[key]
 
     def badge(self):
         return self.devices.unread(self.clock())
@@ -418,7 +435,7 @@ class Pusher:
         return Alert(kind, profile, session, chat_key(profile, self._root(profile, session)),
                      self._title(profile, session) or bot, subtitle_for(kind, bot, worked),
                      first_line(text) or FALLBACK[kind], ident, "phone",
-                     silent=kind == "reply" and bridge_silence.is_silent(text))
+                     silent=kind == "reply" and bridge_silence.is_silent(text), asked_at=started)
 
     def claimed(self, profile, chat, when):
         """Whether `chat` (a chat key) had a turn at `when` that this bridge runs, ran or announced: the watcher then
@@ -448,7 +465,7 @@ class Pusher:
         remote = self.config() is not None
         now = self.clock()
         payload = {name: getattr(alert, name) for name in
-                   ("kind", "profile", "session", "chat", "title", "subtitle", "body", "key", "origin")}
+                   ("kind", "profile", "session", "chat", "title", "subtitle", "body", "key", "origin", "asked_at")}
         self.devices.queue_push(json.dumps([alert.profile, alert.session, alert.key]), json.dumps(payload), remote,
                                 now, now + (EXPIRY[alert.kind] if remote else LOCAL_TTL))
         if remote:
@@ -525,22 +542,25 @@ class Pusher:
             with self.lock:
                 if len(self.last_sound) > 500:
                     self.last_sound = {k: v for k, v in self.last_sound.items() if now - v < FOLLOW_UP_QUIET}
-                last = self.last_sound.get(alert.chat)
-            # A retry (`only`) of an alert that never arrived keeps its sound: the person hasn't heard it yet.
-            quiet = (only is None and alert.kind not in TIME_SENSITIVE and last is not None
-                     and 0 <= now - last < FOLLOW_UP_QUIET)
+                sounded = dict(self.last_sound)
             out = []
             for row, ok, why in plan:
                 if not ok:
                     self._decided(alert, row, "suppressed", why)
                     out.append((row["device_id"], "suppressed", why))
                     continue
+                # Quiet only for trailing news on this phone (see FOLLOW_UP_QUIET). A retry (`only`) of an alert
+                # that never arrived keeps its sound: the person hasn't heard it yet.
+                last = sounded.get((alert.chat, row["device_id"]))
+                quiet = (only is None and alert.kind in QUIET_KINDS and last is not None
+                         and 0 <= now - last < FOLLOW_UP_QUIET
+                         and (alert.asked_at is None or alert.asked_at <= last))
                 status, reason, dropped, env = self._send(config, row, alert, badge, quiet, deadline=deadline)
                 if retry is not None and _transient(status, reason):
                     retry.append(row["device_id"])
                 if status == 200 and not quiet:
                     with self.lock:
-                        self.last_sound[alert.chat] = now
+                        self.last_sound[(alert.chat, row["device_id"])] = now
                 outcome = "delivered" if status == 200 else "dropped" if dropped else "failed"
                 detail = env if status == 200 else "APNs %s %s" % (status, reason or "")
                 if quiet:
