@@ -49,7 +49,13 @@ JWT_LIFETIME = 50 * 60  # Apple rejects tokens older than an hour...
 JWT_MIN_INTERVAL = 20 * 60  # ...and answers TooManyProviderTokenUpdates to a new one sooner than this
 # The app reports "on screen" when it becomes active and every HEARTBEAT seconds after (PushRegistration.swift).
 # A report older than this no longer counts: the app was suspended or killed without saying so.
-FOREGROUND_TTL = 10
+FOREGROUND_TTL = 10  # legacy clients only; new iPhones decide at presentation time
+LOCAL_TTL = 120  # only for an active app or one still in its background grace period
+RETRY_DELAYS = (1, 2, 4)
+
+
+def _transient(status, reason):
+    return (status == 0 and reason == "transport") or status == 429 or 500 <= status < 600
 TOKEN_RE = re.compile(r"[0-9a-f]{32,400}")
 ACCOUNT_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 TOPIC_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,154}")  # a bundle ID
@@ -325,9 +331,9 @@ class Pusher:
     def __init__(self, devices, config=lambda: Config.from_env(), title=lambda profile: profile,
                  send=curl_send, sign=sign_es256, clock=time.time, log=lambda message: None, inline=False,
                  status=None, journal=None, chat_title=lambda profile, session: None,
-                 resolve=lambda profile, session: session, live_turns=lambda: ()):
+                 resolve=lambda profile, session: session, live_turns=lambda: (), sleep=time.sleep):
         self.devices, self.config, self.title = devices, config, title
-        self.send, self.sign, self.clock, self.log = send, sign, clock, log
+        self.send, self.sign, self.clock, self.log, self.sleep = send, sign, clock, log, sleep
         self.chat_title, self.resolve, self.live_turns = chat_title, resolve, live_turns
         self.inline = inline  # tests run the send on the calling thread
         self.status = Path(status) if status else None
@@ -338,6 +344,7 @@ class Pusher:
         self.lock = threading.Lock()
         self.jwt = None  # (key identity, minted at, token, rejected by APNs)
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="apns")
+        self.queued = set()  # event sequence numbers already submitted to the pool
 
     # Presence and read state, reported by the app.
 
@@ -379,10 +386,10 @@ class Pusher:
     def notify(self, turn, event, fields):
         """Called from Turn.push for outcome, approval and question events. Never raises, never blocks the turn."""
         try:
-            if event not in TURN_EVENTS or self.config() is None:
+            if event not in TURN_EVENTS:
                 return
             prompt = event in PROMPT_EVENTS
-            key = "%s:%s" % (event, fields.get("request_id")) if prompt else event
+            key = "%s:%s:%s" % (event, fields.get("execution_generation"), fields.get("request_id")) if prompt else event
             with turn.cond:
                 if key in turn.alerted or (not prompt and turn.notified):
                     return
@@ -397,11 +404,7 @@ class Pusher:
                     self.claims = [c for c in self.claims if now - c[3] < self.CLAIM_SECONDS]
                     self.claims.append((turn.profile, sids, started, now))
             ident = "%s:%s" % (getattr(turn, "id", turn.sid), key)
-            work = lambda: self.announce(self.turn_alert(turn.profile, turn.sid, event, fields, ident, started))
-            if self.inline:
-                work()
-            else:
-                self.pool.submit(work)
+            self.announce_soon(self.turn_alert(turn.profile, turn.sid, event, fields, ident, started))
         except Exception as exc:
             self.log("push skipped: %s" % type(exc).__name__)
 
@@ -438,13 +441,56 @@ class Pusher:
     # Delivery.
 
     def announce_soon(self, alert):
-        """announce() on the delivery pool (inline in tests), so a slow APNs answer never stalls the caller."""
-        if self.inline:
-            self.announce(alert)
-        else:
-            self.pool.submit(self.announce, alert)
+        """Save before advancing the watcher checkpoint. APNs delivery itself is off the caller's thread."""
+        if alert.silent:  # Hermes said nothing: no push, and nothing in the local feed either
+            self._decided(alert, None, "skipped", "Hermes chose not to reply")
+            return
+        remote = self.config() is not None
+        now = self.clock()
+        payload = {name: getattr(alert, name) for name in
+                   ("kind", "profile", "session", "chat", "title", "subtitle", "body", "key", "origin")}
+        self.devices.queue_push(json.dumps([alert.profile, alert.session, alert.key]), json.dumps(payload), remote,
+                                now, now + (EXPIRY[alert.kind] if remote else LOCAL_TTL))
+        if remote:
+            self.resume_pending()
 
-    def announce(self, alert):
+    def local_events(self, device, after):
+        cursor, events = self.devices.local_pushes(after, self.clock())
+        prefs = self.devices.push_prefs(device)
+        return cursor, [event for event in events if prefs.get(KIND_CATEGORY[event["kind"]]) is not False]
+
+    def resume_pending(self):
+        if self.config() is None:
+            return
+        # SELECT and claim together: another thread may finish a delivery while a caller scans the table.
+        with self.lock:
+            rows = [row for row in self.devices.pending_pushes(self.clock()) if row[0] not in self.queued]
+            self.queued.update(row[0] for row in rows)
+        for row in rows:
+            if self.inline:
+                self._send_queued(*row)
+            else:
+                self.pool.submit(self._send_queued, *row)
+
+    def _send_queued(self, seq, payload, expires):
+        try:
+            if self.config() is None or self.clock() >= expires:
+                return
+            data = json.loads(payload)
+            attempts = data.pop("attempts", 0)
+            only = data.pop("targets", None)
+            retry = []
+            self.announce(Alert(**data), only=only, retry=retry, deadline=expires)
+            if retry:
+                data.update(attempts=attempts + 1, targets=retry)
+                self.devices.defer_push(seq, json.dumps(data), self.clock() + min(60 * (2 ** min(attempts, 4)), 900))
+            else:
+                self.devices.settle_push(seq)
+        finally:
+            with self.lock:
+                self.queued.discard(seq)
+
+    def announce(self, alert, only=None, retry=None, deadline=None):
         """Decide for every registered phone, send where it should go, and log each outcome. Never raises.
         Returns [(device id, outcome, reason)]."""
         try:
@@ -455,6 +501,8 @@ class Pusher:
                 self._decided(alert, None, "skipped", "Hermes chose not to reply")
                 return []
             rows = self.devices.push_targets()
+            if only is not None:
+                rows = [row for row in rows if row["device_id"] in only]
             if not rows:
                 self._decided(alert, None, "skipped", "no phone is registered for push")
                 return []
@@ -465,26 +513,34 @@ class Pusher:
                 here, visible = self.here(row["device_id"], now)
                 if here and visible == alert.chat:
                     someone_reading = True
-                plan.append((row,) + decide(alert, self.devices.push_prefs(row["device_id"]), here, visible))
+                # Never trust a network heartbeat as proof a modern client is still active. In particular,
+                # iOS cannot send an away report when killed. Its notification delegate checks at delivery.
+                plan.append((row,) + decide(alert, self.devices.push_prefs(row["device_id"]), here,
+                                            None if row["client_filters"] else visible))
             # Only mark the chat unread if at least one phone gets notified and nobody is actively reading it.
             if any(ok for _, ok, _ in plan):
-                badge = self.devices.unread(now) if someone_reading else self.devices.mark_unread(alert.chat, now)
+                badge = self.devices.unread(now) if someone_reading or only is not None else self.devices.mark_unread(alert.chat, now)
             else:
                 badge = None
             with self.lock:
+                if len(self.last_sound) > 500:
+                    self.last_sound = {k: v for k, v in self.last_sound.items() if now - v < FOLLOW_UP_QUIET}
                 last = self.last_sound.get(alert.chat)
-                quiet = alert.kind not in TIME_SENSITIVE and last is not None and 0 <= now - last < FOLLOW_UP_QUIET
-                if any(ok for _, ok, _ in plan) and not quiet:
-                    self.last_sound[alert.chat] = now
-                    if len(self.last_sound) > 500:
-                        self.last_sound = {k: v for k, v in self.last_sound.items() if now - v < FOLLOW_UP_QUIET}
+            # A retry (`only`) of an alert that never arrived keeps its sound: the person hasn't heard it yet.
+            quiet = (only is None and alert.kind not in TIME_SENSITIVE and last is not None
+                     and 0 <= now - last < FOLLOW_UP_QUIET)
             out = []
             for row, ok, why in plan:
                 if not ok:
                     self._decided(alert, row, "suppressed", why)
                     out.append((row["device_id"], "suppressed", why))
                     continue
-                status, reason, dropped, env = self._send(config, row, alert, badge, quiet)
+                status, reason, dropped, env = self._send(config, row, alert, badge, quiet, deadline=deadline)
+                if retry is not None and _transient(status, reason):
+                    retry.append(row["device_id"])
+                if status == 200 and not quiet:
+                    with self.lock:
+                        self.last_sound[alert.chat] = now
                 outcome = "delivered" if status == 200 else "dropped" if dropped else "failed"
                 detail = env if status == 200 else "APNs %s %s" % (status, reason or "")
                 if quiet:
@@ -526,25 +582,37 @@ class Pusher:
                    "apns-expiration": str(int(self.clock() + expires)), "content-type": "application/json"}
         return self.send(config.url(env, row["token"]), headers, body)
 
-    def _send(self, config, row, alert, badge, quiet=False):
+    def _send(self, config, row, alert, badge, quiet=False, deadline=None):
         account = row["account"]
         if not account:
             return 0, "no account", False, ""
         body = json.dumps(alert_payload(alert, account, badge, quiet), separators=(",", ":"), ensure_ascii=False)
         collapse = collapse_id(account, alert.profile, alert.session, alert.key)
-        return self._deliver_one(config, row, body, collapse, alert.kind, EXPIRY[alert.kind])
+        return self._deliver_one(config, row, body, collapse, alert.kind, EXPIRY[alert.kind], deadline=deadline)
 
-    def _deliver_one(self, config, row, body, collapse, label, expires):
+    def _deliver_one(self, config, row, body, collapse, label, expires, deadline=None):
         """Send to one phone. Returns (status, reason, dropped, env)."""
         topic = row.get("topic") or config.topic
         bearer = self._bearer(config)
         env = row["env"] if row["env"] in HOSTS else "production"
-        status, reason = self._post(config, env, row, collapse, bearer, body, topic, expires)
+        deadline = deadline if deadline is not None else self.clock() + expires
+
+        def post(where):
+            for delay in (*RETRY_DELAYS, None):
+                remaining = deadline - self.clock()
+                if remaining <= 0:
+                    return 0, "expired"
+                status, reason = self._post(config, where, row, collapse, bearer, body, topic, remaining)
+                if delay is None or not _transient(status, reason) or remaining <= delay:
+                    return status, reason
+                self.sleep(delay)
+
+        status, reason = post(env)
         if status == 400 and reason == "BadDeviceToken" and config.host is None:
             # A token is only valid in the APNs environment its build was signed for. The phone reports one from
             # its build configuration; a Release build signed for development (or the reverse) gets it wrong.
             other = "sandbox" if env == "production" else "production"
-            retry = self._post(config, other, row, collapse, bearer, body, topic, expires)
+            retry = post(other)
             if retry[0] == 200:
                 self.devices.set_push_env(row["token"], other)
                 self.log("push token moved to the APNs %s environment" % other)
@@ -554,9 +622,10 @@ class Pusher:
             return status, reason, False, env
         if status == 410 or (status == 400 and reason in DEAD_REASONS):
             # One token per device: a dead one goes, and the app registers its current token at its next launch.
-            self.devices.drop_push_token(row["token"])
-            self.log("push token dropped (APNs %s %s)" % (status, reason))
-            return status, reason, True, env
+            dropped = self.devices.drop_push_token(row["token"], row["updated"])
+            if dropped:
+                self.log("push token dropped (APNs %s %s)" % (status, reason))
+            return status, reason, dropped, env
         if status == 403 and reason in PROVIDER_REASONS:
             self._rejected(bearer)
             self.log("APNs rejected the provider token: %s (check the key ID, team ID and .p8)" % reason)

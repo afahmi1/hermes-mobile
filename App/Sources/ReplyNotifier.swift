@@ -24,12 +24,15 @@ struct ReplyDestination: Equatable {
 
     var identifier: String { [account, profile, session].map { "\($0.utf8.count):\($0)" }.joined() }
 
-    /// One notification per chat, whether it arrives locally or through APNs. `apns-collapse-id` allows 64 bytes,
-    /// so the bridge and the phone both use a SHA-256 prefix of `identifier`: the local request and the remote
-    /// push share it, and the later one replaces the earlier. Mirrors `collapse_id` in Bridge/bridge_push.py.
-    var collapseID: String {
-        SHA256.hash(data: Data(identifier.utf8)).map { String(format: "%02x", $0) }.joined().prefix(32).description
+    var collapseID: String { eventID(nil) }
+
+    /// Match the bridge's per-event identifier. A replay is the same alert, but the next reply is not.
+    func eventID(_ key: String?) -> String {
+        let value = identifier + (key.map { "\0" + $0 } ?? "")
+        return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined().prefix(32).description
     }
+
+    func at(_ session: String) -> Self { Self(account: account, profile: profile, session: session) }
 
     var userInfo: [String: String] { ["account": account, "profile": profile, "session": session] }
 
@@ -43,9 +46,22 @@ struct ReplyDestination: Equatable {
     }
 }
 
+struct LocalPushEvent: Decodable {
+    let kind: ReplyEvent
+    let profile, session, chat, title, body, key: String
+    let subtitle: String?
+}
+
+struct PushPresenceReply: Decodable {
+    let badge, localCursor: Int?
+    let localEvents: [LocalPushEvent]?
+    let pushEnabled, pushRegistered: Bool?
+    let visibleRoot: String?
+}
+
 /// What happened in a chat that the person may want to hear about.
-enum ReplyEvent {
-    case reply, approval, question, failure
+enum ReplyEvent: String, Decodable {
+    case reply, approval, question, failure, task
 
     /// The notification's title. The bridge's pushes use the same words (bridge_push.COPY).
     func title(bot: String, worked: TimeInterval? = nil) -> String {
@@ -56,6 +72,7 @@ enum ReplyEvent {
         case .approval: return bot + " needs your approval"
         case .question: return bot + " has a question"
         case .failure: return bot + " could not finish"
+        case .task: return bot + " finished a background task"
         }
     }
 
@@ -66,6 +83,7 @@ enum ReplyEvent {
         case .approval: "Open the chat to review the request."
         case .question: "Open the chat to answer."
         case .failure: "Open the chat for details."
+        case .task: "A background task finished."
         }
     }
 
@@ -77,8 +95,12 @@ enum ReplyEvent {
 /// reply; anything else (another chat, a "Try again when limits reset" send, a reply from another device's chat)
 /// would otherwise vanish without a trace, because the app suppressed every banner in the foreground.
 enum ForegroundPolicy {
-    static func shows(_ notification: ReplyDestination?, visibleChat: ReplyDestination?, away: Bool = false) -> Bool {
-        away || notification == nil || notification != visibleChat
+    static func shows(_ notification: ReplyDestination?, visibleChat: ReplyDestination?, away: Bool = false,
+                      root: String? = nil, visibleRoot: String? = nil, thread: String? = nil) -> Bool {
+        guard !away, let notification, let visibleChat else { return true }
+        let shown = visibleChat.at(visibleRoot ?? visibleChat.session)
+        return notification != visibleChat && notification.at(root ?? notification.session) != shown
+            && notification != shown && thread != shown.identifier
     }
 }
 
@@ -112,6 +134,10 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     weak var appRef: AppModel?
     /// The chat on screen, scoped to its gateway. It shows its own replies; other chats still notify.
     private(set) var visibleChat: ReplyDestination?
+    private var visibleRoot: String?
+    private var visibleOwner: UUID?
+    private var posted: [String] = []
+    private var isAway: Bool { away || UIApplication.shared.applicationState != .active }
     /// The signed-in bridge announces every event itself (`BridgeCapabilities.announces`).
     var bridgeAnnounces = false
 
@@ -140,9 +166,13 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     func registerIfAuthorized() {
         Task {
             let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-            if status == .authorized || status == .provisional { UIApplication.shared.registerForRemoteNotifications() }
+            if status == .authorized || status == .provisional || status == .ephemeral {
+                UIApplication.shared.registerForRemoteNotifications()
+            }
         }
     }
+
+    func inactive() { away = true }
 
     func left(liveRuns: Bool) {
         away = true
@@ -161,7 +191,10 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Give the background time back as soon as nothing is running.
-    func settled(liveRuns: Bool) { if !liveRuns { stopFollowing() } }
+    func settled(liveRuns: Bool) {
+        // Local polling also follows desktop and scheduled turns that have no ChatModel.
+        if !liveRuns && !PushRegistration.shared.usesLocalFeed { stopFollowing() }
+    }
 
     /// The app is about to stop following its runs: a queued follow-up or a run it didn't hear end is the
     /// bridge's to announce now, not in thirty-five seconds.
@@ -194,43 +227,71 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     typealias Event = ReplyEvent
 
     func post(_ event: Event, bot: String, account: String?, profile: String, session: String?,
-              detail: String? = nil, worked: TimeInterval? = nil, quiet: Bool = false) {
+              detail: String? = nil, worked: TimeInterval? = nil, quiet: Bool = false, key: String? = nil) {
         guard let account, let session else { return }
-        // The bridge pushes this event itself, to every phone that isn't showing the chat: posting here too
-        // would show it twice.
-        if bridgeAnnounces && PushRegistration.shared.macCanPush { return }
-        let chat = ReplyDestination(account: account, profile: profile, session: session)
-        guard ForegroundPolicy.shows(chat, visibleChat: visibleChat, away: away) else { return }
+        let push = PushRegistration.shared
+        if !quiet && ((bridgeAnnounces && push.macCanPush) || push.usesLocalFeed) { return }
+        schedule(event, chat: ReplyDestination(account: account, profile: profile, session: session),
+                 title: event.title(bot: bot, worked: worked), detail: detail, quiet: quiet, key: key)
+    }
+
+    func receive(_ event: LocalPushEvent, account: String) {
+        let chat = ReplyDestination(account: account, profile: event.profile, session: event.session)
+        let root = event.chat.split(separator: "/", maxSplits: 1).last.map(String.init)
+        schedule(event.kind, chat: chat, title: event.subtitle ?? event.title,
+                 detail: event.body, key: event.key, root: root)
+    }
+
+    private func schedule(_ event: Event, chat: ReplyDestination, title: String, detail: String?,
+                          quiet: Bool = false, key: String?, root: String? = nil) {
+        let id = quiet ? chat.eventID("still-working") : chat.eventID(key ?? UUID().uuidString)
+        guard !posted.contains(id) else { return }
+        posted.append(id)
+        if posted.count > 256 { posted.removeFirst() }
+        guard ForegroundPolicy.shows(chat, visibleChat: visibleChat, away: isAway,
+                                     root: root, visibleRoot: visibleRoot) else { return }
         let content = UNMutableNotificationContent()
-        content.title = event.title(bot: bot, worked: worked)
+        content.title = title
         // One readable sentence of what happened. iOS hides the body on a locked phone unless the person
         // chose "Show Previews: Always", so excerpts follow their own privacy setting.
         content.body = detail.flatMap { $0.isEmpty ? nil : $0 } ?? event.fallback
         content.sound = quiet ? nil : .default
         if quiet { content.interruptionLevel = .passive }
-        content.threadIdentifier = chat.identifier
+        else if event == .approval || event == .question { content.interruptionLevel = .timeSensitive }
+        content.threadIdentifier = chat.at(root ?? chat.session).identifier
         content.categoryIdentifier = "reply"
         content.userInfo = chat.userInfo
 
-        // One notification per chat: a newer event replaces the older one instead of stacking.
-        let request = UNNotificationRequest(identifier: chat.collapseID, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor in self?.posted.removeAll { $0 == id } }
+        }
     }
 
     /// A chat came on screen (nil: one without a session yet).
-    func watch(_ chat: ReplyDestination?) {
+    func watch(_ chat: ReplyDestination?, owner: UUID) {
+        visibleOwner = owner
+        if visibleChat != chat { visibleRoot = nil }
         visibleChat = chat
         PushRegistration.shared.visible(chat)
-        if let chat {
+        if let chat, !isAway {
             clearDelivered(chat)
             PushRegistration.shared.read(chat)
         }
     }
 
-    /// A chat left the screen. Another may have appeared first, so only its own claim is dropped.
-    func unwatch(_ chat: ReplyDestination?) {
+    func resolveVisible(_ chat: ReplyDestination, root: String?) {
         guard visibleChat == chat else { return }
+        visibleRoot = root
+    }
+
+    /// Another view may already show the same chat, for example in a different tab.
+    func unwatch(owner: UUID) {
+        guard visibleOwner == owner else { return }
+        visibleOwner = nil
         visibleChat = nil
+        visibleRoot = nil
         PushRegistration.shared.visible(nil)
     }
 
@@ -239,7 +300,8 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     private func clearDelivered(_ chat: ReplyDestination) {
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [chat.collapseID])
         UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
-            let ids = delivered.filter { ReplyDestination(userInfo: $0.request.content.userInfo) == chat }
+            let ids = delivered.filter { ReplyDestination(userInfo: $0.request.content.userInfo) == chat
+                || $0.request.content.threadIdentifier == chat.identifier }
                 .map(\.request.identifier)
             if !ids.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids) }
         }
@@ -257,9 +319,14 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        let chat = ReplyDestination(userInfo: notification.request.content.userInfo)
-        let visibleChat = await MainActor.run { self.visibleChat }
-        return ForegroundPolicy.shows(chat, visibleChat: visibleChat) ? [.banner, .list, .sound, .badge] : []
+        let content = notification.request.content
+        let chat = ReplyDestination(userInfo: content.userInfo)
+        let thread = content.threadIdentifier
+        let show = await MainActor.run {
+            ForegroundPolicy.shows(chat, visibleChat: self.visibleChat, away: self.isAway,
+                                   visibleRoot: self.visibleRoot, thread: thread)
+        }
+        return show ? [.banner, .list, .sound, .badge] : []
     }
 }
 #else
@@ -276,13 +343,15 @@ final class ReplyNotifier {
     func install() {}
     func askOnce() {}
     func registerIfAuthorized() {}
+    func inactive() { away = true }
     func left(liveRuns: Bool) { away = true }
     func returned() { away = false }
     func settled(liveRuns: Bool) {}
     func post(_ event: Event, bot: String, account: String?, profile: String, session: String?,
-              detail: String? = nil, worked: TimeInterval? = nil, quiet: Bool = false) {}
-    func watch(_ chat: ReplyDestination?) { visibleChat = chat }
-    func unwatch(_ chat: ReplyDestination?) { if visibleChat == chat { visibleChat = nil } }
+              detail: String? = nil, worked: TimeInterval? = nil, quiet: Bool = false, key: String? = nil) {}
+    private var visibleOwner: UUID?
+    func watch(_ chat: ReplyDestination?, owner: UUID) { visibleOwner = owner; visibleChat = chat }
+    func unwatch(owner: UUID) { if visibleOwner == owner { visibleChat = nil; visibleOwner = nil } }
 }
 #endif
 

@@ -2303,7 +2303,17 @@ final class ChatModel {
         }
         loadingTranscript = true
         defer { loadingTranscript = false }
+        let previous = Set(([approval].compactMap { $0 } + waitingApprovals).map(\.id))
         replaceApprovals(approvals)
+        for request in approvals where !previous.contains(request.id) && !resolvedApprovals.contains(request.id) {
+            notify(.approval, detail: Headline.of(request.description),
+                   prompt: request.id, generation: request.generation)
+        }
+        if let pending = ev.raw["questions"] as? [[String: Any]] {
+            let ids = Set(pending.compactMap { $0["request_id"] as? String })
+            questions.removeAll { !ids.contains($0.id) }
+            for raw in pending { _ = handle(RunEvent(seq: nil, name: "clarify.request", raw: raw)) }
+        }
         let page = try await api.messages(profile: profile, session: sid)
         try Task.checkCancellation()
         guard runId == run, sessionId == sid else { throw CancellationError() }
@@ -2322,7 +2332,8 @@ final class ChatModel {
         if let terminal = ev.raw["terminal"] as? [String: Any], let name = terminal["event"] as? String {
             return handle(RunEvent(seq: nil, name: name, raw: terminal))
         }
-        status = approval == nil ? "Reconnected · waiting for the reply…" : "Waiting for your approval"
+        status = !questions.isEmpty ? "Waiting for your answer"
+            : approval == nil ? "Reconnected · waiting for the reply…" : "Waiting for your approval"
         return false
     }
 
@@ -2508,7 +2519,8 @@ final class ChatModel {
                                       choices: (ev.raw["choices"] as? [String]) ?? [],
                                       multiSelect: ev.raw["multi_select"] as? Bool ?? false))
             status = "Waiting for your answer"
-            notify(.question, detail: Headline.of(ev.string("question") ?? ""))
+            notify(.question, detail: Headline.of(ev.string("question") ?? ""),
+                   prompt: id, generation: ev.raw["execution_generation"] as? Int)
         case "steer.picked_up", "steer.carried":
             guard let sid = ev.string("submission_id") else { break }
             let read = ev.name == "steer.picked_up"
@@ -2528,7 +2540,8 @@ final class ChatModel {
                 command: ev.string("command") ?? "", description: ev.string("description") ?? "Hermes wants to run a command.",
                 choices: (ev.raw["choices"] as? [String]) ?? ["once", "deny"], requestId: ev.string("request_id")))
             status = "Waiting for your approval"
-            notify(.approval, detail: (ev.string("description")).flatMap { Headline.of($0) })
+            notify(.approval, detail: ev.string("description").flatMap { Headline.of($0) },
+                   prompt: id, generation: ev.raw["execution_generation"] as? Int)
         case "run.completed":
             flushText()
             confirmedPrimary = true
@@ -2621,11 +2634,21 @@ final class ChatModel {
 
 
 
-    private func notify(_ event: ReplyNotifier.Event, detail: String? = nil) {
+    private func notify(_ event: ReplyNotifier.Event, detail: String? = nil, prompt: String? = nil, generation: Int? = nil) {
         guard let app else { return }
         let worked = runStarted.map { Date().timeIntervalSince($0) }
+        let key = runId.flatMap { run -> String? in
+            switch event {
+            case .reply: return run + ":run.completed"
+            case .failure: return run + ":run.failed"
+            case .approval, .question:
+                let name = event == .approval ? "approval.request" : "clarify.request"
+                return prompt.map { "\(run):\(name):\(generation.map(String.init) ?? "None"):\($0)" }
+            case .task: return nil
+            }
+        }
         ReplyNotifier.shared.post(event, bot: app.botName(profile), account: app.inboxAccount, profile: profile,
-                                  session: sessionId, detail: detail, worked: event.endsRun ? worked : nil)
+                                  session: sessionId, detail: detail, worked: event.endsRun ? worked : nil, key: key)
         if event.endsRun {
             // This run is over; if it was the last one, hand the background time back.
             let others = app.hasLiveRuns(excluding: self)

@@ -137,7 +137,8 @@ struct HermesMobileApp: App {
                 app.publishShareDirectory()  // the Share extension lists the chats seen here
             }
             if now == .background { ScrollDiagnostics.shared.flush() }  // counts only, to your own Mac (Settings)
-            if now == .inactive && old == .active {
+            if now == .inactive {
+                ReplyNotifier.shared.inactive()
                 // Notification Center, the app switcher, a call: the chat isn't being read any more, so the Mac
                 // pushes from now on. Becoming active again reports "on screen" at once.
                 PushRegistration.shared.presence(away: true, following: app.hasLiveRuns)
@@ -145,15 +146,16 @@ struct HermesMobileApp: App {
             if now == .background {
                 backgroundedAt = Date()
                 // Ask iOS for a little time so a live reply or an unsent message can finish going out.
-                let following = app.hasLiveRuns || app.hasUnsentMessages
+                let following = app.hasLiveRuns || app.hasUnsentMessages || PushRegistration.shared.usesLocalFeed
                 ReplyNotifier.shared.left(liveRuns: following)
                 // Tell the bridge even when idle: a run can start after the phone goes away.
                 PushRegistration.shared.presence(away: true, following: following)
             }
             if now == .active {
                 ReplyNotifier.shared.returned()
+                ReplyNotifier.shared.registerIfAuthorized()
                 PushRegistration.shared.presence(away: false)
-                PushRegistration.shared.sync()
+                PushRegistration.shared.sync(force: true)
                 app.retryDraftStorage()
                 Task { await app.takeShares() }
                 if old == .background {
@@ -218,19 +220,24 @@ struct MainTabs: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             ChatListView()
+                .environment(\.notificationTabVisible, selectedTab == 0)
                 .tabItem { Label("Chats", systemImage: "bubble.left.and.bubble.right") }
                 .tag(0)
             BotsView()
+                .environment(\.notificationTabVisible, selectedTab == 1)
                 .tabItem { Label { Text("Bots") } icon: { Image.prometheusTab(.botFilled) } }
                 .tag(1)
             ProjectsView()
+                .environment(\.notificationTabVisible, selectedTab == 2)
                 .tabItem { Label { Text("Projects") } icon: { Image.prometheusTab(.folderFilled) } }
                 .tag(2)
             StatusView()
+                .environment(\.notificationTabVisible, selectedTab == 3)
                 .tabItem { Label("Status", systemImage: "waveform.path.ecg") }
                 .tag(3)
                 .badge(app.status.badge)
             SettingsView()
+                .environment(\.notificationTabVisible, selectedTab == 4)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(4)
         }
