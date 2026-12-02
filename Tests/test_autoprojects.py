@@ -322,6 +322,42 @@ class DetectPassTest(unittest.TestCase):
         self.assertTrue(self.env.manage().dismissed_topics())
 
 
+class RefreshProjectTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state = Path(self.tmp.name)
+        self.db = self.state / "state.db"
+        self.con = _make_state_db(self.db)
+        self.con.commit()
+        self.env = FakeEnv(self.state, self.db)
+
+    def tearDown(self):
+        self.con.close()
+        self.tmp.cleanup()
+
+    def test_project_with_no_chats_says_so_and_skips_the_llm(self):
+        made = self.env.manage().create_project("Empty", None, None, set())
+        self.env.llm_replies = [_draft()]
+        with self.assertRaises(ap.AutoError) as cm:
+            ap.refresh_project(self.env, made["id"])
+        self.assertEqual(cm.exception.code, "no_chats")
+        self.assertEqual(cm.exception.status, 409)
+        self.assertEqual(len(self.env.llm_replies), 1)  # the LLM was never asked
+
+    def test_a_real_empty_draft_is_still_draft_failed(self):
+        now = time.time()
+        _seed_chat(self.con, "s1", "Widget work", ["widget", "grip"], [1, 2, 3], now=now)
+        self.con.commit()
+        made = self.env.manage().create_project("Widget", None, None, set())
+        self.env.store().link_chat(made["id"], "default", "s1", "Widget work")
+        self.env.llm_replies = [""]
+        with self.assertRaises(ap.AutoError) as cm:
+            ap.refresh_project(self.env, made["id"])
+        self.assertEqual(cm.exception.code, "draft_failed")
+        self.assertEqual(cm.exception.status, 502)
+        self.assertFalse(self.env.llm_replies)  # it did ask
+
+
 class MoneyBotTest(unittest.TestCase):
     def test_money_and_private_bots_never_pool(self):
         for pid in ("trading", "robinhood-cli", "portfolio-tracker", "captains-log", "bacta-protocol"):
