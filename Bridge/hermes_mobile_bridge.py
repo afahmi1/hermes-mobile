@@ -82,6 +82,7 @@ import bridge_titles  # title suggestions from Hermes's own generator
 import bridge_schedule  # "try again when limits reset": sends at a set time, from the Mac (stdlib only)
 import bridge_addons  # owner-only Skills Hub, plugin and MCP catalogs (Hermes calls run in a child process)
 import bridge_drafts  # composer drafts mirrored from the phone (stdlib only)
+import bridge_diagnostics  # scroll diagnostics from the phone, kept on this Mac (stdlib only)
 try:
     import bridge_turns as turns  # needs Hermes's venv (hermes_cli.gateway_client)
     TURNS_ERROR = None
@@ -2584,6 +2585,7 @@ class H(BaseHTTPRequestHandler):
                 features.append("schedule_v1")  # POST /m/chat/<bot>/<chat>/schedule|scheduled|unschedule  # Hermes's questions answered from the phone: POST /m/turns/<id>/clarify  # POST /m/uploads, GET/PATCH /m/uploads/<id>  # GET/POST /m/chat/<bot>/<chat>/queue
             features.append("restart_v1")  # POST /m/restart {target: hermes|bridge, now}
             features.append("drafts_v1")  # GET/PUT/DELETE /m/drafts: the phone's unsent drafts, backed up here
+            features.append("diagnostics_v1")  # POST /m/diagnostics/scroll: scroll counts, kept on this Mac
             features.append("addons_v1")  # owner only: GET /m/addons/catalog|detail|scan|action/<id>, POST install|uninstall|enable|update
             if autoprojects_enabled():
                 features.append("auto_projects_v1")  # GET/POST /m/autoprojects, POST /m/autoprojects/from-chat
@@ -2603,6 +2605,12 @@ class H(BaseHTTPRequestHandler):
             return self.device_route(path)
         if path == "/m/push" or path.startswith("/m/push/"):
             return self.push_route(path)
+        if path == "/m/diagnostics/scroll" and self.command == "POST":
+            # Counts of how the chat list moved on the phone (bridge_diagnostics): no chat content.
+            if not bridge_diagnostics.store(STATE_DIR / "diagnostics" / "scroll.jsonl", self.json_body(),
+                                            self.device_claims["did"]):
+                return self.send(400, {"error": "Not a scroll diagnostics report."})
+            return self.send(200, {"ok": True})
         if path == "/m/projects":
             return self.projects_route(u)
         if path.startswith("/m/autoprojects"):

@@ -75,6 +75,7 @@ final class ChatScroller {
     }
 
     func beginNavigation() {
+        if !navigationActive { ScrollDiagnostics.shared.gesture() }
         navigationActive = true
         let interruptAnimation = movingProgrammatically
         cancel()
@@ -124,7 +125,7 @@ final class ChatScroller {
                                                     measuredTop: top, savedTop: readingTop,
                                                     minimum: -scrollView.adjustedContentInset.top,
                                                     maximum: end(scrollView))
-            move(scrollView, to: offset)
+            if move(scrollView, to: offset, as: .restore) { ScrollDiagnostics.shared.restored(drift: Double(top - readingTop)) }
         } else if !holding || readingRow == nil {
             readingRow = id
             readingTop = top
@@ -173,14 +174,22 @@ final class ChatScroller {
                               insetTop: s.adjustedContentInset.top, insetBottom: s.adjustedContentInset.bottom)
     }
 
-    private func move(_ s: UIScrollView, to y: CGFloat) {
-        guard abs(s.contentOffset.y - y) > ChatLanding.Settler.tolerance else { return }
+    /// The app scrolled the list (SwiftUI `scrollTo` calls made elsewhere): counted for `ScrollDiagnostics`.
+    func note(_ reason: ScrollDiagnostics.Move) {
+        ScrollDiagnostics.shared.moved(reason, touching: touching)
+    }
+
+    @discardableResult
+    private func move(_ s: UIScrollView, to y: CGFloat, as reason: ScrollDiagnostics.Move) -> Bool {
+        guard abs(s.contentOffset.y - y) > ChatLanding.Settler.tolerance else { return false }
+        note(reason)
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "HMLogGeo") {
             NSLog("HMGEO settle %.0f -> %.0f (content %.0f)", s.contentOffset.y, y, s.contentSize.height)
         }
         #endif
         s.setContentOffset(CGPoint(x: s.contentOffset.x, y: y), animated: false)
+        return true
     }
 
     /// Rows the lazy stack has actually drawn inside the visible band. A blank landing reads 0 to 2 (the background and
@@ -219,7 +228,7 @@ final class ChatScroller {
     @discardableResult func snapNow() -> Bool {
         if animatingJump { return true }
         guard let s = scrollView, !touching else { return false }
-        move(s, to: end(s))
+        move(s, to: end(s), as: .snap)
         return true
     }
 
@@ -247,10 +256,11 @@ final class ChatScroller {
                     if let swiftEnd = self.swiftEnd, unmoved < 3 {
                         // SwiftUI's own end: it moves and draws together.
                         let before = s.contentOffset.y
+                        self.note(.settle)
                         swiftEnd()
                         unmoved = abs(s.contentOffset.y - before) < 1 ? unmoved + 1 : 0
                     } else {
-                        self.move(s, to: y)
+                        self.move(s, to: y, as: .settle)
                     }
                 }
                 if action == .done || settler.finished {
@@ -261,6 +271,7 @@ final class ChatScroller {
                         #if DEBUG
                         if UserDefaults.standard.bool(forKey: "HMLogGeo") { NSLog("HMGEO undrawn at %.0f, rescroll", s.contentOffset.y) }
                         #endif
+                        self.note(.settle)
                         self.swiftEnd?()
                         settler = ChatLanding.Settler()
                         try? await Task.sleep(for: .milliseconds(50))
@@ -302,6 +313,7 @@ final class ChatScroller {
     @discardableResult func jump(keepGoing: @escaping @MainActor () -> Bool) -> Bool {
         guard let s = scrollView else { return false }
         settling?.cancel()
+        note(.jump)
         animatingJump = true
         s.setContentOffset(CGPoint(x: s.contentOffset.x, y: end(s)), animated: true)
         settling = Task { @MainActor [weak self] in
@@ -319,6 +331,7 @@ final class ChatScroller {
     @discardableResult func approach(fraction: Double) -> Bool {
         guard let s = scrollView else { return false }
         cancel()
+        note(.reveal)
         movingToRow = true
         let top = -s.adjustedContentInset.top
         let y = top + CGFloat(min(max(fraction, 0), 1)) * max(0, end(s) - top)

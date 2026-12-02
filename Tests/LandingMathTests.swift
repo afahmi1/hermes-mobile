@@ -121,6 +121,11 @@ struct LandingMathTests {
         check(dragging.applying(.finishNavigation(atEnd: true)) == .following, "release at end")
         check(TimelineFollow.reading.applying(.finishNavigation(atEnd: true)) == .reading, "ignore programmatic idle")
         check(TimelineFollow.reading.applying(.follow) == .following, "explicit Latest")
+        check(TimelineFollow.following.applying(.finishNavigation(atEnd: false)) == .following,
+              "a finger lift that never began a gesture changes nothing")
+        check(TimelineFollow.reading.applying(.navigate) == .navigating, "a finger in history takes over too")
+        check(TimelineFollow.navigating.applying(.read) == .reading, "Load Earlier or a pin jump while dragging reads")
+        check(TimelineFollow.navigating.applying(.follow) == .following, "sending while dragging follows the reply")
         print("LandingMath: all checks passed")
     }
 }

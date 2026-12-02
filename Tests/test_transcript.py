@@ -25,6 +25,17 @@ class TranscriptProjectionTest(unittest.TestCase):
         self.assertNotIn(secret, encoded)
         self.assertNotIn("private chain of thought", encoded)
 
+    def test_a_say_nothing_marker_is_not_a_chat_bubble(self):
+        self.assertIsNone(transcript.project_timeline_message({"role": "assistant", "id": 5, "content": "[SILENT]"}))
+        row = transcript.project_timeline_message({"role": "assistant", "id": 6, "content": "NO_REPLY",
+                                                   "tool_calls": [{"function": {"name": "terminal",
+                                                                                "arguments": "{}"}}]})
+        self.assertNotIn("content", row)
+        self.assertEqual(1, len(row["tool_calls"]))
+        row = transcript.project_timeline_message({"role": "assistant", "id": 7,
+                                                   "content": "Plate B is done.\n\n[SILENT]"})
+        self.assertEqual("Plate B is done.", row["content"])
+
     def test_long_tool_result_is_capped(self):
         tail = "TAIL-SECRET-" * 40
         row = transcript.project_timeline_message({"role": "tool", "id": 2, "tool_name": "terminal",

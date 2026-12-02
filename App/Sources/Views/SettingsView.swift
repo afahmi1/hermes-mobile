@@ -101,6 +101,7 @@ struct SettingsView: View {
                 }.hmRows()
                 ProviderUsageSection()
                 DraftsSection(confirmDelete: $confirmDeleteDrafts)
+                DiagnosticsSection()
                 Section {
                     Button("Sign Out", role: .destructive) { confirmSignOut = true }
                 } footer: {
@@ -201,6 +202,24 @@ private struct DraftsSection: View {
                 Button("Delete Drafts on This Phone", role: .destructive) { confirmDelete = true }
             } header: { HMHeader("Drafts") } footer: {
                 Text("Unsent drafts stay when you sign out and come back when you sign in again.")
+            }.hmRows()
+        }
+    }
+}
+
+/// Scroll diagnostics: counts of how the chat list moved, sent only to the signed-in Mac (`ScrollDiagnostics`).
+private struct DiagnosticsSection: View {
+    @Environment(AppModel.self) private var app
+    @State private var sharing = ScrollDiagnostics.shared.sharing
+
+    var body: some View {
+        if app.signedIn && !DemoMode.isOn {
+            Section {
+                Toggle("Share scroll diagnostics with your Mac", isOn: $sharing)
+                    .onChange(of: sharing) { _, on in ScrollDiagnostics.shared.sharing = on }
+                    .accessibilityIdentifier("settings.scrollDiagnostics")
+            } header: { HMHeader("Diagnostics") } footer: {
+                Text("Counts of how chats scrolled and how smooth iOS measured it, sent only to your Mac when you leave the app. No messages, chat names or other content.")
             }.hmRows()
         }
     }

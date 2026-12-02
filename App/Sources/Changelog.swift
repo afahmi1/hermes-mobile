@@ -44,6 +44,8 @@ enum WhatsNew {
     static let releases: [WhatsNewRelease] = [
         WhatsNewRelease(build: 81, items: [
             .fix("Keep control of scrolling while a reply streams"),
+            .fix("Notifications skip empty check-ins and buzz once per chat"),
+            WhatsNewItem(symbol: "chart.bar.xaxis", text: "Optional scroll diagnostics, sent only to your Mac"),
         ]),
         WhatsNewRelease(build: 80, items: [
             .fix("Keep your place in chat history while a reply arrives"),

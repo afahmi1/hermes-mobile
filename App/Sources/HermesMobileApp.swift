@@ -6,6 +6,7 @@ private final class NotificationDelegate: NSObject, UIApplicationDelegate {
         ReplyNotifier.shared.install()
         if DemoMode.isOn { return true }  // fixtures: banners and taps work, nothing registers with APNs
         ReplyNotifier.shared.registerIfAuthorized()
+        ScrollHitchSubscriber.shared.start()  // iOS's daily scroll-hitch figure, for the scroll diagnostics
         // Chunks that finished while the app was gone report in; old job records go.
         BackgroundUploads.shared.reconnect()
         UploadJobStore.prune()
@@ -135,6 +136,7 @@ struct HermesMobileApp: App {
                 app.parkDrafts()
                 app.publishShareDirectory()  // the Share extension lists the chats seen here
             }
+            if now == .background { ScrollDiagnostics.shared.flush() }  // counts only, to your own Mac (Settings)
             if now == .inactive && old == .active {
                 // Notification Center, the app switcher, a call: the chat isn't being read any more, so the Mac
                 // pushes from now on. Becoming active again reports "on screen" at once.

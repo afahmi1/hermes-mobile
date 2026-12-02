@@ -41,6 +41,8 @@ import subprocess
 import threading
 import time
 
+import bridge_silence
+
 DEFAULT_TOPIC = "com.example.hermesmobile"  # HERMES_BUNDLE_ID's default in App/Config/Base.xcconfig
 HOSTS = {"production": "https://api.push.apple.com", "sandbox": "https://api.sandbox.push.apple.com"}
 JWT_LIFETIME = 50 * 60  # Apple rejects tokens older than an hour...
@@ -79,6 +81,10 @@ FALLBACK = {"reply": "Your reply is ready.", "failure": "Open the chat for detai
             "approval": "Open the chat to review the request.", "question": "Open the chat to answer.",
             "task": "A background task finished."}
 TEST_COPY = ("{bot}", "Push notifications from your Mac work.")
+# A second notification for the same chat this soon after the last one arrives without a sound or a screen wake:
+# a reply and the background result that follows it seconds later should buzz once, not twice. Approvals and
+# questions always break through.
+FOLLOW_UP_QUIET = 90
 
 
 def destination_identifier(account, profile, session):
@@ -133,7 +139,7 @@ def first_line(markdown, limit=BODY_LIMIT):
     """The first line of real words in a reply, as plain text: what a notification shows. Mirrors Headline.of
     in App/Sources/ReplyNotifier.swift, but keeps the whole line rather than its first sentence."""
     fenced = False
-    for raw in str(markdown or "").splitlines():
+    for raw in str(bridge_silence.strip_trailing(markdown or "")).splitlines():
         if _FENCE.match(raw):
             fenced = not fenced
             continue
@@ -150,21 +156,29 @@ class Alert:
     """One thing a person may want to hear about. `session` is the chat to open (the id the inbox lists);
     `chat` the lineage-stable key that unread state and the "is it on screen" check compare."""
 
-    def __init__(self, kind, profile, session, chat, title, subtitle, body, key, origin="phone"):
+    def __init__(self, kind, profile, session, chat, title, subtitle, body, key, origin="phone", silent=False):
         self.kind, self.profile, self.session, self.chat = kind, profile, session, chat
         self.title, self.subtitle, self.body, self.key, self.origin = title, subtitle, body, key, origin
+        # Hermes ended the turn on a "say nothing" marker (bridge_silence): there is nothing to tell anyone.
+        self.silent = silent
 
     def __repr__(self):
         return "Alert(%s %s %s)" % (self.kind, self.chat, self.key)
 
 
-def alert_payload(alert, account, badge=None):
+def alert_payload(alert, account, badge=None, quiet=False):
+    """`quiet`: a follow-up shortly after this chat's last notification (FOLLOW_UP_QUIET). It still lands in
+    Notification Center and updates the badge, but makes no sound and doesn't wake the screen."""
     root = alert.chat.split("/", 1)[1] if "/" in alert.chat else alert.session
+    urgent = alert.kind in TIME_SENSITIVE
+    quiet = quiet and not urgent
     aps = {"alert": {"title": short(alert.title, TITLE_LIMIT), "body": short(alert.body, BODY_LIMIT)},
-           "sound": "default", "category": "reply",
+           "category": "reply",
            "thread-id": destination_identifier(account, alert.profile, root),
-           "interruption-level": "time-sensitive" if alert.kind in TIME_SENSITIVE else "active",
-           "relevance-score": 1.0 if alert.kind in TIME_SENSITIVE else 0.5}
+           "interruption-level": "time-sensitive" if urgent else "passive" if quiet else "active",
+           "relevance-score": 1.0 if urgent else 0.5}
+    if not quiet:
+        aps["sound"] = "default"
     if alert.subtitle:
         aps["alert"]["subtitle"] = short(alert.subtitle, TITLE_LIMIT)
     if badge is not None:
@@ -319,6 +333,7 @@ class Pusher:
         self.status = Path(status) if status else None
         self.journal = Path(journal) if journal else None
         self.seen = {}  # device id -> (on screen, reported at, chat key on screen or None)
+        self.last_sound = {}  # chat key -> when a notification for it last made a sound
         self.claims = []  # (profile, session ids, started, ended): bridge turns this pusher announced
         self.lock = threading.Lock()
         self.jwt = None  # (key identity, minted at, token, rejected by APNs)
@@ -399,7 +414,8 @@ class Pusher:
         worked = int(self.clock() - started) if started and kind == "reply" else None
         return Alert(kind, profile, session, chat_key(profile, self._root(profile, session)),
                      self._title(profile, session) or bot, subtitle_for(kind, bot, worked),
-                     first_line(text) or FALLBACK[kind], ident, "phone")
+                     first_line(text) or FALLBACK[kind], ident, "phone",
+                     silent=kind == "reply" and bridge_silence.is_silent(text))
 
     def claimed(self, profile, chat, when):
         """Whether `chat` (a chat key) had a turn at `when` that this bridge runs, ran or announced: the watcher then
@@ -435,6 +451,9 @@ class Pusher:
             config = self.config()
             if config is None:
                 return []
+            if alert.silent:
+                self._decided(alert, None, "skipped", "Hermes chose not to reply")
+                return []
             rows = self.devices.push_targets()
             if not rows:
                 self._decided(alert, None, "skipped", "no phone is registered for push")
@@ -452,15 +471,24 @@ class Pusher:
                 badge = self.devices.unread(now) if someone_reading else self.devices.mark_unread(alert.chat, now)
             else:
                 badge = None
+            with self.lock:
+                last = self.last_sound.get(alert.chat)
+                quiet = alert.kind not in TIME_SENSITIVE and last is not None and 0 <= now - last < FOLLOW_UP_QUIET
+                if any(ok for _, ok, _ in plan) and not quiet:
+                    self.last_sound[alert.chat] = now
+                    if len(self.last_sound) > 500:
+                        self.last_sound = {k: v for k, v in self.last_sound.items() if now - v < FOLLOW_UP_QUIET}
             out = []
             for row, ok, why in plan:
                 if not ok:
                     self._decided(alert, row, "suppressed", why)
                     out.append((row["device_id"], "suppressed", why))
                     continue
-                status, reason, dropped, env = self._send(config, row, alert, badge)
+                status, reason, dropped, env = self._send(config, row, alert, badge, quiet)
                 outcome = "delivered" if status == 200 else "dropped" if dropped else "failed"
                 detail = env if status == 200 else "APNs %s %s" % (status, reason or "")
+                if quiet:
+                    why += ", quietly: this chat notified %ds ago" % int(now - last)
                 self._decided(alert, row, outcome, detail.strip() + " (%s)" % why if status == 200 else detail.strip())
                 out.append((row["device_id"], outcome, reason))
             return out
@@ -498,11 +526,11 @@ class Pusher:
                    "apns-expiration": str(int(self.clock() + expires)), "content-type": "application/json"}
         return self.send(config.url(env, row["token"]), headers, body)
 
-    def _send(self, config, row, alert, badge):
+    def _send(self, config, row, alert, badge, quiet=False):
         account = row["account"]
         if not account:
             return 0, "no account", False, ""
-        body = json.dumps(alert_payload(alert, account, badge), separators=(",", ":"), ensure_ascii=False)
+        body = json.dumps(alert_payload(alert, account, badge, quiet), separators=(",", ":"), ensure_ascii=False)
         collapse = collapse_id(account, alert.profile, alert.session, alert.key)
         return self._deliver_one(config, row, body, collapse, alert.kind, EXPIRY[alert.kind])
 

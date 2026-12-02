@@ -175,6 +175,28 @@ class Watching(unittest.TestCase):
         self.later(2)
         self.assertEqual([("task", "Plate J", bridge_push.FALLBACK["task"])], self.bodies())
 
+    def test_a_background_check_in_that_says_nothing_is_not_announced(self):
+        # Hermes ends a turn on [SILENT] when a background result has no news. 8 of 41 real pushes said only that.
+        self.hermes.say("chat", "user", "[IMPORTANT: Background process proc_2 completed normally (exit code 0).",
+                        kind="process_complete")
+        self.hermes.lease("chat", self.now[0])
+        self.later()
+        self.hermes.say("chat", "assistant", "[SILENT]", "stop")
+        self.hermes.release("chat")
+        self.later(watch.TASK_WAIT + 5)
+        self.assertEqual([], self.sent)
+        self.assertEqual(0, self.pusher.badge())
+        last = bridge_push.recent_decisions(Path(self.dir.name) / "push" / "log.jsonl")[-1]
+        self.assertEqual(("task", "skipped", "Hermes chose not to reply"),
+                         (last["kind"], last["outcome"], last["reason"]))
+
+    def test_a_desktop_turn_that_says_nothing_is_not_announced(self):
+        self.hermes.say("chat", "assistant", "NO_REPLY", "stop")
+        self.later(watch.QUIET + 1)
+        self.hermes.say("chat", "assistant", "Real news.\n\n[SILENT]", "stop")
+        self.later(watch.QUIET + 1)
+        self.assertEqual([("reply", "Plate J", "Real news.")], self.bodies())
+
     def test_a_result_inside_a_running_turn_is_part_of_that_turn(self):
         self.hermes.lease("chat", self.now[0])
         self.later()

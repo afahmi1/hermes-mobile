@@ -231,17 +231,20 @@ struct ChatScreen: View {
             }
             .onChange(of: follow) { old, new in
                 if new == .following {
-                    heldTailID = nil
-                } else if old == .following {
-                    let items = chat.displayedItems
-                    heldTailID = items.suffix(Self.eagerTail).first?.id
+                    // Back at the end by your own scroll: the rows on screen keep their stack, since moving one
+                    // rebuilds it in front of you. An explicit jump (Latest, a send, a notification) regroups
+                    // while those rows are still off screen.
+                    if old != .navigating { heldTailID = nil }
+                } else if heldTailID == nil {
+                    heldTailID = chat.displayedItems.suffix(Self.eagerTail).first?.id
                 }
             }
             .scrollDismissesKeyboard(.interactively)
             .opacity(listShown || chat.displayedItems.isEmpty ? 1 : 0)
             .task(id: chat.sessionId) {
+                ScrollDiagnostics.shared.visit()
                 scroller.revealReadingRow = { id in
-                    if follow == .reading { proxy.scrollTo(id, anchor: .top) }
+                    if follow == .reading { scroller.note(.restore); proxy.scrollTo(id, anchor: .top) }
                 }
                 scroller.navigationChanged = { event in
                     follow = follow.applying(event)
@@ -255,7 +258,7 @@ struct ChatScreen: View {
             }
             .modifier(ReadingPosition(follow: $follow, away: $awayFromLatest, threshold: latestThreshold,
                                       jumpTick: latestJump, snapTick: landSnap, scroller: scroller, restoreReader: {
-                                          if let id = scroller.readingRow { proxy.scrollTo(id, anchor: .top) }
+                                          if let id = scroller.readingRow { scroller.note(.restore); proxy.scrollTo(id, anchor: .top) }
                                       }, pastEnd: { land(proxy) }))
             .modifier(LatestControl(away: awayFromLatest, count: chat.displayedItems.count,
                                     unseen: $unseenSinceAway) {
@@ -282,7 +285,7 @@ struct ChatScreen: View {
             // Following a streaming reply: the measured end, not the bottom marker's estimated place (which parks the
             // lazy list below its content once the rows near it measure themselves shorter).
             .onChange(of: chat.textRevision) { _, _ in
-                if followLatest, !scroller.touching, !scroller.snapNow() { proxy.scrollTo("bottom", anchor: .bottom) }
+                if followLatest, !scroller.touching, !scroller.snapNow() { scroller.note(.snap); proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: chat.displayedItems.last?.id) { _, _ in
                 if followLatest { land(proxy) }
@@ -1269,6 +1272,7 @@ struct ChatScreen: View {
         guard followLatest, !scroller.touching else { return }
         landing?.cancel()
         if scroller.settle(keepGoing: { followLatest }) { return }
+        scroller.note(.land)
         proxy.scrollTo("bottom", anchor: .bottom)
         let generation = scroller.navigationGeneration
         landing = Task {
@@ -4250,6 +4254,13 @@ struct ReadingPosition: ViewModifier {
                 } action: { _, geometry in
                     let gap = ChatLanding.gap(geometry)
                     let oldGeometry = track.geometry
+                    if let oldGeometry, abs(geometry.container - oldGeometry.container) < 1 {
+                        // The keyboard or a rotation changes the band and moves the offset with it: not a jump.
+                        ScrollDiagnostics.shared.step(offsetChange: Double(geometry.offset - oldGeometry.offset),
+                                                      reading: follow == .reading,
+                                                      touching: userScrolling || scroller?.touching == true
+                                                          || scroller?.movingProgrammatically == true)
+                    }
                     let step = ChatLanding.step(from: oldGeometry, to: geometry, following: followLatest,
                                                 userScrolling: userScrolling || follow == .navigating || scroller?.movingProgrammatically == true)
                     track.geometry = geometry
@@ -4272,6 +4283,7 @@ struct ReadingPosition: ViewModifier {
                     if step.rescue {
                         if Date().timeIntervalSince(lastRescue) > 1 {
                             lastRescue = Date()
+                            scroller?.note(.rescue)
                             pastEnd()
                         } else if !track.rescueQueued {
                             // Throttled, and the geometry may never change again: look once more shortly.
@@ -4281,7 +4293,11 @@ struct ReadingPosition: ViewModifier {
                             Task { @MainActor in
                                 try? await Task.sleep(for: .seconds(1.05))
                                 track.rescueQueued = false
-                                if generation == scroller?.navigationGeneration, followLatest, track.gap < ChatLanding.rescuePastEnd, !userScrolling { lastRescue = Date(); pastEnd() }
+                                if generation == scroller?.navigationGeneration, followLatest, track.gap < ChatLanding.rescuePastEnd, !userScrolling {
+                                    lastRescue = Date()
+                                    scroller?.note(.rescue)
+                                    pastEnd()
+                                }
                             }
                         }
                     }
@@ -4328,11 +4344,11 @@ private struct SnapToEnd: ViewModifier {
                 scroller?.swiftEnd = { p.wrappedValue.scrollTo(edge: .bottom) }
             }
             .onChange(of: trigger) { _, _ in
-                if scroller?.touching != true { position.scrollTo(edge: .bottom) }
+                if scroller?.touching != true { scroller?.note(.snap); position.scrollTo(edge: .bottom) }
             }
             .onChange(of: jump) { _, _ in withAnimation(HMMotion.standard) { position.scrollTo(edge: .bottom) } }
             .onChange(of: land) { _, _ in
-                if scroller?.touching != true { position.scrollTo(edge: .bottom) }
+                if scroller?.touching != true { scroller?.note(.land); position.scrollTo(edge: .bottom) }
             }
     }
 }
