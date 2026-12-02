@@ -136,6 +136,28 @@ class RunningAgentTests(unittest.TestCase):
         [cron] = self.running(jobs={"jobs": [job], "live": [{"profile": "default", "job_id": "job"}]})
         self.assertEqual((cron["kind"], cron["model"], cron["provider"]), ("cron", "test/cron", "test"))
 
+    def test_cron_without_a_job_model_runs_on_the_bots_cron_model_not_its_chat_model(self):
+        (self.home / "config.yaml").write_text(
+            "model:\n  default: test/chat\n  provider: chat\n"
+            "cron:\n  catch_up_missed: true  # a comment after a value\n\n"
+            "  model: test/cheap\n  model_provider: cheap\n  nested:\n    model: wrong\nterminal:\n  backend: local\n")
+        jobs = {"jobs": [{"profile": "default", "id": "job"}], "live": [{"profile": "default", "job_id": "job"}]}
+        [cron] = self.running(jobs=jobs)
+        self.assertEqual((cron["kind"], cron["model"], cron["provider"]), ("cron", "test/cheap", "cheap"))
+
+    def test_cron_falls_back_to_the_chat_model_when_the_bot_sets_no_cron_model(self):
+        (self.home / "config.yaml").write_text(
+            "model:\n  default: test/chat\n  provider: chat\ncron:\n  catch_up_missed: true\n")
+        jobs = {"jobs": [{"profile": "default", "id": "job"}], "live": [{"profile": "default", "job_id": "job"}]}
+        [cron] = self.running(jobs=jobs)
+        self.assertEqual((cron["model"], cron["provider"]), ("test/chat", "chat"))
+
+    def test_a_job_with_its_own_model_ignores_the_bots_cron_model(self):
+        (self.home / "config.yaml").write_text("cron:\n  model: test/cheap\n  model_provider: cheap\n")
+        job = {"profile": "default", "id": "job", "model": "test/cron", "provider": "test"}
+        [cron] = self.running(jobs={"jobs": [job], "live": [{"profile": "default", "job_id": "job"}]})
+        self.assertEqual((cron["model"], cron["provider"]), ("test/cron", "test"))
+
 
 class ProviderTests(unittest.TestCase):
     def test_platform_report_from_previous_process_is_not_a_live_incident(self):
