@@ -1,0 +1,11 @@
+{
+  "current": "https://share-fixture.invalid",
+  "savedAt": 0,
+  "accounts": [{
+    "server": "https://share-fixture.invalid",
+    "name": "Share fixture",
+    "savedAt": 0,
+    "bots": [],
+    "chats": [{"profile": "default", "session": "demo-share", "title": "Fixture conversation"}]
+  }]
+}

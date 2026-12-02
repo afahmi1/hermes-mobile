@@ -1,0 +1,34 @@
+name: ShareDrive
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  Driver:
+    type: application
+    platform: iOS
+    sources: [Driver]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.sharedrive.driver
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+  DriverUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [DriverUITests]
+    dependencies:
+      - target: Driver
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.sharedrive.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Driver
+        CODE_SIGNING_ALLOWED: NO
+schemes:
+  Driver:
+    build:
+      targets:
+        Driver: all
+        DriverUITests: [test]
+    test:
+      targets: [DriverUITests]

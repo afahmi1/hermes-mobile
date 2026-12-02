@@ -15,6 +15,10 @@ bash Tests/run-swift.sh "$(Tests/qa-sim.sh)"
 Rerun a timeout on its own before calling it a failure. If remote `main` moved while you worked, merge it and run
 again: the tree that merges must be the tree that passed.
 
+For share-extension changes, run `bash Tests/ShareSheetUI/run.sh`. It shares a generated image from a
+fixture app into a test chat, adds a message, and checks the destination, text and image file in the
+saved share. It uses a separate simulator app group and prints the path to the XCTest results.
+
 ## One simulator, shared
 
 - The project has one simulator, named **Prometheus QA**. `Tests/qa-sim.sh` prints its UDID and creates it the
