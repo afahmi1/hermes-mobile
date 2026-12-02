@@ -114,6 +114,30 @@ enum ChatLanding {
     }
 }
 
+/// The reader's place while parked in history: one edge of the row crossing the top of the visible band, and where
+/// that edge sat when they stopped. The list is nudged to keep that edge there while rows re-measure around it.
+struct ReadingAnchor: Equatable {
+    enum Edge: Equatable { case top, bottom }
+    let row: String
+    let edge: Edge
+    /// The edge's distance below the top of the visible band (negative: above it).
+    let position: CGFloat
+
+    /// Pins the edge nearer what the reader is looking at. A row crossing the top with less than half a screen of
+    /// it showing is pinned by its bottom: when it changes height (a live reply replaced by its stored copy, an
+    /// image arriving, a table measuring itself) the rows below, which fill most of the screen, stay where they
+    /// are. Pinning its top instead moved all of them by the change (measured: 21 pt on catch-up, with the top
+    /// held exactly). A row that fills most of the screen is pinned by its top.
+    static func capture(row: String, top: CGFloat, bottom: CGFloat, viewport: CGFloat) -> ReadingAnchor {
+        if top <= 0, bottom > 0, bottom < viewport / 2 {
+            return ReadingAnchor(row: row, edge: .bottom, position: bottom)
+        }
+        return ReadingAnchor(row: row, edge: .top, position: top)
+    }
+
+    func measured(top: CGFloat, bottom: CGFloat) -> CGFloat { edge == .top ? top : bottom }
+}
+
 enum TimelineFollow: Equatable {
     case following, reading, navigating
 

@@ -355,10 +355,12 @@ final class ReplyNotifier {
 }
 #endif
 
-/// Hermes's "say nothing" markers (`[SILENT]`, `NO_REPLY`): a turn with no news for the person ends on one. Hermes's
-/// own gateways drop such replies; nothing here should announce them either. Mirrors Bridge/bridge_silence.py.
+/// Hermes's "say nothing" tokens (`[SILENT]`, `NO_REPLY`): a turn with no news for the person ends on one. Hermes's
+/// own gateways drop such replies; nothing here should announce them either. Only a reply that is exactly one of the
+/// unmistakable tokens counts: this is a chat someone is talking in, and "Silent." or "No reply." is an answer.
+/// Mirrors the strict rule in Bridge/bridge_silence.py (Tests/test_silence.py holds the same cases).
 enum Silence {
-    static let markers: Set<String> = ["[SILENT]", "SILENT", "NO_REPLY", "NO REPLY", "[静默]", "静默", "[沉默]", "沉默"]
+    static let tokens: Set<String> = ["[SILENT]", "NO_REPLY", "[静默]", "[沉默]"]
 
     private static func canonical(_ text: String) -> String {
         var t = String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.properties.generalCategory != .format }))
@@ -376,15 +378,9 @@ enum Silence {
         return t.trimmingCharacters(in: CharacterSet(charactersIn: "*_~.,;:!?。！？、 "))
     }
 
-    /// True when a whole reply means "nothing to tell the person".
+    /// True when a whole reply is a "nothing to tell the person" token.
     static func isSilent(_ text: String) -> Bool {
-        let whole = canonical(text)
-        if whole.isEmpty { return false }
-        if markers.contains(whole) { return true }
-        guard let first = text.split(whereSeparator: \.isNewline).first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-        else { return false }
-        let line = canonical(String(first))
-        return markers.contains { $0.hasPrefix("[") && line.hasPrefix($0) }
+        text.count <= 40 && tokens.contains(canonical(text))
     }
 }
 

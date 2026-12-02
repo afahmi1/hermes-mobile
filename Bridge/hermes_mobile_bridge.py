@@ -564,6 +564,28 @@ def fault_site(exc):
     return " via ".join("%s:%s in %s" % (Path(f.filename).name, f.lineno, f.name) for f in picked)
 
 
+def client_went_away(exc):
+    """True when the reply couldn't be written because the phone closed the connection (it scrolled a video away,
+    the app was suspended, the network changed). Only the handler's own writer counts (socketserver's), so a
+    dropped connection to the Hermes gateway is still a failure the phone hears about."""
+    import traceback
+    if not isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        return False
+    frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ else []
+    return bool(frames) and Path(frames[-1].filename).name == "socketserver.py"
+
+
+class Server(ThreadingHTTPServer):
+    """The bridge's HTTP server. A phone that drops a connection is not an error: the stock server printed a
+    17-line traceback for each one (137 in four days of bridge.log), burying the lines that explain real faults."""
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def failure_reply(exc):
     """(status, body) for an unexpected failure: what happened in words, the exception type kept for the log search."""
     import errno
@@ -2607,8 +2629,13 @@ class H(BaseHTTPRequestHandler):
             return self.push_route(path)
         if path == "/m/diagnostics/scroll" and self.command == "POST":
             # Counts of how the chat list moved on the phone (bridge_diagnostics): no chat content.
-            if not bridge_diagnostics.store(STATE_DIR / "diagnostics" / "scroll.jsonl", self.json_body(),
-                                            self.device_claims["did"]):
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                size = -1
+            if not 0 < size <= bridge_diagnostics.MAX_BODY:
+                return self.send(413, {"error": "Not a scroll diagnostics report."}, close=True)
+            if not bridge_diagnostics.store(STATE_DIR / "diagnostics" / "scroll.jsonl", self.json_body()):
                 return self.send(400, {"error": "Not a scroll diagnostics report."})
             return self.send(200, {"ok": True})
         if path == "/m/projects":
@@ -3706,6 +3733,9 @@ class H(BaseHTTPRequestHandler):
         except WorkspaceError as e:
             return self.send(e.code, {"error": str(e)})
         except Exception as e:
+            if client_went_away(e):
+                self.close_connection = True  # the phone hung up mid-reply: nothing failed, nobody is listening
+                return
             log("chat route %s failed: %s: %s (at %s)" % (path, type(e).__name__, e, fault_site(e)))
             return self.send(*failure_reply(e))
 
@@ -4025,7 +4055,7 @@ if __name__ == "__main__":
     threading.Thread(target=_key_watcher, name="key-watcher", daemon=True).start()
     threading.Thread(target=_schedule_loop, name="schedule", daemon=True).start()
     threading.Thread(target=_autoprojects_loop, name="autoprojects", daemon=True).start()
-    srv = ThreadingHTTPServer((os.environ.get("HERMES_MOBILE_BIND", "127.0.0.1"), PORT), H)
+    srv = Server((os.environ.get("HERMES_MOBILE_BIND", "127.0.0.1"), PORT), H)
     if turns is not None:
         turns.bridge_media.UPLOADS = uploads_dir()
         bridge_uploads.prune(uploads_dir())

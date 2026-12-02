@@ -2,8 +2,10 @@
 
 The app counts (App/Sources/ScrollDiagnostics.swift) and, while "Share scroll diagnostics with your Mac" is on,
 posts one small report when it leaves the foreground (`POST /m/diagnostics/scroll`, feature `diagnostics_v1`).
-Reports hold counts, a drift histogram, the app version and iOS's scroll-hitch ratio: no chat text, ids or names.
-They are kept in STATE_DIR/diagnostics/scroll.jsonl (mode 0600, trimmed to half once it passes MAX_BYTES).
+Reports hold counts, a drift histogram, the app version, the iPhone model family and iOS's scroll-hitch ratio: no
+chat text, chat ids or names, and nothing that names the phone. Each is stored with the time it arrived and its
+own random id (so one sent twice counts once) in STATE_DIR/diagnostics/scroll.jsonl (mode 0600, trimmed to half
+once it passes MAX_BYTES).
 
     python3 Bridge/bridge_diagnostics.py [--days N] [--json]
 
@@ -20,6 +22,9 @@ import time
 
 MOVES = ("land", "settle", "snap", "jump", "restore", "reveal", "rescue")
 COUNTS = ("visits", "gestures", "fights", "jumps")
+OPTIONAL_COUNTS = ("lost",)  # added after the first build that reports
+MAX_BODY = 4096  # a report is a few hundred bytes
+_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 MAX_COUNT = 1_000_000
 MAX_BYTES = 512 * 1024
 _TEXT = re.compile(r"[A-Za-z0-9 ._,()-]{1,32}")
@@ -40,10 +45,19 @@ def clean(report):
         if not isinstance(value, str) or not _TEXT.fullmatch(value):
             return None
         out[key] = value
+    if report.get("id") is not None:
+        if not isinstance(report["id"], str) or not _ID.fullmatch(report["id"]):
+            return None
+        out["id"] = report["id"]
     for key in COUNTS:
         if not _count(report.get(key)):
             return None
         out[key] = report[key]
+    for key in OPTIONAL_COUNTS:
+        if report.get(key) is not None:
+            if not _count(report[key]):
+                return None
+            out[key] = report[key]
     moves = report.get("moves")
     if not isinstance(moves, dict) or set(moves) - set(MOVES) or not all(_count(v) for v in moves.values()):
         return None
@@ -60,14 +74,17 @@ def clean(report):
     return out
 
 
-def store(path, report, device, now=None):
-    """Append a cleaned report. Returns False when it isn't valid."""
+def store(path, report, now=None):
+    """Append a cleaned report. Returns False when it isn't valid. A report whose id is already stored (the phone
+    sent it again because the first answer was lost) is accepted and not stored twice."""
     entry = clean(report)
     if entry is None:
         return False
-    entry = {"at": round(time.time() if now is None else now, 3), "device": str(device or "")[:8], **entry}
+    entry = {"at": round(time.time() if now is None else now, 3), **entry}
     path = Path(path)
     with _lock:
+        if entry.get("id") and any(e.get("id") == entry["id"] for e in read(path)[-200:]):
+            return True
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a") as f:
@@ -104,10 +121,11 @@ def summarize(entries):
     for e in entries:
         key = "%s (%s)" % (e.get("version", "?"), e.get("build", "?"))
         b = builds.setdefault(key, {"build": key, "reports": 0, "visits": 0, "gestures": 0, "fights": 0, "jumps": 0,
+                                    "lost": 0,
                                     "moves": {}, "restore": [0, 0, 0, 0], "hitch_ratio": None, "last": 0,
                                     "models": set()})
         b["reports"] += 1
-        for k in COUNTS:
+        for k in COUNTS + OPTIONAL_COUNTS:
             b[k] += e.get(k, 0)
         for k, v in e.get("moves", {}).items():
             b["moves"][k] = b["moves"].get(k, 0) + v
@@ -141,6 +159,7 @@ def render(rows):
             "  unexplained jumps %d (%.2f per 100 gestures)" % (b["jumps"], b["jumps_per_100_gestures"]),
             "  app scrolls during a gesture %d (should be 0)" % b["fights"],
             "  reader row put back: <2 pt %d, 2-20 %d, 20-100 %d, 100+ %d" % tuple(b["restore"]),
+            "  reader's row replaced under them %d" % b["lost"],
             "  app scrolls: %s" % moves,
             "  iOS scroll hitches: %s" % hitch,
         ]))

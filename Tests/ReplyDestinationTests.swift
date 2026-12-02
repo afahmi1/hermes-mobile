@@ -88,14 +88,16 @@ func run() async {
     check(!stranger.open(in: app), "a gateway this phone doesn't know opens nothing")
     check(app.inboxPath == [ChatRef(profile: "frostbyte", sessionId: "20261129_120000_abcdef")], "and changes nothing")
 
-    // Hermes's "say nothing" markers never become a notification (mirrors Tests/test_silence.py).
-    for quiet in ["[SILENT]", " `[SILENT]` ", "NO_REPLY", "[ silent ]", "\u{FEFF}[SILENT]", "[SILENT] nothing new this tick",
-                  "```\n[SILENT]\n```", "*NO_REPLY*"] {
+    // Hermes's "say nothing" tokens never become a notification, and a real answer is never taken for one
+    // (the same cases as Tests/test_silence.py).
+    for quiet in ["[SILENT]", " `[SILENT]` ", "NO_REPLY", "[ silent ]", "\u{FEFF}[SILENT]", "```\n[SILENT]\n```",
+                  "*NO_REPLY*", "[SILENT].", "[静默]"] {
         check(Silence.isSilent(quiet), "silence: \(quiet.debugDescription)")
     }
-    for prose in ["", "Silent retry succeeded.", "I replied with [SILENT] last time, but this is real.",
-                  "Here is the answer.\n\nNO_REPLY"] {
-        check(!Silence.isSilent(prose), "prose: \(prose.debugDescription)")
+    for answer in ["", "Silent.", "No reply.", "no reply", "SILENT", "沉默", "Silent retry succeeded.",
+                   "[SILENT] mode is now on.\n\n1. Printer fan off", "[SILENT] nothing new this tick",
+                   "I replied with [SILENT] last time, but this is real.", "Here is the answer.\n\nNO_REPLY"] {
+        check(!Silence.isSilent(answer), "an answer: \(answer.debugDescription)")
     }
     print("Reply destination, tap routing, foreground policy and notification copy tests passed")
 }

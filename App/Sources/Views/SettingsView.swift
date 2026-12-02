@@ -219,7 +219,7 @@ private struct DiagnosticsSection: View {
                     .onChange(of: sharing) { _, on in ScrollDiagnostics.shared.sharing = on }
                     .accessibilityIdentifier("settings.scrollDiagnostics")
             } header: { HMHeader("Diagnostics") } footer: {
-                Text("Counts of how chats scrolled and how smooth iOS measured it, sent only to your Mac when you leave the app. No messages, chat names or other content.")
+                Text("Counts of how chats scrolled and how smooth iOS measured it, sent only to your Mac when you leave the app. No messages, chat names or other content. Nothing is counted while this is off.")
             }.hmRows()
         }
     }
