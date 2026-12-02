@@ -30,7 +30,12 @@ class Devices:
                 CREATE TABLE IF NOT EXISTS pairing (digest BLOB PRIMARY KEY, expires INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS push_tokens (
                     device_id TEXT PRIMARY KEY, token TEXT NOT NULL, env TEXT NOT NULL,
-                    account TEXT NOT NULL, updated INTEGER NOT NULL, topic TEXT);
+                    account TEXT NOT NULL, updated INTEGER NOT NULL, topic TEXT,
+                    client_filters INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS push_events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, identity TEXT UNIQUE NOT NULL,
+                    expires REAL NOT NULL, remote INTEGER NOT NULL, payload TEXT, due REAL NOT NULL DEFAULT 0);
+                CREATE INDEX IF NOT EXISTS push_events_expiry ON push_events(expires);
                 -- Which kinds of notification each device wants (bridge_push.CATEGORIES), as JSON.
                 CREATE TABLE IF NOT EXISTS push_prefs (device_id TEXT PRIMARY KEY, prefs TEXT NOT NULL);
                 -- Chats with a notified event nobody has opened yet: the app icon's badge. Shared by every
@@ -38,9 +43,12 @@ class Devices:
                 CREATE TABLE IF NOT EXISTS push_unread (chat TEXT PRIMARY KEY, at REAL NOT NULL);
             """)
             # Registries from before the app reported its bundle ID (the APNs topic) gain the column in place.
-            if "topic" not in {row[1] for row in db.execute("PRAGMA table_info(push_tokens)")}:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(push_tokens)")}
+            if "topic" not in columns:
                 db.execute("ALTER TABLE push_tokens ADD COLUMN topic TEXT")
-                db.commit()
+            if "client_filters" not in columns:
+                db.execute("ALTER TABLE push_tokens ADD COLUMN client_filters INTEGER NOT NULL DEFAULT 0")
+            db.commit()
         if os.name == "posix":
             self.path.chmod(0o600)
 
@@ -104,13 +112,17 @@ class Devices:
             db.execute("DELETE FROM push_prefs WHERE device_id=?", (key,))
             return db.execute("UPDATE devices SET revoked=1 WHERE id=? AND revoked=0", (key,)).rowcount == 1
 
-    def set_push_token(self, key, token, env, account, topic=None):
+    def set_push_token(self, key, token, env, account, topic=None, client_filters=False):
         """One APNs token per device grant. A token that moved to another grant leaves the old one. `topic` is the
         app's own bundle ID as the phone reports it (None from builds that predate it: the bridge's setting applies)."""
         with closing(self.connect()) as db, db:
+            previous = db.execute("SELECT env, topic FROM push_tokens WHERE token=?", (token,)).fetchone()
+            if previous and previous[1] == topic:
+                env = previous[0]  # keep an environment corrected by APNs on an idempotent registration
             db.execute("DELETE FROM push_tokens WHERE token=? AND device_id!=?", (token, key))
-            db.execute("INSERT OR REPLACE INTO push_tokens(device_id,token,env,account,updated,topic) VALUES(?,?,?,?,?,?)",
-                       (key, token, env, account, int(time.time()), topic))
+            db.execute("INSERT OR REPLACE INTO push_tokens(device_id,token,env,account,updated,topic,client_filters) "
+                       "VALUES(?,?,?,?,?,?,?)",
+                       (key, token, env, account, time.time(), topic, int(client_filters)))
 
     def set_push_env(self, token, env):
         """APNs accepted this token only in the other environment: remember the one that works."""
@@ -121,9 +133,15 @@ class Devices:
         with closing(self.connect()) as db, db:
             db.execute("DELETE FROM push_tokens WHERE device_id=?", (key,))
 
-    def drop_push_token(self, token):
+    def drop_push_token(self, token, updated=None):
         with closing(self.connect()) as db, db:
-            db.execute("DELETE FROM push_tokens WHERE token=?", (token,))
+            if updated is None:
+                return db.execute("DELETE FROM push_tokens WHERE token=?", (token,)).rowcount > 0
+            return db.execute("DELETE FROM push_tokens WHERE token=? AND updated=?", (token, updated)).rowcount > 0
+
+    def has_push_token(self, key):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT 1 FROM push_tokens WHERE device_id=?", (key,)).fetchone() is not None
 
     def push_targets(self, key=None):
         """Tokens of live grants only; one device, or every device when the turn's origin is unknown."""
@@ -132,9 +150,40 @@ class Devices:
             db.execute("DELETE FROM push_tokens WHERE device_id NOT IN "
                        "(SELECT id FROM devices WHERE revoked=0 AND expires>?)", (time.time(),))
             db.commit()
-            sql = "SELECT device_id,token,env,account,topic FROM push_tokens"
+            sql = "SELECT device_id,token,env,account,topic,client_filters,updated FROM push_tokens"
             rows = db.execute(sql + (" WHERE device_id=?" if key else ""), (key,) if key else ())
             return [dict(row) for row in rows]
+
+    def queue_push(self, identity, payload, remote, now, expires):
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM push_events WHERE expires<=?", (now,))
+            return db.execute("INSERT OR IGNORE INTO push_events(identity,expires,remote,payload) VALUES(?,?,?,?)",
+                              (identity, expires, remote, payload)).lastrowid
+
+    def pending_pushes(self, now):
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM push_events WHERE expires<=?", (now,))
+            return list(db.execute("SELECT seq,payload,expires FROM push_events WHERE remote=1 AND payload IS NOT NULL "
+                                   "AND (due=0 OR due<=?) ORDER BY seq LIMIT 100", (now,)))
+
+    def defer_push(self, seq, payload, due):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE push_events SET payload=?, due=? WHERE seq=?", (payload, due, seq))
+
+    def settle_push(self, seq):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE push_events SET payload=NULL WHERE seq=?", (seq,))
+
+    def local_pushes(self, after, now):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")  # cursor and rows must describe the same snapshot
+            latest = db.execute("SELECT seq FROM sqlite_sequence WHERE name='push_events'").fetchone()
+            latest = latest[0] if latest else 0
+            if after is None or after > latest:
+                return latest, []
+            rows = list(db.execute("SELECT seq,payload FROM push_events WHERE remote=0 AND seq>? AND expires>? "
+                                   "ORDER BY seq LIMIT 50", (after, now)))
+            return (rows[-1][0] if len(rows) == 50 else latest), [json.loads(row[1]) for row in rows]
 
     def push_prefs(self, key):
         """The device's saved notification choices ({} when it never chose: every category on)."""

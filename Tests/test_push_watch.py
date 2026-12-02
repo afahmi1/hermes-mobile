@@ -93,6 +93,34 @@ class Watching(unittest.TestCase):
     def bodies(self):
         return [(s["kind"], s["aps"]["alert"]["title"], s["aps"]["alert"]["body"]) for s in self.sent]
 
+    def test_two_finished_turns_in_one_scan_are_both_announced(self):
+        self.hermes.say("chat", "user", "First task")
+        self.hermes.say("chat", "assistant", "First reply.", "stop")
+        self.hermes.say("chat", "user", "Second task")
+        self.hermes.say("chat", "assistant", "Second reply.", "stop")
+        self.later(watch.QUIET + 1)
+        self.assertEqual(["First reply.", "Second reply."], [body for _, _, body in self.bodies()])
+
+    def test_desktop_reply_on_another_profile_is_announced(self):
+        home = Path(self.dir.name) / "bot"
+        bot = Hermes(home, clock=lambda: self.now[0])
+        self.homes["bot"] = home
+        bot.session("other", source="gui")
+        self.watcher.tick()
+        bot.say("other", "assistant", "From the desktop.", "stop")
+        self.later(watch.QUIET + 1)
+        self.assertEqual([("bot", "other")], [(s["profile"], s["session"]) for s in self.sent])
+
+    def test_local_feed_catches_reply_without_a_stream_or_apns_key(self):
+        self.pusher.config = lambda: None
+        cursor, _ = self.pusher.local_events("dev1", None)
+        self.hermes.say("chat", "assistant", "Done off phone.", "stop")
+        self.later(watch.QUIET + 1)
+        cursor, events = self.pusher.local_events("dev1", cursor)
+        self.assertEqual([("reply", "Done off phone.")], [(e["kind"], e["body"]) for e in events])
+        self.assertEqual((cursor, []), self.pusher.local_events("dev1", cursor))
+        self.assertEqual([], self.sent)
+
     def test_history_is_never_announced(self):
         self.later(10)
         self.assertEqual([], self.sent)

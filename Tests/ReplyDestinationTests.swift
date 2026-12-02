@@ -45,6 +45,13 @@ func run() async {
     check(ForegroundPolicy.shows(elsewhere, visibleChat: real), "the same chat id on another gateway is another chat")
     check(ForegroundPolicy.shows(real, visibleChat: real, away: true), "a reply to the last visible chat still shows while away")
 
+    let compressed = ReplyDestination(account: real.account, profile: real.profile, session: "tip")
+    check(!ForegroundPolicy.shows(compressed, visibleChat: real, root: real.session), "the same compression lineage is on screen")
+    check(ForegroundPolicy.shows(compressed, visibleChat: real, away: true, root: real.session), "inactive never hides the same lineage")
+    check(ForegroundPolicy.shows(compressed, visibleChat: other, root: real.session), "a different lineage still alerts")
+    check(real.eventID("turn:question:1") != real.eventID("turn:question:2"), "two questions in one chat are separate alerts")
+    check(real.eventID("turn:question:1") == real.eventID("turn:question:1"), "a replay uses the same id")
+
     // What each local notification says (only when the Mac can't push; the bridge writes its own).
     check(ReplyEvent.question.title(bot: "Frost") == "Frost has a question", "question title")
     check(ReplyEvent.question.fallback == "Open the chat to answer.", "question body")
@@ -58,11 +65,12 @@ func run() async {
 
     // A chat that leaves the screen after another appeared must not clear the newcomer's claim.
     let notifier = ReplyNotifier.shared
-    notifier.watch(real)
-    notifier.watch(other)
-    notifier.unwatch(real)
-    check(notifier.visibleChat == other, "the chat that appeared last stays visible")
-    notifier.unwatch(other)
+    let oldView = UUID(), newView = UUID()
+    notifier.watch(other, owner: oldView)
+    notifier.watch(other, owner: newView)
+    notifier.unwatch(owner: oldView)
+    check(notifier.visibleChat == other, "an old view cannot clear another tab showing the same chat")
+    notifier.unwatch(owner: newView)
     check(notifier.visibleChat == nil, "leaving clears it")
     // Routing a tap: the chat named by the push opens on its own (not stacked on whatever was open), on the
     // gateway signed in now; a push from a gateway this phone no longer knows opens nothing.

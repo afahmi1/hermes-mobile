@@ -570,6 +570,7 @@ class Turn:
         self._wire_bytes = 0
         self._head = 0  # next sequence; independent of eviction
         self._approval_frames = {}
+        self._question_frames = {}
         self._terminal = None
         self.cond = threading.Condition()
         self.done = False
@@ -649,10 +650,15 @@ class Turn:
                 self._approval_frames[prompt] = ev
             elif name == "approval.resolved":
                 self._approval_frames.pop(prompt, None)
+            elif name == "clarify.request" and prompt:
+                self._question_frames[prompt] = ev
+            elif name == "clarify.resolved":
+                self._question_frames.pop(prompt, None)
             elif name in ("run.failed", "run.completed", "run.cancelled"):
                 # The transcript holds the answer. Keep just its outcome after replay expires.
                 self._terminal = {"event": name, "error": str(fields.get("error", ""))[:2000]}
                 self._approval_frames.clear()
+                self._question_frames.clear()
             self.cond.notify_all()
         if name in PUSH_EVENTS and EVENT_HOOK:
             try:
@@ -671,7 +677,7 @@ class Turn:
             if reset or offset < first or offset > self._head:
                 checkpoint = {"event": "stream.checkpoint", "seq": self._head - 1, "turn_id": self.id,
                               "session_id": self.sid, "approvals": list(self._approval_frames.values()),
-                              "terminal": self._terminal}
+                              "questions": list(self._question_frames.values()), "terminal": self._terminal}
                 return [_sse(checkpoint)], self._head, self.done, True
             frames = []
             size = 0

@@ -386,7 +386,8 @@ final class API: @unchecked Sendable {
 
     /// Registers this install's APNs token and bundle ID, then returns whether this Mac can send pushes.
     func registerPush(token: String, environment: String, topic: String?, account: String) async throws -> Bool {
-        var body: [String: Any] = ["token": token, "environment": environment, "account": account]
+        var body: [String: Any] = ["token": token, "environment": environment, "account": account,
+                                   "client_filters": true]
         if let topic { body["topic"] = topic }
         let result = try await json("/m/push/token", method: "POST", body: body)
         return result["enabled"] as? Bool ?? false
@@ -395,10 +396,15 @@ final class API: @unchecked Sendable {
     /// Tell the bridge the app left or is on screen (and which chat it shows), so it knows when to push. The app
     /// repeats an "on screen" report while it stays there: the bridge forgets one after `ttl` seconds. Returns the
     /// badge (unread chats) when the bridge reports it.
-    func pushPresence(away: Bool, following: Bool = true, visible: (profile: String, session: String)? = nil) async throws -> Int? {
-        var body: [String: Any] = ["away": away, "following": following]
+    func pushPresence(away: Bool, following: Bool, visible: (profile: String, session: String)?,
+                      after: Int) async throws -> PushPresenceReply {
+        var body: [String: Any] = ["away": away, "following": following, "local_after": after]
         if let visible, !away { body["visible"] = ["profile": visible.profile, "session": visible.session] }
-        return try await json("/m/push/presence", method: "POST", body: body)["badge"] as? Int
+        var request = try request("/m/push/presence", method: "POST", body: body)
+        request.timeoutInterval = 5  // a stalled heartbeat must not hold up a report that the app left
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(PushPresenceReply.self, from: await send(request))
     }
 
     /// A chat was opened: it stops counting toward the badge on every device. Returns the new badge.
