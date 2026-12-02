@@ -15,11 +15,34 @@ final class ChatScroller {
     private(set) var navigationGeneration = 0
     var readingRow: String?
     private var readingTop: CGFloat?
+    private var heldRowIsPositioned = false
+
+    func rowDisappeared(_ id: String) {
+        if readingRow == id { heldRowIsPositioned = false }
+    }
+
+    var viewportTop: CGFloat {
+        guard let s = scrollView else { return 0 }
+        return s.convert(CGPoint(x: s.bounds.minX, y: s.bounds.minY + s.adjustedContentInset.top), to: nil).y
+    }
     var firstRowTop: CGFloat?
+    var revealReadingRow: ((String) -> Void)?
+    private var recoverRow: Task<Void, Never>?
+
+    func recoverReadingRowIfNeeded() {
+        guard recoverRow == nil, let id = readingRow else { return }
+        recoverRow = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(35))
+            guard !Task.isCancelled, let self else { return }
+            recoverRow = nil
+            if readingRow == id, !heldRowIsPositioned, !touching { revealReadingRow?(id) }
+        }
+    }
 
     func holdFirstRow(_ id: String) {
         readingRow = id
         readingTop = firstRowTop
+        heldRowIsPositioned = false
     }
     var navigationChanged: ((TimelineFollow.Event) -> Void)?
     private var release: Task<Void, Never>?
@@ -66,7 +89,6 @@ final class ChatScroller {
         }
     }
 
-
     func observeRow(_ id: String, top: CGFloat?, holding: Bool) {
         guard let top, let scrollView else { return }
         #if DEBUG
@@ -74,7 +96,14 @@ final class ChatScroller {
             NSLog("HMGEO row %@ top=%.2f holding=%d touching=%d", id, top, holding, touching)
         }
         #endif
+        if holding, !touching, readingRow != nil, readingRow != id {
+            recoverReadingRowIfNeeded()
+            return
+        }
         if holding, !touching, readingRow == id, let readingTop {
+            recoverRow?.cancel()
+            recoverRow = nil
+            heldRowIsPositioned = abs(top - readingTop) <= 2
             let offset = ChatLanding.restoredOffset(current: scrollView.contentOffset.y,
                                                     measuredTop: top, savedTop: readingTop,
                                                     minimum: -scrollView.adjustedContentInset.top,
@@ -83,6 +112,7 @@ final class ChatScroller {
         } else if !holding || readingRow == nil {
             readingRow = id
             readingTop = top
+            heldRowIsPositioned = true
         }
     }
 
@@ -283,6 +313,8 @@ final class ChatScroller {
     func cancel() {
         navigationGeneration &+= 1
         release?.cancel()
+        recoverRow?.cancel()
+        recoverRow = nil
         animatingJump = false
         settling?.cancel()
         pending = nil

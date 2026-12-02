@@ -186,7 +186,7 @@ struct ChatScreen: View {
                             Task {
                                 await chat.loadOlder()
                                 guard generation == scroller.navigationGeneration else { return }
-                                if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                                if anchor != nil { scroller.recoverReadingRowIfNeeded() }
                             }
                         }
                         .font(HMDesign.metadata).frame(minHeight: HMDesign.touch).disabled(chat.loadingOlder)
@@ -221,6 +221,9 @@ struct ChatScreen: View {
             .scrollDismissesKeyboard(.interactively)
             .opacity(listShown || chat.displayedItems.isEmpty ? 1 : 0)
             .task(id: chat.sessionId) {
+                scroller.revealReadingRow = { id in
+                    if follow == .reading { proxy.scrollTo(id, anchor: .top) }
+                }
                 scroller.navigationChanged = { event in
                     follow = follow.applying(event)
                     if event == .navigate { landing?.cancel() }
@@ -302,6 +305,7 @@ struct ChatScreen: View {
             .onDisappear {
                 landing?.cancel()
                 scroller.cancel()
+                scroller.revealReadingRow = nil
                 scroller.navigationChanged = nil
                 scroller.swiftEnd = nil
                 scroller.onLanded = nil
@@ -1216,8 +1220,8 @@ struct ChatScreen: View {
             }
             .offset(x: revealTimes ? -Self.timePeek : 0)
             .onGeometryChange(for: CGFloat?.self) { geometry in
-                let frame = geometry.frame(in: .scrollView)
-                let top = scroller.scrollView?.adjustedContentInset.top ?? 0
+                let frame = geometry.frame(in: .global)
+                let top = scroller.viewportTop
                 let tracked = (follow == .reading && scroller.readingRow == item.id) || item.id == chat.displayedItems.first?.id
                 return tracked || (frame.minY <= top && frame.maxY >= top) ? frame.minY - top : nil
             } action: { top in
@@ -1227,6 +1231,7 @@ struct ChatScreen: View {
                 }
                 scroller.observeRow(item.id, top: top, holding: follow == .reading)
             }
+            .onDisappear { scroller.rowDisappeared(item.id) }
             .id(item.id)
 
     }

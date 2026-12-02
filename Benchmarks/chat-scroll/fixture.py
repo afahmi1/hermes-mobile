@@ -1,8 +1,12 @@
 """Synthetic paged chat history for simulator checks."""
 import json
+from pathlib import Path
+import shutil
 
 
 def pages(directory, total):
+    source = Path(__file__).resolve().parents[2] / "Tests/fixtures/iphone/sample.jpeg"
+    shutil.copyfile(source, directory / "sample.jpeg")
     rows = []
     for number in range(1, total + 1):
         text = f"Row {number:03} scroll reference"
@@ -14,6 +18,9 @@ def pages(directory, total):
             text += "\n\n| Key | Value |\n|---|---|\n" + "\n".join(lines)
         rows.append({"id": number, "role": "user" if number % 2 else "assistant",
                      "content": text, "timestamp": 1700000000 + number})
+
+        if number % 23 == 0:
+            rows[-1]["media"] = [{"name": "sample.jpeg", "digest": "scroll-sample", "kind": "image"}]
 
     for offset in range(0, total, 100):
         end = total - offset
