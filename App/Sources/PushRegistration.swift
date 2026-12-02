@@ -34,7 +34,7 @@ final class PushRegistration {
         /// The chat on screen (profile, session), when one is.
         var profile: String? = nil
         var session: String? = nil
-        static let here = Presence(away: false, following: true)
+        static let initial = Presence(away: true, following: false)
     }
 
     /// Seconds between "still on screen" reports. Bridge_push.FOREGROUND_TTL (10) forgets a report after it,
@@ -45,7 +45,11 @@ final class PushRegistration {
     private var token: String?
     private var sent: (key: String, enabled: Bool)? // "account|token" last accepted by the bridge
     private var sending = false
-    private var wanted = Presence.here
+    private var wanted = Presence.initial
+    private var feedAccount: String?
+    private var feedEnabled = false
+    private var backgroundPolling = false
+    var usesLocalFeed: Bool { feedAccount == API.shared.accountID && feedEnabled }
     /// What the bridge last confirmed, per grant. Nil after a launch: the bridge may still hold an "away" from a run
     /// before the app was killed, so the first report always goes out.
     private var confirmed: (account: String, presence: Presence)?
@@ -58,17 +62,19 @@ final class PushRegistration {
     }
 
     func received(_ deviceToken: Data) {
-        token = deviceToken.map { String(format: "%02x", $0) }.joined()
+        let value = deviceToken.map { String(format: "%02x", $0) }.joined()
+        if token != value { sent = nil }
+        token = value
         sync()
     }
 
     /// Registers the token with the gateway that is signed in now. Repeats are free: only a new token or a
     /// different gateway sends a request, and never two at once. Also brings a new grant up to date on presence.
-    func sync() {
+    func sync(force: Bool = false) {
         defer { report() }
         guard let token, let account = API.shared.accountID else { return }
         let key = account + "|" + token
-        guard sent?.key != key, !sending else { return }
+        guard (force || sent?.key != key), !sending else { return }
         sending = true
         let api = API.shared
         Task {
@@ -82,10 +88,11 @@ final class PushRegistration {
 
     /// The app left the foreground (`following`: it holds background time for live runs) or came back.
     func presence(away: Bool, following: Bool = true) {
-        let chat = ReplyNotifier.shared.visibleChat
+        let chat = ReplyNotifier.shared.visibleChat.flatMap { $0.account == API.shared.accountID ? $0 : nil }
         wanted = away ? Presence(away: true, following: following)
             : Presence(away: false, following: true, profile: chat?.profile, session: chat?.session)
-        away ? stopBeating() : startBeating()
+        backgroundPolling = away && following && usesLocalFeed
+        if !away || backgroundPolling { startBeating() } else { stopBeating() }
         report()
     }
 
@@ -123,7 +130,7 @@ final class PushRegistration {
                 try? await Task.sleep(for: Self.heartbeat)
                 guard !Task.isCancelled, let self else { return }
                 self.confirmed = nil  // the same report again: it renews the bridge's lease
-                if self.token != nil && !self.macCanPush { self.sync() } else { self.report() }
+                if !self.wanted.away { self.sync() } else { self.report() }
             }
         }
     }
@@ -147,19 +154,34 @@ final class PushRegistration {
         if let confirmed, confirmed.account == account, confirmed.presence == target { return }
         reporting = true
         let api = API.shared
+        let cursorKey = "hm.push.cursor." + account
+        let after = UserDefaults.standard.object(forKey: cursorKey) as? Int ?? -1
         let time = BackgroundTime("Push presence")  // the request has to leave before iOS suspends the app
         let visible = target.profile.flatMap { p in target.session.map { (profile: p, session: $0) } }
         Task {
             var ok = false
             do {
-                let badge = try await api.pushPresence(away: target.away, following: target.following, visible: visible)
+                let reply = try await api.pushPresence(away: target.away, following: target.following,
+                                                       visible: visible, after: after)
                 ok = true
-                if let badge, API.shared === api { Self.setBadge(badge) }
+                if API.shared === api {
+                    feedAccount = account
+                    feedEnabled = reply.localCursor != nil && reply.pushEnabled == false
+                    if let badge = reply.badge { Self.setBadge(badge) }
+                    if let visible, wanted == target {
+                        ReplyNotifier.shared.resolveVisible(ReplyDestination(account: account, profile: visible.profile,
+                                                                             session: visible.session), root: reply.visibleRoot)
+                    }
+                    for event in reply.localEvents ?? [] { ReplyNotifier.shared.receive(event, account: account) }
+                    if let cursor = reply.localCursor { UserDefaults.standard.set(cursor, forKey: cursorKey) }
+                    if reply.pushEnabled == true, !wanted.away,
+                       reply.pushRegistered == false || !macCanPush { sync(force: true) }
+                }
             } catch {}
             reporting = false
             if ok, API.shared === api { confirmed = (account, target) }
             time.end()
-            if ok || wanted != target { report() }  // retry if the app moved on (e.g. backgrounded) while in flight
+            if ok || wanted != target || API.shared !== api { report() }  // retry if the app moved on (e.g. backgrounded) while in flight
         }
     }
 }

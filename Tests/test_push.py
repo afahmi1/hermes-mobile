@@ -302,6 +302,7 @@ class Delivery(unittest.TestCase):
         self.journal = Path(self.dir.name) / "push" / "log.jsonl"
         self.pusher = bridge_push.Pusher(self.devices, config=lambda: self.config, title=lambda p: "Frost", send=send,
                                          sign=sign, clock=lambda: self.clock[0], log=self.logs.append, inline=True,
+                                         sleep=lambda delay: None,
                                          journal=self.journal, chat_title=lambda p, s: "Plate J")
 
     def add_ipad(self):
@@ -349,6 +350,46 @@ class Delivery(unittest.TestCase):
         self.pusher.presence("dev1", False)  # the inbox: no chat on screen shows it
         self.pusher.notify(FakeTurn(), "run.completed", {})
         self.assertEqual(2, len(self.sent))
+
+    def test_client_filters_at_delivery_even_if_last_report_is_same_chat(self):
+        self.devices.set_push_token("dev1", TOKEN, "sandbox", ACCOUNT, client_filters=True)
+        self.pusher.presence("dev1", False, visible=("frostbyte", "session-1"))
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual(1, len(self.sent))
+
+    def test_transient_responses_retry_one_event_without_replacing_other_events(self):
+        original = self.pusher.send
+        answers = iter([(0, "transport"), (429, "TooManyRequests"), (503, "Shutdown"), (200, "")])
+        self.pusher.send = lambda *a: (original(*a), next(answers))[1]
+        sleeps = []
+        self.pusher.sleep = sleeps.append
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual(4, len(self.sent))
+        self.assertEqual([1, 2, 4], sleeps)
+        self.assertEqual(1, len({headers["apns-collapse-id"] for _, headers, _ in self.sent}))
+        self.assertEqual("delivered", bridge_push.recent_decisions(self.journal)[-1]["outcome"])
+
+    def test_restart_retries_only_the_phone_that_did_not_get_the_alert(self):
+        self.add_ipad()
+        send = self.pusher.send
+        self.pusher.send = lambda url, *args: (send(url, *args), (503, "Shutdown"))[1] if url.endswith(TOKEN) else send(url, *args)
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        before = len(self.sent)
+        collapse = self.sent[0][1]["apns-collapse-id"]
+        self.clock[0] += 61
+        restarted = bridge_push.Pusher(bridge_devices.Devices(Path(self.dir.name)), config=lambda: self.config,
+                                       send=send, sign=self.pusher.sign, clock=self.pusher.clock, inline=True)
+        restarted.resume_pending()
+        restarted.resume_pending()
+        self.assertEqual(1, len(self.sent) - before)
+        self.assertTrue(self.sent[-1][0].endswith(TOKEN))
+        self.assertEqual(collapse, self.sent[-1][1]["apns-collapse-id"])
+
+    def test_a_late_410_does_not_erase_a_refreshed_registration(self):
+        old = self.devices.push_targets()[0]
+        self.devices.set_push_token("dev1", TOKEN, "sandbox", ACCOUNT)
+        self.assertFalse(self.devices.drop_push_token(TOKEN, old["updated"]))
+        self.assertTrue(self.devices.has_push_token("dev1"))
 
     def test_foreground_report_expires(self):
         # A killed or suspended app that never said it left can hold notifications back for seconds, not forever.
@@ -497,7 +538,8 @@ class Delivery(unittest.TestCase):
         self.config = None
         turn = FakeTurn()
         self.pusher.notify(turn, "run.completed", {})
-        self.assertEqual(([], [], False), (self.sent, self.logs, turn.notified))
+        self.assertEqual(([], [], True), (self.sent, self.logs, turn.notified))
+        self.assertEqual(["reply"], [alert["kind"] for alert in self.pusher.local_events("dev1", 0)[1]])
 
     def test_jwt_is_cached_then_refreshed(self):
         for _ in range(3):
@@ -812,6 +854,22 @@ class PushRoutes(unittest.TestCase):
         self.request("POST", "/m/push/token", phone, body)
         self.assertEqual(200, self.request("DELETE", "/m/devices/current", phone)[0])
         self.assertEqual([], self.b.devices().push_targets())
+
+    def test_local_presence_feed_delivers_distinct_prompt_kinds_once(self):
+        phone = self.pair()
+        push = self.b.pusher()
+        turn = FakeTurn()
+        request = lambda after: self.request("POST", "/m/push/presence", phone,
+                                             {"away": True, "local_after": after})[1]
+        start = request(-1)["local_cursor"]
+        push.notify(turn, "approval.request", {"request_id": "x"})
+        push.notify(turn, "clarify.request", {"request_id": "y"})
+        push.notify(turn, "clarify.request", {"request_id": "y"})
+        push.notify(turn, "run.completed", {})
+        reply = request(start)
+        self.assertEqual(["approval", "question", "reply"], [event["kind"] for event in reply["local_events"]])
+        self.assertEqual([], request(reply["local_cursor"])["local_events"])
+        self.assertFalse(reply["push_enabled"])
 
     def test_bridge_turns_are_claimed_running_and_after(self):
         from unittest.mock import patch

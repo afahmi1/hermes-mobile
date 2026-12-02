@@ -4554,25 +4554,33 @@ struct FailedTurnCard: View {
     }
 }
 
+private struct NotificationTabKey: EnvironmentKey { static let defaultValue = true }
+
+extension EnvironmentValues {
+    var notificationTabVisible: Bool {
+        get { self[NotificationTabKey.self] }
+        set { self[NotificationTabKey.self] = newValue }
+    }
+}
+
 /// The chat on screen doesn't need a notification for its own replies; other chats still do.
 struct VisibleChat: ViewModifier {
     let destination: ReplyDestination?
+    @Environment(\.notificationTabVisible) private var tabVisible
     @State private var onScreen = false
+    @State private var owner = UUID()
 
     func body(content: Content) -> some View {
         content
-            .onAppear {
-                onScreen = true
-                ReplyNotifier.shared.watch(destination)
-            }
-            .onDisappear {
-                onScreen = false
-                ReplyNotifier.shared.unwatch(destination)
-            }
-            // A new chat gets its session with the first send.
-            .onChange(of: destination) { _, chat in
-                if onScreen { ReplyNotifier.shared.watch(chat) }
-            }
+            .onAppear { onScreen = true; updateVisibility() }
+            .onDisappear { onScreen = false; updateVisibility() }
+            .onChange(of: tabVisible) { _, _ in updateVisibility() }
+            .onChange(of: destination) { _, _ in updateVisibility() }
+    }
+
+    private func updateVisibility() {
+        if onScreen && tabVisible { ReplyNotifier.shared.watch(destination, owner: owner) }
+        else { ReplyNotifier.shared.unwatch(owner: owner) }
     }
 }
 

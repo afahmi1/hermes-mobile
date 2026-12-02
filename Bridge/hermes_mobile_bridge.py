@@ -2751,7 +2751,10 @@ class H(BaseHTTPRequestHandler):
                     or (topic is not None and (not isinstance(topic, str) or not bridge_push.TOPIC_RE.fullmatch(topic)))):
                 return self.send(400, {"error": "Bad push registration."})
             # Newer apps name their own bundle ID (the APNs topic); older ones leave it to HERMES_MOBILE_APNS_TOPIC.
-            devices().set_push_token(did, token, env, account, topic)
+            client_filters = d.get("client_filters", False)
+            if not isinstance(client_filters, bool):
+                return self.send(400, {"error": "Bad push registration."})
+            devices().set_push_token(did, token, env, account, topic, client_filters)
             return self.send(200, {"ok": True, "enabled": bridge_push.Config.from_env() is not None})
         if path == "/m/push/token" and self.command == "DELETE":
             devices().clear_push_token(did)
@@ -2763,8 +2766,19 @@ class H(BaseHTTPRequestHandler):
             chat = _push_chat(visible) if visible is not None else None
             if visible is not None and chat is None:
                 return self.send(400, {"error": "Name the chat on screen."})
-            pusher().presence(did, d["away"], following, chat)
-            return self.send(200, {"ok": True, "badge": pusher().badge(), "ttl": bridge_push.FOREGROUND_TTL})
+            after = d.get("local_after", -1)
+            if type(after) is not int or not -1 <= after < 2**63:
+                return self.send(400, {"error": "Bad notification cursor."})
+            push = pusher()
+            push.presence(did, d["away"], following, chat)
+            answer = {"ok": True, "badge": push.badge(), "ttl": bridge_push.FOREGROUND_TTL}
+            if "local_after" in d:
+                cursor, events = push.local_events(did, None if after == -1 else after)
+                answer.update(local_cursor=cursor, local_events=events, push_enabled=push.config() is not None,
+                              push_registered=devices().has_push_token(did))
+                if chat is not None and not d["away"]:
+                    answer["visible_root"] = LINEAGE.root(*chat)
+            return self.send(200, answer)
         if path == "/m/push/read" and self.command == "POST":
             chat = _push_chat(d)
             if chat is None:
@@ -4003,9 +4017,6 @@ if __name__ == "__main__":
     threading.Thread(target=_key_watcher, name="key-watcher", daemon=True).start()
     threading.Thread(target=_schedule_loop, name="schedule", daemon=True).start()
     threading.Thread(target=_autoprojects_loop, name="autoprojects", daemon=True).start()
-    # Every Hermes turn that finishes, wherever it started, reaches the phone (bridge_push_watch).
-    bridge_push_watch.Watcher(pusher(), _homes, LINEAGE, STATE_DIR / "push" / "watch.json",
-                              log=lambda message: log(message)).start()
     srv = ThreadingHTTPServer((os.environ.get("HERMES_MOBILE_BIND", "127.0.0.1"), PORT), H)
     if turns is not None:
         turns.bridge_media.UPLOADS = uploads_dir()
@@ -4019,6 +4030,11 @@ if __name__ == "__main__":
         turns.recover_primary(admissions_dir(), profile_home, restore_send_workspace)
         for pid in profile_ids():
             turns.bridge_media.prune_clips(profile_home(pid))
+    # Restore phone-owned turns first so the watcher doesn't race them for the same finished reply.
+    push_watch = bridge_push_watch.Watcher(pusher(), _homes, LINEAGE, STATE_DIR / "push" / "watch.json",
+                                           log=lambda message: log(message))
+    push_watch.tick()
+    push_watch.start()
     srv.daemon_threads = True
     log("Hermes Mobile bridge on http://%s:%d -> gateway %s:%d" % (srv.server_address[0], PORT, *UPSTREAM))
     srv.serve_forever()

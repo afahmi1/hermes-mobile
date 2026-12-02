@@ -57,6 +57,7 @@ class DoctorPushTest(unittest.TestCase):
         result = bridge_doctor.push_check(env={}, service={})
         self.assertEqual(result[0], bridge_doctor.WARN)
         self.assertIn("not configured", result[1])
+        self.assertIn("open or was just backgrounded", result[1])
 
     def test_configured_from_shell(self):
         result = bridge_doctor.push_check(env=self.full(), service={})
