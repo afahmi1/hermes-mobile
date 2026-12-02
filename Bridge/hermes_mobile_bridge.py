@@ -168,8 +168,9 @@ def _dashboard_login(key):
         text = (HERMES / "config.yaml").read_text()
     except (OSError, UnicodeError):
         text = ""  # no readable config means no password login, not a dropped connection
+    text = text.rstrip("\n") + "\n"
     m = re.search(r"^dashboard:\n(?:[ \t]+.*\n)*?[ \t]+basic_auth:\n((?:[ \t]{4,}.*\n)+)", text, re.M)
-    mm = re.search(r"^\s+%s:\s*(.+)$" % key, m.group(1) if m else "", re.M)
+    mm = re.search(r"^[ \t]+%s:[ \t]*(.*)$" % key, m.group(1) if m else "", re.M)
     return mm.group(1).strip().strip('"').strip("'") if mm else ""
 
 
@@ -192,9 +193,9 @@ def scrypt_matches(password, encoded):
     try:
         scheme, n, r, p, salt, digest = str(encoded).split("$")
         n, r, p = int(n), int(r), int(p)
-        salt, digest = base64.b64decode(salt), base64.b64decode(digest)
+        salt, digest = base64.b64decode(salt, validate=True), base64.b64decode(digest, validate=True)
         # A power of two, and small enough that a mangled config can't ask for gigabytes.
-        if scheme != "scrypt" or n <= 1 or n & (n - 1) or n > 2 ** 17 or not 0 < r <= 16 or not 0 < p <= 4 or not digest:
+        if scheme != "scrypt" or n <= 1 or n & (n - 1) or n > 2 ** 17 or not 0 < r <= 16 or not 0 < p <= 4 or not salt or not digest:
             return False
         actual = hashlib.scrypt(str(password).encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=len(digest),
                                 maxmem=2 ** 28)
@@ -3901,7 +3902,7 @@ class H(BaseHTTPRequestHandler):
             with FAILS_LOCK:
                 if time.time() < f["until"]:
                     return self.send(429, {"error": "Too many attempts. Wait a minute."})
-            ok = (bool(pw or hashed) and hmac.compare_digest(str(d.get("username", "")).encode(), user.encode())
+            ok = (bool(user and (pw or hashed)) and hmac.compare_digest(str(d.get("username", "")).encode(), user.encode())
                   and (hmac.compare_digest(given.encode(), pw.encode()) if pw else scrypt_matches(given, hashed)))
             if not ok:
                 time.sleep(0.6)

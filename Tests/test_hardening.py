@@ -294,11 +294,20 @@ class RequestTests(unittest.TestCase):
             self.assertEqual(200, self.login(home, "admin", "from env"))
             self.assertEqual(401, self.login(home, "admin", "old"))
 
+    def test_blank_yaml_password_and_unterminated_final_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "config.yaml").write_text(
+                "dashboard:\n  basic_auth:\n    password:\n    password_hash: %s\n    username: admin" % self.hashed("valid"))
+            self.assertEqual(200, self.login(home, "admin", "valid"))
+            (home / "config.yaml").write_text("dashboard:\n  basic_auth:\n    username:\n    password: valid")
+            self.assertEqual(401, self.login(home, "", "valid"))
+
     def test_a_mangled_hash_never_matches(self):
         good = self.hashed("pw")
         self.assertTrue(bridge.scrypt_matches("pw", good))
         for bad in ("", "pw", "scrypt$16384$8$1$only-four", good.replace("scrypt", "bcrypt"), good.replace("$16384$", "$16383$"),
-                    good.replace("$16384$", "$%d$" % 2 ** 30), good.rsplit("$", 1)[0] + "$", None, 7):
+                    good.replace("$16384$", "$%d$" % 2 ** 30), good.rsplit("$", 1)[0] + "$", good + "!", None, 7):
             self.assertFalse(bridge.scrypt_matches("pw", bad), repr(bad)[:40])
 
 
