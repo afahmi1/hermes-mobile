@@ -38,14 +38,26 @@ def _service_env():
         return {}
 
 
-def _state_dir():
-    env = dict(os.environ)
+def _hermes_root(home):
+    """The Hermes home the bridge keeps its state under, given any bot's HERMES_HOME.
+
+    A bot other than the main one runs with HERMES_HOME=~/.hermes/profiles/<name>, but the bridge has
+    one state dir for every bot, under the root home. Without this the command looked for
+    ~/.hermes/profiles/<name>/mobile/secret and died with a traceback on every bot but the main one."""
+    path = Path(str(home)).expanduser()
+    return path.parent.parent if path.parent.name == "profiles" else path
+
+
+def _state_dir(environ=None, service=None):
+    env = dict(os.environ if environ is None else environ)
     if env.get("HERMES_MOBILE_STATE_DIR"):
         return Path(env["HERMES_MOBILE_STATE_DIR"]).expanduser()
-    service = _service_env()
+    service = _service_env() if service is None else service
     if service.get("HERMES_MOBILE_STATE_DIR"):
         return Path(service["HERMES_MOBILE_STATE_DIR"]).expanduser()
-    return Path(env.get("HERMES_HOME", str(Path.home() / ".hermes"))) / "mobile"
+    # A chat's home may be one bot's profile dir; the bridge's state lives under the root home.
+    home = env.get("HERMES_HOME") or service.get("HERMES_HOME") or str(Path.home() / ".hermes")
+    return _hermes_root(home) / "mobile"
 
 
 def _port():

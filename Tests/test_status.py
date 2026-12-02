@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -199,3 +200,41 @@ class ProviderTests(unittest.TestCase):
             p = Path(tmp) / "config.yaml"
             p.write_text("model:\n  default: fast\n  fallbacks:\n    - provider: alternate\n  provider: primary\n")
             self.assertEqual(_model_default(p), ("fast","primary"))
+
+
+class ModelDefaultCacheTests(unittest.TestCase):
+    """Every status poll asks for every bot's default model; the config is parsed once per edit."""
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        status_server._model_default_cache.clear()
+        self.addCleanup(status_server._model_default_cache.clear)
+
+    def test_parses_once_until_the_file_changes(self):
+        cfg = self.home / "config.yaml"
+        cfg.write_text("model:\n  default: alpha\n  provider: one\n")
+        real = status_server._read_model_default
+        with patch.object(status_server, "_read_model_default", side_effect=real) as read:
+            self.assertEqual(status_server._model_default(cfg), ("alpha", "one"))
+            self.assertEqual(status_server._model_default(cfg), ("alpha", "one"))
+            self.assertEqual(read.call_count, 1)
+            cfg.write_text("model:\n  default: beta-longer\n  provider: two\n")
+            self.assertEqual(status_server._model_default(cfg), ("beta-longer", "two"))
+            self.assertEqual(status_server._model_default(cfg), ("beta-longer", "two"))
+            self.assertEqual(read.call_count, 2)
+
+    def test_same_size_edit_is_still_seen(self):
+        cfg = self.home / "config.yaml"
+        cfg.write_text("model:\n  default: aaaa\n  provider: one\n")
+        self.assertEqual(status_server._model_default(cfg), ("aaaa", "one"))
+        stamp = cfg.stat().st_mtime_ns
+        cfg.write_text("model:\n  default: bbbb\n  provider: one\n")
+        os.utime(cfg, ns=(stamp + 1_000_000, stamp + 1_000_000))
+        self.assertEqual(status_server._model_default(cfg), ("bbbb", "one"))
+
+    def test_missing_file_is_empty_and_not_cached(self):
+        cfg = self.home / "absent.yaml"
+        self.assertEqual(status_server._model_default(cfg), ("", ""))
+        self.assertNotIn(str(cfg), status_server._model_default_cache)
+        cfg.write_text("model:\n  default: late\n  provider: p\n")
+        self.assertEqual(status_server._model_default(cfg), ("late", "p"))
