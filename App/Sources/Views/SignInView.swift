@@ -200,9 +200,6 @@ enum Legal {
     static let support = URL(string: "https://github.com/afahmi1/hermes-mobile/issues")!
 
     static let dataFlow = """
-    Prometheus connects only to the Hermes gateway you sign in to, usually your own computer. Messages, photos, \
-    files and voice text you send go there. Hermes then sends them to the AI model provider you set up in Hermes \
-    (for example Anthropic, OpenAI or a local model) to write replies and run tasks. Prometheus has no servers of its \
-    own and collects no analytics. You can sign out at any time in Settings.
+    Messages, photos, files and voice text go to your Hermes gateway, usually on your own computer. Hermes uses the model provider you configured to write replies and run tasks. If you enable notifications, the hosted relay can deliver encrypted previews to your iPhone. Prometheus collects no analytics. You can sign out in Settings.
     """
 }

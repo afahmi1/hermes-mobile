@@ -38,8 +38,8 @@ class DoctorWindowsPushTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_unconfigured_points_at_the_windows_installer(self):
-        status, _, fix = bridge_doctor.push_check(env={}, service={})
+    def test_opted_out_points_at_the_windows_installer(self):
+        status, _, fix = bridge_doctor.push_check(env={"HERMES_MOBILE_PUSH_RELAY": "off"}, service={})
         self.assertEqual(status, bridge_doctor.WARN)
         self.assertIn("Install-HermesMobile.ps1 -ApnsKeyPath", fix)
         self.assertNotIn("install.sh", fix)

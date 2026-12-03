@@ -64,7 +64,7 @@ def _env_has(path: Path, key: str) -> bool:
 
 
 APNS_KEYS = ("HERMES_MOBILE_APNS_KEY_PATH", "HERMES_MOBILE_APNS_KEY_ID", "HERMES_MOBILE_APNS_TEAM_ID")
-APNS_SETTINGS = APNS_KEYS + ("HERMES_MOBILE_APNS_TOPIC", "HERMES_MOBILE_APNS_HOST")
+APNS_SETTINGS = APNS_KEYS + ("HERMES_MOBILE_APNS_TOPIC", "HERMES_MOBILE_APNS_HOST", "HERMES_MOBILE_PUSH_RELAY")
 APPLE_ID_RE = re.compile(r"[A-Z0-9]{10}")  # Key IDs and Team IDs are 10 upper-case letters and digits
 PUSH_FIX = ("Set HERMES_MOBILE_APNS_KEY_PATH, HERMES_MOBILE_APNS_KEY_ID and HERMES_MOBILE_APNS_TEAM_ID, then run "
             "Bridge/install.sh again (README, Push notifications).")
@@ -141,7 +141,7 @@ def _clock(at):
 def push_env(env=None, service=None) -> dict:
     """APNs settings as the bridge service sees them: the shell's when it sets any, else the installed service's."""
     env = os.environ if env is None else env
-    if any((env.get(k) or "").strip() for k in APNS_KEYS):
+    if any((env.get(k) or "").strip() for k in APNS_KEYS + ("HERMES_MOBILE_PUSH_RELAY",)):
         return {k: env[k] for k in APNS_SETTINGS if env.get(k)}
     service = _service_env() if service is None else service
     return {k: service[k] for k in APNS_SETTINGS if service.get(k)}
@@ -153,13 +153,20 @@ def push_check(env=None, service=None, sign=None, readers=None) -> tuple[str, st
     source = push_env(env, service)
     have = [k for k in APNS_KEYS if (source.get(k) or "").strip()]
     if not have:
-        return WARN, "Push notifications are not configured. Without an APNs key, alerts can only appear while the app is open or was just backgrounded.", _push_fix()
+        import bridge_push_relay as relay
+        if relay.configured(source):
+            return OK, "Encrypted push relay configured. Each phone must complete registration.", ""
+        setting = source.get(relay.SETTING, relay.DEFAULT_URL).strip()
+        if setting and setting.lower() not in ("off", "false", "0"):
+            return FAIL, "Push relay configuration is unusable.", "Check the HTTPS relay URL and install cryptography in the bridge Python."
+        return WARN, "Remote notifications are not configured. Alerts use the feed while the app is open or was just backgrounded.", (
+            "Remove HERMES_MOBILE_PUSH_RELAY=off to use the hosted relay. For owner-key delivery: " + _push_fix())
     if len(have) < len(APNS_KEYS):
         missing = ", ".join(k for k in APNS_KEYS if k not in have)
-        return FAIL, "Push is half configured: %s missing, so push stays off." % missing, _push_fix()
+        return FAIL, "Owner-key push is half configured: %s missing. Check relay health for alternate delivery." % missing, _push_fix()
     key = Path(source["HERMES_MOBILE_APNS_KEY_PATH"].strip()).expanduser()
     if not key.is_file():
-        return FAIL, "Push is configured but the APNs key file isn't there, so push stays off.", \
+        return FAIL, "Owner-key delivery is configured but its APNs key file is missing. Check relay health for alternate delivery.", \
             "Put the .p8 back at the configured HERMES_MOBILE_APNS_KEY_PATH, or point the setting at it and reinstall."
     if not os.access(key, os.R_OK):
         return FAIL, "The APNs key file is there but this user can't read it, so push fails.", \
@@ -265,6 +272,9 @@ def push_test(devices, status_path, log=lambda message: None, env=None, service=
     failed = 0
     for row, code, reason, dropped in results:
         name = names.get(row["device_id"], "A phone")
+        if code == 202:
+            print("✓ %s: accepted by the push relay." % name)
+            continue
         if code == 200:
             print("✓ %s (%s): delivered. Look for \"Push notifications from your Mac work.\"" % (name, row["env"]))
             continue
@@ -529,6 +539,19 @@ def run(hermes_home: Path, port: int, profiles, profile_home, state_dir: Path | 
     # 9. Push notifications (optional): the settings, the phones registered, and what APNs said last.
     push = push_check()
     _check(r, "push", *push)
+    import bridge_push
+    config = bridge_push.Config.from_env(push_env())
+    if isinstance(config, bridge_push.relay.RelayConfig):
+        try:
+            opener = urllib.request.build_opener(bridge_push.relay.NoRedirect())
+            request = urllib.request.Request(config.url + "/health", headers={"User-Agent": bridge_push.relay.USER_AGENT})
+            with opener.open(request, timeout=3) as response:
+                healthy = json.loads(response.read(1024)).get("version") == 1
+        except (ValueError, OSError, AttributeError):
+            healthy = False
+        _check(r, "push-relay", OK if healthy else WARN,
+               "Relay health endpoint answered." if healthy else "Relay health endpoint is unavailable.",
+               "" if healthy else "Check HERMES_MOBILE_PUSH_RELAY and network connectivity.")
     configured = push[0] == OK or "test server" in push[1]
     for name, extra in (("push-phones", push_phones_check(state_dir, configured)), ("push-last", push_last_check(state_dir))):
         if extra:

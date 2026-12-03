@@ -158,9 +158,7 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         // Long-press a notification to type a reply. It queues like any other send and goes when the Mac answers.
-        let reply = UNTextInputNotificationAction(identifier: "reply", title: "Reply", options: [],
-                                                   textInputButtonTitle: "Send", textInputPlaceholder: "Reply…")
-        center.setNotificationCategories([UNNotificationCategory(identifier: "reply", actions: [reply], intentIdentifiers: [])])
+        center.setNotificationCategories([NotificationActions.replyCategory])
     }
 
     /// Ask at the first send, when the reason is obvious, and never again.

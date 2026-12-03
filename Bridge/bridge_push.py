@@ -13,7 +13,10 @@ reason, so "why didn't I get it" has an answer in bridge.log and in STATE_DIR/pu
 - Anything else pushes. The app's foreground report expires FOREGROUND_TTL seconds after its last heartbeat,
   so an app that was suspended, killed or lost its network can never hold notifications back for long.
 
-Configuration comes from the environment and is optional. Without a key, events go to the local feed:
+Owner delivery takes precedence. Registered phones can use an encrypted relay when no owner key is configured.
+Other phones receive the local feed.
+
+    HERMES_MOBILE_PUSH_RELAY     HTTPS relay origin, or off to disable
 
     HERMES_MOBILE_APNS_KEY_PATH  path to the AuthKey_XXXX.p8 from Apple Developer > Keys
     HERMES_MOBILE_APNS_KEY_ID    the key's 10-character ID
@@ -22,7 +25,7 @@ Configuration comes from the environment and is optional. Without a key, events 
                                  (default com.example.hermesmobile)
     HERMES_MOBILE_APNS_HOST      testing only: send to this https origin (a local mock APNs) instead of Apple
 
-Standard library only. ES256 signing uses `cryptography` when the bridge's Python has it and otherwise
+Relay encryption uses cryptography. Direct ES256 signing uses `cryptography` when the bridge's Python has it and otherwise
 the system `openssl`; delivery uses the system `curl --http2`. Tokens, the JWT and key contents are never
 logged, and the JWT never appears on a command line. Notification text (the chat title and the first line of
 the reply, error or question) goes to Apple inside the encrypted APNs request; iOS shows it on a locked phone
@@ -41,6 +44,8 @@ import subprocess
 import threading
 import time
 
+import bridge_push_relay as relay
+import urllib.error
 import bridge_silence
 
 DEFAULT_TOPIC = "com.example.hermesmobile"  # HERMES_BUNDLE_ID's default in App/Config/Base.xcconfig
@@ -308,7 +313,7 @@ class Config:
         key_id = (env.get("HERMES_MOBILE_APNS_KEY_ID") or "").strip()
         team = (env.get("HERMES_MOBILE_APNS_TEAM_ID") or "").strip()
         if not (key and key_id and team and Path(key).expanduser().is_file()):
-            return None
+            return relay.configured(env)
         topic = (env.get("HERMES_MOBILE_APNS_TOPIC") or "").strip() or DEFAULT_TOPIC
         host = (env.get("HERMES_MOBILE_APNS_HOST") or "").strip().rstrip("/")
         return cls(str(Path(key).expanduser()), key_id, team, topic, host if HOST_RE.fullmatch(host) else None)
@@ -461,19 +466,27 @@ class Pusher:
         if alert.silent:  # Hermes said nothing: no push, and nothing in the local feed either
             self._decided(alert, None, "skipped", "Hermes chose not to reply")
             return
-        remote = self.config() is not None
+        config = self.config()
+        relay_mode = isinstance(config, relay.RelayConfig)
+        relay_devices = {r["device_id"] for r in self.devices.push_targets() if r.get("relay")} if relay_mode else set()
+        remote = bool(relay_devices) if relay_mode else config is not None
         now = self.clock()
         payload = {name: getattr(alert, name) for name in
                    ("kind", "profile", "session", "chat", "title", "subtitle", "body", "key", "origin", "asked_at")}
         identity = json.dumps([alert.profile, alert.session, alert.key])
         if remote:
-            self.devices.queue_push(identity, json.dumps(payload), True, now, now + EXPIRY[alert.kind])
+            remote_payload = dict(payload, audience=sorted(relay_devices)) if relay_mode else payload
+            self.devices.queue_push(identity, json.dumps(remote_payload), True, now, now + EXPIRY[alert.kind])
             self.resume_pending()
-            return
+            if not relay_mode:
+                return
+            identity += "/local"
         plans = []
         reading = False
         for grant in self.devices.active():
             device = grant["id"]
+            if device in relay_devices:
+                continue
             here, visible = self.here(device, now)
             reading |= here and visible == alert.chat
             allowed, reason = decide(alert, self.devices.push_prefs(device), here, None)
@@ -482,8 +495,12 @@ class Pusher:
             quiet = {device: self._quiet_since(alert, self.last_sound.get((alert.chat, device)), now)
                      for device, allowed, _, _ in plans if allowed}
             payload["local_targets"] = quiet
+            durable_prompt = relay_mode and alert.kind in TIME_SENSITIVE
+            if durable_prompt:
+                payload["relay_fallback"] = True
+            lifetime = 7 * 86400 if durable_prompt else LOCAL_TTL
             unread = alert.chat if quiet and not reading else None
-            if not self.devices.queue_push(identity, json.dumps(payload), False, now, now + LOCAL_TTL, unread):
+            if not self.devices.queue_push(identity, json.dumps(payload), False, now, now + lifetime, unread):
                 return
             for device, allowed, _, visible in plans:
                 if allowed and not visible and not quiet[device]:
@@ -504,6 +521,7 @@ class Pusher:
             targets = event.pop("local_targets", None)  # older queued events predate per-device decisions
             if prefs.get(KIND_CATEGORY[event["kind"]]) is False or (targets is not None and device not in targets):
                 continue
+            event.pop("relay_fallback", None)
             event["quiet"] = bool(targets and targets.get(device))
             result.append(event)
         return cursor, result
@@ -537,14 +555,17 @@ class Pusher:
             data = json.loads(payload)
             attempts = data.pop("attempts", 0)
             only = data.pop("targets", None)
+            audience = data.pop("audience", None)
             retry = []
             try:
-                self.announce(Alert(**data), only=only, retry=retry, deadline=expires)
+                self.announce(Alert(**data), only=only, retry=retry, deadline=expires, **({"audience": audience} if audience else {}))
             except Exception as exc:
                 # Planning failed before we know which phones to try. Preserve the original target set.
                 self.log("push deferred: %s" % type(exc).__name__)
                 retry = only
             if retry is None or retry:
+                if audience is not None:
+                    data["audience"] = audience
                 data["attempts"] = attempts + 1
                 if retry is not None:
                     data["targets"] = retry
@@ -555,7 +576,7 @@ class Pusher:
             with self.lock:
                 self.queued.discard(seq)
 
-    def announce(self, alert, only=None, retry=None, deadline=None):
+    def announce(self, alert, only=None, retry=None, deadline=None, audience=None):
         """Return [(device id, outcome, reason)]. Queued delivery collects failed targets in retry;
         a failure before targets are known propagates so the queue can reschedule the original scope."""
         try:
@@ -568,6 +589,10 @@ class Pusher:
                 self._decided(alert, None, "skipped", "Hermes chose not to reply")
                 return []
             rows = self.devices.push_targets()
+            if isinstance(config, relay.RelayConfig):
+                rows = [r for r in rows if r.get("relay")]
+            if audience is not None:
+                rows = [row for row in rows if row["device_id"] in audience]
             if only is not None:
                 rows = [row for row in rows if row["device_id"] in only]
             if not rows:
@@ -605,18 +630,22 @@ class Pusher:
                 try:
                     status, reason, dropped, env = self._send(config, row, alert, badge, quiet, deadline=deadline)
                 except Exception as exc:
+                    if isinstance(config, relay.RelayConfig):
+                        self._relay_fallback(alert, row["device_id"], quiet)
                     if retry is None:
                         raise
                     retry.append(row["device_id"])
                     self.log("push deferred for device: %s" % type(exc).__name__)
                     continue
-                if retry is not None and _transient(status, reason):
+                if isinstance(config, relay.RelayConfig) and status not in (200, 202):
+                    self._relay_fallback(alert, row["device_id"], quiet)
+                if retry is not None and (status == 202 or _transient(status, reason)):
                     retry.append(row["device_id"])
-                if status == 200 and not quiet:
+                if status in (200, 202) and not quiet:
                     with self.lock:
                         self.last_sound[(alert.chat, row["device_id"])] = now
-                outcome = "delivered" if status == 200 else "dropped" if dropped else "failed"
-                detail = env if status == 200 else "APNs %s %s" % (status, reason or "")
+                outcome = "queued" if status == 202 else "delivered" if status == 200 else "dropped" if dropped else "failed"
+                detail = "relay accepted" if status == 202 else env if status == 200 else "APNs %s %s" % (status, reason or "")
                 if quiet:
                     why += ", quietly: this chat notified %ds ago" % int(now - last)
                 self._decided(alert, row, outcome, detail.strip() + " (%s)" % why if status == 200 else detail.strip())
@@ -627,6 +656,16 @@ class Pusher:
                 raise
             self.log("push failed: %s" % type(exc).__name__)
             return []
+
+    def _relay_fallback(self, alert, device, quiet):
+        now = self.clock()
+        data = {key: getattr(alert, key) for key in
+                ("kind", "profile", "session", "chat", "title", "subtitle", "body", "key", "origin", "asked_at")}
+        data["local_targets"] = {device: quiet}
+        data["relay_fallback"] = alert.kind in TIME_SENSITIVE
+        identity = json.dumps(["relay-fallback", device, alert.profile, alert.session, alert.key])
+        lifetime = 7 * 86400 if alert.kind in TIME_SENSITIVE else LOCAL_TTL
+        self.devices.queue_push(identity, json.dumps(data), False, now, now + lifetime, alert.chat)
 
     def _bot(self, profile):
         try:
@@ -647,6 +686,8 @@ class Pusher:
             return []
         out = []
         for row in self.devices.push_targets():
+            if isinstance(config, relay.RelayConfig) and not row.get("relay"):
+                continue
             body = json.dumps(test_payload(bot), separators=(",", ":"), ensure_ascii=False)
             status, reason, dropped, _ = self._deliver_one(config, row, body, TEST_COLLAPSE_ID, "push.test", 3600)
             out.append((row, status, reason, dropped))
@@ -668,6 +709,21 @@ class Pusher:
 
     def _deliver_one(self, config, row, body, collapse, label, expires, deadline=None):
         """Send to one phone. Returns (status, reason, dropped, env)."""
+        if isinstance(config, relay.RelayConfig):
+            if deadline is not None and self.clock() >= deadline:
+                return 0, "expired", False, "relay"
+            try:
+                status = relay.send(config.url, json.loads(row["relay"]), json.loads(body),
+                                    label in TIME_SENSITIVE, event_id=collapse if label != "push.test" else None)
+            except urllib.error.HTTPError as error:
+                status = error.code
+                if status == 403 and error.headers.get_content_type() != "application/json":
+                    status = 503
+            except (OSError, ValueError):
+                return 0, "transport", False, "relay"
+            dropped = status == 403 and self.devices.drop_push_token(row["token"], row["updated"])
+            reason = {200: "APNs accepted", 202: "relay queued"}.get(status, "relay refused")
+            return status, reason, dropped, "relay"
         topic = row.get("topic") or config.topic
         bearer = self._bearer(config)
         env = row["env"] if row["env"] in HOSTS else "production"

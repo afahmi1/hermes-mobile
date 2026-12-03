@@ -406,9 +406,21 @@ class TurnTests(Base):
         self.gw.mode = "hang"
         st, d = self.srv.req("POST", "/m/chat/bot-a/stored1/send", {"text": "x"})
         self.assertEqual(st, 202)
+        active = turns.get_turn(d["turn_id"])
         st, d = self.srv.req("POST", "/m/chat/bot-a/stored1/send", {"text": "y"})
         self.assertEqual(st, 409)
         self.assertEqual([c[0] for c in self.store.calls], ["discard"])
+        # Finish the deliberately suspended request before the next test replaces its gateway.
+        deadline = time.monotonic() + 5
+        while not self.submitted() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(self.submitted())
+        turns.LOOP.call_soon_threadsafe(active.client.events.put_nowait, {"method": "event", "params": {
+            "type": "message.complete", "admission_id": "adm-1",
+            "payload": {"admission_id": "adm-1", "status": "complete", "content": "done"}}})
+        while not active.done and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(active.done)
 
 
 class ArtifactTests(Base):

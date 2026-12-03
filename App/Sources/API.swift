@@ -385,10 +385,11 @@ final class API: @unchecked Sendable {
     // MARK: push
 
     /// Registers this install's APNs token and bundle ID, then returns whether this Mac can send pushes.
-    func registerPush(token: String, environment: String, topic: String?, account: String) async throws -> Bool {
+    func registerPush(token: String, environment: String, topic: String?, account: String, relay: [String: String]? = nil) async throws -> Bool {
         var body: [String: Any] = ["token": token, "environment": environment, "account": account,
                                    "client_filters": true]
         if let topic { body["topic"] = topic }
+        if let relay { body["relay"] = relay }
         let result = try await json("/m/push/token", method: "POST", body: body)
         return result["enabled"] as? Bool ?? false
     }

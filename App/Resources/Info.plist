@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>RelayHost</key><string>$(PROMETHEUS_RELAY_HOST)</string>
+  <key>UIBackgroundModes</key><array><string>remote-notification</string></array>
+  <key>RelayKeyGroup</key><string>$(AppIdentifierPrefix)$(HERMES_BUNDLE_ID).push</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>

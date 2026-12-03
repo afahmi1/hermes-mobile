@@ -17,8 +17,10 @@ targets:
     dependencies:
       - package: ThinkingOrbs
       - target: ShareExtension
+      - target: NotificationService
     sources:
       - Sources
+      - PushShared
       - Resources
     configFiles:
       Debug: Config/Base.xcconfig
@@ -55,6 +57,25 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(HERMES_BUNDLE_ID).share
         INFOPLIST_FILE: ShareExtension/Info.plist
         CODE_SIGN_ENTITLEMENTS: ShareExtension/ShareExtension.entitlements
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+  NotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - NotificationService
+      - PushShared
+    configFiles:
+      Debug: Config/Base.xcconfig
+      Release: Config/Base.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: PrometheusNotification
+        PRODUCT_BUNDLE_IDENTIFIER: $(HERMES_BUNDLE_ID).notification
+        INFOPLIST_FILE: NotificationService/Info.plist
+        CODE_SIGN_ENTITLEMENTS: NotificationService/NotificationService.entitlements
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"
         APPLICATION_EXTENSION_API_ONLY: YES
