@@ -20,6 +20,8 @@ import bridge_turns as engine
 class PrimaryReceipts(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(TemporaryDirectory()))
+        # Receipt tests own the staging directory. A media digest worker can outlive a completed turn.
+        self.enterContext(patch.object(engine, "digests_enabled", return_value=False))
         self.enterContext(patch.dict(engine.TURNS, clear=True))
         self.schedule = self.enterContext(patch.object(engine.asyncio, "run_coroutine_threadsafe",
                                                       side_effect=lambda coro, loop: coro.close()))
