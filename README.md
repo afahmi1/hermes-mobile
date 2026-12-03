@@ -191,6 +191,11 @@ from Files, Photos or Safari.
   can see whether a subscription running out would fall back to a paid API key.
 - **What you paid.** Cost per model, split into what you paid and what a subscription covered, plus provider usage
   with weekly limits and reset times on the Status tab.
+- **What fills the context.** Tap the header, then **Context**: how full the chat's context window is (Hermes's own
+  measurement), a bar split into instructions, tool definitions, skills, memory, your messages, replies, thinking,
+  tool results, attachments and earlier summaries, and the five biggest single items (*terminal output, 41k*).
+  **Compact chat** summarizes earlier turns to free room, the same as `/compress`. The split is an estimate scaled to
+  the measured total.
 
 <br clear="right">
 
@@ -199,7 +204,8 @@ from Files, Photos or Safari.
 <img src="docs/screenshots/status.png" align="right" width="230" alt="The Status tab with a summary, heartbeat strip and running work">
 
 - **Status at a glance.** A summary of what needs attention, a heartbeat strip built from the app's own health
-  checks, what's running now (chats, subagents and cron runs, each with its model), and what changed recently.
+  checks, what's running now (chats, subagents and cron runs, each with its model, and a bar for how full each chat's
+  context is), and what changed recently.
 - **Scheduled jobs.** Every cron job, filterable by Active, Paused or Failing, with recent runs, incidents and the
   tokens cron used in the last day.
 - **Provider usage.** Each account's limits as a bar with the exact percentage and when it resets.

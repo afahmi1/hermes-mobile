@@ -187,6 +187,10 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", ["commands"]): body = DemoFixtures.commands
         case ("GET", let p) where p.count == 3 && p[0] == "chat" && p[2] == "media-capabilities":
             body = ["images": true, "files": true, "video": false, "max_file_bytes": 31_457_280, "max_video_bytes": 8_388_608]
+        case ("GET", let p) where p.count == 4 && p[0] == "chat" && p[3] == "context": body = ContextBreakdown.demoBody(session: p[2])
+        case ("POST", let p) where p.count == 5 && p[0] == "chat" && p[3] == "context" && p[4] == "compact":
+            ContextBreakdown.demoCompactedAt = Date()
+            body = ["compaction": ["state": "running", "message": "Compacting. This takes a minute or two."]]
         case ("GET", let p) where p.count == 4 && p[0] == "chat" && p[3] == "queue": body = ["pending": [Any](), "paused": false]
         case ("POST", let p) where p.count == 4 && p[0] == "chat" && ["send", "send-once"].contains(p[3]):
             let text = (jsonBody()["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -266,7 +270,7 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", ["manage", "archived"]): body = ["projects": [Any](), "bots": [Any]()]
         case ("GET", ["manage", "pin"]): body = ["configured": true]
         case ("GET", ["capabilities"]):
-            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "project_rules_v1", "addons_v1", "schedule_v1", "gateway_battery_v1"],
+            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "project_rules_v1", "addons_v1", "schedule_v1", "gateway_battery_v1", "context_breakdown_v1"],
                     "battery": ["percent": 28, "state": "onBattery", "minutes": 29, "health": 100, "cycles": 428],
                     "device_id": "dev_demo",
                     "manage_devices": true, "can_restart": true, "can_manage_addons": true]

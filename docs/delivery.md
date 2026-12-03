@@ -199,6 +199,26 @@ Each row has `admission_id`, `status` (`queued | started | steering | unknown`),
 codes.
 
 
+Context (`context_breakdown_v1` in `/m/capabilities`). Read-only except for compaction; nothing in the answer is
+chat text, only category names, sizes and short labels.
+
+```
+GET  /m/chat/<bot>/<chat>/context            → {used, window, percent, measured, source, categories:[{id, label, tokens}],
+                                                 biggest:[{label, category, tokens}], summaries, messages, model,
+                                                 running, stale, can_compact, compaction?}
+                                               or 202 {pending: true} while a reading is made
+POST /m/chat/<bot>/<chat>/context/compact    → 202 {compaction: {state: "running"}}; later readings carry the outcome
+```
+
+`used` is Hermes's measurement when `measured` is true: the gateway's `session.context_breakdown` (the provider's
+prompt tokens for the latest call, plus Hermes's estimate of anything added since), else the usage anchor Hermes saves
+on the session. The window comes from the gateway, else Hermes's context-length and models.dev caches. The categories
+are always an estimate: Hermes's figures for the fixed parts (instructions, tool definitions, skills, memory) and the
+bridge's split of the live conversation (the rows Hermes replays to the model, so a compacted chat counts its summary
+and what came after it; earlier turns' thinking is not counted), scaled so they add up to `used`. Readings are
+computed off the request thread and cached for 20 seconds; a request never waits for one (202 until it is ready). Compaction is Hermes's
+own `/compress` (a fenced `session.mutate`), refused while a reply is running.
+
 Drafts (`drafts_v1` in `/m/capabilities`, which also returns a stable `bridge_id`). Every call needs the device's
 bearer token; `X-HM-Install` (32 to 64 hex chars, the app install's id) selects the phone's own drafts, owner-scope
 tokens share one owner set, and a client without the header gets its grant's own.
