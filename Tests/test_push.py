@@ -312,6 +312,22 @@ class Delivery(unittest.TestCase):
         self.devices.issue({"did": "dev2", "dev": "iPad", "issued": 0, "exp": int(time.time()) + 3600, "method": "local"})
         self.devices.set_push_token("dev2", "cd" * 32, "production", ACCOUNT)
 
+    def test_relay_queue_and_older_phone_local_feed_coexist(self):
+        from unittest.mock import patch
+        self.config = bridge_push.relay.RelayConfig("https://relay.example")
+        self.add_ipad()
+        grant = {"id": "hash", "send": "credential", "publicKey": "public"}
+        self.devices.set_push_token("dev1", TOKEN, "sandbox", ACCOUNT, relay=grant)
+        with patch.object(bridge_push.relay, "send", return_value=202) as send:
+            self.pusher.announce_soon(alert(kind="question"))
+        self.assertEqual(1, send.call_count)
+        url, registration, payload, urgent = send.call_args.args
+        self.assertEqual((self.config.url, grant, True), (url, registration, urgent))
+        self.assertEqual("time-sensitive", payload["aps"]["interruption-level"])
+        self.assertEqual(1, payload["aps"]["badge"])
+        self.assertEqual([], self.pusher.local_events("dev1", 0)[1])
+        self.assertEqual(1, len(self.pusher.local_events("dev2", 0)[1]))
+
     def test_reply_pushes_with_the_chat_title_and_first_line(self):
         turn = FakeTurn()
         turn.started = self.clock[0] - 125
@@ -955,6 +971,23 @@ class PushRoutes(unittest.TestCase):
     serve = grants.DeviceGrantTests.serve if grants else None
     request = grants.DeviceGrantTests.request if grants else None
     pair = grants.DeviceGrantTests.pair if grants else None
+
+    def test_relay_registration_is_bound_to_token_and_gated_by_capability(self):
+        from unittest.mock import patch
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+        public = X25519PrivateKey.generate().public_key().public_bytes_raw()
+        phone = self.pair()
+        grant = {"id": hashlib.sha256(("sandbox/" + TOKEN).encode()).hexdigest(),
+                 "send": "a" * 72, "publicKey": base64.b64encode(public).decode()}
+        body = {"token": TOKEN, "environment": "sandbox", "account": ACCOUNT, "topic": "wtf.zayd.hermesmobile"}
+        with patch.object(bridge_push.Config, "from_env", return_value=bridge_push.relay.RelayConfig("https://relay.example")):
+            self.assertIn("push_relay_v1", self.request("GET", "/m/capabilities", phone)[1]["features"])
+            self.assertFalse(self.request("POST", "/m/push/token", phone, body)[1]["enabled"])
+            self.assertEqual(400, self.request("POST", "/m/push/token", phone, {**body, "relay": {**grant, "id": TOKEN}})[0])
+            self.assertTrue(self.request("POST", "/m/push/token", phone, {**body, "relay": grant})[1]["enabled"])
+            _, presence = self.request("POST", "/m/push/presence", phone, {"away": True, "local_after": -1})
+            self.assertTrue(presence["push_enabled"])
+        self.assertIsNone(bridge_push.Config.from_env({"HERMES_MOBILE_PUSH_RELAY": "off"}))
 
     def test_register_presence_and_revocation_over_http(self):
         phone = self.pair()

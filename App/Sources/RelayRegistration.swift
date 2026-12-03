@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 final class RelayRegistration {
     static let shared = RelayRegistration()
+    private enum RelayError: Error { case rejected }
     private var supportedAccount: String?
     private var pending: (account: String, id: String, nonce: String, signer: P256.Signing.PrivateKey, expires: Date)?
     private var retryAfter = Date.distantPast
@@ -23,6 +24,7 @@ final class RelayRegistration {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let credential { request.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization") }
         let (data, response) = try await URLSession.shared.data(for: request, delegate: RelayRedirectGuard())
+        if (response as? HTTPURLResponse)?.statusCode == 403 { throw RelayError.rejected }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
@@ -42,9 +44,19 @@ final class RelayRegistration {
     func registration(account: String, token: String, environment: String) async -> [String: String]? {
         guard account == supportedAccount, host != nil else { return nil }
         let id = SHA256.hash(data: Data((environment + "/" + token).utf8)).map { String(format: "%02x", $0) }.joined()
+        if let old = saved(account), let previous = old["id"], previous != id, let revoke = old["revoke"] {
+            enqueueRevocation(id: previous, token: revoke)
+            _ = Keychain.delete("push.relay." + account)
+        }
         if let stored = saved(account), stored["id"] == id, let send = stored["send"],
            let key = try? RelayDeviceKey.load(create: true) {
-            return ["id": id, "send": send, "publicKey": key.publicKey.rawRepresentation.base64EncodedString()]
+            do {
+                _ = try await post("verify", body: ["id": id], credential: send)
+                return ["id": id, "send": send, "publicKey": key.publicKey.rawRepresentation.base64EncodedString()]
+            } catch RelayError.rejected {
+                _ = Keychain.delete("push.relay." + account)
+            } catch { return nil }
+
         }
         if pending?.id == id, let expires = pending?.expires, expires > Date() { return nil }
         guard retryAfter <= Date() else { return nil }
@@ -90,8 +102,8 @@ final class RelayRegistration {
     }
 
     func signOut(_ account: String) {
-        supportedAccount = nil
-        pending = nil
+        if supportedAccount == account { supportedAccount = nil }
+        if pending?.account == account { pending = nil }
         if let r = saved(account), let id = r["id"], let token = r["revoke"] {
             enqueueRevocation(id: id, token: token)
             _ = Keychain.delete("push.relay." + account)

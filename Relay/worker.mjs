@@ -32,14 +32,14 @@ export default {
     if (!data || typeof data !== 'object') return reply(400);
     let id = data.id;
     if (path === '/register') {
-      if (!/^(?:[a-f0-9]{2}){16,256}$/.test(data.token) ||
+      if (typeof data.token !== 'string' || !/^(?:[a-f0-9]{2}){16,256}$/.test(data.token) ||
           !['sandbox', 'production'].includes(data.environment) ||
           typeof data.signingKey !== 'string' || !/^[A-Za-z0-9+/]{87}=$/.test(data.signingKey) ||
           !/^[a-f0-9]{64}$/.test(data.scope) || !/^[a-f0-9]{64}$/.test(data.nonce)) return reply(400);
       if (!(await env.REGISTRATION_LIMIT.limit({key: request.headers.get('CF-Connecting-IP') || 'local'})).success)
         return reply(429);
       id = await digest(data.environment + '/' + data.token);
-    } else if (!['/confirm','/send','/revoke'].includes(path) || !/^[a-f0-9]{64}$/.test(id)) return reply(404);
+    } else if (!['/confirm','/send','/revoke','/verify'].includes(path) || !/^[a-f0-9]{64}$/.test(id)) return reply(404);
     return env.DEVICES.get(env.DEVICES.idFromName(id)).fetch('https://device' + path, {
       method: 'POST', headers: {authorization: request.headers.get('authorization') || ''},
       body: JSON.stringify({...data, id})
@@ -49,8 +49,11 @@ export default {
     for (const message of batch.messages) {
       const job = message.body;
       const device = env.DEVICES.get(env.DEVICES.idFromName(job.id));
-      const response = await device.fetch('https://device/deliver', {method: 'POST', body: JSON.stringify(job)});
-      if (response.status === 503) message.retry({delaySeconds: Math.min(300, 2 ** message.attempts)});
+      let response;
+      try {
+        response = await device.fetch('https://device/deliver', {method: 'POST', body: JSON.stringify(job)});
+      } catch { /* Transport errors take the same backoff as transient APNs failures. */ }
+      if (!response || response.status >= 500) message.retry({delaySeconds: Math.min(300, 2 ** message.attempts)});
       else message.ack();
     }
   }
@@ -133,7 +136,9 @@ export class Device {
       return reply(200);
     }
     const r = await this.storage.get('send:' + credential);
-    if (path !== '/send' || r?.send !== credential) return reply(403);
+    if (r?.send !== credential) return reply(403);
+    if (path === '/verify') return reply(200);
+    if (path !== '/send') return reply(404);
     if (typeof data.sealed !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(data.sealed) ||
         data.sealed.length < 80 || JSON.stringify(fallback(data.sealed)).length > 4096) return reply(413);
     if (!await this.limit('device', 90, 60000) || !await this.limit('limit:' + credential, 60, 60000)) return reply(429);

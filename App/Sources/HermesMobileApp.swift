@@ -160,6 +160,7 @@ struct HermesMobileApp: App {
                 PushRegistration.shared.presence(away: true, following: following)
             }
             if now == .active {
+                RelayRegistration.shared.drainRevocations()
                 ReplyNotifier.shared.returned()
                 ReplyNotifier.shared.registerIfAuthorized()
                 PushRegistration.shared.presence(away: false)

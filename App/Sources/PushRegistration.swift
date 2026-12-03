@@ -176,6 +176,10 @@ final class PushRegistration {
                     }
                     for event in reply.localEvents ?? [] { ReplyNotifier.shared.receive(event, account: account) }
                     if let cursor = reply.localCursor { UserDefaults.standard.set(cursor, forKey: cursorKey) }
+                    if reply.pushRegistered == false, macCanPush, RelayRegistration.shared.needsRegistration(account) {
+                        sent = nil
+                        sync(force: true)
+                    }
                     if reply.pushEnabled == true, !wanted.away,
                        reply.pushRegistered == false || !macCanPush { sync(force: true) }
                 }
