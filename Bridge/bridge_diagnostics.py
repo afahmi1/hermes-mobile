@@ -12,6 +12,7 @@ once it passes MAX_BYTES).
 prints a summary per app build: what an improvement to scroll feel should move.
 """
 import argparse
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,16 @@ MAX_COUNT = 1_000_000
 MAX_BYTES = 512 * 1024
 _TEXT = re.compile(r"[A-Za-z0-9 ._,()-]{1,32}")
 _lock = threading.Lock()
+_recent_ids = deque(maxlen=200)
+_recent_file = None
+
+
+def _file_stamp(path):
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
 def _count(value):
@@ -82,8 +93,14 @@ def store(path, report, now=None):
         return False
     entry = {"at": round(time.time() if now is None else now, 3), **entry}
     path = Path(path)
+    global _recent_file
     with _lock:
-        if entry.get("id") and any(e.get("id") == entry["id"] for e in read(path)[-200:]):
+        stamp = (path, _file_stamp(path))
+        if stamp != _recent_file:
+            _recent_ids.clear()
+            _recent_ids.extend(e.get("id") for e in read(path)[-200:])
+            _recent_file = stamp
+        if entry.get("id") and entry["id"] in _recent_ids:
             return True
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -96,6 +113,10 @@ def store(path, report, now=None):
             with os.fdopen(fd, "w") as f:
                 f.writelines(lines[len(lines) // 2:])
             os.replace(tmp, path)
+            _recent_file = None  # reload retained rows after rotation
+        else:
+            _recent_ids.append(entry.get("id"))
+            _recent_file = (path, _file_stamp(path))
     return True
 
 
@@ -167,9 +188,8 @@ def render(rows):
 
 
 def default_path():
-    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    state = Path(os.environ["HERMES_MOBILE_STATE_DIR"]) if os.environ.get("HERMES_MOBILE_STATE_DIR") else home / "mobile"
-    return state / "diagnostics" / "scroll.jsonl"
+    from hm_project import _state_dir
+    return _state_dir() / "diagnostics" / "scroll.jsonl"
 
 
 def main(argv=None):

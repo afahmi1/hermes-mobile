@@ -2545,10 +2545,22 @@ final class ChatModel {
         case "run.completed":
             flushText()
             confirmedPrimary = true
+            var suppressNotification = false
             var answeredItem = streamingIndex
             if let out = ev.string("output"), !out.isEmpty, streamingIndex == nil {
                 items.append(ChatItem(id: "final-\(UUID().uuidString)", kind: .assistant, text: out))
                 answeredItem = items.indices.last
+            }
+            if let i = answeredItem, items.indices.contains(i) {
+                let visible = Silence.visibleReply(items[i].text)
+                if visible.isEmpty && !items[i].text.isEmpty {
+                    suppressNotification = true
+                    items.remove(at: i)
+                    streamingIndex = nil
+                    answeredItem = nil
+                } else {
+                    items[i].text = visible
+                }
             }
             if let rt = ev.raw["runtime"] as? [String: Any], let m = rt["model"] as? String, !m.isEmpty,
                let i = answeredItem, items.indices.contains(i) {
@@ -2565,7 +2577,7 @@ final class ChatModel {
             completedTick += 1
             let replyText = answeredItem.flatMap { items.indices.contains($0) ? items[$0].text : nil } ?? ""
             // A turn that ended on Hermes's "say nothing" marker has nothing to announce.
-            if !Silence.isSilent(replyText) { notify(.reply, detail: Headline.of(replyText)) }
+            if !suppressNotification { notify(.reply, detail: Headline.of(replyText)) }
             return true
         case "run.failed", "error":
             confirmedPrimary = true

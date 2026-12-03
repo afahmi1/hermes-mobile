@@ -503,6 +503,7 @@ final class AppModel {
     }
 
     private func changeGateway(_ login: GatewayLogin?) {
+        ScrollDiagnostics.shared.reset()
         parkDrafts()
         inboxPath.removeAll()
         for chat in chats.values { chat.cancelLocalFollow() }

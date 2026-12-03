@@ -134,6 +134,7 @@ enum ThinkingLines {
 
 /// The working row above the message box while a reply runs. Tap it to read Hermes's thinking as it streams.
 struct ThinkingStatus: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var chat: ChatModel
     let status: String
     @AppStorage(ThinkingWords.key) private var wordsRaw = ThinkingWords.playful.rawValue
@@ -181,7 +182,7 @@ struct ThinkingStatus: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .clipped()
-                            .animation(.easeInOut(duration: 0.35), value: line)
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: line)
                         }
                         .layoutPriority(2)
                         if specific {
@@ -207,6 +208,7 @@ struct ThinkingStatus: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -226,27 +228,33 @@ struct ThinkingSheet: View {
     @AppStorage(KawaiiFilter.key) private var kawaiiFaces = true
     @Environment(\.dismiss) private var dismiss
     /// Follow new thinking only while the end is on screen. Scrolled up to read, the text stays where it is.
-    @State private var atEnd = true
+    @State private var position = ThinkingReadingPosition()
 
     var body: some View {
         let thinking = kawaiiFaces ? chat.thinkingText : KawaiiFilter.strip(chat.thinkingText)
         NavigationStack {
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        if thinking.isEmpty {
-                            Text("Hermes hasn't shared any thinking for this reply yet. Some models don't stream it; tool steps are in the Worked card.")
-                                .font(.subheadline).foregroundStyle(HMDesign.text2)
-                        } else {
-                            Text(thinking).font(.callout).foregroundStyle(HMDesign.text2).textSelection(.enabled)
+                GeometryReader { viewport in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if thinking.isEmpty {
+                                Text("Hermes hasn't shared any thinking for this reply yet. Some models don't stream it; tool steps are in the Worked card.")
+                                    .font(.subheadline).foregroundStyle(HMDesign.text2)
+                            } else {
+                                Text(thinking).font(.callout).foregroundStyle(HMDesign.text2).textSelection(.enabled)
+                            }
+                            Color.clear.frame(height: 1).id("end")
                         }
-                        Color.clear.frame(height: 1).id("end")
-                            .onAppear { atEnd = true }
-                            .onDisappear { atEnd = false }
+                        .padding()
+                        .onGeometryChange(for: ThinkingReadingPosition.Viewport.self) { geo in
+                            let frame = geo.frame(in: .named("thinkingViewport"))
+                            return .init(offset: -frame.minY, content: frame.height, height: viewport.size.height)
+                        } action: { view in
+                            if position.update(view) { proxy.scrollTo("end", anchor: .bottom) }
+                        }
                     }
-                    .padding()
+                    .coordinateSpace(name: "thinkingViewport")
                 }
-                .onChange(of: thinking.count) { _, _ in if atEnd { proxy.scrollTo("end", anchor: .bottom) } }
             }
             .hmCanvas()
             .navigationTitle("Thinking")

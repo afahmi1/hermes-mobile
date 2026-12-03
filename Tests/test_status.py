@@ -133,6 +133,11 @@ class RunningAgentTests(unittest.TestCase):
         [chat] = self.running("child")
         self.assertEqual(chat["title"], "Find the best checklist.")
 
+    def test_stdlib_map_yaml_null_and_root_comment(self):
+        for value in ("null", "~", "NULL"):
+            self.assertEqual({"model": "", "model_provider": "other"}, status_server._root_map(
+                "cron:\n  model: %s\n# comment\n  model_provider: other\n" % value, "cron"))
+
     def test_cron_uses_configured_job_model(self):
         job = {"profile": "default", "id": "job", "model": "test/cron", "provider": "test"}
         [cron] = self.running(jobs={"jobs": [job], "live": [{"profile": "default", "job_id": "job"}]})

@@ -50,6 +50,7 @@ struct LocalPushEvent: Decodable {
     let kind: ReplyEvent
     let profile, session, chat, title, body, key: String
     let subtitle: String?
+    let quiet: Bool?
 }
 
 struct PushPresenceReply: Decodable {
@@ -98,9 +99,21 @@ enum ForegroundPolicy {
     static func shows(_ notification: ReplyDestination?, visibleChat: ReplyDestination?, away: Bool = false,
                       root: String? = nil, visibleRoot: String? = nil, thread: String? = nil) -> Bool {
         guard !away, let notification, let visibleChat else { return true }
-        let shown = visibleChat.at(visibleRoot ?? visibleChat.session)
-        return notification != visibleChat && notification.at(root ?? notification.session) != shown
-            && notification != shown && thread != shown.identifier
+        return !matches(notification, chat: visibleChat, root: root, visibleRoot: visibleRoot, thread: thread)
+    }
+
+    static func matches(_ destination: ReplyDestination?, chat: ReplyDestination,
+                        root: String? = nil, visibleRoot: String?, thread: String?) -> Bool {
+        let shown = chat.at(visibleRoot ?? chat.session)
+        return destination == chat || destination == shown || thread == shown.identifier || thread == chat.identifier
+            || (root.map { destination?.at($0) == shown } ?? false)
+    }
+
+    enum Presentation { case hidden, quiet, alert }
+
+    static func presentation(shows: Bool, passive: Bool) -> Presentation {
+        guard shows else { return .hidden }
+        return passive ? .quiet : .alert
     }
 }
 
@@ -239,12 +252,12 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
         let chat = ReplyDestination(account: account, profile: event.profile, session: event.session)
         let root = event.chat.split(separator: "/", maxSplits: 1).last.map(String.init)
         schedule(event.kind, chat: chat, title: event.subtitle ?? event.title,
-                 detail: event.body, key: event.key, root: root)
+                 detail: event.body, quiet: event.quiet == true, key: event.key, root: root)
     }
 
     private func schedule(_ event: Event, chat: ReplyDestination, title: String, detail: String?,
                           quiet: Bool = false, key: String?, root: String? = nil) {
-        let id = quiet ? chat.eventID("still-working") : chat.eventID(key ?? UUID().uuidString)
+        let id = chat.eventID(key ?? (quiet ? "still-working" : UUID().uuidString))
         guard !posted.contains(id) else { return }
         posted.append(id)
         if posted.count > 256 { posted.removeFirst() }
@@ -283,7 +296,9 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     func resolveVisible(_ chat: ReplyDestination, root: String?) {
         guard visibleChat == chat else { return }
+        guard visibleRoot != root else { return }
         visibleRoot = root
+        if root != nil && !isAway { clearDelivered(chat) }
     }
 
     /// Another view may already show the same chat, for example in a different tab.
@@ -298,10 +313,14 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// Opening a chat answers its notifications: take them out of Notification Center. Local ones use the
     /// collapse id; a push can arrive under another id (older bridges, simulated pushes), so match the chat too.
     private func clearDelivered(_ chat: ReplyDestination) {
+        let root = visibleRoot
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [chat.collapseID])
         UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
-            let ids = delivered.filter { ReplyDestination(userInfo: $0.request.content.userInfo) == chat
-                || $0.request.content.threadIdentifier == chat.identifier }
+            let ids = delivered.filter {
+                let content = $0.request.content
+                return ForegroundPolicy.matches(ReplyDestination(userInfo: content.userInfo), chat: chat,
+                                                visibleRoot: root, thread: content.threadIdentifier)
+            }
                 .map(\.request.identifier)
             if !ids.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids) }
         }
@@ -326,7 +345,11 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
             ForegroundPolicy.shows(chat, visibleChat: self.visibleChat, away: self.isAway,
                                    visibleRoot: self.visibleRoot, thread: thread)
         }
-        return show ? [.banner, .list, .sound, .badge] : []
+        switch ForegroundPolicy.presentation(shows: show, passive: content.interruptionLevel == .passive) {
+        case .hidden: return []
+        case .quiet: return [.list, .badge]
+        case .alert: return [.banner, .list, .sound, .badge]
+        }
     }
 }
 #else
@@ -380,7 +403,24 @@ enum Silence {
 
     /// True when a whole reply is a "nothing to tell the person" token.
     static func isSilent(_ text: String) -> Bool {
-        text.count <= 40 && tokens.contains(canonical(text))
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.count <= 40 && tokens.contains(canonical(trimmed))
+    }
+
+    static func visibleReply(_ text: String) -> String {
+        if isSilent(text) { return "" }
+        var lines = text[...]
+        while let boundary = lines.lastIndex(where: { $0.isNewline }) {
+            let last = lines[lines.index(after: boundary)...]
+            let prefix = lines[..<boundary]
+            if isSilent(String(last)) {
+                guard let end = prefix.lastIndex(where: { !$0.isWhitespace }) else { return "" }
+                return String(prefix[...end])
+            }
+            guard last.unicodeScalars.allSatisfy({ $0.properties.isWhitespace || $0.properties.generalCategory == .format }) else { break }
+            lines = prefix
+        }
+        return text
     }
 }
 

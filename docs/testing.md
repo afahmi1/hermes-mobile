@@ -5,11 +5,13 @@ simulators and 71 GB on a laptop: nearly every task had made its own.
 
 ## Before a merge
 
-Run both suites on the commit you intend to merge, and check the exit codes (don't pipe them away):
+Run the bridge, Swift and UI suites on the commit you intend to merge, and check the exit codes (don't pipe them away):
 
 ```bash
 source Bridge/hermes-python.sh && hermes_python && (cd Tests && "$PY" -m unittest discover -p 'test_*.py')
-bash Tests/run-swift.sh "$(Tests/qa-sim.sh)"
+udid="$(Tests/qa-sim.sh)"
+bash Tests/run-swift.sh "$udid"
+bash Tests/UI/run-ui.sh "$udid"
 ```
 
 Rerun a timeout on its own before calling it a failure. If remote `main` moved while you worked, merge it and run
@@ -70,4 +72,4 @@ python3 Bridge/bridge_diagnostics.py
 It reports, per build: scroll gestures, unexplained jumps per 100 gestures, app scrolls during a gesture (should be
 0), how far the reader's row had drifted when it was put back, how often the reader's row was replaced under them,
 and iOS's own scroll-hitch ratio. The phone sends it only while Settings > Diagnostics > "Share scroll diagnostics
-with your Mac" is on (on by default in TestFlight builds). See PRIVACY.md.
+with your Mac" is on (off by default in TestFlight and App Store builds). See PRIVACY.md.

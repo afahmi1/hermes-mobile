@@ -59,7 +59,7 @@ iPhone app (App/)  ──HTTPS over Tailscale──▶  bridge (Bridge/, port 91
    * Exit code 0 means the setup is usable. Fix every ✗, then run it again.
 4. **Sign the phone in.** In the app, enter the address the doctor printed (`https://<host>.<tailnet>.ts.net:10001`).
    Then either:
-   * use the Hermes dashboard login (`dashboard.basic_auth` in `config.yaml`), or
+   * use the Hermes dashboard login (configured in `config.yaml` or the Hermes home directory’s `.env`), or
    * use a single-use pairing code from `Bridge/run-bridge.sh --pair-code` (Windows: `… -Service Bridge --pair-code`).
 
    Never paste a code or password into a chat log.
@@ -94,8 +94,11 @@ Windows (PowerShell; the launcher reads these from the User registry at every st
 powershell -ExecutionPolicy Bypass -File Windows\Install-HermesMobile.ps1
 ```
 
-Also set `dashboard.basic_auth.username` and `dashboard.basic_auth.password` in `$HERMES_HOME/config.yaml`
-(`hermes config set dashboard.basic_auth.username …` and `hermes config set dashboard.basic_auth.password …`).
+For owner sign-in, configure `dashboard.basic_auth.username` and either `password_hash` (Hermes's existing
+`scrypt$n$r$p$salt$digest` value) or `password` under `dashboard.basic_auth` in `$HERMES_HOME/config.yaml`.
+The phone takes the original password in either case. The bridge also reads `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`,
+`HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` and `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` from `$HERMES_HOME/.env`.
+A nonempty entry overrides the corresponding YAML field.
 Without a password the app can still pair with a code, but it cannot sign in as owner.
 
 Then, on the phone: **Settings → Sign Out**, enter the same Tailscale Serve address, choose **Password** (not

@@ -30,7 +30,7 @@ class Devices:
                 CREATE TABLE IF NOT EXISTS pairing (digest BLOB PRIMARY KEY, expires INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS push_tokens (
                     device_id TEXT PRIMARY KEY, token TEXT NOT NULL, env TEXT NOT NULL,
-                    account TEXT NOT NULL, updated INTEGER NOT NULL, topic TEXT,
+                    account TEXT NOT NULL, updated REAL NOT NULL, topic TEXT,
                     client_filters INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS push_events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, identity TEXT UNIQUE NOT NULL,
@@ -154,11 +154,15 @@ class Devices:
             rows = db.execute(sql + (" WHERE device_id=?" if key else ""), (key,) if key else ())
             return [dict(row) for row in rows]
 
-    def queue_push(self, identity, payload, remote, now, expires):
+    def queue_push(self, identity, payload, remote, now, expires, unread_chat=None):
         with closing(self.connect()) as db, db:
             db.execute("DELETE FROM push_events WHERE expires<=?", (now,))
-            return db.execute("INSERT OR IGNORE INTO push_events(identity,expires,remote,payload) VALUES(?,?,?,?)",
-                              (identity, expires, remote, payload)).lastrowid
+            inserted = db.execute("INSERT OR IGNORE INTO push_events(identity,expires,remote,payload) VALUES(?,?,?,?)",
+                                  (identity, expires, remote, payload)).rowcount == 1
+            if inserted and unread_chat:
+                db.execute("INSERT OR REPLACE INTO push_unread(chat, at) VALUES(?,?)", (unread_chat, now))
+                db.execute("DELETE FROM push_unread WHERE at<?", (now - self.UNREAD_DAYS * 86400,))
+            return inserted
 
     def pending_pushes(self, now):
         with closing(self.connect()) as db, db:

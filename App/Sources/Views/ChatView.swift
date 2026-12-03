@@ -37,17 +37,12 @@ struct ChatScreen: View {
     @State private var includeProjectContext = false
     @State private var follow: TimelineFollow = .following
     private var followLatest: Bool { follow == .following }
-    /// An explicit "take me to the newest" (Latest, a send, a notification tap). Regroups the always-drawn rows
-    /// even when already following: a touch had frozen the group, and without this the rows that arrived since
-    /// stayed in a lazy stack at the very end of the chat.
+    /// Latest, sends and notification taps immediately restore the eager group at the end.
     private func followNow() {
         follow = follow.applying(.follow)
-        heldTailID = nil
+        heldTail = nil
     }
-    @State private var heldTailID: String?
-    /// Where the held group began and how many rows there were, for when its first row's id is replaced.
-    @State private var heldTailStart = 0
-    @State private var heldTailCount = 0
+    @State private var heldTail: HeldEagerTail?
     /// Points above the newest message (from `ReadingPosition`), and how many rows arrived while you were up there.
     /// Scrolled far enough above the newest message to show the Latest button. A Bool on purpose: a distance that
     /// changes every scroll frame would rebuild this whole (possibly thousand-message) screen 60 times a second.
@@ -176,7 +171,7 @@ struct ChatScreen: View {
     @Environment(\.undoManager) private var undoManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
+    private var transcriptView: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 // Older history is lazy; the newest messages are drawn eagerly. Opening a chat lands on its end, and
@@ -185,8 +180,7 @@ struct ChatScreen: View {
                 let items = chat.displayedItems
                 // Moving an existing row between these stacks destroys its SwiftUI identity.
                 // While reading, append new rows below the original eager group.
-                let tailStart = heldTailID == nil ? max(0, items.count - Self.eagerTail)
-                    : heldTailID.flatMap { id in items.firstIndex { $0.id == id } } ?? min(items.count, heldTailStart)
+                let tailStart = heldTail?.start(in: items) ?? max(0, items.count - Self.eagerTail)
                 let tailEnd = min(items.count, tailStart + Self.eagerTail)
                 VStack(spacing: HMDesign.medium) {
                 LazyVStack(spacing: HMDesign.medium) {
@@ -216,7 +210,9 @@ struct ChatScreen: View {
                     ForEach(items[..<tailStart]) { item in messageRow(item) }
                 }
                 VStack(spacing: HMDesign.medium) {
-                    ForEach(items[tailStart..<tailEnd]) { item in messageRow(item) }
+                    ForEach(items[tailStart..<tailEnd]) { item in
+                        messageRow(item).accessibilityIdentifier("timeline-eager-" + item.id)
+                    }
                     if tailEnd < items.count {
                         LazyVStack(spacing: HMDesign.medium) {
                             ForEach(items[tailEnd...]) { item in messageRow(item) }
@@ -242,23 +238,13 @@ struct ChatScreen: View {
                 .padding(.top, 12).padding(.bottom, 4)
                 .background(ScrollViewFinder(scroller: scroller))
             }
-            .onChange(of: follow) { old, new in
+            .onChange(of: follow) { _, new in
                 if new == .following {
-                    // Back at the end by your own scroll: the rows on screen keep their stack, since moving one
-                    // rebuilds it in front of you. An explicit jump (Latest, a send, a notification) regroups
-                    // while those rows are still off screen.
-                    if old != .navigating { heldTailID = nil }
-                } else if heldTailID == nil {
+                    heldTail = nil
+                } else if new == .reading, heldTail == nil, !chat.displayedItems.isEmpty {
                     let items = chat.displayedItems
-                    heldTailStart = max(0, items.count - Self.eagerTail)
-                    heldTailCount = items.count
-                    heldTailID = items.suffix(Self.eagerTail).first?.id
+                    heldTail = HeldEagerTail(items: items, start: max(0, items.count - Self.eagerTail))
                 }
-            }
-            // Following again with a screenful of newer rows below the held group: regroup, so the newest rows are
-            // the ones always drawn (a lazy stack at the end of the chat is the blank-landing case on iOS 27).
-            .onChange(of: chat.displayedItems.count) { _, count in
-                if followLatest, heldTailID != nil, count - heldTailCount > Self.eagerTail { heldTailID = nil }
             }
             .scrollDismissesKeyboard(.interactively)
             .opacity(listShown || chat.displayedItems.isEmpty ? 1 : 0)
@@ -300,7 +286,7 @@ struct ChatScreen: View {
                     // deceleration was overridden by the fling (the button only worked once the list stood still).
                     latestJump &+= 1
                 } else {
-                    withAnimation(HMMotion.standard) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    withAnimation(reduceMotion ? nil : HMMotion.standard) { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
             })
             .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { drag in
@@ -385,6 +371,10 @@ struct ChatScreen: View {
                 }
             }
         }
+    }
+
+    private var presentedChat: some View {
+        transcriptView
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .hmCanvas()
         .toolbar(.hidden, for: .tabBar)
@@ -412,8 +402,14 @@ struct ChatScreen: View {
         .sheet(isPresented: $showSendAt) {
             ScheduleDateSheet { scheduleDraft(at: $0, atReset: false) }
         }
-        .sheet(item: $chat.approval) { req in
-            ApprovalSheet(req: req, busy: chat.answeringApproval, error: chat.approvalError) { answer in Task { await chat.answer(req, choice: answer) } }
+        .onChange(of: chat.approval?.id) { _, id in
+            if id != nil { showThinking = false }
+        }
+        .sheet(isPresented: Binding(get: { showThinking || chat.approval != nil },
+                                    set: { if !$0 { showThinking = false } })) {
+            if let req = chat.approval {
+                ApprovalSheet(req: req, busy: chat.answeringApproval, error: chat.approvalError) { answer in Task { await chat.answer(req, choice: answer) } }
+            } else { ThinkingSheet(chat: chat) }
         }
         .fullScreenCover(isPresented: $showFullComposer) {
             NavigationStack {
@@ -437,6 +433,10 @@ struct ChatScreen: View {
         .sensoryFeedback(.impact(weight: .light), trigger: sendTick)
         .sensoryFeedback(.success, trigger: chat.completedTick)
         .sensoryFeedback(.error, trigger: chat.failedTick)
+    }
+
+    var body: some View {
+        presentedChat
         .task { await chat.load() }
         .task { await chat.loadPalette() }
         .modifier(VisibleChat(destination: chat.notificationDestination))
@@ -864,7 +864,6 @@ struct ChatScreen: View {
             composerBox
         }
         .animation(reduceMotion ? nil : HMMotion.standard, value: chat.status != nil)
-        .sheet(isPresented: $showThinking) { ThinkingSheet(chat: chat) }
     }
 
     private var composerBox: some View {
@@ -1243,6 +1242,7 @@ struct ChatScreen: View {
     @ViewBuilder
     private func messageRow(_ item: ChatItem) -> some View {
         // Cached by the item list, so every row reads the same computed marks.
+        let reading = follow == .reading
         let marks = markCache.marks(for: chat.displayedItems)
         let days = marks.days
         let timeMarks = marks.times
@@ -1273,12 +1273,14 @@ struct ChatScreen: View {
             }
             .offset(x: revealTimes ? -Self.timePeek : 0)
             .onGeometryChange(for: RowEdges?.self) { geometry in
+                guard reading else { return nil }
                 let frame = geometry.frame(in: .global)
                 let top = scroller.viewportTop
-                let tracked = (follow == .reading && scroller.readingRow == item.id) || item.id == chat.displayedItems.first?.id
+                let tracked = scroller.readingRow == item.id || item.id == chat.displayedItems.first?.id
                 return tracked || (frame.minY <= top && frame.maxY >= top)
                     ? RowEdges(top: frame.minY - top, bottom: frame.maxY - top) : nil
             } action: { edges in
+                guard reading else { return }
                 if item.id == chat.displayedItems.first?.id {
                     scroller.firstRowTop = edges?.top
                     // The first row is reported wherever it is (Load Earlier holds it). It is the reader's place
@@ -4365,6 +4367,7 @@ struct ReadingPosition: ViewModifier {
 /// Scrolls to the true end of the content whenever `trigger` flips (iOS 18 ScrollPosition, edge based).
 @available(iOS 18.0, *)
 private struct SnapToEnd: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var trigger: Bool
     var jump: Int = 0
     var land: Int = 0
@@ -4384,7 +4387,10 @@ private struct SnapToEnd: ViewModifier {
             .onChange(of: trigger) { _, _ in
                 if scroller?.touching != true { scroller?.note(.snap); position.scrollTo(edge: .bottom) }
             }
-            .onChange(of: jump) { _, _ in withAnimation(HMMotion.standard) { position.scrollTo(edge: .bottom) } }
+            .onChange(of: jump) { _, _ in
+                scroller?.note(.jump)
+                withAnimation(reduceMotion ? nil : HMMotion.standard) { position.scrollTo(edge: .bottom) }
+            }
             .onChange(of: land) { _, _ in
                 if scroller?.touching != true { scroller?.note(.land); position.scrollTo(edge: .bottom) }
             }

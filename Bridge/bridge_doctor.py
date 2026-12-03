@@ -449,22 +449,9 @@ def run(hermes_home: Path, port: int, profiles, profile_home, state_dir: Path | 
                "Run Bridge/install.sh again (Windows: Windows\\Install-HermesMobile.ps1).")
 
     # 4. A way to sign in from the phone.
-    try:
-        import yaml  # Hermes ships PyYAML
-        cfg = yaml.safe_load((hermes_home / "config.yaml").read_text()) or {}
-    except Exception:
-        cfg = {}
-    auth = dict((cfg.get("dashboard") or {}).get("basic_auth") or {})
-    try:  # Hermes's .env wins over config.yaml, and it is where the hashed form usually lives
-        for line in (hermes_home / ".env").read_text().splitlines():
-            for field, name in (("username", "USERNAME"), ("password", "PASSWORD"), ("password_hash", "PASSWORD_HASH")):
-                if line.startswith("HERMES_DASHBOARD_BASIC_AUTH_%s=" % name):
-                    value = line.split("=", 1)[1].strip().strip('"').strip("'")
-                    if value:
-                        auth[field] = value
-    except (OSError, UnicodeError):
-        pass
-    has_login = bool(auth.get("username") and (auth.get("password") or auth.get("password_hash")))
+    import bridge_dashboard_auth
+    auth = bridge_dashboard_auth.credentials(hermes_home)
+    has_login = bool(auth["username"] and (auth["password"] or bridge_dashboard_auth.hash_parameters(auth["password_hash"])))
     _check(r, "sign-in", OK if has_login else WARN,
            "Password sign-in is set up." if has_login else "No dashboard password; the phone can still pair with a code.",
            "" if has_login else "Pair instead: python Bridge/hermes_mobile_bridge.py --pair-code   (single use, enter it in the app)")
@@ -521,7 +508,15 @@ def run(hermes_home: Path, port: int, profiles, profile_home, state_dir: Path | 
            "" if free > 2 * 1024 ** 3 else "Free some space: attachments and receipts need room to stage.")
 
     # 8. Voice memos become text the way Telegram's do, if speech-to-text is configured.
-    stt = cfg.get("stt") or {}
+    try:
+        import yaml
+        config = yaml.safe_load((hermes_home / "config.yaml").read_text())
+        stt = config.get("stt") if isinstance(config, dict) else None
+    except (OSError, UnicodeError, ImportError, ValueError):
+        stt = None
+    except yaml.YAMLError:
+        stt = None
+    stt = stt if isinstance(stt, dict) else {}
     enabled = bool(stt) and stt.get("enabled", True) is not False
     _check(r, "voice", OK if enabled else WARN,
            "Voice memos are transcribed (%s)." % (stt.get("provider") or "configured") if enabled

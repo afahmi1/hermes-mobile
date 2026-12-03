@@ -2286,48 +2286,40 @@ QUEUE_READ_TIMEOUT = 30
 QUEUE_DOWN_SECONDS = 5
 _QUEUE_LOCK = threading.Lock()
 _QUEUE_FLIGHTS = {}  # (home, chat) -> the read in flight, shared by every poll that asks meanwhile
-_QUEUE_DOWN = {}  # home -> (monotonic time the gateway may be asked again, the error to repeat)
+_QUEUE_DOWN = {}  # home -> monotonic retry time
+_QUEUE_UNAVAILABLE = "Hermes is restarting or busy. Trying again in a few seconds."
 
 
 def queue_state(home, sid):
-    """The chat's queue from the gateway. Concurrent polls for one chat share a single gateway read, and a bot
-    whose gateway just failed to answer is not asked again for QUEUE_DOWN_SECONDS."""
+    """Share each gateway read until its last waiter leaves."""
     key = (str(home), sid)
     with _QUEUE_LOCK:
-        down = _QUEUE_DOWN.get(key[0])
-        if down and time.monotonic() < down[0]:
-            raise down[1]
-        future = _QUEUE_FLIGHTS.get(key)
-        if future is None:
-            future = _QUEUE_FLIGHTS[key] = asyncio.run_coroutine_threadsafe(_queue_state(home, sid), LOOP)
-
-            def forget(done, key=key):
-                with _QUEUE_LOCK:
-                    if _QUEUE_FLIGHTS.get(key) is done:
-                        del _QUEUE_FLIGHTS[key]
-            future.add_done_callback(forget)
+        if time.monotonic() < _QUEUE_DOWN.get(key[0], 0):
+            raise TurnError(_QUEUE_UNAVAILABLE, 503)
+        if key in _QUEUE_FLIGHTS:
+            future, waiters = _QUEUE_FLIGHTS[key]
+        else:
+            future = asyncio.run_coroutine_threadsafe(_queue_state(home, sid), LOOP)
+            waiters = 0
+        _QUEUE_FLIGHTS[key] = future, waiters + 1
     try:
         return future.result(QUEUE_READ_TIMEOUT)
-    except concurrent.futures.CancelledError:
-        # Another poll sharing this read gave up first and cancelled it: the same outcome for this one.
-        _queue_mark_down(key[0])
-        raise TimeoutError("the gateway did not answer the queue read") from None
-    except (concurrent.futures.TimeoutError, ConnectionError, OSError) as exc:
-        if isinstance(exc, concurrent.futures.TimeoutError):
-            future.cancel()  # nobody waits for this answer any more: let go of its gateway connection
-        _queue_mark_down(key[0])
-        raise
     except Exception as exc:
-        # Hermes's own "can't connect" (GatewayClientError) and a gateway that is draining or not serving.
-        if type(exc).__name__ == "GatewayClientError" or (isinstance(exc, TurnError) and exc.code == 503):
-            _queue_mark_down(key[0])
-        raise
-
-
-def _queue_mark_down(home):
-    with _QUEUE_LOCK:
-        _QUEUE_DOWN[home] = (time.monotonic() + QUEUE_DOWN_SECONDS,
-                             TurnError("Hermes is restarting or busy. Trying again in a few seconds.", 503))
+        if not (isinstance(exc, (OSError, concurrent.futures.CancelledError))
+                or type(exc).__name__ == "GatewayClientError" or isinstance(exc, TurnError) and exc.code == 503):
+            raise
+        with _QUEUE_LOCK:
+            _QUEUE_DOWN[key[0]] = time.monotonic() + QUEUE_DOWN_SECONDS
+        raise TurnError(_QUEUE_UNAVAILABLE, 503) from exc
+    finally:
+        with _QUEUE_LOCK:
+            _, waiters = _QUEUE_FLIGHTS[key]
+            if waiters == 1:
+                del _QUEUE_FLIGHTS[key]
+                if not future.done():
+                    future.cancel()
+            else:
+                _QUEUE_FLIGHTS[key] = future, waiters - 1
 
 
 def _followers(profile, sid, admission):

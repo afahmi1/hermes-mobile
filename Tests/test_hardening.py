@@ -175,6 +175,14 @@ class Request(bridge.H):
 
 
 class RequestTests(unittest.TestCase):
+    def test_aborted_client_closes_without_a_server_error(self):
+        request = Request("/m/sessions")
+        with patch.object(bridge.H, "route", side_effect=ConnectionAbortedError), patch.object(bridge, "log") as log:
+            request._guarded()
+        self.assertTrue(request.close_connection)
+        self.assertFalse(request.wfile.getvalue())
+        log.assert_not_called()
+
     def test_a_handler_fault_still_answers(self):
         request = Request("/m/sessions")
         with patch.object(bridge.H, "route", side_effect=RuntimeError("boom")), patch.object(bridge, "log"):
@@ -248,7 +256,7 @@ class RequestTests(unittest.TestCase):
 
     def test_login_without_a_readable_config_has_no_credentials(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(bridge, "HERMES", Path(tmp)):
-            self.assertFalse(any(bridge.basic_auth()))
+            self.assertFalse(any(bridge.bridge_dashboard_auth.credentials(Path(tmp)).values()))
 
     def hashed(self, password, n=2 ** 14):
         import base64, hashlib
@@ -274,10 +282,12 @@ class RequestTests(unittest.TestCase):
                 "dashboard:\n  basic_auth:\n    password: ''\n    password_hash: '%s'\n    username: admin\n"
                 "  public_url: https://mac.example\nmodel:\n  default: x\n" % self.hashed("correct horse"))
             with patch.object(bridge, "HERMES", home):
-                self.assertEqual(("admin", ""), bridge.basic_auth())
+                self.assertEqual("admin", bridge.bridge_dashboard_auth.credentials(home)["username"])
             self.assertEqual(200, self.login(home, "admin", "correct horse"))
             self.assertEqual(401, self.login(home, "admin", "wrong horse"))
-            self.assertEqual(401, self.login(home, "root", "correct horse"))
+            with patch.object(bridge, "scrypt_matches", wraps=bridge.scrypt_matches) as verify:
+                self.assertEqual(401, self.login(home, "root", "correct horse"))
+                verify.assert_called_once()
             self.assertEqual(401, self.login(home, "admin", ""))
 
     def test_hermes_env_file_wins_over_config_like_it_does_in_hermes(self):
@@ -294,6 +304,15 @@ class RequestTests(unittest.TestCase):
             self.assertEqual(200, self.login(home, "admin", "from env"))
             self.assertEqual(401, self.login(home, "admin", "old"))
 
+    def test_dotenv_passwords_are_literal_strings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "config.yaml").write_text("dashboard:\n  basic_auth:\n    username: admin\n    password: stale\n")
+            for secret in ("!fixture", "*literal", "[value]", "null", "~", "a#b", "a'b"):
+                (home / ".env").write_text("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=" + secret)
+                self.assertEqual(200, self.login(home, "admin", secret))
+                self.assertEqual(401, self.login(home, "admin", "stale"))
+
     def test_blank_yaml_password_and_unterminated_final_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -302,6 +321,16 @@ class RequestTests(unittest.TestCase):
             self.assertEqual(200, self.login(home, "admin", "valid"))
             (home / "config.yaml").write_text("dashboard:\n  basic_auth:\n    username:\n    password: valid")
             self.assertEqual(401, self.login(home, "", "valid"))
+
+    def test_dashboard_yaml_comments_indentation_and_quoted_password(self):
+        import bridge_dashboard_auth as auth
+        text = "dashboard:\n basic_auth:\n# comment\n\n  username: admin # owner\n  password: 'ab#cd' # secret\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "config.yaml").write_text(text)
+            self.assertEqual("ab#cd", auth.credentials(home)["password"])
+            self.assertEqual("admin", auth._fallback(text)["username"])
+            self.assertEqual("ab#cd", auth._fallback(text)["password"])
 
     def test_a_mangled_hash_never_matches(self):
         good = self.hashed("pw")

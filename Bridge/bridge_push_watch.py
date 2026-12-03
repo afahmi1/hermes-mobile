@@ -144,6 +144,7 @@ class Watcher:
         self.cursors = self._load()  # profile -> {"mid": last message id read}
         self.leases = {}  # profile -> {conversation id: acquired at}
         self.pending = {}  # (profile, chat key) -> final-looking row waiting for its turn to end
+        self.asked_at = {}  # (profile, chat key) -> timestamp of an unanswered human send
         self.tasks = {}  # (profile, chat key) -> (when a background result arrived, session, message id)
         # The newest assistant text in each chat, whatever its finish_reason: what a turn whose lease ends with
         # nothing final-looking said last (a turn can end on a tool-call message or a row with no reason).
@@ -219,7 +220,7 @@ class Watcher:
                 return True
             if cursor["mid"] > top:  # state.db was reset or replaced: never stay stuck above MAX(id)
                 cursor = {"mid": top}
-                for holds in (self.pending, self.tasks, self.last_text):
+                for holds in (self.pending, self.tasks, self.last_text, self.asked_at):
                     for key in list(holds):
                         if key[0] == profile:
                             del holds[key]
@@ -240,6 +241,8 @@ class Watcher:
             before = self.leases.get(profile)
             if before is None:
                 before = cursor.get("leases", {})
+                for chat, at in cursor.get("asked", {}).items():
+                    self.asked_at[(profile, chat)] = at
                 # Only restore unsettled rows. Re-read them from Hermes so the checkpoint contains no chat text.
                 for mid, fallback in cursor.get("waiting", []):
                     row = con.execute(select + "m.id=?", (mid,)).fetchone()
@@ -267,6 +270,9 @@ class Watcher:
             else:
                 del self.last_text[key]
         checkpoint = {"mid": rows[-1]["id"] if rows else cursor["mid"]}
+        asked = {chat: at for (p, chat), at in self.asked_at.items() if p == profile}
+        if asked:
+            checkpoint["asked"] = asked
         if waiting:
             checkpoint["waiting"] = sorted(waiting)
         if current:
@@ -301,10 +307,14 @@ class Watcher:
                     previous = hold["row"]
                     written = previous.get("timestamp") or now
                     live_since = (running or {}).get(chat)
-                    if ((hold["failed"] or previous.get("finish_reason") in ("stop", "end_turn", "length"))
+                    if ((hold["failed"] or previous.get("finish_reason") in FINAL_REASONS)
                             and (live_since is None or written < live_since)
                             and not self.pusher.claimed(profile, chat, written)):
                         self._announce(profile, chat, previous, hold, None, self.tasks.pop(key, None) is not None)
+                if not stale and source not in TASK_SOURCES:
+                    self.asked_at[key] = at
+                if kind != "steer":
+                    self.tasks.pop(key, None)  # a fresh human request starts its own turn
                 self.pusher.devices.mark_read(chat)  # the person wrote here: they have seen it
                 self.pusher.heard(chat)  # and the reply they are now waiting for must make a sound
                 self.pending.pop(key, None)
@@ -351,6 +361,7 @@ class Watcher:
                 continue
             row = hold["row"]
             if self.pusher.claimed(profile, chat, row.get("timestamp") or now):
+                self.asked_at.pop((profile, chat), None)
                 self.tasks.pop((profile, chat), None)
                 self.pending.pop((p, chat), None)
                 self.last_text.pop((p, chat), None)
@@ -373,7 +384,11 @@ class Watcher:
         kind = "failure" if hold["failed"] else "task" if task or source in TASK_SOURCES else "reply"
         alert = self._alert(kind, profile, row["session_id"], chat, row.get("content"), "msg:%d" % row["id"],
                             worked, origin=source or "hermes")
+        if kind != "task":
+            alert.asked_at = self.asked_at.get((profile, chat))
         self.pusher.announce_soon(alert)
+        if kind != "task":
+            self.asked_at.pop((profile, chat), None)
 
     def _alert(self, kind, profile, session, chat, text, key, worked=None, origin="hermes"):
         bot = self.pusher._bot(profile)

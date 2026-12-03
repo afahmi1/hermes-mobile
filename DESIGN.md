@@ -1,6 +1,6 @@
 ---
 name: Prometheus
-description: Native iPhone remote for Hermes Agent. Thermocline v1.0, with a Classic option.
+description: Native iPhone remote for Hermes Agent. Thermocline with a Classic option.
 colors:
   bg-light: "#E4E0D7"
   bg-dark: "#000000"
@@ -44,7 +44,7 @@ spacing:
 
 ## Visual system
 
-Prometheus uses Thermocline over native SwiftUI navigation, lists, forms, and keyboard behavior. The reference is Thermocline's `examples/preview-b2.html`. Finch paper is warm stone with deep wing-blue controls; Dark uses a true OLED-black canvas, neutral elevated surfaces and a lifted deep-wing-blue tint. Ash remains an optional Dark canvas. Both are first-class modes. `App/Sources/Views/Thermocline.swift` is vendored from afahmi1/thermocline. Do not edit those values. `DesignSystem.swift` maps the tokens to app roles.
+Prometheus uses Thermocline over native SwiftUI navigation, lists, forms, and keyboard behavior. The reference is Thermocline's `examples/preview-b2.html`. Finch paper is warm stone with deep wing-blue controls; Dark uses a true OLED-black canvas, neutral elevated surfaces and a lifted deep-wing-blue tint. Ash remains an optional Dark canvas. Both are first-class modes. `App/Sources/Views/Thermocline.swift` is vendored from afahmi1/thermocline. The app uses v1.1 SwiftUI tokens. The status dashboard uses the v1.4 stylesheet and v1.3 appearance picker. Do not edit those values. `DesignSystem.swift` maps the tokens to app roles.
 
 Settings > Appearance shows theme previews and applies the selection live. Thermocline is the default (`appTheme`). Its Mode is Match iPhone, Light or Dark (`appMode`). Choose an accent (`appAccent`) from labeled swatches, including Silver. Thinking indicators follow that tint in Thermocline. Classic defaults to adaptive system surfaces and the original amber `AccentColor`; the previous Paper, Ash, Black, Match iPhone and accent choices remain available under Classic with their prior preferences, including the Liquid Glass toggle.
 
@@ -66,4 +66,4 @@ Keep native navigation, swipe actions, and keyboard safe areas; use 44 pt target
 
 ## Offline screenshot QA
 
-Launch the Debug simulator app with `-HMDemo 1 -HMTab N` (0 Chats, 1 Bots, 2 Projects, 3 Status, 4 Settings). The fixture transport keeps requests in-process and does not use a bridge or a real credential. Use `-HMOpenChat default/demo-thermocline` for the transcript, `-HMDemoDraft 1` for the active send control, `-HMDemoLive 1` for a running tool and `-HMDemoApproval 1` with Live for the approval sheet. `-HMTab 4 -HMSettingsScroll accent` opens Settings on the accent swatches; use `thinking` instead for Sprites. Add `-HMDemoKaomoji 1` with Live to check the status row and thinking stream with `-hm.kawaiiFaces 1` or `0`. `-HMSpriteFrames salmon` (or `macaw`, `trout`) shows all eight frames directly. `-HMOpenProvider openai-codex -HMUsageScrollAccount 1` shows the warning bar from Status. `-HMOpenProjectEditor 1` opens management from Projects; `-HMShowSignIn 1` shows sign-in without changing accounts. None of these fixture switches are available in Release.
+Launch the Debug simulator app with `-HMDemo 1 -HMTab N` (0 Chats, 1 Bots, 2 Projects, 3 Status, 4 Settings). The fixture transport keeps requests in-process and does not use a bridge or a real credential. Use `-HMOpenChat default/demo-thermocline` for the transcript, `-HMDemoDraft 1` for the active send control, `-HMDemoLive 1` for a running tool and `-HMDemoApproval 1` with Live for the approval sheet. `-HMTab 4 -HMSettingsScroll accent` opens Settings on the accent swatches; use `thinking` instead for Sprites. Add `-HMDemoKaomoji 1` with Live to check the status row and thinking stream with `-hm.kawaiiFaces 1` or `0`. `-HMSpriteFrames salmon` (or `macaw`, `trout`) shows all eight frames directly. `-HMOpenProvider openai-codex -HMUsageScrollAccount 1` shows the warning bar from Status. `-HMOpenProjectEditor 1` opens management from Projects; `-HMShowSignIn 1` shows sign-in without changing accounts. Use `-HMDemoFinishAfter N` with Live to finish a reply after N seconds. `-HMDemoDir <directory>` loads transcript fixtures and older pages. Adding `-HMDemoHistoryReplay 1` replays tool events when the fixture directory contains a `checkpoint` file. `-HMLogGeo YES` logs scroll geometry and saves landing screenshots in the simulator app’s Documents directory. None of these fixture switches are available in Release.

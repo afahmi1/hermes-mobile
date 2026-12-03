@@ -217,7 +217,7 @@ class GateTests(Base):
         """Password login never elevates on its own: owner scope needs the configured identity over the
         trusted loopback/Tailscale Serve path. Every missing or ambiguous condition yields an ordinary token."""
         TS = {"HERMES_MOBILE_OWNER_LOGIN": "Me@Example.com", "HERMES_MOBILE_TRUST_TAILSCALE_SERVE": "1"}
-        with patch.object(bridge, "basic_auth", lambda: ("u", "p")):
+        with patch.object(bridge.bridge_dashboard_auth, "credentials", return_value={"username": "u", "password": "p", "password_hash": ""}):
             def login(headers=None):
                 st, d = self.srv.req("POST", "/m/login", {"username": "u", "password": "p"}, who=None, headers=headers)
                 self.assertEqual(st, 200)

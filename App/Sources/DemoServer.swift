@@ -213,6 +213,13 @@ final class DemoURLProtocol: URLProtocol {
             if pinsDelay > 0 { Thread.sleep(forTimeInterval: Double(pinsDelay) / 1000) }
             #endif
             body = ["pins": p[2] == DemoMode.chatID ? DemoFixtures.pins : [], "limit": 50]
+        case ("POST", ["turns", DemoMode.runID, "approval"]):
+            let answer = jsonBody()
+            guard answer["request_id"] as? String == "apr_demo_push",
+                  let choice = answer["choice"] as? String, ["once", "session", "deny"].contains(choice) else {
+                return respond(400, ["error": "Unknown sample approval"])
+            }
+            body = ["ok": true]
         case ("GET", ["turns"]):
             body = ["turns": DemoMode.live && !DemoMode.finished
                 ? [["turn_id": DemoMode.runID, "profile": "default", "session_id": DemoMode.chatID, "done": false]] : []]
@@ -330,6 +337,23 @@ final class DemoURLProtocol: URLProtocol {
             send(event)
         }
         #if DEBUG
+        if UserDefaults.standard.bool(forKey: "HMDemoThinkingStream") {
+            var sequence = events.count
+            let stream = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
+                self?.send(["event": "reasoning.delta", "seq": sequence, "delta": "\nStreaming update " + String(sequence)])
+                sequence += 1
+            }
+            RunLoop.current.add(stream, forMode: .common)
+            sampleTimers.append(stream)
+        }
+        let approvalDelay = UserDefaults.standard.double(forKey: "HMDemoApprovalAfter")
+        if approvalDelay > 0 {
+            let delayed = Timer(timeInterval: approvalDelay, repeats: false) { [weak self] _ in
+                self?.send(DemoFixtures.approvalEvent(sequence: events.count))
+            }
+            RunLoop.current.add(delayed, forMode: .common)
+            sampleTimers.append(delayed)
+        }
         if let dir = UserDefaults.standard.string(forKey: "HMDemoDir"),
            UserDefaults.standard.bool(forKey: "HMDemoHistoryReplay") {
             let replay = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
@@ -631,13 +655,22 @@ enum DemoFixtures {
             list.append(["event": "reasoning.delta", "seq": list.count, "delta": "(◔_◔) Comparing the colors on Light and Dark."])
             list.append(["event": "status", "seq": list.count, "text": "(｡◕‿◕｡) Checking colors…"])
         }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "HMDemoThinkingStream") {
+            let text = (1...80).map { "Reading line " + String($0) }.joined(separator: "\n")
+            list.append(["event": "reasoning.delta", "seq": list.count, "delta": text])
+        }
+        #endif
         if DemoMode.approval {
-            list.append(["event": "approval.request", "seq": list.count, "request_id": "apr_demo_push",
-                         "command": "git push origin feat/thermocline",
-                         "description": "Push four commits to the open pull request branch.",
-                         "choices": ["once", "session", "deny"]])
+            list.append(approvalEvent(sequence: list.count))
         }
         return list
+    }
+
+    static func approvalEvent(sequence: Int) -> [String: Any] {
+        ["event": "approval.request", "seq": sequence, "request_id": "apr_demo_push",
+         "command": "git push origin feat/thermocline",
+         "description": "Push four commits to the open pull request branch.", "choices": ["once", "session", "deny"]]
     }
 
     static let catalog: [String: Any] = [

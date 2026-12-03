@@ -1014,36 +1014,49 @@ extension View {
 
 /// While a search field has focus, a tap anywhere outside it puts the keyboard away. The tap still reaches
 /// what was under it, so a row opens and a button fires. Taps on the keyboard live in another window.
-@MainActor final class HMKeyboardDismissTap: NSObject, UIGestureRecognizerDelegate {
-    /// The field's own frame in window coordinates: taps here move the cursor or clear the text.
-    var keep: CGRect = .zero
-    var onTap: () -> Void = {}
-    private var recognizer: UITapGestureRecognizer?
+private struct HMKeyboardDismissTap: UIViewRepresentable {
+    var focused: Bool
+    var dismiss: () -> Void
 
-    func install() {
-        guard recognizer == nil,
-              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-                .flatMap(\.windows).first(where: \.isKeyWindow) else { return }
-        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
-        tap.cancelsTouchesInView = false
-        tap.delegate = self
-        window.addGestureRecognizer(tap)
-        recognizer = tap
+    final class FieldBounds: UIView, UIGestureRecognizerDelegate {
+        weak var tap: UITapGestureRecognizer?
+        var dismiss: (() -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            refresh()
+        }
+        func refresh() {
+            if tap?.view !== window || dismiss == nil {
+                if let tap { tap.view?.removeGestureRecognizer(tap) }
+                tap = nil
+            }
+            guard let window, dismiss != nil, tap == nil else { return }
+            let gesture = UITapGestureRecognizer(target: self, action: #selector(tapped))
+            gesture.cancelsTouchesInView = false
+            gesture.delegate = self
+            window.addGestureRecognizer(gesture)
+            tap = gesture
+        }
+        @objc private func tapped() { dismiss?() }
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            !bounds.contains(touch.location(in: self))
+        }
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
-
-    func remove() {
-        if let recognizer { recognizer.view?.removeGestureRecognizer(recognizer) }
-        recognizer = nil
+    func makeUIView(context: Context) -> FieldBounds {
+        let view = FieldBounds()
+        view.isUserInteractionEnabled = false
+        return view
     }
-
-    @objc private func tapped() { onTap() }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        !keep.contains(touch.location(in: nil))
+    func updateUIView(_ view: FieldBounds, context: Context) {
+        view.dismiss = focused ? dismiss : nil
+        view.refresh()
     }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    static func dismantleUIView(_ view: FieldBounds, coordinator: ()) {
+        view.dismiss = nil
+        view.refresh()
+    }
 }
 
 /// A token-backed search field with native text input, focus and keyboard behavior.
@@ -1051,7 +1064,6 @@ struct HMSearchField: View {
     let prompt: String
     @Binding var query: String
     @FocusState private var focused: Bool
-    @State private var dismissTap = HMKeyboardDismissTap()
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Thermocline.Radius.sm, style: .continuous)
@@ -1078,20 +1090,7 @@ struct HMSearchField: View {
         .frame(minHeight: HMDesign.touch)
         .background(Thermocline.surface2, in: shape)
         .overlay { shape.strokeBorder(focused ? HMTheme.thermoclineAccent.tint : Thermocline.line, lineWidth: focused ? 1 : 0.5).allowsHitTesting(false) }
-        .background {
-            GeometryReader { geo in
-                Color.clear.onChange(of: geo.frame(in: .global), initial: true) { _, frame in dismissTap.keep = frame }
-            }
-        }
-        .onChange(of: focused) { _, on in
-            if on {
-                dismissTap.onTap = { focused = false }
-                dismissTap.install()
-            } else {
-                dismissTap.remove()
-            }
-        }
-        .onDisappear { dismissTap.remove() }
+        .background { HMKeyboardDismissTap(focused: focused) { focused = false } }
     }
 }
 

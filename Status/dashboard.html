@@ -74,13 +74,14 @@ header h1{font-size:20px;margin:0;font-weight:650;letter-spacing:-.01em;line-hei
 .live-dot i{width:7px;height:7px;border-radius:50%;background:var(--good);display:inline-block}
 .live-dot.stale i{background:var(--bad)}
 .live-dot.pulse i{animation:pulse 1s ease-out}
+@media(prefers-reduced-motion:reduce){.live-dot.pulse i{animation:none}}
 @keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--good) 60%,transparent)}100%{box-shadow:0 0 0 8px transparent}}
 button{font:inherit;font-size:12.5px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:5px 10px;cursor:pointer}
 button:hover{background:var(--panel-2)}
 button:disabled{opacity:.55;cursor:default}
 
 .look{position:relative}
-.look summary{list-style:none;cursor:pointer;font-size:12.5px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:5px 10px}
+.look summary{min-height:44px;box-sizing:border-box;align-content:center;list-style:none;cursor:pointer;font-size:12.5px;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:5px 10px}
 .look summary::-webkit-details-marker{display:none}
 .look summary::after{content:" \25BE";color:var(--muted)}
 .look[open] summary::after{content:" \25B4"}
@@ -210,6 +211,17 @@ th.num{text-align:right}
 
 <script type="module" src="/vendor/thermocline/thermocline-picker.js"></script>
 <script>
+const appearanceMenu=document.getElementById("look");
+document.addEventListener("keydown",event=>{
+  if(event.key==="Escape" && appearanceMenu.open){
+    appearanceMenu.open=false;
+    appearanceMenu.querySelector("summary").focus();
+  }
+});
+document.addEventListener("click",event=>{
+  if(appearanceMenu.open && !event.composedPath().includes(appearanceMenu)) appearanceMenu.open=false;
+});
+
 // The summary shows the current appearance without opening the picker, and follows every change.
 (function(){
   const root = document.documentElement, cap = s => s[0].toUpperCase()+s.slice(1);

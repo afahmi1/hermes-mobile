@@ -350,6 +350,7 @@ def _read_model_default(cfg: Path):
         model = config.get("model") if isinstance(config, dict) else None
         if isinstance(model, dict):
             return str(model.get("default") or model.get("model") or ""), str(model.get("provider") or "")
+        return "", ""
     except (ImportError, ValueError):
         pass
     except Exception:
@@ -380,7 +381,7 @@ def _read_cron_model(cfg: Path):
 
 def _root_map(text, name):
     """Stdlib-only installations: the direct children of one root-level map, as strings."""
-    match = re.search(r"^%s:[ \t]*(?:#[^\n]*)?\n((?:[ \t]+[^\n]*\n?|\n)*)" % re.escape(name), text, re.M)
+    match = re.search(r"^%s:[ \t]*(?:#[^\n]*)?\n((?:[ \t]+[^\n]*\n?|\#[^\n]*\n?|\n)*)" % re.escape(name), text, re.M)
     values = {}
     indent = None
     for line in (match.group(1).splitlines() if match else []):
@@ -388,7 +389,8 @@ def _root_map(text, name):
         if field:
             indent = len(field[1]) if indent is None else indent
             if len(field[1]) == indent:
-                values[field[2]] = field[3].strip().strip("\"'")
+                raw = field[3].strip()
+                values[field[2]] = "" if raw.lower() in ("null", "~", "none") else raw.strip("\"'")
     return values
 
 

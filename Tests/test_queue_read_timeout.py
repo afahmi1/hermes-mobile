@@ -36,7 +36,7 @@ class QueueReadTimeoutTest(unittest.TestCase):
         connect, resume, opened, closed = self.hanging_gateway()
         with patch.object(bt, "connect", connect), patch.object(bt, "_resume", resume), \
                 patch.object(bt, "QUEUE_READ_TIMEOUT", 0.2):
-            with self.assertRaises(TimeoutError):
+            with self.assertRaises(bt.TurnError):
                 bt.queue_state("/nonexistent", "chat")
         self.assertTrue(opened.is_set())
         self.assertTrue(closed.wait(2), "the timed-out poll still holds its gateway connection")
@@ -89,7 +89,7 @@ class QueueReadTimeoutTest(unittest.TestCase):
 
         with patch.object(bt, "connect", counting), patch.object(bt, "_resume", resume), \
                 patch.object(bt, "QUEUE_READ_TIMEOUT", 0.2), patch.object(bt, "QUEUE_DOWN_SECONDS", 0.6):
-            with self.assertRaises(TimeoutError):
+            with self.assertRaises(bt.TurnError):
                 bt.queue_state("/home", "chat")
             started = time.monotonic()
             with self.assertRaises(bt.TurnError) as refused:  # any chat of that bot, answered at once
@@ -99,13 +99,44 @@ class QueueReadTimeoutTest(unittest.TestCase):
             self.assertIn("Trying again", str(refused.exception))
             self.assertEqual(1, len(calls))
             # Another bot's gateway is its own question.
-            with self.assertRaises(TimeoutError):
+            with self.assertRaises(bt.TurnError):
                 bt.queue_state("/other-bot", "chat")
             self.assertEqual(2, len(calls))
             time.sleep(0.65)
-            with self.assertRaises(TimeoutError):  # the window passed: the gateway is asked again
+            with self.assertRaises(bt.TurnError):  # the window passed: the gateway is asked again
                 bt.queue_state("/home", "chat")
             self.assertEqual(3, len(calls))
+
+    def test_later_waiter_keeps_its_connection_after_first_times_out(self):
+        connect, _, opened, closed = self.hanging_gateway()
+        release = threading.Event()
+        results = []
+
+        async def resume(c, sid):
+            while not release.is_set():
+                await asyncio.sleep(0.005)
+            return {"pending": [], "running": True}
+
+        def poll():
+            try:
+                results.append(bt.queue_state("/home", "chat")["running"])
+            except bt.TurnError as error:
+                results.append(error.code)
+
+        with patch.object(bt, "connect", connect), patch.object(bt, "_resume", resume), \
+                patch.object(bt, "QUEUE_READ_TIMEOUT", 0.5):
+            first = threading.Thread(target=poll)
+            first.start()
+            self.assertTrue(opened.wait(2))
+            time.sleep(0.2)
+            second = threading.Thread(target=poll)
+            second.start()
+            first.join(2)
+            self.assertFalse(closed.is_set())
+            release.set()
+            second.join(2)
+        self.assertEqual([503, True], results)
+        self.assertTrue(closed.is_set())
 
     def test_a_refused_connection_marks_the_gateway_down_too(self):
         class GatewayClientError(Exception):
@@ -117,7 +148,7 @@ class QueueReadTimeoutTest(unittest.TestCase):
             yield
 
         with patch.object(bt, "connect", connect):
-            with self.assertRaises(GatewayClientError):
+            with self.assertRaises(bt.TurnError):
                 bt.queue_state("/home", "chat")
             with self.assertRaises(bt.TurnError):
                 bt.queue_state("/home", "chat")

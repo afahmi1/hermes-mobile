@@ -8,6 +8,27 @@ struct LandingMathTests {
         typealias G = ChatLanding.Geometry
         func check(_ ok: Bool, _ what: String) { precondition(ok, what) }
 
+        struct Row: Identifiable { let id: String }
+        let rows = ["one", "two", "three", "four"].map(Row.init)
+        let held = HeldEagerTail(items: rows, start: 2)
+        let appended = rows + [Row(id: "five")]
+        check(held.start(in: appended) == 2, "append preserves the held group")
+        let prepended = [Row(id: "earlier")] + appended
+        check(held.start(in: prepended) == 3, "prepend follows the held ID")
+        var replaced = [Row(id: "older")] + prepended
+        replaced[4] = Row(id: "stored")
+        check(held.start(in: replaced) == 4, "replacement and prepend recover from the end")
+        check(held.start(in: replaced + [Row(id: "six")]) == 4, "replacement becomes the new anchor")
+
+        var thinking = ThinkingReadingPosition()
+        check(!thinking.update(.init(offset: 0, content: 800, height: 400)), "a long sheet opens at its top")
+        check(!thinking.update(.init(offset: 0, content: 900, height: 400)), "a reader at the top stays there")
+        check(!thinking.update(.init(offset: 500, content: 900, height: 400)), "reaching the end arms following")
+        check(thinking.update(.init(offset: 500, content: 1020, height: 400)), "fast growth follows")
+        check(!thinking.update(.init(offset: 620, content: 1020, height: 400)), "programmatic snap completes")
+        check(!thinking.update(.init(offset: 470, content: 1020, height: 400)), "scrolling up releases following")
+        check(!thinking.update(.init(offset: 470, content: 1120, height: 400)), "reading survives more text")
+
         // A long chat resting on its last message reads 0 (logged: content 19218, offset 18430, band 616).
         let long = G(content: 19218, offset: 18430, insetTop: 172, container: 616)
         check(ChatLanding.gap(long) == 0, "long chat at the bottom reads 0, got \(ChatLanding.gap(long))")

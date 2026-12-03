@@ -2,6 +2,7 @@
 import _isolation  # noqa: F401  (must precede any bridge import; see Tests/_isolation.py)
 import http.client
 import json
+import os
 import stat
 import sys
 import tempfile
@@ -62,6 +63,25 @@ class Validation(unittest.TestCase):
             self.assertIn("reader's row replaced under them 2", text)
             self.assertIn("No scroll diagnostics yet", diag.render([]))
 
+    def test_id_cache_reloads_on_restart_and_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scroll.jsonl"
+            diag.store(path, report(id="report-first"))
+            with patch.object(diag, "_recent_file", None), patch.object(diag, "read", wraps=diag.read) as read:
+                for key in ("report-first", "report-next", "report-first"):
+                    self.assertTrue(diag.store(path, report(id=key)))
+                self.assertEqual(1, read.call_count)
+                path.unlink()
+                self.assertTrue(diag.store(path, report(id="report-first")))
+                self.assertEqual(2, read.call_count)
+            self.assertEqual(["report-first"], [row["id"] for row in diag.read(path)])
+
+    def test_cli_resolves_profile_home_and_state_override(self):
+        with patch.dict(os.environ, {"HERMES_HOME": "/bots/profiles/work"}, clear=True), patch("hm_project._service_env", return_value={}):
+            self.assertEqual(Path("/bots/mobile/diagnostics/scroll.jsonl"), diag.default_path())
+            os.environ["HERMES_MOBILE_STATE_DIR"] = "/special"
+            self.assertEqual(Path("/special/diagnostics/scroll.jsonl"), diag.default_path())
+
     def test_the_file_stays_small(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(diag, "MAX_BYTES", 2000):
             path = Path(tmp) / "scroll.jsonl"
@@ -92,6 +112,15 @@ class HTTPDiagnostics(unittest.TestCase):
         out = r.read()
         c.close()
         return r.status, (json.loads(out) if out else None)
+
+    def test_oversize_content_length_is_rejected_before_body_read(self):
+        from contextlib import closing
+        with closing(http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=2)) as connection:
+            connection.putrequest("POST", "/m/diagnostics/scroll")
+            connection.putheader("Authorization", "Bearer " + self.token)
+            connection.putheader("Content-Length", str(diag.MAX_BODY + 1))
+            connection.endheaders()
+            self.assertEqual(413, connection.getresponse().status)
 
     def test_the_phone_reports_and_the_mac_keeps_it(self):
         self.assertIn("diagnostics_v1", self.req("GET", "/m/capabilities", token=self.token)[1]["features"])
