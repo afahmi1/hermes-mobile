@@ -9,23 +9,37 @@ trap 'rm -rf "$out"' EXIT
 export CFFIXED_USER_HOME="$out/test-home"
 mkdir -p "$CFFIXED_USER_HOME"
 lib=(App/Sources/{API,AppModel,InboxCache,ChatModel,KawaiiFilter,Management,ManagementAPI,Models,Projects,StatusModel,RecentModels,StreamRecovery,Workspaces,MediaStaging,ReplyNotifier,Changelog,SentPreviews,DemoServer,DraftMirror,ChatLanding,ScrollDiagnostics,PasteEdit,BackgroundUploads,MediaFormats,PhotoExtras,SharedInbox,ShareIntake}.swift)
+suite_filter=${HM_SWIFT_SUITE:-}
+if [[ -n "$suite_filter" && ( ! "$suite_filter" =~ ^[A-Za-z0-9]+$ || ! -f "Tests/${suite_filter}Tests.swift" ) ]]; then
+  echo "Unknown Swift suite: $suite_filter" >&2
+  exit 2
+fi
+if [[ "$suite_filter" == MediaImport || "$suite_filter" == PixelSprites ]] && [[ -z "${1:-}" ]]; then
+  echo "$suite_filter requires a booted simulator UDID" >&2
+  exit 2
+fi
 for source in Tests/*Tests.swift; do
   suite=$(basename "$source" Tests.swift)
+  [[ -z "$suite_filter" || "$suite_filter" == "$suite" ]] || continue
   [[ "$suite" == MediaImport || "$suite" == PixelSprites ]] && continue
   swiftc -parse-as-library "${lib[@]}" "$source" -o "$out/$suite"
   if [[ "$suite" == ComposerDraft ]]; then "$out/$suite" --write; fi
   "$out/$suite"
 done
 if [ -n "${1:-}" ]; then
-  xcrun -sdk iphonesimulator swiftc -parse-as-library -target arm64-apple-ios17.0-simulator \
-    "${lib[@]}" App/Sources/PushRegistration.swift App/Sources/Views/Thermocline.swift App/Sources/Views/GodfireMark.swift App/Sources/Views/DesignSystem.swift App/Sources/Views/PrometheusIcons.swift \
-    App/Sources/Views/PixelSprites.swift App/Sources/Views/ChatMedia.swift Tests/MediaImportTests.swift -o "$out/MediaImport"
-  env -u CFFIXED_USER_HOME SIMCTL_CHILD_HM_FIXTURES="$PWD/Tests/fixtures/iphone" xcrun simctl spawn "$1" "$out/MediaImport"
-  xcrun -sdk iphonesimulator swiftc -parse-as-library -target arm64-apple-ios17.0-simulator \
-    "${lib[@]}" App/Sources/PushRegistration.swift App/Sources/Views/Thermocline.swift App/Sources/Views/GodfireMark.swift App/Sources/Views/DesignSystem.swift App/Sources/Views/PrometheusIcons.swift \
-    App/Sources/Views/PixelSprites.swift App/Sources/Views/ChatMedia.swift Tests/PixelSpritesTests.swift -o "$out/PixelSprites"
-  env -u CFFIXED_USER_HOME xcrun simctl spawn "$1" "$out/PixelSprites"
-else
+  if [[ -z "$suite_filter" || "$suite_filter" == MediaImport ]]; then
+    xcrun -sdk iphonesimulator swiftc -parse-as-library -target arm64-apple-ios17.0-simulator \
+      "${lib[@]}" App/Sources/PushRegistration.swift App/Sources/Views/Thermocline.swift App/Sources/Views/GodfireMark.swift App/Sources/Views/DesignSystem.swift App/Sources/Views/PrometheusIcons.swift \
+      App/Sources/Views/PixelSprites.swift App/Sources/Views/ChatMedia.swift Tests/MediaImportTests.swift -o "$out/MediaImport"
+    env -u CFFIXED_USER_HOME SIMCTL_CHILD_HM_FIXTURES="$PWD/Tests/fixtures/iphone" xcrun simctl spawn "$1" "$out/MediaImport"
+  fi
+  if [[ -z "$suite_filter" || "$suite_filter" == PixelSprites ]]; then
+    xcrun -sdk iphonesimulator swiftc -parse-as-library -target arm64-apple-ios17.0-simulator \
+      "${lib[@]}" App/Sources/PushRegistration.swift App/Sources/Views/Thermocline.swift App/Sources/Views/GodfireMark.swift App/Sources/Views/DesignSystem.swift App/Sources/Views/PrometheusIcons.swift \
+      App/Sources/Views/PixelSprites.swift App/Sources/Views/ChatMedia.swift Tests/PixelSpritesTests.swift -o "$out/PixelSprites"
+    env -u CFFIXED_USER_HOME xcrun simctl spawn "$1" "$out/PixelSprites"
+  fi
+elif [[ -z "$suite_filter" ]]; then
   echo "SKIPPED MediaImport and PixelSprites: pass a booted simulator UDID to run them"
 fi
-echo "All Swift suites passed"
+echo "${suite_filter:-All Swift suites} passed"

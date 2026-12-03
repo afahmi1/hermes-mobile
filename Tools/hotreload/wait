@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Wait for the current on-disk version of a Swift file."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("file", type=Path)
+parser.add_argument("--timeout", type=float, default=30)
+args = parser.parse_args()
+source = args.file.resolve(strict=True)
+mtime = source.stat().st_mtime
+directory = subprocess.check_output(
+    ["git", "-C", Path(__file__).resolve().parent, "rev-parse", "--absolute-git-dir"], text=True
+).strip()
+log = Path(directory) / "hotreload/events.jsonl"
+deadline = time.monotonic() + args.timeout
+while time.monotonic() < deadline:
+    if log.exists():
+        for line in reversed(log.read_bytes().splitlines()):
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if row["file"] != str(source) or abs(row["mtime"] - mtime) > 1e-6 or row["time"] < mtime:
+                continue
+            if row["event"] == "loaded":
+                print(line.decode())
+                sys.exit(0)
+            if row["event"] == "failed":
+                print(row["detail"], file=sys.stderr)
+                sys.exit(1)
+    time.sleep(0.03)
+print("Timed out. Verify the app is running and this source was compiled in the dev build.", file=sys.stderr)
+sys.exit(2)

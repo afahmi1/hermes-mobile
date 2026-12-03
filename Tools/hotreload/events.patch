@@ -1,0 +1,54 @@
+diff --git a/Package.swift b/Package.swift
+index 78f32af..8e77f4c 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -12,3 +12,3 @@ let package = Package(
+         .library(
+-            name: "InjectionLite",
++            name: "InjectionLite", type: .dynamic,
+             targets: ["InjectionLite"]),
+diff --git a/Sources/InjectionLite/FileWatcher.swift b/Sources/InjectionLite/FileWatcher.swift
+index 52c96ca..0b7b5e5 100644
+--- a/Sources/InjectionLite/FileWatcher.swift
++++ b/Sources/InjectionLite/FileWatcher.swift
+@@ -121,2 +121,3 @@ public class FileWatcher: NSObject {
+             initStream(max(0, eventsStart-eventsToBackdate))
++            ReloadEvents.write("ready")
+             return
+diff --git a/Sources/InjectionLite/InjectionBase.swift b/Sources/InjectionLite/InjectionBase.swift
+index 8620c64..f815c9a 100644
+--- a/Sources/InjectionLite/InjectionBase.swift
++++ b/Sources/InjectionLite/InjectionBase.swift
+@@ -52,2 +52,3 @@ open class InjectionBase: NSObject {
+         fileWatch(dirs: dirs)
++        ReloadEvents.write("watching", detail: dirs.joined(separator: ","))
+     }
+diff --git a/Sources/InjectionLite/InjectionLite.swift b/Sources/InjectionLite/InjectionLite.swift
+index 937b41d..6d9bdcc 100644
+--- a/Sources/InjectionLite/InjectionLite.swift
++++ b/Sources/InjectionLite/InjectionLite.swift
+@@ -24,2 +24,3 @@ open class InjectionLite: InjectionBase {
+         os_unfair_lock_lock(&Self.cacheLock)
++        ReloadEvents.begin(source)
+         let usingCached = recompiler.longTermCache[source] != nil
+@@ -28,2 +29,3 @@ open class InjectionLite: InjectionBase {
+             reloader.sweeper.sweepAndRunTests(image: image, classes: classes)
++            ReloadEvents.write("loaded")
+         } else if usingCached { // Try again once, after reparsing logs.
+@@ -32,2 +34,4 @@ open class InjectionLite: InjectionBase {
+             return inject(source: source)
++        } else {
++            ReloadEvents.write("failed", detail: ReloadEvents.error)
+         }
+diff --git a/Sources/InjectionLite/Recompiler.swift b/Sources/InjectionLite/Recompiler.swift
+index aa08f53..d62f9a2 100644
+--- a/Sources/InjectionLite/Recompiler.swift
++++ b/Sources/InjectionLite/Recompiler.swift
+@@ -171,2 +171,3 @@ public struct Recompiler {
+             log("❌ Compilation failed:\n"+errors)
++            ReloadEvents.error = errors
+             Self.onCompilationEvent?(fileName, "failed", "compilation error")
+@@ -178,2 +179,3 @@ public struct Recompiler {
+         log(String(format: "⚡ Compiled in %.0fms", compilationDuration * 1000))
++        ReloadEvents.write("compiled")
+         Self.onCompilationEvent?(fileName, "compiled",

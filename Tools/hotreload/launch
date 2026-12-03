@@ -1,0 +1,67 @@
+#!/bin/bash
+set -euo pipefail
+udid=${1:?Usage: launch BOOTED-SIMULATOR-UDID [app arguments]}
+shift
+if ! xcrun simctl list devices booted -j | python3 -c '
+import json, sys
+devices = json.load(sys.stdin)["devices"]
+sys.exit(not any(device["udid"] == sys.argv[1] for runtime, group in devices.items()
+                 if ".iOS-" in runtime for device in group))
+' "$udid"; then
+    echo "Supply the UDID of a booted iOS simulator." >&2
+    exit 2
+fi
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+tools="$root/Tools/hotreload"
+state=$(git -C "$root" rev-parse --absolute-git-dir)/hotreload
+mkdir -p "$state"
+if [[ -z "${HM_RELOAD_LAUNCH_LOCKED:-}" ]]; then
+    exec /usr/bin/lockf -t 0 "$state/launch.lock" env HM_RELOAD_LAUNCH_LOCKED=1 "$tools/launch" "$udid" "$@"
+fi
+revision=$(shasum -a 256 "$tools/events.patch" | cut -c1-12)
+engine="$state/engine-$revision"
+pin=a74f69ece85789c565760a8fca2d6eb8bea57eda
+if [[ ! -d "$engine" ]]; then
+    git clone -q --depth 1 --branch 3.0.3 https://github.com/johnno1962/InjectionLite "$engine"
+fi
+[[ $(git -C "$engine" rev-parse HEAD) == "$pin" ]]
+if ! git -C "$engine" apply --reverse --check "$tools/events.patch" 2>/dev/null; then
+    git -C "$engine" apply "$tools/events.patch"
+fi
+cp "$tools/Package.resolved" "$engine/Package.resolved"
+cp "$tools/ReloadEvents.swift" "$engine/Sources/InjectionLite/"
+(cd "$engine" && xcodebuild -scheme InjectionLite -disableAutomaticPackageResolution -configuration Debug -destination "id=$udid" -derivedDataPath "$state/engine-build" build) >"$state/engine-build.log" || { tail -60 "$state/engine-build.log"; exit 1; }
+lib="$state/engine-build/Build/Products/Debug-iphonesimulator/PackageFrameworks/InjectionLite.framework/InjectionLite"
+test -f "$lib"
+result=$(mktemp -d "$state/result.XXXXXX")/build.xcresult
+"$tools/prepare-overlay" "$state"
+overlay_flags="\$(inherited) -Xfrontend -vfsoverlay -Xfrontend \"$state/overlay.json\""
+xcodebuild -project "$root/App/HermesMobile.xcodeproj" -scheme HermesMobile -configuration Debug \
+    -destination "id=$udid" -derivedDataPath "$state/app-build" -resultBundlePath "$result" \
+    'OTHER_LDFLAGS=$(inherited) -Xlinker -interposable' 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) HM_HOT_RELOAD' \
+    "OTHER_SWIFT_FLAGS=$overlay_flags" COMPILATION_CACHE_ENABLE_CACHING=NO EMIT_FRONTEND_COMMAND_LINES=YES build >"$state/app-build.log" || { tail -60 "$state/app-build.log"; exit 1; }
+app="$state/app-build/Build/Products/Debug-iphonesimulator/Hermes.app"
+bundle=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
+xcrun simctl install "$udid" "$app"
+events="$(dirname "$result")/events.jsonl"
+: > "$events"
+ln -sf "$events" "$state/events.jsonl"
+activity=$(ls -t "$state/app-build/Logs/Build/"*.xcactivitylog | head -1)
+SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$lib" SIMCTL_CHILD_INJECTION_DIRECTORIES="$root/App/Sources" \
+SIMCTL_CHILD_HM_RELOAD_LOG="$events" xcrun simctl launch --terminate-running-process "$udid" "$bundle" \
+    -HotReloadingBuildLogsDir "$activity" "$@"
+warmup=$(mktemp "$root/App/Sources/.hm-reload.XXXXXX")
+trap 'rm -f "$warmup"' EXIT
+for ((i=0;i<200;i++)); do
+    if grep -q '"ready"' "$state/events.jsonl"; then
+        echo "Watching $root/App/Sources"
+        exit 0
+    fi
+    if grep -q '"watching"' "$state/events.jsonl"; then
+        # A content modification wakes FSEvents. A timestamp-only touch can be ignored.
+        echo . >> "$warmup"
+    fi
+    sleep 0.1
+done
+echo "Watcher did not finish warming up. Check the simulator console." >&2
+exit 2
