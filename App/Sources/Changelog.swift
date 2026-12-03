@@ -43,6 +43,7 @@ enum WhatsNew {
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
         WhatsNewRelease(build: 89, items: [
+            WhatsNewItem(symbol: "chart.bar", text: "See what takes up space in each chat's context window"),
             .fix("Confirm model switches on your phone without losing a message"),
             WhatsNewItem(symbol: "arrow.triangle.2.circlepath", text: "Set a one-time cost limit for switching models in large chats"),
             WhatsNewItem(symbol: "bell.badge", text: "Receive encrypted notifications without your own Apple push key"),

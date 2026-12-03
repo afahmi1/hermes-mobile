@@ -283,6 +283,8 @@ each preview for your phone and sends it through the hosted relay. [Notification
 
 **In a chat**
 
+- **Tap the chat title** to see how much of the model's context window is in use. The breakdown estimates how
+  much space each category takes and lists the biggest individual items.
 - **Swipe left** anywhere in a chat to reveal every message's time, like iMessage.
 - **Touch and hold Send** to schedule it: **Send at…** or **Send at next reset**.
 - **While a reply runs**, touch and hold Queue for **Guide this reply now**. Tap a queued message to edit it, or
