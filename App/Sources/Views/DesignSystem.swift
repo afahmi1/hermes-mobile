@@ -1145,6 +1145,8 @@ struct HMButtonStyle: ButtonStyle {
         configuration.label
             .font(.subheadline.weight(.medium))
             .padding(.horizontal, 16)
+            // Only shows at large text sizes, where the label would otherwise touch the edges.
+            .padding(.vertical, HMDesign.small)
             .frame(minHeight: HMDesign.touch)
             .foregroundStyle(kind == .primary ? accent.onFill : Thermocline.text)
             .background {

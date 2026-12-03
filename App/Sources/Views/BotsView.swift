@@ -35,9 +35,12 @@ struct BotsView: View {
 
 struct BotRow: View {
     let bot: Bot
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
+        let large = typeSize.isAccessibilitySize
         HStack(alignment: .top, spacing: HMDesign.medium) {
-            BotAvatar(id: bot.id, name: bot.name, size: 44)
+            // Like the inbox, the picture steps aside at accessibility sizes so the words keep the width.
+            if !large { BotAvatar(id: bot.id, name: bot.name, size: 44) }
             VStack(alignment: .leading, spacing: HMDesign.micro) {
                 AdaptiveTitleRow {
                     Text(bot.name).font(HMDesign.rowTitle)
@@ -51,13 +54,10 @@ struct BotRow: View {
                         }
                     }
                 }
-                if !bot.blurb.isEmpty { Text(bot.blurb).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(2) }
-                Text("\(bot.model) · \(bot.provider)").font(HMDesign.data)
-                    .foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(2)
-                if !bot.skills.isEmpty {
-                    Text(bot.skills.prefix(4).joined(separator: ", ") + (bot.skills.count > 4 ? " +\(bot.skills.count - 4)" : ""))
-                        .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(1)
-                }
+                if !bot.blurb.isEmpty { Text(bot.blurb).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(large ? 6 : 2) }
+                Text(([[ModelName.short(bot.model).components(separatedBy: " · ").first ?? bot.model, ProviderUsageSection.displayName(bot.provider)].joined(separator: " · ")] + (bot.skills.isEmpty ? [] : [bot.skills.count == 1 ? "1 skill" : "\(bot.skills.count) skills"]))
+                    .joined(separator: " · ")).font(HMDesign.data)
+                    .foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(large ? 4 : 2)
                 if !bot.reachable {
                     Label("No API key. Not reachable.", systemImage: "exclamationmark.triangle.fill")
                         .font(HMDesign.metadata).hmProblem(HMDesign.text2)
