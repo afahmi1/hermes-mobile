@@ -224,7 +224,8 @@ final class ChatModel {
     @ObservationIgnored private var textTimer: Task<Void, Never>?
     private(set) var textRevision = 0
     var choice: RuntimeChoice = .botDefault
-    private(set) var runtimeNotice: String?
+    private(set) var pendingRuntime: RuntimeChoice?
+    private var seenSwitchNotice: String?
     private(set) var savingRuntime = false
     var served: ServedRuntime?
     /// Bumped on events the UI gives haptic feedback for.
@@ -641,7 +642,6 @@ final class ChatModel {
     /// The user picked a model/effort on this phone for this chat; it rides every turn until another
     /// device changes the session's setting.
     private var picked = false
-    private var lastRuntimeRead: Date?
     private var lastPolicy: RuntimeChoice?
     /// Approvals already answered (here or anywhere): a replayed request for one is not shown again.
     private var resolvedApprovals = Set<String>()
@@ -762,8 +762,7 @@ final class ChatModel {
         }
         await restoreMirroredDraft()
         await fillScreen()
-        let runtimeDue = !quiet || lastRuntimeRead.map { Date().timeIntervalSince($0) >= 30 } != false
-        async let runtime: Void = runtimeDue ? refreshServed() : ()
+        async let runtime: Void = refreshServed()
         if resumeLive { await reattach() }
         await runtime
     }
@@ -895,14 +894,33 @@ final class ChatModel {
 
     func refreshServed() async {
         guard let sid = sessionId, let s = try? await api.served(profile: profile, session: sid), sessionId == sid, app != nil else { return }
-        lastRuntimeRead = Date()
         served = s
-        // Hermes's session setting is the truth. Adopt it unless the user just picked something here,
-        // and always adopt it when another device (the desktop) changed it since we last looked.
+        guard !savingRuntime else { return }
+        let pending = s.switchState?.pending
         if let pc = s.policyChoice {
-            let changedElsewhere = lastPolicy != nil && pc != lastPolicy && pc != choice
-            if changedElsewhere || !picked { choice = pc; picked = false }
+            if let prior = pendingRuntime, pending == nil {
+                if let requested = prior.model, let committed = pc.model, !ModelName.same(requested, committed),
+                   s.switchState?.notice == nil {
+                    items.append(ChatItem(id: "n-switch-" + UUID().uuidString, kind: .notice,
+                                          text: "The switch did not finish. This chat kept " + ModelName.short(committed) + "."))
+                }
+            }
+            choice = pc
             lastPolicy = pc
+            picked = false
+        }
+        pendingRuntime = pending
+        if let guardInfo = s.switchState?.confirmation, let pending, runtimeConfirmation?.token != guardInfo.token {
+            if guardInfo.automatic, let token = guardInfo.token {
+                await apply(pending, confirm: true, token: token)
+                return
+            }
+            runtimeConfirmation = .init(choice: pending, title: guardInfo.title, message: guardInfo.detail,
+                                        token: guardInfo.token, awaitingDecision: true)
+        }
+        if let notice = s.switchState?.notice, seenSwitchNotice != notice {
+            seenSwitchNotice = notice
+            items.append(ChatItem(id: "n-switch-" + UUID().uuidString, kind: .notice, text: notice))
         }
     }
 
@@ -1041,11 +1059,19 @@ final class ChatModel {
         let title: String
         let message: String
         let token: String?
+        var awaitingDecision = false
+    }
+    func keepRuntime(_ warning: RuntimeConfirmation) async {
+        guard warning.awaitingDecision, let sid = sessionId, let token = warning.token else { return }
+        do {
+            try await api.keepRuntime(profile: profile, session: sid, token: token)
+            await refreshServed()
+        } catch { self.error = error.localizedDescription }
     }
     var runtimeConfirmation: RuntimeConfirmation?
 
     func apply(_ new: RuntimeChoice, confirm: Bool = false, token: String? = nil) async {
-        guard new != choice || confirm, !savingRuntime else { return }
+        guard new != choice || pendingRuntime != nil || confirm, !savingRuntime else { return }
         guard let sid = sessionId else { choice = new; picked = !new.isDefault; return }
         savingRuntime = true
         defer { savingRuntime = false }
@@ -1056,11 +1082,17 @@ final class ChatModel {
                 runtimeConfirmation = RuntimeConfirmation(choice: new, title: title, message: message, token: token)
                 return
             }
+            if lock == .unavailable {
+                pendingRuntime = nil
+                self.error = "Hermes could not use that model. This chat kept its current model."
+                return
+            }
             let deferred = lock == .nextTurn
             guard app != nil else { return }
-            choice = new
-            picked = !new.isDefault
-            app?.saveChoice(new, profile: profile, session: sid)
+            pendingRuntime = deferred ? new : nil
+            if !deferred { choice = new }
+            picked = !deferred && !new.isDefault
+            if !deferred { app?.saveChoice(new, profile: profile, session: sid) }
             // Messages still waiting on this phone go with the new pick, not the one they were queued under.
             var repicked = false
             for i in outgoing.indices where outgoing[i].mode == "queue" && outgoing[i].attempts == 0 && outgoing[i].admission == nil {
@@ -1071,14 +1103,11 @@ final class ChatModel {
             RecentModels.record(new, profile: profile)
             if !items.isEmpty {
                 // Local marker only: not sent to Hermes, and it may vanish when history reloads.
-                let text = new.isDefault ? "Requested bot default" : (deferred ? "Requested " : "Switched to ") + [new.model ?? "bot default model", new.effort.flatMap { Effort(rawValue: $0)?.label }].compactMap { $0 }.joined(separator: " · ")
+                var text = new.isDefault ? "Requested bot default" : (deferred ? "Requested " : "Switched to ") + [new.model ?? "bot default model", new.effort.flatMap { Effort(rawValue: $0)?.label }].compactMap { $0 }.joined(separator: " · ")
+                if case .automatic(let notice) = lock { text = notice }
                 items.append(ChatItem(id: "n-switch-\(UUID().uuidString)", kind: .notice, text: text))
             }
-            if deferred || isRunning {
-                // Hermes parks a switch while a reply runs and applies it when that reply ends.
-                runtimeNotice = "Switches after this reply"
-            } else {
-                runtimeNotice = nil
+            if !deferred {
                 if new.isDefault { lastPolicy = nil }
                 await refreshServed()
             }
@@ -2509,6 +2538,8 @@ final class ChatModel {
             } else if streamingIndex == nil {
                 status = "Thinking…"
             }
+        case "runtime.confirmation":
+            Task { await refreshServed() }
         case "notice":
             items.append(ChatItem(id: "n-\(UUID().uuidString)", kind: .notice, text: ev.string("text") ?? ""))
         case "clarify.request":
@@ -2573,7 +2604,6 @@ final class ChatModel {
                 if let label = CostSummary(rt["cost"])?.replyLabel { parts.append(label) }
                 items[i].footer = parts.joined(separator: " · ")
             }
-            runtimeNotice = nil
             completedTick += 1
             let replyText = answeredItem.flatMap { items.indices.contains($0) ? items[$0].text : nil } ?? ""
             // A turn that ended on Hermes's "say nothing" marker has nothing to announce.

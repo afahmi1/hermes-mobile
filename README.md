@@ -34,7 +34,7 @@ Start something on your computer, put your phone in your pocket, and pick it up 
 same chats the Hermes desktop app does (desktop, Telegram, the terminal, scheduled jobs), streams each reply live with
 every tool step, and lets you approve, steer or queue the next message from wherever you are.
 
-There's no Prometheus server and no account. The app talks to a small bridge on **your** computer over your private
+You don't need a Prometheus account. The app talks to a small bridge on **your** computer over your private
 Tailscale network, and every chat stays in Hermes's own database.
 
 > [!TIP]
@@ -180,6 +180,11 @@ from Files, Photos or Safari.
 <img src="docs/screenshots/fallback.png" align="right" width="230" alt="The chat header saying Grok 4.7 answered, Opus 5.5 next">
 
 - **Per-chat model and effort.** Tap the header, or type `/model` and `/effort`. The desktop sees the same setting.
+- **Switch during a reply.** The header shows the current model and which one is waiting. If Hermes needs
+  permission, confirm on your phone. A message waiting for that decision stays with the chat.
+- **Large chats.** Switching can make the next reply read the whole chat again at the new model’s input price.
+  Under **Settings → Model switching**, Smart uses a $0.50 limit that you can adjust. It asks when the price is
+  unknown or the estimate reaches the limit. Cost and data-sharing warnings always ask.
 - **Who really answered.** When a fallback model replies, the header says so (*Grok 4.7 answered · Opus 5.5 next*),
   and the chat list shows the model that wrote the last reply.
 - **Fallback chains you can read.** Each bot's fallbacks in order, tagged **Sub**, **Free** or **Paid per use**, so you
@@ -199,8 +204,8 @@ from Files, Photos or Safari.
 <img src="docs/screenshots/status.png" align="right" width="230" alt="The Status tab with a summary, heartbeat strip and running work">
 
 - **Status at a glance.** A summary of what needs attention, a heartbeat strip built from the app's own health
-  checks, what's running now (chats, subagents and cron runs, each with its model, and how full each chat's context is), and
-  what changed recently.
+  checks, what's running now (chats, subagents and cron runs, each with its model, and a bar for how full each chat's
+  context is), and what changed recently.
 - **Scheduled jobs.** Every cron job, filterable by Active, Paused or Failing, with recent runs, incidents and the
   tokens cron used in the last day.
 - **Provider usage.** Each account's limits as a bar with the exact percentage and when it resets.
@@ -219,9 +224,8 @@ in **Settings → Notifications**. The chat you're reading never notifies, a qui
 quietly, and approvals and questions are time-sensitive so they can break through Focus. Long-press a notification
 to **reply right from it**.
 
-How alerts reach you depends on your setup. Out of the box, the app picks up these events whenever it's open or iOS
-lets it run in the background. To be notified on a phone that's asleep, give the bridge an Apple push key; see
-[Notifications](#notifications-1) below and [docs/notifications.md](docs/notifications.md).
+Allow notifications on your iPhone and the App Store app can receive alerts even when the app is closed. Your bridge encrypts
+each preview for your phone and sends it through the hosted relay. [Notification setup](#notifications-1)
 
 ### Bots, projects and add-ons
 
@@ -339,9 +343,8 @@ iPhone app ──HTTPS over your tailnet──▶ Bridge on your computer (127.0
 
 ## Privacy and security
 
-- **No Prometheus servers, no tracking.** The app talks only to the Hermes gateway you sign in to, usually your own
-  computer on your private network. Before your first real sign-in it tells you where your messages go and asks you
-  to agree.
+- **Your chats stay on your gateway.** If you enable notifications, the hosted relay handles a device token and
+  encrypted previews. [Privacy policy](PRIVACY.md)
 - **Tailnet only.** The bridge binds to `127.0.0.1` and is reached through `tailscale serve`; nothing is published to
   the internet.
 - **Per-device sign-in.** Each phone gets its own revocable grant. Pairing codes are single-use, expire in five
@@ -363,7 +366,7 @@ Full details: [Privacy policy](PRIVACY.md).
 | Computer | macOS, Linux or Windows running Hermes Agent and its gateway |
 | Hermes Agent | Tested with **0.23.x**; the doctor warns on other versions |
 | Network | Tailscale on the computer and the iPhone, on the same tailnet |
-| Optional | ffmpeg for video and audio digests; an Apple push key for notifications on a sleeping phone |
+| Optional | ffmpeg for video and audio digests; a matching Apple push key for self-signed builds |
 | Building the app | Xcode with the iOS 26 SDK or later, and your own Apple Developer team |
 
 ## Setup in detail
@@ -425,13 +428,12 @@ Media digests need `ffmpeg`; set `HM_MEDIA_DIGEST=0` to turn them off. Engines a
 
 ### Notifications
 
-Without a push key, the bridge keeps a short-lived feed of events that the app reads while it's open or iOS still lets
-it run in the background. That covers replies, failures, approvals, questions and long tasks, including work started
-on the desktop or by cron.
+For the App Store app, allow notifications and open the app once to register your phone. The hosted relay handles
+delivery to Apple without requiring an Apple Developer account or push key on your computer. To use only the in-app feed on a bridge without an owner key, set
+`HERMES_MOBILE_PUSH_RELAY=off`. The feed works while the app is open or iOS lets it run in the background.
 
-To be notified on a phone that's asleep, the bridge needs an APNs key from the Apple Developer team that signs the
-app, so this is for people who build Prometheus under their own team. Put the `.p8` key somewhere only you can read
-and give the bridge its details:
+If you sign your own build, configure an APNs key from the same Apple Developer team. A configured owner key takes
+precedence over the relay. Keep the `.p8` file somewhere only you can read.
 
 ```bash
 HERMES_MOBILE_APNS_KEY_PATH=~/.hermes/mobile/apns/AuthKey_ABC123DEFG.p8 \

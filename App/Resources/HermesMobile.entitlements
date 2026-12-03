@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>keychain-access-groups</key><array><string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string><string>$(AppIdentifierPrefix)$(HERMES_BUNDLE_ID).push</string></array>
   <!-- Debug builds use APNs sandbox; Release (TestFlight and App Store archives) uses production. See project.yml. -->
   <key>aps-environment</key><string>$(APS_ENVIRONMENT)</string>
   <!-- Approvals and questions break through a Focus: Hermes is waiting on the person (bridge_push.TIME_SENSITIVE). -->

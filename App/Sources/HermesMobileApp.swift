@@ -17,6 +17,14 @@ private final class NotificationDelegate: NSObject, UIApplicationDelegate {
         Task { @MainActor in PushRegistration.shared.received(deviceToken) }
     }
 
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        Task { @MainActor in
+            let processed = await RelayRegistration.shared.challenge(userInfo)
+            completionHandler(processed ? .newData : .noData)
+        }
+    }
+
     // Simulators and builds without the Push capability land here. Local notifications still work.
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {}
 
@@ -152,6 +160,7 @@ struct HermesMobileApp: App {
                 PushRegistration.shared.presence(away: true, following: following)
             }
             if now == .active {
+                RelayRegistration.shared.drainRevocations()
                 ReplyNotifier.shared.returned()
                 ReplyNotifier.shared.registerIfAuthorized()
                 PushRegistration.shared.presence(away: false)
@@ -324,6 +333,40 @@ struct ConnectionBadge: View {
         return SavedGateways.displayName(url)
     }
 
+    /// The popover's actions: one line each when side by side, free to wrap between words when stacked.
+    @ViewBuilder private func actions(oneLine: Bool) -> some View {
+        if let onSwitch {
+            Button {
+                detail = false
+                onSwitch()
+            } label: { Label("Switch gateway", systemImage: "arrow.left.arrow.right").lineLimit(oneLine ? 1 : nil).fixedSize(horizontal: oneLine, vertical: true) }
+        }
+        if let onReload {
+            Button {
+                detail = false
+                reloading = true
+                Task { await onReload(); reloading = false }
+            } label: { Label("Reload chat", systemImage: "arrow.clockwise").lineLimit(oneLine ? 1 : nil).fixedSize(horizontal: oneLine, vertical: true) }
+            .disabled(reloadDisabled)
+        }
+        Button {
+            Task {
+                async let health: Void = app.refreshHealth()
+                await app.status.refresh(app: app)
+                await health
+            }
+        } label: { Text("Check again").lineLimit(oneLine ? 1 : nil).fixedSize(horizontal: oneLine, vertical: true) }
+    }
+
+    /// One spoken sentence for the battery: level, what it is doing, then health and cycles.
+    private func batterySpoken(_ battery: GatewayBattery) -> String {
+        var parts = ["Gateway battery, \(battery.percent) percent", battery.description]
+        if battery.lowPower { parts.append("Low Power Mode") }
+        if let health = battery.health { parts.append("Battery health \(health)%") }
+        if let cycles = battery.cycles { parts.append("\(cycles) cycles") }
+        return parts.joined(separator: ", ")
+    }
+
     private func named(_ label: String) -> String {
         hostName.isEmpty ? label : "\(hostName) · \(label)"
     }
@@ -377,20 +420,41 @@ struct ConnectionBadge: View {
         .accessibilityLabel("Hermes connection, " + state.label)
         .popover(isPresented: $detail) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(state.label).font(.headline)
-                Text(API.shared.baseURL?.absoluteString ?? "Hermes gateway").textSelection(.enabled).font(.footnote).foregroundStyle(HMDesign.text2)
+                HStack(spacing: 8) {
+                    Circle().fill(state.color).frame(width: 8, height: 8).accessibilityHidden(true)
+                    Text(state.label).font(.headline)
+                }
+                Text(API.shared.baseURL?.absoluteString ?? "Hermes gateway").textSelection(.enabled).font(HMType.meta).foregroundStyle(HMDesign.text2)
+                    .lineLimit(1).truncationMode(.middle)
                 if let battery {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Label("\(battery.percent)%", systemImage: battery.symbol)
-                            .font(.headline)
-                            .foregroundStyle(battery.warning ? HMDesign.warning : Color.primary)
-                            .accessibilityLabel("Gateway battery, \(battery.percent) percent")
-                        Text(battery.description)
-                        if battery.lowPower { Text("Low Power Mode") }
-                        if let health = battery.health { Text("Battery health \(health)%").font(.caption) }
-                        if let cycles = battery.cycles { Text("\(cycles) cycles").font(.caption) }
+                    let fill = battery.warning ? HMDesign.danger : HMDesign.accent
+                    VStack(alignment: .leading, spacing: 8) {
+                        let level = Text("\(battery.percent)%").font(HMType.mono(.title2, weight: .medium)).foregroundStyle(HMDesign.ink)
+                        let doing = Text(battery.description + (battery.lowPower ? " · Low Power" : ""))
+                            .font(.footnote).foregroundStyle(battery.warning ? HMDesign.warningText : HMDesign.text2)
+                        // The level and what the battery is doing share a line, and stack at large text sizes.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline) {
+                                level
+                                Spacer(minLength: 12)
+                                doing.lineLimit(1).fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 2) { level; doing.fixedSize(horizontal: false, vertical: true) }
+                        }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(HMDesign.separator)
+                                Capsule().fill(fill).frame(width: max(4, geo.size.width * CGFloat(battery.percent) / 100))
+                            }
+                        }
+                        .frame(height: 4)
+                        let facts = [battery.health.map { "Health \($0)%" }, battery.cycles.map { "\($0) cycles" }].compactMap { $0 }
+                        if !facts.isEmpty { Text(facts.joined(separator: " · ")).hmLabel() }
                     }
-                    .accessibilityElement(children: .combine)
+                    .padding(12)
+                    .background(HMDesign.card.opacity(0.7), in: RoundedRectangle(cornerRadius: HMDesign.panelRadius, style: .continuous))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(batterySpoken(battery))
                 }
                 if let at = app.lastHealthCheck {
                     Text("Last response \(at, style: .relative) ago").font(.caption).foregroundStyle(HMDesign.text2)
@@ -425,28 +489,10 @@ struct ConnectionBadge: View {
                         HStack { Text(change.phase.capitalized); Spacer(); Text(Date(timeIntervalSince1970: change.at), style: .time) }
                     }
                 }
-                HStack(spacing: 16) {
-                    if let onSwitch {
-                        Button {
-                            detail = false
-                            onSwitch()
-                        } label: { Label("Switch gateway", systemImage: "arrow.left.arrow.right") }
-                    }
-                    if let onReload {
-                        Button {
-                            detail = false
-                            reloading = true
-                            Task { await onReload(); reloading = false }
-                        } label: { Label("Reload chat", systemImage: "arrow.clockwise") }
-                        .disabled(reloadDisabled)
-                    }
-                    Button("Check again") {
-                        Task {
-                            async let health: Void = app.refreshHealth()
-                            await app.status.refresh(app: app)
-                            await health
-                        }
-                    }
+                // Side by side when they fit; stacked at large text sizes so no label breaks mid-word.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { actions(oneLine: true) }
+                    VStack(alignment: .leading, spacing: 14) { actions(oneLine: false) }
                 }
             }
             .font(.footnote)

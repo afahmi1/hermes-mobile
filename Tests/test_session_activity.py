@@ -86,7 +86,13 @@ class SessionActivityTests(unittest.IsolatedAsyncioTestCase):
         rpc = AsyncMock(side_effect=[{"revision": 1, "execution_generation": 4},
                                      {"status": "confirmation_required", "confirm": "secret", "confirm_message": "Large context"}])
         with patch.object(turns, "_session_setting", return_value={}), patch.object(turns, "_rpc", rpc):
-            with self.assertRaisesRegex(turns.TurnError, "Large context"):
-                await turns._prepare_pick(object(), turn)
+            sent = asyncio.create_task(turns._prepare_pick(object(), turn))
+            async with asyncio.timeout(3):
+                while not turns.runtime_state(turn.home, turn.sid).get("confirmation"):
+                    await asyncio.sleep(0.01)
+            self.assertFalse(sent.done())
+            self.assertEqual(turn.text, "hello")
+            await turns._keep_current(turn.home, turn.sid, "secret")
+            self.assertEqual(await sent, {})
         self.assertEqual(rpc.await_count, 2)
         self.assertNotIn("confirm", rpc.await_args.kwargs["payload"])

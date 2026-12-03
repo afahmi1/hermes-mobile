@@ -16,7 +16,13 @@ mtime = source.stat().st_mtime
 directory = subprocess.check_output(
     ["git", "-C", Path(__file__).resolve().parent, "rev-parse", "--absolute-git-dir"], text=True
 ).strip()
-log = Path(directory) / "hotreload/events.jsonl"
+state = Path(directory) / "hotreload"
+log = state / "events.jsonl"
+tools = Path(__file__).resolve().parent
+if source == (tools.parents[1] / "App/Sources/HermesMobileApp.swift").resolve():
+    # The dev build compiles a private copy of the app root, so a reload would report an edit it never compiled.
+    print("HermesMobileApp.swift is the app root and cannot hot reload. Run Tools/hotreload/launch again.", file=sys.stderr)
+    sys.exit(2)
 deadline = time.monotonic() + args.timeout
 while time.monotonic() < deadline:
     if log.exists():

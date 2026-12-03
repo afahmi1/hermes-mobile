@@ -46,6 +46,8 @@ class Devices:
             columns = {row[1] for row in db.execute("PRAGMA table_info(push_tokens)")}
             if "topic" not in columns:
                 db.execute("ALTER TABLE push_tokens ADD COLUMN topic TEXT")
+            if "relay" not in columns:
+                db.execute("ALTER TABLE push_tokens ADD COLUMN relay TEXT")
             if "client_filters" not in columns:
                 db.execute("ALTER TABLE push_tokens ADD COLUMN client_filters INTEGER NOT NULL DEFAULT 0")
             db.commit()
@@ -112,17 +114,17 @@ class Devices:
             db.execute("DELETE FROM push_prefs WHERE device_id=?", (key,))
             return db.execute("UPDATE devices SET revoked=1 WHERE id=? AND revoked=0", (key,)).rowcount == 1
 
-    def set_push_token(self, key, token, env, account, topic=None, client_filters=False):
+    def set_push_token(self, key, token, env, account, topic=None, client_filters=False, relay=None):
         """One APNs token per device grant. A token that moved to another grant leaves the old one. `topic` is the
         app's own bundle ID as the phone reports it (None from builds that predate it: the bridge's setting applies)."""
         with closing(self.connect()) as db, db:
             previous = db.execute("SELECT env, topic FROM push_tokens WHERE token=?", (token,)).fetchone()
-            if previous and previous[1] == topic:
+            if not relay and previous and previous[1] == topic:
                 env = previous[0]  # keep an environment corrected by APNs on an idempotent registration
             db.execute("DELETE FROM push_tokens WHERE token=? AND device_id!=?", (token, key))
-            db.execute("INSERT OR REPLACE INTO push_tokens(device_id,token,env,account,updated,topic,client_filters) "
-                       "VALUES(?,?,?,?,?,?,?)",
-                       (key, token, env, account, time.time(), topic, int(client_filters)))
+            db.execute("INSERT OR REPLACE INTO push_tokens(device_id,token,env,account,updated,topic,client_filters,relay) "
+                       "VALUES(?,?,?,?,?,?,?,?)",
+                       (key, token, env, account, time.time(), topic, int(client_filters), json.dumps(relay) if relay else None))
 
     def set_push_env(self, token, env):
         """APNs accepted this token only in the other environment: remember the one that works."""
@@ -150,7 +152,7 @@ class Devices:
             db.execute("DELETE FROM push_tokens WHERE device_id NOT IN "
                        "(SELECT id FROM devices WHERE revoked=0 AND expires>?)", (time.time(),))
             db.commit()
-            sql = "SELECT device_id,token,env,account,topic,client_filters,updated FROM push_tokens"
+            sql = "SELECT device_id,token,env,account,topic,client_filters,updated,relay FROM push_tokens"
             rows = db.execute(sql + (" WHERE device_id=?" if key else ""), (key,) if key else ())
             return [dict(row) for row in rows]
 
@@ -184,7 +186,12 @@ class Devices:
             latest = db.execute("SELECT seq FROM sqlite_sequence WHERE name='push_events'").fetchone()
             latest = latest[0] if latest else 0
             if after is None or after > latest:
-                return latest, []
+                # A lost cursor must still surface prompts that could not reach the phone.
+                first = db.execute("SELECT MIN(seq) FROM push_events WHERE remote=0 AND expires>? "
+                                   "AND json_extract(payload,'$.relay_fallback')=1", (now,)).fetchone()[0]
+                if first is None:
+                    return latest, []
+                after = first - 1
             rows = list(db.execute("SELECT seq,payload FROM push_events WHERE remote=0 AND seq>? AND expires>? "
                                    "ORDER BY seq LIMIT 50", (after, now)))
             return (rows[-1][0] if len(rows) == 50 else latest), [json.loads(row[1]) for row in rows]

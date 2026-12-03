@@ -11,6 +11,8 @@ CURRENT_PROJECT_VERSION = 88
 DEVELOPMENT_TEAM =
 HERMES_BUNDLE_ID = com.example.hermesmobile
 
+PROMETHEUS_RELAY_HOST = push.zayd.wtf
+
 #include? "Signing.xcconfig"
 
 PRODUCT_BUNDLE_IDENTIFIER = $(HERMES_BUNDLE_ID)

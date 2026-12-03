@@ -750,6 +750,43 @@ struct ServedRuntime: Codable, Hashable {
     /// Newer bridges: the model that wrote the last real reply, and when (epoch seconds).
     var lastAnswer: LastAnswer? = nil
 
+    var switchState: SwitchState? = nil
+    struct SwitchState: Codable, Hashable {
+        let pending: RuntimeChoice?
+        let confirmation: Warning?
+        let notice: String?
+    }
+    struct Warning: Codable, Hashable {
+        let title: String
+        let message: String
+        let token: String?
+        struct Kind: Codable, Hashable { let kind: String }
+        let warnings: [Kind]?
+        let scope: String?
+        let context_tokens: Int?
+        let estimated_usd: Double?
+        var automatic: Bool {
+            guard scope == "session", warnings?.map(\.kind) == ["context_cache"], token != nil else { return false }
+            let settings = UserDefaults.standard
+            switch settings.string(forKey: "contextSwitchMode") ?? "smart" {
+            case "always": return true
+            case "smart":
+                let limit = settings.object(forKey: "contextSwitchLimit") as? Double ?? 0.5
+                return estimated_usd.map { $0 >= 0 && $0 < limit } ?? false
+            default: return false
+            }
+        }
+        var detail: String {
+            if warnings?.map(\.kind) == ["context_cache"], let context_tokens {
+                let reread = "re-read " + context_tokens.formatted() + " tokens once"
+                if let estimated_usd {
+                    return "About " + estimated_usd.formatted(.currency(code: "USD")) + " to " + reread + "."
+                }
+                return "The next reply will " + reread + ". The input price is unknown."
+            }
+            return message
+        }
+    }
     struct Policy: Codable, Hashable { let model: String?; let provider: String?; let effort: String? }
     struct LastAnswer: Codable, Hashable { let model: String; let provider: String?; let at: Double? }
     struct Used: Codable, Hashable {
@@ -767,7 +804,7 @@ struct ServedRuntime: Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case model, provider, policy, cost
         case reasoningTokens = "reasoning_tokens", fallbackActive = "fallback_active", modelsUsed = "models_used"
-        case lastAnswer = "last_answer"
+        case lastAnswer = "last_answer", switchState = "switch_state"
     }
 
     /// The last reply came from a different model than the one picked (a fallback when a plan ran out, or

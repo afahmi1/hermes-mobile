@@ -63,6 +63,10 @@ final class DemoURLProtocol: URLProtocol {
     /// Sample turns waiting for their event stream: turn id -> (chat, reply).
     nonisolated(unsafe) private static var sampleTurns: [String: (session: String, reply: String)] = [:]
     private var sampleTimers: [Timer] = []
+    #if DEBUG
+    nonisolated(unsafe) private static var switchFixturePhase = UserDefaults.standard.bool(forKey: "HMDemoSwitchAsk") ? "ask" : "pending"
+    private static let fixtureChoice = ["model": "deepseek-v4-flash", "provider": "deepseek"]
+    #endif
 
     override class func canInit(with request: URLRequest) -> Bool { DemoMode.isOn }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -152,7 +156,34 @@ final class DemoURLProtocol: URLProtocol {
             body = ["data": rows, "has_more": false, "next_offset": 100]
         case ("GET", let p) where p.count == 5 && p[0] == "p" && p[2] == "api" && p[3] == "model" && p[4] == "options":
             body = DemoFixtures.catalog
-        case ("GET", let p) where p.count == 3 && p[0] == "runtime": body = DemoFixtures.runtime
+        case ("GET", let p) where p.count == 3 && p[0] == "runtime":
+            var runtime = DemoFixtures.runtime
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "HMDemoSwitch") {
+                let phase = Self.stateLock.withLock { Self.switchFixturePhase }
+                if phase == "applied" { runtime["policy"] = Self.fixtureChoice }
+                else {
+                    var state: [String: Any] = ["pending": Self.fixtureChoice]
+                    if phase == "ask" {
+                        state["confirmation"] = ["title": "Switch to DeepSeek?", "message": "Re-read this chat?",
+                            "context_tokens": 180000, "scope": "session", "warnings": [["kind": "context_cache"]],
+                            "estimated_usd": 0.63, "token": "sample-confirm"] as [String: Any]
+                    }
+                    runtime["switch_state"] = state
+                }
+            }
+            #endif
+            body = runtime
+        case ("POST", let p) where p.count == 4 && p[0] == "chat" && p[3] == "runtime":
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "HMDemoSwitch") {
+                guard jsonBody()["confirmation_token"] as? String == "sample-confirm" else {
+                    return respond(400, ["error": "Confirm the sample switch first."])
+                }
+                Self.stateLock.withLock { Self.switchFixturePhase = "applied" }
+            }
+            #endif
+            body = ["timing": "saved"]
         case ("GET", ["commands"]): body = DemoFixtures.commands
         case ("GET", let p) where p.count == 3 && p[0] == "chat" && p[2] == "media-capabilities":
             body = ["images": true, "files": true, "video": false, "max_file_bytes": 31_457_280, "max_video_bytes": 8_388_608]
@@ -407,6 +438,26 @@ final class DemoURLProtocol: URLProtocol {
                                              headerFields: ["Content-Type": "text/event-stream",
                                                             "X-Hermes-Replay-Epoch": "sample"]) else { return fail() }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "HMDemoSwitch"),
+           Self.stateLock.withLock({ Self.switchFixturePhase != "applied" }) {
+            Self.stateLock.withLock { Self.switchFixturePhase = "ask" }
+            send(["event": "runtime.confirmation", "seq": 0, "turn_id": id])
+            let poll = Timer(timeInterval: 0.2, repeats: true) { [weak self] timer in
+                if Self.stateLock.withLock({ Self.switchFixturePhase == "applied" }) {
+                    timer.invalidate()
+                    self?.finishSampleStream(id, turn)
+                }
+            }
+            RunLoop.current.add(poll, forMode: .common)
+            sampleTimers.append(poll)
+            return
+        }
+        #endif
+        finishSampleStream(id, turn)
+    }
+
+    private func finishSampleStream(_ id: String, _ turn: (session: String, reply: String)) {
         var events: [[String: Any]] = [["event": "run.started", "turn_id": id]]
         let words = turn.reply.split(separator: " ", omittingEmptySubsequences: false)
         stride(from: 0, to: words.count, by: 4).forEach { start in

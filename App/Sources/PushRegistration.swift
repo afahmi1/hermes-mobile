@@ -78,10 +78,12 @@ final class PushRegistration {
         sending = true
         let api = API.shared
         Task {
+            let relay = await RelayRegistration.shared.registration(account: account, token: token, environment: Self.environment)
             let enabled = try? await api.registerPush(token: token, environment: Self.environment, topic: Self.topic,
-                                                      account: account)
+                                                      account: account, relay: relay)
             sending = false
             if let enabled, API.shared === api { sent = (key, enabled) }
+            if enabled == false && RelayRegistration.shared.needsRegistration(account) { sent = nil }
             if API.shared !== api || self.token != token { sync() }
         }
     }
@@ -174,6 +176,10 @@ final class PushRegistration {
                     }
                     for event in reply.localEvents ?? [] { ReplyNotifier.shared.receive(event, account: account) }
                     if let cursor = reply.localCursor { UserDefaults.standard.set(cursor, forKey: cursorKey) }
+                    if reply.pushRegistered == false, macCanPush, RelayRegistration.shared.needsRegistration(account) {
+                        sent = nil
+                        sync(force: true)
+                    }
                     if reply.pushEnabled == true, !wanted.away,
                        reply.pushRegistered == false || !macCanPush { sync(force: true) }
                 }

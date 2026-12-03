@@ -384,6 +384,9 @@ final class AppModel {
         let api = API.shared
         guard !DemoMode.isOn, let server = api.baseURL, let caps = try? await api.capabilities(), API.shared === api else { return }
         ReplyNotifier.shared.bridgeAnnounces = caps.announces
+        #if canImport(UIKit)
+        RelayRegistration.shared.configure(api.accountID, supported: caps.features.contains("push_relay_v1"))
+        #endif
         DraftMirror.shared.setSupported(caps.drafts, server: server)
         if let id = caps.bridgeID, ComposerDisk.shared.noteBridge(id, for: ComposerDisk.shared.key(for: server)) { adoptDrafts() }
         DraftMirror.shared.flushAll()
@@ -441,6 +444,9 @@ final class AppModel {
 
     private func forgetExpiredLogin() {
         guard let server = API.shared.baseURL else { return }
+        #if canImport(UIKit)
+        if let account = API.shared.accountID { RelayRegistration.shared.signOut(account) }
+        #endif
         if accounts.credential(server)?.token == API.shared.token { _ = accounts.forget(server) }
         accounts.defaults.set(server.absoluteString, forKey: "server")
         // Keep device-protected writing in its original grant scope after involuntary sign-out.
@@ -468,6 +474,9 @@ final class AppModel {
     func forgetGateway(_ url: URL) async {
         guard let login = accounts.credential(url), login.server != API.shared.baseURL else { return }
         let account = API.accountID(for: login)
+        #if canImport(UIKit)
+        RelayRegistration.shared.signOut(account)
+        #endif
         _ = accounts.forget(login.server)
         savedGateways = accounts.servers
         // Unsent drafts stay on this phone, keyed by the gateway, and come back on the next sign-in to it.
@@ -492,6 +501,9 @@ final class AppModel {
 
     func signOut() {
         if DemoMode.sample { return leaveSample() }
+        #if canImport(UIKit)
+        if let account = API.shared.accountID { RelayRegistration.shared.signOut(account) }
+        #endif
         if let server = API.shared.baseURL { _ = accounts.forget(server) }
         // Unsent drafts are NOT deleted: they stay on this phone (and on the Mac's backup) keyed by the gateway,
         // and reappear on the next sign-in to it. Deleting them is a separate choice in Settings.
