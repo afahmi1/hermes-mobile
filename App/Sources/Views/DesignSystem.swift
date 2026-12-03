@@ -1012,11 +1012,46 @@ extension View {
     }
 }
 
+/// While a search field has focus, a tap anywhere outside it puts the keyboard away. The tap still reaches
+/// what was under it, so a row opens and a button fires. Taps on the keyboard live in another window.
+@MainActor final class HMKeyboardDismissTap: NSObject, UIGestureRecognizerDelegate {
+    /// The field's own frame in window coordinates: taps here move the cursor or clear the text.
+    var keep: CGRect = .zero
+    var onTap: () -> Void = {}
+    private var recognizer: UITapGestureRecognizer?
+
+    func install() {
+        guard recognizer == nil,
+              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                .flatMap(\.windows).first(where: \.isKeyWindow) else { return }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        window.addGestureRecognizer(tap)
+        recognizer = tap
+    }
+
+    func remove() {
+        if let recognizer { recognizer.view?.removeGestureRecognizer(recognizer) }
+        recognizer = nil
+    }
+
+    @objc private func tapped() { onTap() }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        !keep.contains(touch.location(in: nil))
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
 /// A token-backed search field with native text input, focus and keyboard behavior.
 struct HMSearchField: View {
     let prompt: String
     @Binding var query: String
     @FocusState private var focused: Bool
+    @State private var dismissTap = HMKeyboardDismissTap()
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Thermocline.Radius.sm, style: .continuous)
@@ -1043,12 +1078,27 @@ struct HMSearchField: View {
         .frame(minHeight: HMDesign.touch)
         .background(Thermocline.surface2, in: shape)
         .overlay { shape.strokeBorder(focused ? HMTheme.thermoclineAccent.tint : Thermocline.line, lineWidth: focused ? 1 : 0.5).allowsHitTesting(false) }
+        .background {
+            GeometryReader { geo in
+                Color.clear.onChange(of: geo.frame(in: .global), initial: true) { _, frame in dismissTap.keep = frame }
+            }
+        }
+        .onChange(of: focused) { _, on in
+            if on {
+                dismissTap.onTap = { focused = false }
+                dismissTap.install()
+            } else {
+                dismissTap.remove()
+            }
+        }
+        .onDisappear { dismissTap.remove() }
     }
 }
 
 extension View {
     @ViewBuilder func hmSearchable(_ query: Binding<String>, prompt: String) -> some View {
-        if HMTheme.isThermocline { self } else { searchable(text: query, prompt: prompt) }
+        // The Thermocline field is a list row, so the list itself has to let go of the keyboard on a scroll.
+        if HMTheme.isThermocline { scrollDismissesKeyboard(.immediately) } else { searchable(text: query, prompt: prompt) }
     }
 }
 
