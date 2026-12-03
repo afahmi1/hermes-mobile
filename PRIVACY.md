@@ -6,8 +6,8 @@ Prometheus is an iPhone app for talking to Hermes Agent, an AI agent you run on 
 
 ## The short version
 
-- Prometheus has no servers of its own. We collect no analytics, advertising data or tracking data. Optional scroll diagnostics go to your own gateway.
-- The app talks only to the Hermes gateway you sign in to, usually your own Mac or PC.
+- Prometheus uses a notification relay for gateways that enable it. It collects no analytics, advertising data or tracking data. Optional scroll diagnostics go to your own gateway.
+- Your chats go to the Hermes gateway you sign in to, usually your own Mac or PC. The optional notification relay delivers encrypted previews.
 - Your Hermes sends your messages to the AI model provider you chose in Hermes (for example Anthropic, OpenAI, DeepSeek or a local model). That provider's own privacy policy covers what it does with them.
 
 ## What the app sends, and where
@@ -22,6 +22,12 @@ When you sign in to your gateway, Prometheus sends it:
 Everything goes over an encrypted HTTPS connection to the address you enter. Prometheus asks you to agree to this before you first sign in.
 
 Your Hermes gateway then decides what to send to AI model providers. That is set up in Hermes, on your computer, not in this app.
+
+## Notification delivery
+
+When your gateway uses the Prometheus relay, your phone registers its Apple push token and confirms a one-time challenge delivered by Apple. The relay runs on Cloudflare. It uses the token to address your phone and keeps an encrypted routing token, registration identifiers and delivery limits. Cloudflare processes the registering phone’s IP address to limit requests. The gateway encrypts the notification preview and chat destination with your phone’s public key before sending them. The relay queues that ciphertext and can see delivery timing, size, urgency and whether Apple accepts it. The relay does not log notification payloads. Apple receives the ciphertext and a generic alert. Your phone decrypts the preview using a private key in its Keychain.
+
+Signing out schedules revocation of that gateway’s send credential. If your phone is offline, it retries after reconnecting. The relay removes registrations when Apple reports the device token is invalid. Gateways configured with their own Apple push key can send directly to Apple. In that mode Apple receives the preview in the push request.
 
 ## Scroll diagnostics
 
@@ -51,7 +57,7 @@ Prometheus keeps a cached copy of recent chats, your drafts and messages waiting
 - Microphone: only when you record a voice message or a video to send.
 - Photo library: only to send the video half of a Live Photo along with the photo. Photos you pick are otherwise shared with the app one at a time by iOS, without library access.
 - Local network: to reach a gateway on your home network.
-- Notifications: to tell you when a reply is ready, a run failed, a long task finished, or Hermes needs your approval or has a question. If you set up push notifications, your gateway sends them through Apple Push Notification service. Each one carries the chat's title and the first line of the reply, error or question, encrypted in transit to Apple and on to your iPhone. iOS shows that text on a locked phone only if you allow notification previews there.
+- Notifications: to tell you when a reply is ready, a run failed, a long task finished, or Hermes needs your approval or has a question. If you set up push notifications, your gateway sends them through Apple Push Notification service. Previews can include the chat title and the first line of a reply, error or question. iOS shows that text on a locked phone only if you allow notification previews there.
 
 You can turn any of these off in iOS Settings.
 

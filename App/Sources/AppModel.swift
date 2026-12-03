@@ -384,6 +384,7 @@ final class AppModel {
         let api = API.shared
         guard !DemoMode.isOn, let server = api.baseURL, let caps = try? await api.capabilities(), API.shared === api else { return }
         ReplyNotifier.shared.bridgeAnnounces = caps.announces
+        RelayRegistration.shared.configure(api.accountID, supported: caps.features.contains("push_relay_v1"))
         DraftMirror.shared.setSupported(caps.drafts, server: server)
         if let id = caps.bridgeID, ComposerDisk.shared.noteBridge(id, for: ComposerDisk.shared.key(for: server)) { adoptDrafts() }
         DraftMirror.shared.flushAll()
@@ -492,6 +493,7 @@ final class AppModel {
 
     func signOut() {
         if DemoMode.sample { return leaveSample() }
+        if let account = API.shared.accountID { RelayRegistration.shared.signOut(account) }
         if let server = API.shared.baseURL { _ = accounts.forget(server) }
         // Unsent drafts are NOT deleted: they stay on this phone (and on the Mac's backup) keyed by the gateway,
         // and reappear on the next sign-in to it. Deleting them is a separate choice in Settings.
