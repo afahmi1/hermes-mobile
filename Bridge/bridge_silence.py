@@ -68,12 +68,12 @@ def strip_trailing(text):
     """A real reply without a marker that closes it on its own line ("Done.\\n\\nNO_REPLY" -> "Done.")."""
     if not isinstance(text, str):
         return text
-    lines = _lines(text)
+    lines = text.splitlines(keepends=True)
+    while lines and not _format_free(lines[-1]).strip():
+        lines.pop()
     if len(lines) < 2 or not is_marker(lines[-1]):
         return text
-    body = text.rstrip()
-    cut = body.rfind(lines[-1].strip())
-    return body[:cut].rstrip() if cut > 0 else text
+    return "".join(lines[:-1]).rstrip()
 
 
 def is_silent(text, autonomous=False):
@@ -85,6 +85,8 @@ def is_silent(text, autonomous=False):
     if not autonomous:
         return False
     lines = _lines(text)
+    if not lines:
+        return False
     if is_marker(lines[0], strict=False) or is_marker(lines[-1], strict=False):
         return True
     return _canonical(lines[0]).startswith(BRACKETED)

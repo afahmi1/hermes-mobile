@@ -49,6 +49,21 @@ func run() async {
     check(!ForegroundPolicy.shows(compressed, visibleChat: real, root: real.session), "the same compression lineage is on screen")
     check(ForegroundPolicy.shows(compressed, visibleChat: real, away: true, root: real.session), "inactive never hides the same lineage")
     check(ForegroundPolicy.shows(compressed, visibleChat: other, root: real.session), "a different lineage still alerts")
+    check(ForegroundPolicy.matches(real, chat: compressed, visibleRoot: real.session, thread: nil),
+          "an earlier segment is removed after resolving the current chat")
+    check(ForegroundPolicy.matches(other, chat: compressed, visibleRoot: real.session, thread: real.identifier),
+          "notifications from a sibling segment are identified by thread")
+    check(!ForegroundPolicy.matches(elsewhere, chat: compressed, visibleRoot: real.session, thread: elsewhere.identifier),
+          "another gateway's alerts survive cleanup")
+    check(ForegroundPolicy.presentation(shows: true, passive: true) == .quiet, "passive foreground delivery is list only")
+    check(ForegroundPolicy.presentation(shows: false, passive: true) == .hidden, "visible chat stays suppressed")
+    check(ForegroundPolicy.presentation(shows: true, passive: false) == .alert, "ordinary alerts show banners")
+    let local = #"{"kind":"task","profile":"bot","session":"s","chat":"bot/s","title":"Task","body":"Done","key":"event"}"#
+    check((try? JSONDecoder().decode(LocalPushEvent.self, from: Data(local.utf8)))?.quiet == nil,
+          "older bridge events decode without quiet")
+    let passive = local.dropLast() + #","quiet":true}"#
+    check((try? JSONDecoder().decode(LocalPushEvent.self, from: Data(passive.utf8)))?.quiet == true,
+          "quiet local feed events preserve their interruption level")
     check(real.eventID("turn:question:1") != real.eventID("turn:question:2"), "two questions in one chat are separate alerts")
     check(real.eventID("turn:question:1") == real.eventID("turn:question:1"), "a replay uses the same id")
 
@@ -90,6 +105,10 @@ func run() async {
 
     // Hermes's "say nothing" tokens never become a notification, and a real answer is never taken for one
     // (the same cases as Tests/test_silence.py).
+    check(Silence.visibleReply("    code\nNO_REPLY\n\u{2060}") == "    code", "keep indentation and skip invisible last line")
+    check(Silence.visibleReply("Done.\n[SI\u{200b}LENT]") == "Done.", "strip trailing marker")
+    check(Silence.visibleReply(String(repeating: " ", count: 50) + "[SILENT]") == "", "padded marker")
+    check(API.AutoProjectFailure.from(status: 409, code: "no_chats") == .noChats, "empty project refresh")
     for quiet in ["[SILENT]", " `[SILENT]` ", "NO_REPLY", "[ silent ]", "\u{FEFF}[SILENT]", "```\n[SILENT]\n```",
                   "*NO_REPLY*", "[SILENT].", "[静默]"] {
         check(Silence.isSilent(quiet), "silence: \(quiet.debugDescription)")

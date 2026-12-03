@@ -147,7 +147,10 @@ Windows specifics, and what to do after an update.
        password: a-long-password
    ```
 
-   Prefer not to? Use a single-use pairing code instead.
+   If Hermes stores a scrypt hash, keep its existing `password_hash` instead of setting a plaintext `password`.
+   Nonempty `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD` and
+   `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` in the Hermes home directory’s `.env` override their corresponding
+   YAML fields. You can also use a single-use pairing code.
 4. **The bridge service** from the quick start. On macOS and Linux it runs from
    `~/.local/share/hermes-mobile/releases/<commit>`, so it works even when you cloned into `~/Desktop` or `~/Documents`.
    `Status/install.sh` (macOS) adds an optional status dashboard on port 9230.
@@ -188,10 +191,10 @@ bytes and type and reach the model the way Hermes's own Telegram and Discord ada
 
 ### Notifications
 
-Without push, the phone tells you a reply is ready only while iOS lets it keep following the run (about thirty seconds after
-you leave). With push, the bridge sends one through Apple's APNs for every finished reply, failure, approval, question and
-long task, wherever it started. The chat on screen never notifies, and you choose the kinds per phone in **Settings →
-Notifications**.
+With an APNs key, the bridge can notify a suspended phone when a reply, failure, approval, question or long task
+arrives. Without a key, the app polls a short-lived feed for those same events, including work started on the desktop
+or by cron. This works while the app is active or iOS still lets it run in the background. The phone suppresses alerts
+for the chat on screen. Choose which kinds to receive in **Settings → Notifications**.
 
 Push needs an APNs key from the Apple Developer team that signs the app, so it's for the app's owner and for anyone who
 builds Prometheus under their own team. Put the `.p8` key somewhere only you can read and give the bridge its details:
@@ -239,7 +242,7 @@ secrets).
 
 ## Privacy
 
-No analytics, no tracking, no servers of our own. Prometheus talks only to the Hermes gateway you sign in to, usually
+We operate no servers and do not track you. Scroll diagnostics are off by default in TestFlight and App Store builds. If you enable sharing in Settings, reports go to your own gateway. Demo Mode collects no scroll diagnostics. Prometheus talks only to the Hermes gateway you sign in to, usually
 your own computer on your private network. Before your first real sign-in the app tells you where your messages go and
 asks you to agree. [Privacy policy](PRIVACY.md)
 
@@ -252,6 +255,7 @@ asks you to agree. [Privacy policy](PRIVACY.md)
 | `Windows/` | Installer and launcher for the bridge on Windows |
 | `Status/` | Optional status dashboard for your computer (port 9230) |
 | `docs/` | Setup guide, device access, delivery and message format |
+| `Benchmarks/` | Performance measurements and fixtures, including the chat scroll benchmark |
 | `Tests/` | Bridge and app test suites ([how to run them, and the one-simulator rule](docs/testing.md)) |
 
 Prometheus is an independent app for Hermes Agent. Hermes Agent is made by [Nous Research](https://nousresearch.com).

@@ -51,6 +51,9 @@ final class ChatScroller {
     }
 
     func holdFirstRow(_ id: String) {
+        release?.cancel()
+        navigationActive = false
+        navigationStart = nil
         anchor = ReadingAnchor(row: id, edge: .top, position: firstRowTop ?? 0)
         heldRowIsPositioned = false
     }
@@ -96,7 +99,10 @@ final class ChatScroller {
     private var navigationStart: CGFloat?
 
     func beginNavigation() {
-        if !navigationActive { navigationStart = scrollView?.contentOffset.y }
+        if !navigationActive {
+            navigationStart = scrollView?.contentOffset.y
+            forgetReadingRow()
+        }
         navigationActive = true
         let interruptAnimation = movingProgrammatically
         cancel(resolvingNavigation: false)
@@ -146,6 +152,8 @@ final class ChatScroller {
         // Our own jump to a row is in flight: where it passes through is not the reader's place, and what was
         // their place is about to be replaced (`finishRowMove`).
         if movingToRow { return }
+        // Load Earlier explicitly chose this anchor while the scroll view may still report the button tap.
+        if holding, !navigationActive, touching, anchor != nil { return }
         guard holding, !navigationActive, !touching, let anchor else {
             let viewport = scrollView.bounds.height - scrollView.adjustedContentInset.top - scrollView.adjustedContentInset.bottom
             self.anchor = ReadingAnchor.capture(row: id, top: top, bottom: bottom, viewport: viewport)
@@ -352,10 +360,13 @@ final class ChatScroller {
     /// the animation is over, since rows measured on the way down change the end.
     @discardableResult func jump(keepGoing: @escaping @MainActor () -> Bool) -> Bool {
         guard let s = scrollView else { return false }
+        release?.cancel()
+        navigationActive = false
+        navigationStart = nil
         settling?.cancel()
         note(.jump)
         animatingJump = true
-        s.setContentOffset(CGPoint(x: s.contentOffset.x, y: end(s)), animated: true)
+        s.setContentOffset(CGPoint(x: s.contentOffset.x, y: end(s)), animated: !UIAccessibility.isReduceMotionEnabled)
         settling = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, let self else { return }

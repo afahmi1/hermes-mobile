@@ -248,7 +248,11 @@ class Jwt(unittest.TestCase):
         self.assertEqual({"iss": "TEAMID1234", "iat": 1700000000}, json.loads(unb64(claims)))
         raw = unb64(sig)
         self.assertEqual(64, len(raw))
-        der = lambda n: (b"\x00" if n[0] & 0x80 else b"") + n.lstrip(b"\x00") if n.lstrip(b"\x00") else b"\x00"
+        def der(value):
+            magnitude = value.lstrip(b"\x00") or b"\x00"
+            return b"\x00" + magnitude if magnitude[0] & 0x80 else magnitude
+
+        self.assertEqual(b"\x00\x80", der(b"\x00\x80"))
         r, s = der(raw[:32]), der(raw[32:])
         body = b"\x02" + bytes([len(r)]) + r + b"\x02" + bytes([len(s)]) + s
         signature, signed = b"\x30" + bytes([len(body)]) + body, ("%s.%s" % (head, claims)).encode()
@@ -302,7 +306,6 @@ class Delivery(unittest.TestCase):
         self.journal = Path(self.dir.name) / "push" / "log.jsonl"
         self.pusher = bridge_push.Pusher(self.devices, config=lambda: self.config, title=lambda p: "Frost", send=send,
                                          sign=sign, clock=lambda: self.clock[0], log=self.logs.append, inline=True,
-                                         sleep=lambda delay: None,
                                          journal=self.journal, chat_title=lambda p, s: "Plate J")
 
     def add_ipad(self):
@@ -370,6 +373,15 @@ class Delivery(unittest.TestCase):
         asked.started = self.clock[0]
         self.clock[0] += 40
         self.pusher.notify(asked, "run.completed", {"output": "Second answer."})
+        self.assertEqual(["default", "default"], self.sounds())
+
+    def test_answer_after_background_buzz_still_sounds(self):
+        turn = FakeTurn()
+        turn.started = self.clock[0]
+        self.clock[0] += 10
+        self.pusher.announce(self.trailing())
+        self.clock[0] += 10
+        self.pusher.notify(turn, "run.completed", {})
         self.assertEqual(["default", "default"], self.sounds())
 
     def test_a_failure_always_sounds(self):
@@ -443,13 +455,41 @@ class Delivery(unittest.TestCase):
         original = self.pusher.send
         answers = iter([(0, "transport"), (429, "TooManyRequests"), (503, "Shutdown"), (200, "")])
         self.pusher.send = lambda *a: (original(*a), next(answers))[1]
-        sleeps = []
-        self.pusher.sleep = sleeps.append
         self.pusher.notify(FakeTurn(), "run.completed", {})
+        for calls, delay in enumerate((1, 2, 4), 1):
+            self.assertEqual(calls, len(self.sent))
+            self.pusher.resume_pending()  # no worker blocks or retries before the stored due time
+            self.assertEqual(calls, len(self.sent))
+            self.clock[0] += delay
+            self.pusher.resume_pending()
         self.assertEqual(4, len(self.sent))
-        self.assertEqual([1, 2, 4], sleeps)
         self.assertEqual(1, len({headers["apns-collapse-id"] for _, headers, _ in self.sent}))
         self.assertEqual("delivered", bridge_push.recent_decisions(self.journal)[-1]["outcome"])
+
+    def test_planning_failure_keeps_queued_alert(self):
+        from unittest.mock import patch
+        import sqlite3
+        with patch.object(self.devices, "push_targets", side_effect=sqlite3.OperationalError("locked")):
+            self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual([], self.sent)
+        self.clock[0] += 1
+        self.pusher.resume_pending()
+        self.assertEqual(1, len(self.sent))
+        self.assertEqual([], self.devices.pending_pushes(self.clock[0]))
+
+    def test_exception_sending_to_one_phone_keeps_only_that_target(self):
+        self.add_ipad()
+        send = self.pusher.send
+        def first(url, *args):
+            if url.endswith(TOKEN):
+                raise OSError("transport")
+            return send(url, *args)
+        self.pusher.send = first
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.pusher.send = send
+        self.clock[0] += 1
+        self.pusher.resume_pending()
+        self.assertEqual(["cd" * 32, TOKEN], [url.rsplit("/", 1)[1] for url, _, _ in self.sent])
 
     def test_restart_retries_only_the_phone_that_did_not_get_the_alert(self):
         self.add_ipad()
@@ -620,8 +660,29 @@ class Delivery(unittest.TestCase):
         self.config = None
         turn = FakeTurn()
         self.pusher.notify(turn, "run.completed", {})
-        self.assertEqual(([], [], True), (self.sent, self.logs, turn.notified))
+        self.assertEqual(([], True), (self.sent, turn.notified))
+        self.assertEqual("available", bridge_push.recent_decisions(self.journal)[-1]["outcome"])
         self.assertEqual(["reply"], [alert["kind"] for alert in self.pusher.local_events("dev1", 0)[1]])
+
+    def test_local_feed_replays_each_devices_quiet_choice_and_unread_state(self):
+        self.config = None
+        self.add_ipad()
+        self.devices.set_push_prefs("dev2", {"tasks": False})
+        self.pusher.announce_soon(self.trailing())
+        self.clock[0] += 1
+        self.pusher.announce_soon(self.trailing(key="bg:2"))
+        self.pusher.notify(FakeTurn(), "run.completed", {})
+        self.assertEqual(1, self.pusher.badge())
+        for _ in range(2):  # a repeated cursor replays the same decisions
+            _, phone = self.pusher.local_events("dev1", 0)
+            self.assertEqual([False, True, False], [event["quiet"] for event in phone])
+            self.assertTrue(all("local_targets" not in event for event in phone))
+            _, ipad = self.pusher.local_events("dev2", 0)
+            self.assertEqual([("reply", False)], [(event["kind"], event["quiet"]) for event in ipad])
+        self.assertEqual(6, len(bridge_push.recent_decisions(self.journal)))
+        self.pusher.read("frostbyte", "session-1")
+        self.pusher.announce_soon(self.trailing(key="bg:2"))
+        self.assertEqual(0, self.pusher.badge())  # duplicate enqueue cannot undo a read
 
     def test_jwt_is_cached_then_refreshed(self):
         for _ in range(3):

@@ -73,6 +73,7 @@ import bridge_devices
 import bridge_push
 import bridge_push_watch
 import bridge_receipts
+import bridge_dashboard_auth
 from bridge_agent_status import with_phone_turns
 from bridge_process import pid_alive
 import bridge_owner, bridge_manage  # owner PIN/epoch and the managed overlay (stdlib only)
@@ -157,46 +158,14 @@ def env_value(path, key):
     return val  # last one wins, like dotenv
 
 
-def _dashboard_login(key):
-    """One field of Hermes's dashboard login, resolved the way Hermes resolves it: its .env wins over
-    config.yaml, and a blank value there counts as unset."""
-    env = {"username": "USERNAME", "password": "PASSWORD", "password_hash": "PASSWORD_HASH"}[key]
-    value = env_value(HERMES / ".env", "HERMES_DASHBOARD_BASIC_AUTH_" + env)
-    if value:
-        return value
-    try:
-        text = (HERMES / "config.yaml").read_text()
-    except (OSError, UnicodeError):
-        text = ""  # no readable config means no password login, not a dropped connection
-    text = text.rstrip("\n") + "\n"
-    m = re.search(r"^dashboard:\n(?:[ \t]+.*\n)*?[ \t]+basic_auth:\n((?:[ \t]{4,}.*\n)+)", text, re.M)
-    mm = re.search(r"^[ \t]+%s:[ \t]*(.*)$" % key, m.group(1) if m else "", re.M)
-    return mm.group(1).strip().strip('"').strip("'") if mm else ""
-
-
-def basic_auth():
-    """(username, password) the phone signs in with: Hermes's dashboard login. The password is "" when Hermes
-    keeps only its hash (see basic_auth_hash)."""
-    return _dashboard_login("username"), _dashboard_login("password")
-
-
-def basic_auth_hash():
-    """The dashboard password as Hermes stores it when no plain text is kept (`scrypt$n$r$p$salt$digest`).
-    Hermes recommends this form, and a plain-text password makes its dashboard plugin hash at every start
-    (slow enough on a cold boot to cost a gateway start). Password sign-in used to need the plain text."""
-    return _dashboard_login("password_hash")
-
-
 def scrypt_matches(password, encoded):
     """Constant-time check of `password` against Hermes's `scrypt$n$r$p$<salt b64>$<digest b64>`.
     False for anything malformed. Mirrors `_verify_password` in Hermes's plugins/dashboard_auth/basic."""
     try:
-        scheme, n, r, p, salt, digest = str(encoded).split("$")
-        n, r, p = int(n), int(r), int(p)
-        salt, digest = base64.b64decode(salt, validate=True), base64.b64decode(digest, validate=True)
-        # A power of two, and small enough that a mangled config can't ask for gigabytes.
-        if scheme != "scrypt" or n <= 1 or n & (n - 1) or n > 2 ** 17 or not 0 < r <= 16 or not 0 < p <= 4 or not salt or not digest:
+        parameters = bridge_dashboard_auth.hash_parameters(encoded)
+        if not parameters:
             return False
+        n, r, p, salt, digest = parameters
         actual = hashlib.scrypt(str(password).encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=len(digest),
                                 maxmem=2 ** 28)
     except (ValueError, TypeError, OverflowError, MemoryError):
@@ -2530,6 +2499,9 @@ class H(BaseHTTPRequestHandler):
         auth = path in ("/m/pair", "/m/login") or path.startswith("/m/devices")
         scoped = auth or path.startswith(("/m/workspace", "/m/manage", "/m/autoprojects", "/m/local/"))
         cap = 4096 if auth else WS_MAX_BODY if scoped else MAX_BODY
+        if path == "/m/diagnostics/scroll":
+            cap = bridge_diagnostics.MAX_BODY
+            scoped = True
         if n < 0 or n > cap:
             self.close_connection = True
             self.send(413 if n > cap else 400, {"error": "Bad request body."}, close=True)
@@ -3863,7 +3835,7 @@ class H(BaseHTTPRequestHandler):
         self._replied = False
         try:
             return self.route()
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.close_connection = True
         except Exception as error:
             # Where it broke, not just its type: "Unhandled KeyError on GET /m/health" alone (bridge.log, twice
@@ -3895,15 +3867,16 @@ class H(BaseHTTPRequestHandler):
             if time.time() < f["until"]:
                 return self.send(429, {"error": "Too many attempts. Wait a minute."})
         d = self.json_body()
-        user, pw = basic_auth()
-        hashed = "" if pw else basic_auth_hash()  # a plain-text password wins, as it does in Hermes
         given = str(d.get("password", ""))
         with LOGIN_GATE:  # one check at a time: parallel requests can't multiply the guess rate
             with FAILS_LOCK:
                 if time.time() < f["until"]:
                     return self.send(429, {"error": "Too many attempts. Wait a minute."})
-            ok = (bool(user and (pw or hashed)) and hmac.compare_digest(str(d.get("username", "")).encode(), user.encode())
-                  and (hmac.compare_digest(given.encode(), pw.encode()) if pw else scrypt_matches(given, hashed)))
+            auth = bridge_dashboard_auth.credentials(HERMES)
+            user, pw, hashed = auth["username"], auth["password"], auth["password_hash"]
+            username_ok = hmac.compare_digest(str(d.get("username", "")).encode(), user.encode())
+            password_ok = hmac.compare_digest(given.encode(), pw.encode()) if pw else scrypt_matches(given, hashed)
+            ok = bool(user and (pw or hashed)) and username_ok and password_ok
             if not ok:
                 time.sleep(0.6)
                 with FAILS_LOCK:

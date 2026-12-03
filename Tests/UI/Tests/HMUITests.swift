@@ -13,6 +13,47 @@ final class HMUITests: XCTestCase {
 
     private func focused(_ field: XCUIElement) -> Bool { (field.value(forKey: "hasKeyboardFocus") as? Bool) ?? false }
 
+    private func waitUntil(_ description: String, timeout: TimeInterval = 8, _ condition: @escaping () -> Bool) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, description)
+    }
+
+    func testChatsSearchDismissesOutside() {
+        let app = launch(["-HMTab", "0"])
+        let field = app.textFields["Search chats"]
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        XCTAssertTrue(focused(field))
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        waitUntil("tap outside Chats search drops focus") { !self.focused(field) }
+    }
+
+    func testApprovalReplacesOpenThinkingSheet() {
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoLive", "1", "-HMDemoApprovalAfter", "14"])
+        let working = app.buttons["Hermes is working"]
+        XCTAssertTrue(working.waitForExistence(timeout: 20))
+        working.tap()
+        XCTAssertTrue(app.navigationBars["Thinking"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Approve?"].waitForExistence(timeout: 25))
+        let allow = app.buttons["Allow once"]
+        XCTAssertTrue(allow.isHittable)
+        allow.tap()
+        waitUntil("approval was answered") { !app.navigationBars["Approve?"].exists }
+
+    }
+
+    func testTapAtBottomKeepsNewReplyInEagerTail() {
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoLive", "1",
+                          "-HMDemoLong", "70", "-HMDemoFinishAfter", "14"])
+        let question = app.descendants(matching: .any).matching(identifier: "timeline-eager-111").firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 20))
+        XCTAssertTrue(question.isHittable)
+        question.tap()
+        let reply = app.descendants(matching: .any).matching(identifier: "timeline-eager-112").firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 30), "stored reply belongs to the eager stack")
+        XCTAssertTrue(reply.isHittable, "the new message landed on screen")
+    }
+
     func testSearchKeyboardDismiss() {
         let app = launch(["-HMTab", "2"])
         let field = app.textFields["Search projects"]
@@ -21,11 +62,9 @@ final class HMUITests: XCTestCase {
         XCTAssertTrue(focused(field), "field takes focus")
         print("HMLOG keyboard shown:", app.keyboards.firstMatch.waitForExistence(timeout: 3))
         field.tap()  // a tap inside the field keeps it
-        sleep(1)
         XCTAssertTrue(focused(field), "tap inside the field keeps focus")
         app.staticTexts["Projects"].firstMatch.tap()  // empty area above the keyboard
-        sleep(1)
-        XCTAssertFalse(focused(field), "tap outside drops focus")
+        waitUntil("tap outside drops focus") { !self.focused(field) }
         XCTAssertFalse(app.keyboards.firstMatch.exists, "keyboard gone")
         let tab = app.buttons["Settings"].firstMatch
         XCTAssertTrue(tab.isHittable, "tab bar reachable")
@@ -44,8 +83,23 @@ final class HMUITests: XCTestCase {
         XCTAssertTrue(focused(field))
         let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.40))
         from.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
-        sleep(1)
-        XCTAssertFalse(focused(field), "scroll drops focus")
+        waitUntil("scroll drops focus") { !self.focused(field) }
+    }
+
+    func testThinkingStreamKeepsScrolledReadingPosition() {
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoLive", "1", "-HMDemoThinkingStream", "1"])
+        let working = app.buttons["Hermes is working"]
+        XCTAssertTrue(working.waitForExistence(timeout: 20))
+        working.tap()
+        let thinking = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Reading line 1")).firstMatch
+        XCTAssertTrue(thinking.waitForExistence(timeout: 8))
+        let scroll = app.scrollViews["thinking-sheet"]
+        scroll.swipeUp(velocity: .slow)
+        scroll.swipeDown(velocity: .slow)
+        let before = thinking.frame.minY
+        let initial = thinking.label
+        waitUntil("new reasoning streamed into the sheet", timeout: 12) { thinking.label != initial }
+        XCTAssertEqual(thinking.frame.minY, before, accuracy: 12, "new thinking preserves the reader's place")
     }
 
     func testThinkingSheetSurvivesStatusChange() {
@@ -55,8 +109,8 @@ final class HMUITests: XCTestCase {
         working.tap()
         let sheet = app.navigationBars["Thinking"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 5), "sheet opens")
-        sleep(20)  // the run completes; the working row goes away
-        print("HMLOG working row still present:", working.exists)
+        waitUntil("working row disappears on completion", timeout: 25) { !working.exists }
+
         XCTAssertTrue(sheet.exists, "sheet stays open after the working row is gone")
     }
 }

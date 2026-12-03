@@ -33,6 +33,14 @@ class InlineMedia(unittest.TestCase):
         self.assertEqual(kinds, ["text", "media", "text", "media", "text"])
         self.assertEqual([p["media"] for p in row["content_parts"] if "media" in p], [0, 1])
 
+    def test_final_marker_is_removed_from_inline_media_parts(self):
+        row = self.row("Look here.\nMEDIA:%s\nNO_REPLY" % self.a)
+        self.assertNotIn("NO_REPLY", str(row))
+        self.assertEqual([{"text": "Look here."}, {"media": 0}], row["content_parts"])
+        preceding = self.row("[SILENT]\nMEDIA:%s" % self.a)
+        self.assertEqual([{"media": 0}], preceding["content_parts"])
+        self.assertNotIn("[SILENT]", str(preceding))
+
     def test_emphasis_and_quotes(self):
         row = self.row('Here: **MEDIA:"%s"**' % self.a)
         self.assertEqual(len(row["media"]), 1)

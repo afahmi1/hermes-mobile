@@ -41,6 +41,9 @@ class Markers(unittest.TestCase):
     def test_a_token_closing_a_real_reply_is_dropped(self):
         self.assertEqual("Here is the answer.", silence.strip_trailing("Here is the answer.\n\nNO_REPLY"))
         self.assertEqual("Done.\nAll green.", silence.strip_trailing("Done.\nAll green.\n`[SILENT]`\n"))
+        self.assertEqual("    code", silence.strip_trailing("    code\nNO_REPLY\n\u2060"))
+        self.assertEqual("Done.", silence.strip_trailing("Done.\n[SI\u200bLENT]"))
+        self.assertFalse(silence.is_silent("\u200b", autonomous=True))
         self.assertEqual("[SILENT]", silence.strip_trailing("[SILENT]"))
         for kept in ("The flag is NO_REPLY in config.", "The build is\nsilent.", "Did they answer?\nNo reply."):
             self.assertEqual(kept, silence.strip_trailing(kept))

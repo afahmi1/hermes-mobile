@@ -764,6 +764,15 @@ def project_timeline_message(message, roots=None, assistant_roots=()):
                 "role": role, "tool_name": message["tool_name"], "ok": not _failed_result(body)}
     shown, media = _refs(body, roots, bare=role == "assistant")
     parts, shown = content_parts(shown)
+    if role == "assistant" and parts:
+        # The closing text may precede an image. Preserve the image and all earlier prose.
+        last_text = next((i for i in reversed(range(len(parts))) if "text" in parts[i]), None)
+        if last_text is not None:
+            tail = parts[last_text]["text"]
+            if bridge_silence.is_silent(tail):
+                parts.pop(last_text)
+            else:
+                parts[last_text]["text"] = bridge_silence.strip_trailing(tail)
     row = {k: message[k] for k in ("id", "timestamp") if k in message}
     if media:
         row["media"] = media

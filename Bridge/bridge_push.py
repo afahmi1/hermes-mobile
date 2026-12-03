@@ -13,7 +13,7 @@ reason, so "why didn't I get it" has an answer in bridge.log and in STATE_DIR/pu
 - Anything else pushes. The app's foreground report expires FOREGROUND_TTL seconds after its last heartbeat,
   so an app that was suspended, killed or lost its network can never hold notifications back for long.
 
-Configuration comes from the environment and is optional. Without a key, push is a silent no-op:
+Configuration comes from the environment and is optional. Without a key, events go to the local feed:
 
     HERMES_MOBILE_APNS_KEY_PATH  path to the AuthKey_XXXX.p8 from Apple Developer > Keys
     HERMES_MOBILE_APNS_KEY_ID    the key's 10-character ID
@@ -51,7 +51,6 @@ JWT_MIN_INTERVAL = 20 * 60  # ...and answers TooManyProviderTokenUpdates to a ne
 # A report older than this no longer counts: the app was suspended or killed without saying so.
 FOREGROUND_TTL = 10  # legacy clients only; new iPhones decide at presentation time
 LOCAL_TTL = 120  # only for an active app or one still in its background grace period
-RETRY_DELAYS = (1, 2, 4)
 
 
 def _transient(status, reason):
@@ -90,7 +89,7 @@ TEST_COPY = ("{bot}", "Push notifications from your Mac work.")
 # A reply or a finished background task that lands this soon after the same phone was last buzzed for the same chat
 # arrives without a sound or a screen wake: a reply and the background result that trails it seconds later should
 # buzz once, not twice. It is only for trailing news. Anything the person may be waiting on always sounds:
-# approvals, questions and failures, the answer to a message they sent after the last buzz, and the first alert
+# approvals, questions and failures, the answer to a message they sent, and the first alert
 # after they opened or wrote in the chat (Pusher.heard).
 FOLLOW_UP_QUIET = 90
 QUIET_KINDS = ("reply", "task")
@@ -338,9 +337,9 @@ class Pusher:
     def __init__(self, devices, config=lambda: Config.from_env(), title=lambda profile: profile,
                  send=curl_send, sign=sign_es256, clock=time.time, log=lambda message: None, inline=False,
                  status=None, journal=None, chat_title=lambda profile, session: None,
-                 resolve=lambda profile, session: session, live_turns=lambda: (), sleep=time.sleep):
+                 resolve=lambda profile, session: session, live_turns=lambda: ()):
         self.devices, self.config, self.title = devices, config, title
-        self.send, self.sign, self.clock, self.log, self.sleep = send, sign, clock, log, sleep
+        self.send, self.sign, self.clock, self.log = send, sign, clock, log
         self.chat_title, self.resolve, self.live_turns = chat_title, resolve, live_turns
         self.inline = inline  # tests run the send on the calling thread
         self.status = Path(status) if status else None
@@ -466,15 +465,57 @@ class Pusher:
         now = self.clock()
         payload = {name: getattr(alert, name) for name in
                    ("kind", "profile", "session", "chat", "title", "subtitle", "body", "key", "origin", "asked_at")}
-        self.devices.queue_push(json.dumps([alert.profile, alert.session, alert.key]), json.dumps(payload), remote,
-                                now, now + (EXPIRY[alert.kind] if remote else LOCAL_TTL))
+        identity = json.dumps([alert.profile, alert.session, alert.key])
         if remote:
+            self.devices.queue_push(identity, json.dumps(payload), True, now, now + EXPIRY[alert.kind])
             self.resume_pending()
+            return
+        plans = []
+        reading = False
+        for grant in self.devices.active():
+            device = grant["id"]
+            here, visible = self.here(device, now)
+            reading |= here and visible == alert.chat
+            allowed, reason = decide(alert, self.devices.push_prefs(device), here, None)
+            plans.append((device, allowed, reason, here and visible == alert.chat))
+        with self.lock:
+            quiet = {device: self._quiet_since(alert, self.last_sound.get((alert.chat, device)), now)
+                     for device, allowed, _, _ in plans if allowed}
+            payload["local_targets"] = quiet
+            unread = alert.chat if quiet and not reading else None
+            if not self.devices.queue_push(identity, json.dumps(payload), False, now, now + LOCAL_TTL, unread):
+                return
+            for device, allowed, _, visible in plans:
+                if allowed and not visible and not quiet[device]:
+                    self.last_sound[(alert.chat, device)] = now
+            self._prune_sounds(now)
+        for device, allowed, reason, _ in plans:
+            if allowed:
+                reason = "local feed, quietly" if quiet[device] else "local feed"
+            self._decided(alert, {"device_id": device}, "available" if allowed else "suppressed", reason)
+        if not plans:
+            self._decided(alert, None, "skipped", "no phone is paired")
 
     def local_events(self, device, after):
         cursor, events = self.devices.local_pushes(after, self.clock())
         prefs = self.devices.push_prefs(device)
-        return cursor, [event for event in events if prefs.get(KIND_CATEGORY[event["kind"]]) is not False]
+        result = []
+        for event in events:
+            targets = event.pop("local_targets", None)  # older queued events predate per-device decisions
+            if prefs.get(KIND_CATEGORY[event["kind"]]) is False or (targets is not None and device not in targets):
+                continue
+            event["quiet"] = bool(targets and targets.get(device))
+            result.append(event)
+        return cursor, result
+
+    @staticmethod
+    def _quiet_since(alert, last, now):
+        return (alert.asked_at is None and alert.kind in QUIET_KINDS and last is not None
+                and 0 <= now - last < FOLLOW_UP_QUIET)
+
+    def _prune_sounds(self, now):
+        if len(self.last_sound) > 500:
+            self.last_sound = {k: v for k, v in self.last_sound.items() if now - v < FOLLOW_UP_QUIET}
 
     def resume_pending(self):
         if self.config() is None:
@@ -497,10 +538,17 @@ class Pusher:
             attempts = data.pop("attempts", 0)
             only = data.pop("targets", None)
             retry = []
-            self.announce(Alert(**data), only=only, retry=retry, deadline=expires)
-            if retry:
-                data.update(attempts=attempts + 1, targets=retry)
-                self.devices.defer_push(seq, json.dumps(data), self.clock() + min(60 * (2 ** min(attempts, 4)), 900))
+            try:
+                self.announce(Alert(**data), only=only, retry=retry, deadline=expires)
+            except Exception as exc:
+                # Planning failed before we know which phones to try. Preserve the original target set.
+                self.log("push deferred: %s" % type(exc).__name__)
+                retry = only
+            if retry is None or retry:
+                data["attempts"] = attempts + 1
+                if retry is not None:
+                    data["targets"] = retry
+                self.devices.defer_push(seq, json.dumps(data), self.clock() + min(2 ** min(attempts, 10), 900))
             else:
                 self.devices.settle_push(seq)
         finally:
@@ -508,11 +556,13 @@ class Pusher:
                 self.queued.discard(seq)
 
     def announce(self, alert, only=None, retry=None, deadline=None):
-        """Decide for every registered phone, send where it should go, and log each outcome. Never raises.
-        Returns [(device id, outcome, reason)]."""
+        """Return [(device id, outcome, reason)]. Queued delivery collects failed targets in retry;
+        a failure before targets are known propagates so the queue can reschedule the original scope."""
         try:
             config = self.config()
             if config is None:
+                if retry is not None:
+                    raise RuntimeError("APNs configuration unavailable")
                 return []
             if alert.silent:
                 self._decided(alert, None, "skipped", "Hermes chose not to reply")
@@ -540,8 +590,7 @@ class Pusher:
             else:
                 badge = None
             with self.lock:
-                if len(self.last_sound) > 500:
-                    self.last_sound = {k: v for k, v in self.last_sound.items() if now - v < FOLLOW_UP_QUIET}
+                self._prune_sounds(now)
                 sounded = dict(self.last_sound)
             out = []
             for row, ok, why in plan:
@@ -552,10 +601,15 @@ class Pusher:
                 # Quiet only for trailing news on this phone (see FOLLOW_UP_QUIET). A retry (`only`) of an alert
                 # that never arrived keeps its sound: the person hasn't heard it yet.
                 last = sounded.get((alert.chat, row["device_id"]))
-                quiet = (only is None and alert.kind in QUIET_KINDS and last is not None
-                         and 0 <= now - last < FOLLOW_UP_QUIET
-                         and (alert.asked_at is None or alert.asked_at <= last))
-                status, reason, dropped, env = self._send(config, row, alert, badge, quiet, deadline=deadline)
+                quiet = only is None and self._quiet_since(alert, last, now)
+                try:
+                    status, reason, dropped, env = self._send(config, row, alert, badge, quiet, deadline=deadline)
+                except Exception as exc:
+                    if retry is None:
+                        raise
+                    retry.append(row["device_id"])
+                    self.log("push deferred for device: %s" % type(exc).__name__)
+                    continue
                 if retry is not None and _transient(status, reason):
                     retry.append(row["device_id"])
                 if status == 200 and not quiet:
@@ -569,6 +623,8 @@ class Pusher:
                 out.append((row["device_id"], outcome, reason))
             return out
         except Exception as exc:
+            if retry is not None:
+                raise
             self.log("push failed: %s" % type(exc).__name__)
             return []
 
@@ -618,14 +674,10 @@ class Pusher:
         deadline = deadline if deadline is not None else self.clock() + expires
 
         def post(where):
-            for delay in (*RETRY_DELAYS, None):
-                remaining = deadline - self.clock()
-                if remaining <= 0:
-                    return 0, "expired"
-                status, reason = self._post(config, where, row, collapse, bearer, body, topic, remaining)
-                if delay is None or not _transient(status, reason) or remaining <= delay:
-                    return status, reason
-                self.sleep(delay)
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return 0, "expired"
+            return self._post(config, where, row, collapse, bearer, body, topic, remaining)
 
         status, reason = post(env)
         if status == 400 and reason == "BadDeviceToken" and config.host is None:

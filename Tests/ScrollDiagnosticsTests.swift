@@ -3,11 +3,13 @@ import Foundation
 /// Scroll diagnostics count what a real phone did: gestures, app-made scrolls by reason, scrolls that fought a
 /// finger, unexplained jumps while reading, and how far the reader's row drifted before it was put back.
 @MainActor
-func runScrollDiagnostics() {
+func runScrollDiagnostics() throws {
     func check(_ ok: Bool, _ what: String) { precondition(ok, what) }
-    let d = ScrollDiagnostics(sharing: true)
-    var now = Date(timeIntervalSince1970: 1_000)
+    var eligible = true
+    let d = ScrollDiagnostics(sharing: true, eligible: { eligible })
+    var now = Date().addingTimeInterval(5)
     d.clock = { now }
+    d.reset()
     check(d.take() == nil, "nothing counted: no report")
 
     d.visit()
@@ -32,7 +34,10 @@ func runScrollDiagnostics() {
 
     for drift in [0.5, -1.9, 5, -40, 250] { d.restored(drift: drift) }
     check(d.pending.restore == [2, 1, 1, 1], "drift buckets: \(d.pending.restore)")
-    d.hitches(4.567)
+    d.hitches(9, measuredSince: now.addingTimeInterval(-60))
+    check(d.pending.hitchRatio == nil, "discard aggregate metrics that include a previous gateway or demo")
+    d.hitches(4.567, measuredSince: now)
+    for bad in [Double.nan, .infinity, -.infinity, -1, 1001] { d.hitches(bad, measuredSince: now) }
 
     let report = d.take()!
     check(d.take() == nil, "taking a report clears it")
@@ -65,14 +70,57 @@ func runScrollDiagnostics() {
     d.gesture()
     d.sharing = false
     check(d.pending.isEmpty && d.nextToSend() == nil, "turning sharing off drops what was counted")
-    d.visit(); d.gesture(); d.moved(.land, touching: true); d.restored(drift: 50); d.anchorLost(); d.hitches(9)
+    d.visit(); d.gesture(); d.moved(.land, touching: true); d.restored(drift: 50); d.anchorLost(); d.hitches(9, measuredSince: now)
     d.step(offsetChange: 500, reading: true, touching: false)
     check(d.pending.isEmpty, "nothing is counted while sharing is off")
+    d.sharing = true
+    d.gesture()
+    _ = d.nextToSend()
+    d.visit()
+    d.reset()
+    check(d.pending.isEmpty && d.unconfirmed == nil && d.lastMove == .distantPast, "gateway transition drops reports and gesture state")
+    eligible = false
+    d.visit(); d.gesture(); d.anchorLost(); d.moved(.jump, touching: true); d.restored(drift: 30)
+    d.hitches(5, measuredSince: now)
+    d.step(offsetChange: 500, reading: true, touching: false)
+    check(d.pending.isEmpty && d.nextToSend() == nil, "sample and signed-out sessions cannot collect")
+    #if !DEBUG
+    check(!ScrollDiagnostics.onByDefault, "all release distributions default to off")
+    #endif
+    let suite = "diagnostics-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var credentials = [String: String]()
+    let accounts = SavedGateways(defaults: defaults, read: { credentials[$0] },
+                                write: { credentials[$0] = $1; return true },
+                                remove: { credentials.removeValue(forKey: $0); return true })
+    let app = AppModel(accounts: accounts)
+    let real = ScrollDiagnostics.shared
+    real.sharing = true
+    let first = GatewayLogin(server: URL(string: "https://diagnostics-a.invalid")!, token: "test")
+    let second = GatewayLogin(server: URL(string: "https://diagnostics-b.invalid")!, token: "test")
+    try app.connect(first)
+    real.visit()
+    check(real.nextToSend() != nil, "first gateway has a report")
+    try app.connect(second)
+    check(real.nextToSend() == nil, "second gateway does not inherit first gateway measurements")
+    real.gesture()
+    try app.switchGateway(first.server)
+    check(real.nextToSend() == nil, "switching saved gateways clears counts")
+    app.enterSample()
+    real.visit()
+    check(real.pending.isEmpty, "production counters ignore sample mode")
+    app.leaveSample()
+    real.visit()
+    app.signOut()
+    real.gesture()
+    check(real.pending.isEmpty && real.unconfirmed == nil, "signing out discards counts and stops counting")
+
     UserDefaults.standard.removeObject(forKey: ScrollDiagnostics.defaultsKey)
     print("ScrollDiagnostics: all checks passed")
 }
 
 @main
 enum ScrollDiagnosticsTests {
-    static func main() async { await runScrollDiagnostics() }
+    @MainActor static func main() throws { try runScrollDiagnostics() }
 }

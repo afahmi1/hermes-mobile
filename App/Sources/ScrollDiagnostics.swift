@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Counts how the chat list moved on a real phone, so scroll feel can be judged from evidence instead of one
 /// screen recording. Nothing here holds chat text, row ids or chat names: only counts, a size histogram, the app
@@ -6,7 +7,7 @@ import Foundation
 ///
 /// The report goes to the signed-in gateway (your own Mac, `POST /m/diagnostics/scroll`, bridge `diagnostics_v1`)
 /// and nowhere else, only while "Share scroll diagnostics with your Mac" is on in Settings. It is on by default
-/// for TestFlight and development builds and off for App Store installs. Read it on the Mac with
+/// for Debug builds and off for all Release builds. Read it on the Mac with
 /// `python3 Bridge/bridge_diagnostics.py`.
 ///
 /// What the counts mean:
@@ -22,6 +23,7 @@ import Foundation
 ///   the place had to be taken again from whatever was on screen.
 /// Nothing is counted while sharing is off.
 @MainActor
+@Observable
 final class ScrollDiagnostics {
     static let shared = ScrollDiagnostics()
 
@@ -44,17 +46,6 @@ final class ScrollDiagnostics {
             visits == 0 && gestures == 0 && moves.isEmpty && fights == 0 && jumps == 0 && lost == 0
                 && restore.allSatisfy { $0 == 0 }
                 && hitchRatio == nil
-        }
-
-        mutating func merge(_ other: Report) {
-            visits += other.visits
-            gestures += other.gestures
-            for (move, n) in other.moves { moves[move, default: 0] += n }
-            fights += other.fights
-            jumps += other.jumps
-            lost += other.lost
-            restore = zip(restore, other.restore).map(+)
-            hitchRatio = other.hitchRatio ?? hitchRatio
         }
 
         /// The JSON body the bridge stores (Bridge/bridge_diagnostics.py validates the same keys).
@@ -84,58 +75,74 @@ final class ScrollDiagnostics {
         }
     }
 
-    private(set) var pending = Report()
-    private(set) var lastMove = Date.distantPast
-    var clock: () -> Date = Date.init
+    @ObservationIgnored private(set) var pending = Report()
+    @ObservationIgnored private(set) var lastMove = Date.distantPast
+    @ObservationIgnored var clock: () -> Date = Date.init
     /// A report that was sent without hearing back, kept whole with its id so the next try is the same report.
-    private(set) var unconfirmed: (id: String, report: Report)?
+    @ObservationIgnored private(set) var unconfirmed: (id: String, report: Report)?
+
+    private let eligible: () -> Bool
+    @ObservationIgnored private var periodStart = Date()
+
+    private var collecting: Bool { sharing && eligible() }
+
+    func reset() {
+        pending = Report()
+        unconfirmed = nil
+        lastMove = .distantPast
+        periodStart = clock()
+    }
 
     /// Whether anything is counted and sent (Settings). Turning it off drops what was counted.
     var sharing: Bool {
         didSet {
             UserDefaults.standard.set(sharing, forKey: Self.defaultsKey)
-            if !sharing { pending = Report(); unconfirmed = nil }
+            if sharing != oldValue { reset() }
         }
     }
 
-    init(sharing: Bool? = nil) {
+    init(sharing: Bool? = nil, eligible: @escaping () -> Bool = { !DemoMode.isOn && API.shared.isSignedIn }) {
+        self.eligible = eligible
         self.sharing = sharing ?? (UserDefaults.standard.object(forKey: Self.defaultsKey) as? Bool ?? Self.onByDefault)
     }
 
-    /// TestFlight and development builds share by default; an App Store install asks first.
+    /// All distribution builds require explicit opt-in, including TestFlight.
     static var onByDefault: Bool {
         #if DEBUG
         return true
         #else
-        return Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
+        return false
         #endif
     }
 
-    func visit() { if sharing { pending.visits += 1 } }
-    func gesture() { if sharing { pending.gestures += 1 } }
-    func anchorLost() { if sharing { pending.lost += 1 } }
+    func visit() { if collecting { pending.visits += 1 } }
+    func gesture() { if collecting { pending.gestures += 1 } }
+    func anchorLost() { if collecting { pending.lost += 1 } }
 
     /// The app scrolled the list itself. `touching`: a finger or a flick was moving it at the time.
     func moved(_ move: Move, touching: Bool) {
+        guard collecting else { return }
         lastMove = clock()
-        guard sharing else { return }
         pending.moves[move, default: 0] += 1
         if touching { pending.fights += 1 }
     }
 
     /// The reader's row had drifted `drift` points when it was put back.
     func restored(drift: Double) {
-        if sharing { pending.restore[Self.bucket(drift)] += 1 }
+        if collecting { pending.restore[Self.bucket(drift)] += 1 }
     }
 
     /// One geometry step while reading. Counts a jump when nothing explains a big offset change.
     func step(offsetChange: Double, reading: Bool, touching: Bool) {
-        guard sharing, reading, !touching, abs(offsetChange) > Self.jumpPoints,
-              clock().timeIntervalSince(lastMove) > Self.explainWindow else { return }
+        guard reading, !touching, abs(offsetChange) > Self.jumpPoints,
+              clock().timeIntervalSince(lastMove) > Self.explainWindow, collecting else { return }
         pending.jumps += 1
     }
 
-    func hitches(_ ratio: Double) { if sharing { pending.hitchRatio = ratio } }
+    func hitches(_ ratio: Double, measuredSince start: Date) {
+        guard collecting, start >= periodStart, ratio.isFinite, (0...1000).contains(ratio) else { return }
+        pending.hitchRatio = ratio
+    }
 
     /// Everything counted since the last report, cleared. Nil when there is nothing to say.
     func take() -> Report? {
@@ -147,7 +154,7 @@ final class ScrollDiagnostics {
     /// The next report to send: the one still waiting for its answer (same id, so the Mac counts it once), or a
     /// new one from what was counted since. Nil when sharing is off or there is nothing to say.
     func nextToSend(newID: () -> String = { UUID().uuidString }) -> (id: String, report: Report)? {
-        guard sharing else { return nil }
+        guard collecting else { return nil }
         if let unconfirmed { return unconfirmed }
         guard let report = take() else { return nil }
         unconfirmed = (newID(), report)
@@ -169,7 +176,7 @@ extension ScrollDiagnostics {
     /// Sends what was counted to the signed-in gateway, if sharing is on and the bridge stores reports. Called
     /// when the app leaves the foreground.
     func flush() {
-        guard !DemoMode.isOn, let (id, report) = nextToSend() else { return }
+        guard let (id, report) = nextToSend() else { return }
         let api = API.shared
         let info = Bundle.main.infoDictionary
         let body = report.body(id: id, version: info?["CFBundleShortVersionString"] as? String ?? "?",
@@ -186,7 +193,7 @@ extension ScrollDiagnostics {
         Task {
             defer { finish() }
             // Only an answer from the bridge decides. A failed request keeps the report for the next try.
-            guard let caps = try? await api.capabilities() else { return }
+            guard let caps = try? await api.capabilities(), collecting, unconfirmed?.id == id else { return }
             guard caps.features.contains("diagnostics_v1") else {
                 return settled(id)  // an older bridge: drop it rather than grow a backlog it can never take
             }
@@ -212,9 +219,10 @@ final class ScrollHitchSubscriber: NSObject, MXMetricManagerSubscriber {
     func start() { MXMetricManager.shared.add(self) }
 
     func didReceive(_ payloads: [MXMetricPayload]) {
-        let ratios = payloads.compactMap { $0.animationMetrics?.scrollHitchTimeRatio.value }
-        guard let latest = ratios.last else { return }
-        Task { @MainActor in ScrollDiagnostics.shared.hitches(latest) }
+        guard let latest = payloads.last(where: { $0.animationMetrics != nil }),
+              let ratio = latest.animationMetrics?.scrollHitchTimeRatio.value else { return }
+        let start = latest.timeStampBegin
+        Task { @MainActor in ScrollDiagnostics.shared.hitches(ratio, measuredSince: start) }
     }
 }
 #endif

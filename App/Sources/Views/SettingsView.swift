@@ -210,13 +210,12 @@ private struct DraftsSection: View {
 /// Scroll diagnostics: counts of how the chat list moved, sent only to the signed-in Mac (`ScrollDiagnostics`).
 private struct DiagnosticsSection: View {
     @Environment(AppModel.self) private var app
-    @State private var sharing = ScrollDiagnostics.shared.sharing
+    @Bindable private var diagnostics = ScrollDiagnostics.shared
 
     var body: some View {
         if app.signedIn && !DemoMode.isOn {
             Section {
-                Toggle("Share scroll diagnostics with your Mac", isOn: $sharing)
-                    .onChange(of: sharing) { _, on in ScrollDiagnostics.shared.sharing = on }
+                Toggle("Share scroll diagnostics with your Mac", isOn: $diagnostics.sharing)
                     .accessibilityIdentifier("settings.scrollDiagnostics")
             } header: { HMHeader("Diagnostics") } footer: {
                 Text("Counts of how chats scrolled and how smooth iOS measured it, sent only to your Mac when you leave the app. No messages, chat names or other content. Nothing is counted while this is off.")

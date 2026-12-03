@@ -875,11 +875,12 @@ final class API: @unchecked Sendable {
 
     /// Why "Make a project" could not finish. Fixed wording; the bridge's error text and codes stay on the Mac.
     enum AutoProjectFailure: Error, Equatable {
-        case signedOut, unavailable, draftFailed, failed, malformed
+        case signedOut, unavailable, draftFailed, noChats, failed, malformed
         var message: String {
             switch self {
             case .signedOut: "Your session ended. Sign in to Hermes again."
             case .unavailable: "This Mac doesn't support auto-projects yet. Update the bridge, then try again."
+            case .noChats: "Add a chat to this project before refreshing it."
             case .draftFailed: "Hermes couldn't draft this project right now. Try again in a minute."
             case .failed: "Making the project failed on your Mac. Try again."
             case .malformed: "The Mac sent something this app couldn't read."
@@ -888,6 +889,7 @@ final class API: @unchecked Sendable {
         static func from(status: Int, code: String?) -> AutoProjectFailure {
             if status == 401 { return .signedOut }
             if code == "unavailable" || status == 503 { return .unavailable }
+            if code == "no_chats" { return .noChats }
             if code == "draft_failed" { return .draftFailed }
             return .failed
         }
@@ -931,8 +933,7 @@ final class API: @unchecked Sendable {
                 guard let result = job.result else { throw AutoProjectFailure.malformed }
                 return result
             case "failed":
-                if job.code == "draft_failed" { throw AutoProjectFailure.draftFailed }
-                throw AutoProjectFailure.failed
+                throw AutoProjectFailure.from(status: 200, code: job.code)
             default:
                 try await Task.sleep(for: .seconds(1))
             }

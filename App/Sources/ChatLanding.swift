@@ -154,3 +154,49 @@ enum TimelineFollow: Equatable {
         }
     }
 }
+
+/// The eager group's first row stays in the same stack while someone reads history. Look up its ID only
+/// when prepending or replacing rows invalidates the cached index. Recover a replaced ID relative to the end.
+final class HeldEagerTail {
+    private var id: String
+    private var index: Int
+    private var fromEnd: Int
+
+    init<Row: Identifiable>(items: [Row], start: Int) where Row.ID == String {
+        index = start
+        id = items[start].id
+        fromEnd = items.count - start
+    }
+
+    func start<Row: Identifiable>(in items: [Row]) -> Int where Row.ID == String {
+        guard !items.isEmpty else { return 0 }
+        if !items.indices.contains(index) || items[index].id != id {
+            index = items.firstIndex { $0.id == id } ?? max(0, items.count - fromEnd)
+            id = items[index].id
+        }
+        fromEnd = items.count - index
+        return index
+    }
+}
+
+/// Follow growth only when the reader was at the end before the new text arrived.
+struct ThinkingReadingPosition {
+    struct Viewport: Equatable {
+        let offset: CGFloat
+        let content: CGFloat
+        let height: CGFloat
+    }
+    private var previous: Viewport?
+    private var atEnd = false
+
+    mutating func update(_ view: Viewport) -> Bool {
+        defer { previous = view }
+        let gap = view.content - view.offset - view.height
+        if gap > 12, atEnd, let previous, view.content > previous.content,
+           abs(view.offset - previous.offset) < 1 {
+            return true
+        }
+        atEnd = gap <= 12
+        return false
+    }
+}

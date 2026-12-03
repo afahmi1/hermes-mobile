@@ -1,12 +1,12 @@
 # Prometheus privacy policy
 
-Last updated: December 2, 2026
+Last updated: December 3, 2026
 
 Prometheus is an iPhone app for talking to Hermes Agent, an AI agent you run on your own computer. This policy explains what the app does with your information.
 
 ## The short version
 
-- Prometheus has no servers of its own. It collects no analytics, no advertising data and no tracking data.
+- Prometheus has no servers of its own. We collect no analytics, advertising data or tracking data. Optional scroll diagnostics go to your own gateway.
 - The app talks only to the Hermes gateway you sign in to, usually your own Mac or PC.
 - Your Hermes sends your messages to the AI model provider you chose in Hermes (for example Anthropic, OpenAI, DeepSeek or a local model). That provider's own privacy policy covers what it does with them.
 
@@ -25,14 +25,14 @@ Your Hermes gateway then decides what to send to AI model providers. That is set
 
 ## Scroll diagnostics
 
-While "Share scroll diagnostics with your Mac" is on (Settings > Diagnostics), Prometheus sends your gateway a small report each time you leave the app. The setting is on by default in TestFlight builds and off in App Store installs, and you can change it at any time. Nothing is counted while it is off, and turning it off discards anything counted and not yet sent.
+Scroll diagnostics are off by default in TestFlight and App Store builds. You can turn on “Share scroll diagnostics with your Mac” in Settings > Diagnostics. While sharing is on, leaving the foreground lets the app send a pending report to the signed-in gateway. Demo Mode collects and sends no scroll diagnostics. Turning sharing off, signing out or switching gateways discards any unsent measurements.
 
 A report holds:
 
 - how many chats you opened and how many times you scrolled one
 - how often the app moved the list itself and why, how often the list jumped or lost your place, and by how many points
 - the app version and build, the iPhone model family (for example iPhone17,1) and the iOS version
-- iOS's own scroll-smoothness figure
+- iOS's own scroll-smoothness figure, when available
 - a random id for the report itself, so one that is sent twice is counted once
 
 It contains no messages, chat names or other content, and nothing that identifies you or your phone. Your gateway keeps each report with the time it arrived. Reports go only to your gateway, never to us or anyone else.

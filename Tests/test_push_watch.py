@@ -95,11 +95,29 @@ class Watching(unittest.TestCase):
 
     def test_two_finished_turns_in_one_scan_are_both_announced(self):
         self.hermes.say("chat", "user", "First task")
-        self.hermes.say("chat", "assistant", "First reply.", "stop")
+        self.hermes.say("chat", "assistant", "First reply.", "verification_required")
         self.hermes.say("chat", "user", "Second task")
         self.hermes.say("chat", "assistant", "Second reply.", "stop")
         self.later(watch.QUIET + 1)
         self.assertEqual(["First reply.", "Second reply."], [body for _, _, body in self.bodies()])
+
+    def test_requested_desktop_reply_survives_background_buzz_and_restart(self):
+        self.hermes.session("work", source="desktop", title="Work")
+        self.hermes.say("work", "user", "What is the result?")
+        self.later()
+        self.watcher = self.make()
+        self.hermes.say("work", "user", "Background result is ready.", kind="process_complete")
+        self.hermes.say("work", "assistant", "Background task finished.", "stop")
+        self.later(watch.QUIET + 1)
+        self.hermes.say("work", "assistant", "Here is your result.", "stop")
+        self.later()
+        self.watcher = self.make()  # the final-looking row is still waiting out its quiet period
+        self.later(watch.QUIET)
+        self.hermes.say("work", "assistant", "Unsolicited update.", "stop")
+        self.later(watch.QUIET + 1)
+        self.assertEqual(["task", "reply", "reply"], [s["kind"] for s in self.sent])
+        self.assertEqual(["default", "default", None], [s["aps"].get("sound") for s in self.sent])
+        self.assertNotIn("What is the result?", self.state.read_text())
 
     def test_desktop_reply_on_another_profile_is_announced(self):
         home = Path(self.dir.name) / "bot"
