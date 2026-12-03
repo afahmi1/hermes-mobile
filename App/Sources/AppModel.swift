@@ -442,6 +442,7 @@ final class AppModel {
 
     private func forgetExpiredLogin() {
         guard let server = API.shared.baseURL else { return }
+        if let account = API.shared.accountID { RelayRegistration.shared.signOut(account) }
         if accounts.credential(server)?.token == API.shared.token { _ = accounts.forget(server) }
         accounts.defaults.set(server.absoluteString, forKey: "server")
         // Keep device-protected writing in its original grant scope after involuntary sign-out.
@@ -469,6 +470,7 @@ final class AppModel {
     func forgetGateway(_ url: URL) async {
         guard let login = accounts.credential(url), login.server != API.shared.baseURL else { return }
         let account = API.accountID(for: login)
+        RelayRegistration.shared.signOut(account)
         _ = accounts.forget(login.server)
         savedGateways = accounts.servers
         // Unsent drafts stay on this phone, keyed by the gateway, and come back on the next sign-in to it.

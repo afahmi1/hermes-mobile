@@ -12,7 +12,7 @@ From the repository root, run:
     python3 Relay/tests/roundtrip.py
     python3 Relay/tests/wrangler_e2e.py
 
-The Python checks use cryptography. The cross-language fixture requires Swift with CryptoKit. The local integration check requires Wrangler 4 and starts two local Workers using temporary signing material. The test stub is absent from the production configuration.
+The Python checks use cryptography. The cross-language fixture requires Swift with CryptoKit. The local integration check requires Wrangler 4 and starts two local Workers using temporary signing material. It seals a preview with the Python bridge code and decrypts the exact bytes received by the APNs stub with the Swift extension code. The test stub is absent from the production configuration.
 
 ## First deployment checklist
 

@@ -1,8 +1,47 @@
 """Seal an APNs payload for the phone before it leaves the paired bridge."""
 import base64
+import hashlib
 import json
+import re
+from dataclasses import dataclass
 import os
 import urllib.request
+
+
+# Set the default after the first authorized production verification.
+DEFAULT_URL = ""
+SETTING = "HERMES_MOBILE_PUSH_RELAY"
+
+
+@dataclass(frozen=True)
+class RelayConfig:
+    url: str
+
+
+def configured(env):
+    url = env.get(SETTING, DEFAULT_URL).strip().rstrip("/")
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]{1,5})?", url):
+        return None
+    try:
+        from cryptography.hazmat.primitives.asymmetric import x25519
+    except ImportError:
+        return None
+    return RelayConfig(url)
+
+
+def valid_registration(value, token, environment):
+    if not isinstance(value, dict) or set(value) != {"id", "send", "publicKey"}:
+        return False
+    expected = hashlib.sha256((environment + "/" + token).encode()).hexdigest()
+    if value["id"] != expected or not isinstance(value["send"], str) or not re.fullmatch(r"[0-9a-f-]{72}", value["send"]):
+        return False
+    try:
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+        public = X25519PublicKey.from_public_bytes(base64.b64decode(value["publicKey"], validate=True))
+        X25519PrivateKey.generate().exchange(public)
+        return True
+    except (TypeError, ValueError, ImportError):
+        return False
 
 
 def seal(payload, public_key):

@@ -6,16 +6,20 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
 
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.asymmetric import ec, utils, x25519
 from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption, PublicFormat
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root.parent / "Bridge"))
+from bridge_push_relay import seal
+
 with tempfile.TemporaryDirectory() as folder:
     tmp = Path(folder)
     config = json.loads((root/"wrangler.jsonc").read_text())
@@ -29,7 +33,7 @@ export default {async fetch(request) {
  const body = await request.json();
  if (!request.headers.get('authorization')?.startsWith('bearer ')) return new Response(null,{status:403});
  if (body.relayChallenge) console.log('TEST_PROOF '+body.relayChallenge);
- if (body.sealed && body.aps['mutable-content'] === 1) console.log('TEST_DELIVERY');
+ if (body.sealed && body.aps['mutable-content'] === 1) console.log('TEST_DELIVERY '+body.sealed);
  return new Response(null,{status:200});
 }};
 """)
@@ -69,8 +73,16 @@ export default {async fetch(request) {
             der = signer.sign("/".join([route["id"],nonce,proof]).encode(),ec.ECDSA(hashes.SHA256()))
             signature = base64.b64encode(b"".join(n.to_bytes(32,"big") for n in utils.decode_dss_signature(der))).decode()
             credentials = post("/confirm",{**route,"nonce":nonce,"proof":proof,"signature":signature})
-            post("/send",{**route,"sealed":"A"*120,"urgent":True},credentials["send"])
-            wait(lambda:"TEST_DELIVERY" in (tmp/"log").read_text())
+            device = x25519.X25519PrivateKey.generate()
+            public = base64.b64encode(device.public_key().public_bytes_raw()).decode()
+            blob = seal({"body": "Encrypted fixture 🔑"}, public)
+            post("/send",{**route,"sealed":blob,"urgent":True},credentials["send"])
+            delivered = wait(lambda:(tmp/"log").read_text().split("TEST_DELIVERY ")[1].split()[0])
+            assert delivered == blob
+            fixture = tmp / "fixture"
+            subprocess.run(["swiftc",root.parent/"App/PushShared/RelayEnvelope.swift",root/"tests/DecryptFixture.swift",
+                            "-o",fixture],check=True)
+            subprocess.run([fixture,base64.b64encode(device.private_bytes_raw()).decode(),delivered],check=True)
             post("/revoke",route,credentials["revoke"])
             try: post("/send",{**route,"sealed":"A"*120},credentials["send"])
             except urllib.error.HTTPError as error: assert error.code == 403

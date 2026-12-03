@@ -2596,6 +2596,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(401, {"error": "Sign in again."})
         if path == "/m/capabilities" and self.command == "GET":
             features = ["device_grants", "pair_code", "push_v1", "push_v2"]
+            if isinstance(bridge_push.Config.from_env(), bridge_push.relay.RelayConfig):
+                features.append("push_relay_v1")
             if turns:
                 features.append("replay_checkpoint")
             if image_attachments_supported():
@@ -2794,8 +2796,14 @@ class H(BaseHTTPRequestHandler):
             client_filters = d.get("client_filters", False)
             if not isinstance(client_filters, bool):
                 return self.send(400, {"error": "Bad push registration."})
-            devices().set_push_token(did, token, env, account, topic, client_filters)
-            return self.send(200, {"ok": True, "enabled": bridge_push.Config.from_env() is not None})
+            config = bridge_push.Config.from_env()
+            relay_mode = isinstance(config, bridge_push.relay.RelayConfig)
+            relay = d.get("relay") if relay_mode else None
+            if relay is not None and (topic != "wtf.zayd.hermesmobile" or
+                                      not bridge_push.relay.valid_registration(relay, token, env)):
+                return self.send(400, {"error": "Bad relay registration."})
+            devices().set_push_token(did, token, env, account, topic, client_filters, relay)
+            return self.send(200, {"ok": True, "enabled": bool(relay) if relay_mode else config is not None})
         if path == "/m/push/token" and self.command == "DELETE":
             devices().clear_push_token(did)
             return self.send(200, {"ok": True})
@@ -2814,7 +2822,10 @@ class H(BaseHTTPRequestHandler):
             answer = {"ok": True, "badge": push.badge(), "ttl": bridge_push.FOREGROUND_TTL}
             if "local_after" in d:
                 cursor, events = push.local_events(did, None if after == -1 else after)
-                answer.update(local_cursor=cursor, local_events=events, push_enabled=push.config() is not None,
+                config = push.config()
+                relay_mode = isinstance(config, bridge_push.relay.RelayConfig)
+                enabled = any(r.get("relay") for r in devices().push_targets(did)) if relay_mode else config is not None
+                answer.update(local_cursor=cursor, local_events=events, push_enabled=enabled,
                               push_registered=devices().has_push_token(did))
                 if chat is not None and not d["away"]:
                     answer["visible_root"] = LINEAGE.root(*chat)
