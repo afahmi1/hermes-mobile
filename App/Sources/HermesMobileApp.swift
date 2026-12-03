@@ -17,6 +17,14 @@ private final class NotificationDelegate: NSObject, UIApplicationDelegate {
         Task { @MainActor in PushRegistration.shared.received(deviceToken) }
     }
 
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        Task { @MainActor in
+            let processed = await RelayRegistration.shared.challenge(userInfo)
+            completionHandler(processed ? .newData : .noData)
+        }
+    }
+
     // Simulators and builds without the Push capability land here. Local notifications still work.
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {}
 

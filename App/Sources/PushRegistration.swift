@@ -78,10 +78,12 @@ final class PushRegistration {
         sending = true
         let api = API.shared
         Task {
+            let relay = await RelayRegistration.shared.registration(account: account, token: token, environment: Self.environment)
             let enabled = try? await api.registerPush(token: token, environment: Self.environment, topic: Self.topic,
-                                                      account: account)
+                                                      account: account, relay: relay)
             sending = false
             if let enabled, API.shared === api { sent = (key, enabled) }
+            if enabled == false && RelayRegistration.shared.needsRegistration(account) { sent = nil }
             if API.shared !== api || self.token != token { sync() }
         }
     }
