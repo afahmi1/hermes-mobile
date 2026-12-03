@@ -1,0 +1,22 @@
+name: HMUITests
+options:
+  bundleIdPrefix: local.hmui
+targets:
+  HMUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [Tests]
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      CODE_SIGN_IDENTITY: "-"
+      CODE_SIGN_STYLE: Manual
+      DEVELOPMENT_TEAM: ""
+      SWIFT_VERSION: "5.0"
+schemes:
+  HMUITests:
+    build:
+      targets:
+        HMUITests: [test]
+    test:
+      targets: [HMUITests]

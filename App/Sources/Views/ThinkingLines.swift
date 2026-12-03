@@ -139,7 +139,8 @@ struct ThinkingStatus: View {
     @AppStorage(ThinkingWords.key) private var wordsRaw = ThinkingWords.playful.rawValue
     @AppStorage(ThinkingWords.streamKey) private var stream = false
     @AppStorage(KawaiiFilter.key) private var kawaiiFaces = true
-    @State private var showThinking = false
+    /// The chat screen presents the sheet, so it stays open while this row is replaced or removed.
+    @Binding var showThinking: Bool
     @State private var seed = Int.random(in: 0..<10_000)
 
     private var preview: String {
@@ -216,7 +217,6 @@ struct ThinkingStatus: View {
         .accessibilityValue(status)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Shows Hermes's thinking")
-        .sheet(isPresented: $showThinking) { ThinkingSheet(chat: chat) }
     }
 }
 
@@ -225,13 +225,15 @@ struct ThinkingSheet: View {
     @Bindable var chat: ChatModel
     @AppStorage(KawaiiFilter.key) private var kawaiiFaces = true
     @Environment(\.dismiss) private var dismiss
+    /// Follow new thinking only while the end is on screen. Scrolled up to read, the text stays where it is.
+    @State private var atEnd = true
 
     var body: some View {
         let thinking = kawaiiFaces ? chat.thinkingText : KawaiiFilter.strip(chat.thinkingText)
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
                         if thinking.isEmpty {
                             Text("Hermes hasn't shared any thinking for this reply yet. Some models don't stream it; tool steps are in the Worked card.")
                                 .font(.subheadline).foregroundStyle(HMDesign.text2)
@@ -239,13 +241,16 @@ struct ThinkingSheet: View {
                             Text(thinking).font(.callout).foregroundStyle(HMDesign.text2).textSelection(.enabled)
                         }
                         Color.clear.frame(height: 1).id("end")
+                            .onAppear { atEnd = true }
+                            .onDisappear { atEnd = false }
                     }
                     .padding()
                 }
-                .onChange(of: thinking.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: thinking.count) { _, _ in if atEnd { proxy.scrollTo("end", anchor: .bottom) } }
             }
             .hmCanvas()
             .navigationTitle("Thinking")
+            .accessibilityIdentifier("thinking-sheet")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }

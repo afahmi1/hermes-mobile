@@ -42,6 +42,10 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 86, items: [
+            .fix("Thinking stays open while Hermes works"),
+            .fix("Scroll up in Thinking without being pulled back down"),
+        ]),
         WhatsNewRelease(build: 85, items: [
             .fix("Tap outside a search field or scroll to put the keyboard away"),
         ]),
