@@ -180,6 +180,11 @@ from Files, Photos or Safari.
 <img src="docs/screenshots/fallback.png" align="right" width="230" alt="The chat header saying Grok 4.7 answered, Opus 5.5 next">
 
 - **Per-chat model and effort.** Tap the header, or type `/model` and `/effort`. The desktop sees the same setting.
+- **Switch during a reply.** The header shows the current model and which one is waiting. If Hermes needs
+  permission, confirm on your phone. A message waiting for that decision stays with the chat.
+- **Large chats.** Switching can make the next reply read the whole chat again at the new model’s input price.
+  Under **Settings → Model switching**, Smart uses a $0.50 limit that you can adjust. It asks when the price is
+  unknown or the estimate reaches the limit. Cost and data-sharing warnings always ask.
 - **Who really answered.** When a fallback model replies, the header says so (*Grok 4.7 answered · Opus 5.5 next*),
   and the chat list shows the model that wrote the last reply.
 - **Fallback chains you can read.** Each bot's fallbacks in order, tagged **Sub**, **Free** or **Paid per use**, so you

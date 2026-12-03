@@ -531,6 +531,13 @@ def _turn_event(turn, name, fields):
 
 
 if turns:
+    def _notify_switch(profile, sid, guard):
+        sender = pusher()
+        ident = "model-switch:" + hashlib.sha256(str(guard.get("token")).encode()).hexdigest()[:24]
+        sender.announce_soon(sender.turn_alert(profile, sid, "clarify.request",
+                             {"question": "Open this chat to confirm the model switch."}, ident))
+
+    turns.RUNTIME_NOTIFY = _notify_switch
     turns.EVENT_HOOK = _turn_event
     # The phone-turn marker names the phone that sent the turn (bridge_phone_context).
     turns.phone_context.DEVICE_NAME = lambda did: next((d["name"] for d in devices().active() if d["id"] == did), None)
@@ -1499,6 +1506,7 @@ def session_runtime(pid, sid):
         if not r:
             return None
         d = dict(r)
+        d["switch_state"] = turns.runtime_state(profile_home(pid), sid, pid) if turns else {}
         try:
             mc = json.loads(d.pop("model_config") or "{}")
         except ValueError:
@@ -3700,7 +3708,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(201, created)
             sid, action = m.group(2).rsplit("/", 1)
             if action == "runtime":
-                applied = turns.set_runtime(home, sid, d)
+                applied = turns.set_runtime(home, sid, d, profile=pid)
                 guard = next((row for row in applied.values() if row.get("status") == "confirmation_required"), None)
                 if guard:
                     return self.send(200, {"applied": {}, "timing": "confirm", "confirm": guard})

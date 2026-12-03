@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var capabilities: BridgeCapabilities?
     #if DEBUG
     /// Screenshot QA: `-HMOpenAddons 1` opens Add-ons at launch.
+    @State private var debugSwitchSettings = UserDefaults.standard.bool(forKey: "HMOpenSwitchSettings")
     @State private var debugAddons = UserDefaults.standard.bool(forKey: "HMOpenAddons")
     #endif
     @State private var forgetting: URL?
@@ -72,6 +73,9 @@ struct SettingsView: View {
                 }.hmRows()
                 AppearanceSection()
                 Section(header: HMHeader("Hermes")) {
+                    NavigationLink { ModelSwitchSettings() } label: {
+                        SettingsRow("Model switching", "arrow.triangle.2.circlepath", .indigo)
+                    }
                     NavigationLink { SettingsBotsList() } label: {
                         SettingsRow("Bots", PrometheusIcon.botFilled.symbol, .indigo, value: botsSummary)
                     }
@@ -122,6 +126,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .sheet(isPresented: $showWhatsNew) { WhatsNewSheet() }
             #if DEBUG
+            .navigationDestination(isPresented: $debugSwitchSettings) { ModelSwitchSettings() }
             .navigationDestination(isPresented: $debugAddons) { AddonsView(profile: "default") }
             #endif
             .sheet(isPresented: $addingGateway) { SignInView(adding: true) }
@@ -174,6 +179,34 @@ struct SettingsView: View {
                 Text("Signing out here clears this phone. You can revoke its grant later on the host.")
             }
         }
+    }
+}
+
+private struct ModelSwitchSettings: View {
+    @AppStorage("contextSwitchMode") private var contextSwitchMode = "smart"
+    @AppStorage("contextSwitchLimit") private var contextSwitchLimit = 0.5
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("When switching models", selection: $contextSwitchMode) {
+                    Text("Smart").tag("smart")
+                    Text("Always ask").tag("ask")
+                    Text("Always switch").tag("always")
+                }
+                .pickerStyle(.inline)
+                if contextSwitchMode == "smart" {
+                    Stepper("Ask at " + contextSwitchLimit.formatted(.currency(code: "USD")),
+                            value: $contextSwitchLimit, in: 0...10, step: 0.05)
+                }
+            } footer: {
+                Text("Smart checks the cost to re-read a large chat once. It asks if the price is unknown or reaches your limit. Cost and data-sharing warnings always ask.")
+            }.hmRows()
+        }
+        .scrollContentBackground(.hidden)
+        .hmCanvas()
+        .navigationTitle("Model switching")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

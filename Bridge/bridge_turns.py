@@ -22,6 +22,7 @@ import concurrent.futures
 import hashlib
 import inspect
 import functools
+import bridge_model_guard
 import bridge_receipts
 import bridge_media
 import bridge_digest
@@ -146,17 +147,23 @@ async def _mutate(c, sid, operation, payload):
     may retry with the confirmation token. A revision conflict
     (another device changed the chat at the same moment) is re-read and retried once."""
     for attempt in (1, 2):
-        snap = await _resume(c, sid)
+        try:
+            snap = await _resume(c, sid)
+        except TimeoutError:
+            await asyncio.sleep(0.3)
+            snap = await _resume(c, sid)
         fence = dict(session_id=sid, operation=operation, expected_revision=snap["revision"],
                      expected_generation=snap["execution_generation"])
         try:
-            res = await _rpc(c, "session.mutate", request_id=uuid.uuid4().hex, payload=payload, **fence) or {}
+            request = dict(request_id=uuid.uuid4().hex, payload=payload, **fence)
+            try:
+                res = await _rpc(c, "session.mutate", **request) or {}
+            except TimeoutError:
+                # A lost acknowledgement can hide a write. Replay the identical receipt and fences.
+                await asyncio.sleep(0.3)
+                res = await _rpc(c, "session.mutate", **request) or {}
             if res.get("status") == "confirmation_required":
-                warnings = res.get("warnings") or []
-                title = warnings[0].get("title") if len(warnings) == 1 and isinstance(warnings[0], dict) else None
-                return {"status": "confirmation_required", "title": title or "Model selection warning",
-                        "message": str(res.get("confirm_message") or "This model needs a confirmation.")[:1200],
-                        "token": res.get("confirm")}
+                return await asyncio.to_thread(bridge_model_guard.confirmation, res)
             return res
         except TurnError as exc:
             if attempt == 1 and "revision_conflict" in str(exc):
@@ -276,8 +283,42 @@ async def _prepare_pick(c, turn):
         turn.push("notice", text="Hermes couldn't switch to %s right now, so this reply uses the chat's current "
                   "model." % change["model"][:80])
         return {}
+    if (applied.get("model") or {}).get("status") == "deferred":
+        # The current reply owns the session. An admission override here would
+        # bypass the decision the gateway only issues at its claim boundary.
+        key = str(turn.home), turn.sid
+        if key not in _RUNTIME_WATCH:
+            _RUNTIME_STATE.pop(key, None)
+            _recover_runtime(turn.home, turn.sid, turn.choice, turn.profile)
+        watcher = _RUNTIME_WATCH.get(key)
+        if watcher:
+            try:
+                await asyncio.shield(watcher)
+            except asyncio.CancelledError:
+                if not watcher.cancelled():
+                    raise
+        state = runtime_state(turn.home, turn.sid)
+        if state.get("confirmation"):
+            applied = {"model": state["confirmation"]}
+        else:
+            turn.runtime = {}
+            return applied
     if (applied.get("model") or {}).get("status") == "confirmation_required":
-        raise TurnError(applied["model"]["message"] + " Confirm the switch in the model picker before sending.", 409)
+        guard = applied["model"]
+        key = str(turn.home), turn.sid
+        waiting = asyncio.get_running_loop().create_future()
+        _WAITING_SEND[key] = (guard["token"], waiting)
+        _RUNTIME_STATE[key] = {"pending": turn.choice, "confirmation": guard}
+        turn.push("runtime.confirmation", choice=turn.choice, guard=guard)
+        try:
+            switched = await waiting
+        finally:
+            if _WAITING_SEND.get(key, (None, None))[1] is waiting:
+                _WAITING_SEND.pop(key, None)
+                _RUNTIME_STATE.pop(key, None)
+        # The decision has already committed the setting, or kept the existing one.
+        turn.runtime = {}
+        return {"model": {"status": "applied"}} if switched else {}
     # A committed switch also rides the admission, as before; an unchanged model needs no override.
     turn.runtime = _admission_runtime(turn.choice) if change.get("model") else {}
     return applied
@@ -391,19 +432,161 @@ def create_session(home, profile, title=None, request_id=None, cwd=None):
     return run(_create(home, profile, title, request_id, cwd))
 
 
-async def _set_runtime(home, sid, choice, confirmation):
+# Only the task for the latest pick can announce it. The gateway retains its own
+# durable deferred slot and re-emits unanswered confirmations on session.resume.
+_WAITING_SEND = {}
+_RUNTIME_WATCH = {}
+_RUNTIME_STATE = {}
+RUNTIME_NOTIFY = None
+
+
+def _slot(home, sid):
+    """Read Hermes's durable pick without ever exposing its internal actor or receipt."""
+    try:
+        uri = (Path(home) / "state.db").resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.2)) as db:
+            row = db.execute("SELECT value FROM state_meta WHERE key=?",
+                             ("gateway.deferred_pick.v1." + sid,)).fetchone()
+        return json.loads(row[0]) if row else {}
+    except (ValueError, OSError, sqlite3.Error):
+        return None
+
+
+def _recover_runtime(home, sid, choice, profile):
+    key = str(home), sid
+    if key not in _RUNTIME_WATCH and key not in _RUNTIME_STATE:
+        _RUNTIME_STATE[key] = {"pending": choice}
+        _RUNTIME_WATCH[key] = asyncio.create_task(_observe_runtime(home, sid, choice, "ask", 0, profile))
+
+
+def runtime_state(home, sid, profile=None):
+    key = str(home), sid
+    state = _RUNTIME_STATE.get(key)
+    if state is not None or not profile:
+        return dict(state or {})
+    slot = _slot(home, sid) or {}
+    payload = slot.get("payload") or {}
+    if payload.get("model"):
+        choice = clean_choice({**payload, "effort": payload.get("reasoning")})
+        LOOP.call_soon_threadsafe(_recover_runtime, home, sid, choice, profile)
+        return {"pending": choice}
+    return {}
+
+
+async def _present_runtime(home, sid, choice, guard, profile):
+    _RUNTIME_STATE[(str(home), sid)] = {"pending": choice, "confirmation": guard}
+    with TURNS_LOCK:
+        live = [t for t in TURNS.values() if t.profile == profile and t.sid == sid and not t.done]
+    for turn in live:
+        turn.push("runtime.confirmation", choice=choice, guard=guard)
+    if RUNTIME_NOTIFY and profile and not any(any(t.watchers.values()) for t in live):
+        await asyncio.to_thread(RUNTIME_NOTIFY, profile, sid, guard)
+
+
+async def _observe_runtime(home, sid, choice, mode, limit, profile):
+    key = str(home), sid
+    try:
+        while True:
+            try:
+                async with connect(home) as c:
+                    snap = await _resume(c, sid)
+                    canonical = snap.get("session_id") or sid
+                    while True:
+                        try:
+                            frame = await asyncio.wait_for(c.events.get(), 5)
+                        except asyncio.TimeoutError:
+                            setting = await asyncio.to_thread(_session_setting, home, canonical, sid)
+                            if setting and not _real_change(choice, setting):
+                                _RUNTIME_STATE.pop(key, None)
+                                return
+                            if await asyncio.to_thread(_slot, home, canonical) == {}:
+                                _RUNTIME_STATE[key] = {"notice": "The pending switch ended. This chat kept its current model."}
+                                return
+                            continue
+                        if isinstance(frame, BaseException):
+                            raise ConnectionError("Gateway disconnected")
+                        event = frame.get("params") or {}
+                        if event.get("session_id") != canonical or event.get("type") != "session.updated":
+                            continue
+                        result = event.get("payload") or {}
+                        if result.get("status") == "refused" and result.get("target_model") == choice.get("model"):
+                            _RUNTIME_STATE[key] = {"notice": "Hermes could not switch. This chat kept its current model."}
+                            return
+                        if result.get("status") != "confirmation_required" or result.get("target_model") != choice.get("model"):
+                            continue
+                        guard = await asyncio.to_thread(bridge_model_guard.confirmation, result)
+                        if bridge_model_guard.automatic(guard, mode, limit):
+                            applied = await _apply(c, sid, choice, confirmation=guard["token"])
+                            next_guard = applied.get("model") or {}
+                            if next_guard.get("status") == "confirmation_required":
+                                guard = next_guard
+                            elif next_guard.get("status") == "deferred":
+                                continue
+                            else:
+                                _RUNTIME_STATE[key] = {"notice": bridge_model_guard.notice(guard)}
+                                return
+                        await _present_runtime(home, sid, choice, guard, profile)
+                        return
+            except (OSError, ValueError, TurnError):
+                await asyncio.sleep(2)
+    finally:
+        if _RUNTIME_WATCH.get(key) is asyncio.current_task():
+            _RUNTIME_WATCH.pop(key, None)
+
+
+async def _set_runtime(home, sid, choice, confirmation, mode="ask", limit=0.5, profile=None):
     change = _real_change(choice, await asyncio.to_thread(_session_setting, home, sid))
+    key = str(home), sid
+    previous = (_RUNTIME_STATE.get(key) or {}).get("pending")
+    if previous and choice.get("model") and choice.get("model") != previous.get("model"):
+        # Selecting the running model again supersedes an older deferred pick even
+        # though it matches the committed policy.
+        change = choice
     if not change:
-        return {}  # already the chat's own setting: nothing to write, nothing to re-resolve
-    async with connect(home) as c:
+        waiting = _WAITING_SEND.get(key)
+        if waiting and confirmation == waiting[0] and not waiting[1].done():
+            waiting[1].set_result(True)
+        return {}  # already committed, including by another device
+    from hermes_cli.gateway_client import GatewayUnavailableError
+    for delay in (0, 0.3, 1.0):
+        connected = False
+        if delay:
+            await asyncio.sleep(delay)
         try:
-            return await _apply(c, sid, change, confirmation=confirmation)
+            async with connect(home) as c:
+                connected = True
+                applied = await _apply(c, sid, change, confirmation=confirmation)
+                model = applied.get("model") or {}
+                if model.get("status") == "confirmation_required" and bridge_model_guard.automatic(model, mode, limit):
+                    applied = await _apply(c, sid, change, confirmation=model["token"])
+                    if (applied.get("model") or {}).get("status") not in ("deferred", "confirmation_required"):
+                        applied["model"]["notice"] = bridge_model_guard.notice(model)
+                model = applied.get("model") or {}
+                waiting = _WAITING_SEND.get(key)
+                if model.get("status") == "confirmation_required" and waiting and confirmation == waiting[0]:
+                    _WAITING_SEND[key] = (model["token"], waiting[1])
+                    _RUNTIME_STATE[key] = {"pending": choice, "confirmation": model}
+                if model.get("status") != "confirmation_required":
+                    if waiting and confirmation == waiting[0] and not waiting[1].done():
+                        waiting[1].set_result(True)
+                    prior = _RUNTIME_WATCH.pop(key, None)
+                    if prior:
+                        prior.cancel()
+                    _RUNTIME_STATE.pop(key, None)
+                    if model.get("status") == "deferred":
+                        _RUNTIME_STATE[key] = {"pending": choice}
+                        _RUNTIME_WATCH[key] = asyncio.create_task(_observe_runtime(home, sid, choice, mode, limit, profile))
+                return applied
         except TurnError as exc:
-            if not change.get("model") or not _unresolvable(exc):
+            if change.get("model") and _unresolvable(exc):
+                return {"model": {"status": "next_send"}}
+            if delay == 1.0 or exc.code != 503:
                 raise
-            # Not resolvable right now (a quota cooldown, a signed-out plan). The phone keeps the pick and sends
-            # it with the next message, which tries again and never blocks on it (_prepare_pick).
-            return {"model": {"status": "next_send"}}
+        except (TimeoutError, ConnectionError, GatewayUnavailableError):
+            # Before opening the socket no mutation could have landed. Once connected,
+            # ambiguous mutation timeouts are retried inside _mutate with the same id.
+            if connected or delay == 1.0:
+                raise TurnError("Hermes is still busy. Check the current model and try again.", 503)
 
 
 # (home, chat) -> when the person last changed the chat's model or effort from the picker. A message queued
@@ -415,14 +598,31 @@ def picked_after(turn) -> bool:
     return _PICKED_AT.get((str(turn.home), turn.sid), 0) > turn.started
 
 
-def set_runtime(home, sid, choice):
+async def _keep_current(home, sid, token):
+    key = str(home), sid
+    state = _RUNTIME_STATE.get(key, {})
+    if not token or (state.get("confirmation") or {}).get("token") != token:
+        raise TurnError("This model choice changed. Refresh the chat.", 409)
+    waiting = _WAITING_SEND.get(key)
+    if waiting and waiting[0] == token and not waiting[1].done():
+        waiting[1].set_result(False)
+    # The gateway keeps a declined slot until another pick supersedes it.
+    # Suppress this same ask on subsequent reads of the chat.
+    _RUNTIME_STATE[key] = {"notice": "Kept the current model."}
+    return {}
+
+
+def set_runtime(home, sid, choice, profile=None):
     """Change a chat's model/effort from the picker. A guarded model is not applied until the phone shows
     Hermes's warning and the person confirms (`confirm: true` on the retry)."""
     confirmation = choice.get("confirmation_token") if isinstance(choice, dict) and choice.get("confirm") is True else None
+    if choice.get("keep_current") is True:
+        return run(_keep_current(home, sid, choice.get("confirmation_token")))
+    mode, limit = choice.get("context_mode", "ask"), choice.get("context_limit", 0.5)
     choice = clean_choice(choice)
     if not choice:
         raise TurnError("Nothing to change.")
-    out = run(_set_runtime(home, sid, choice, confirmation))
+    out = run(_set_runtime(home, sid, choice, confirmation, mode, limit, profile))
     status = (out.get("model") or {}).get("status") if isinstance(out, dict) else None
     if status != "confirmation_required":
         _PICKED_AT[(str(home), sid)] = time.time()
@@ -503,6 +703,11 @@ def branch(home, sid, message_id, title=None):
 
 async def _interrupt(turn):
     """Stop a turn. session.interrupt is generation-fenced; a turn still queued is cancelled instead."""
+    waiting = _WAITING_SEND.get((str(turn.home), turn.sid))
+    if not turn.admission and waiting and not waiting[1].done():
+        turn.stop_requested = True
+        waiting[1].set_result(False)
+        return {"status": "cancelled"}
     if not turn.admission and turn.preparing:
         turn.stop_requested = True  # nothing was submitted: _prepare_media ends the turn as cancelled
         return {"status": "cancelled"}
@@ -1491,6 +1696,9 @@ async def _drive_connection(turn: Turn):
             return
         following_queue = turn.admission is not None
         applied = await _prepare_pick(c, turn) if turn.choice and not following_queue and not turn.prepared else {}
+        if turn.stop_requested and not turn.admission:
+            turn.push("run.cancelled", text="Stopped before sending.")
+            return
         if turn.journal and not turn.prepared:
             await asyncio.to_thread(turn.journal.prepared, turn)
             turn.prepared = True

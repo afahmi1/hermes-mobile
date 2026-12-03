@@ -968,23 +968,42 @@ final class API: @unchecked Sendable {
     /// Persist the chat's model/provider/effort on the session in Hermes (`session.mutate`), exactly
     /// what the desktop's picker does, so every device sees it and the next turn runs on it.
     /// `previous` is what the chat had; fields cleared since then are reset to the bot's own setting.
-    enum RuntimeLock: Equatable { case saved, nextTurn, needsConfirmation(title: String, message: String, token: String?) }
+    enum RuntimeLock: Equatable { case saved, automatic(String), unavailable, nextTurn, needsConfirmation(title: String, message: String, token: String?) }
 
     /// Save a model/effort pick on the chat. A guarded model (Hermes's cost or capability warning) comes back
     /// as needsConfirmation with Hermes's own text; send it again with `confirm` once the person agrees.
+    func keepRuntime(profile: String, session: String, token: String) async throws {
+        _ = try await json("/m/chat/\(Self.esc(profile))/\(Self.esc(session))/runtime", method: "POST",
+                           body: ["keep_current": true, "confirmation_token": token])
+    }
+
     func lockRuntime(profile: String, session: String, choice: RuntimeChoice, previous: RuntimeChoice? = nil,
                      confirm: Bool = false, token: String? = nil) async throws -> RuntimeLock {
         var body = Self.choiceBody(choice, previous: previous)
         guard !body.isEmpty else { return .saved }
+        let settings = UserDefaults.standard
+        body["context_mode"] = settings.string(forKey: "contextSwitchMode") ?? "smart"
+        body["context_limit"] = settings.object(forKey: "contextSwitchLimit") as? Double ?? 0.5
         if confirm { body["confirm"] = true; body["confirmation_token"] = token }
         let result = try await json("/m/chat/\(Self.esc(profile))/\(Self.esc(session))/runtime", method: "POST", body: body)
         switch result["timing"] as? String {
-        case "next_turn": return .nextTurn
+        case "next_turn":
+            if let applied = result["applied"] as? [String: Any], let model = applied["model"] as? [String: Any],
+               model["status"] as? String == "next_send" { return .unavailable }
+            return .nextTurn
         case "confirm":
             let guardInfo = result["confirm"] as? [String: Any] ?? [:]
+            if let warning = try? JSONDecoder().decode(ServedRuntime.Warning.self,
+                                                        from: JSONSerialization.data(withJSONObject: guardInfo)) {
+                return .needsConfirmation(title: warning.title, message: warning.detail, token: warning.token)
+            }
             return .needsConfirmation(title: guardInfo["title"] as? String ?? "Model selection warning",
                                       message: guardInfo["message"] as? String ?? "This model needs a confirmation.", token: guardInfo["token"] as? String)
-        default: return .saved
+        case "saved":
+            if let applied = result["applied"] as? [String: Any], let model = applied["model"] as? [String: Any],
+               let notice = model["notice"] as? String { return .automatic(notice) }
+            return .saved
+        default: throw APIError.badResponse
         }
     }
 
