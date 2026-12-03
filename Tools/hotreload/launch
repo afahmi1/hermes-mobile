@@ -19,14 +19,20 @@ if [[ -z "${HM_RELOAD_LAUNCH_LOCKED:-}" ]]; then
     exec /usr/bin/lockf -t 0 "$state/launch.lock" env HM_RELOAD_LAUNCH_LOCKED=1 "$tools/launch" "$udid" "$@"
 fi
 revision=$(shasum -a 256 "$tools/events.patch" | cut -c1-12)
-engine="$state/engine-$revision"
+source_dir=${INJECTIONLITE_PATH:-"$HOME/Developer/tools/InjectionLite"}
 pin=a74f69ece85789c565760a8fca2d6eb8bea57eda
-if [[ ! -d "$engine" ]]; then
-    git clone -q --depth 1 --branch 3.0.3 https://github.com/johnno1962/InjectionLite "$engine"
+if [[ $(git -C "$source_dir" rev-parse --verify HEAD 2>/dev/null) != "$pin" ]]; then
+    echo "Set INJECTIONLITE_PATH to an InjectionLite 3.0.3 checkout (expected $pin): $source_dir" >&2
+    exit 2
 fi
-[[ $(git -C "$engine" rev-parse HEAD) == "$pin" ]]
-if ! git -C "$engine" apply --reverse --check "$tools/events.patch" 2>/dev/null; then
-    git -C "$engine" apply "$tools/events.patch"
+engine="$state/local-engine-$pin-$revision"
+if [[ ! -d "$engine" ]]; then
+    staging=$(mktemp -d "$state/engine-source.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    git -C "$source_dir" archive "$pin" | tar -x -C "$staging"
+    (cd "$staging" && patch -s -p1 < "$tools/events.patch")
+    mv "$staging" "$engine"
+    trap - EXIT
 fi
 cp "$tools/Package.resolved" "$engine/Package.resolved"
 cp "$tools/ReloadEvents.swift" "$engine/Sources/InjectionLite/"
