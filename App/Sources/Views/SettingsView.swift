@@ -51,25 +51,7 @@ struct SettingsView: View {
                 Section {
                     NavigationLink {
                         GatewaysPage(addingGateway: $addingGateway, gatewayError: $gatewayError, forgetting: $forgetting)
-                    } label: {
-                        HStack(spacing: 14) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(HMDesign.accent.opacity(0.16))
-                                PIcon(.mac, relativeTo: .title3).foregroundStyle(HMDesign.accent)
-                            }
-                            .frame(width: 44, height: 44)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(API.shared.baseURL.map(SavedGateways.displayName) ?? "Not connected").font(.headline)
-                                HStack(spacing: 6) {
-                                    Circle().fill(app.health?.ok == true ? HMDesign.success : .orange).frame(width: 8, height: 8)
-                                    Text([app.health?.version.map { "Hermes " + $0 }, app.savedGateways.count > 1 ? "\(app.savedGateways.count) gateways" : nil]
-                                        .compactMap { $0 }.joined(separator: " · "))
-                                        .font(.subheadline).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
+                    } label: { GatewayCardLabel() }
                 }.hmRows()
                 AppearanceSection()
                 Section(header: HMHeader("Hermes")) {
@@ -710,11 +692,17 @@ struct AppearanceSection: View {
                     layout { ForEach(HMMode.allCases) { modeTile($0) } }
                 }
                 .padding(.vertical, 4)
-                Picker("Dark canvas", selection: $darkCanvas) {
-                    Text("Black").tag("black")
-                    Text("Ash").tag("ash")
+                // A segmented picker hides its own label; name it like Mode and Accent so Light users know what it sets.
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Dark canvas").font(.subheadline)
+                    Picker("Dark canvas", selection: $darkCanvas) {
+                        Text("Black").tag("black")
+                        Text("Ash").tag("ash")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
-                .pickerStyle(.segmented)
+                .padding(.vertical, 4)
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Accent").font(.subheadline)
@@ -1004,5 +992,44 @@ private struct ModePreview: View {
             Circle().fill(HMTheme.thermoclineAccent.fill).frame(width: 9, height: 9)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(8)
         }
+    }
+}
+
+/// Settings' connection card: which Mac this phone uses, and whether it answers. The dot never speaks alone:
+/// a gateway that is not answering says so in words, and VoiceOver hears the state either way.
+private struct GatewayCardLabel: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The dot grows with the line it sits in and stays centered on its capitals.
+    @ScaledMetric(relativeTo: .subheadline) private var dot: CGFloat = 8
+    @ScaledMetric(relativeTo: .subheadline) private var lift: CGFloat = 1.5
+
+    var body: some View {
+        let ok = app.health?.ok
+        let name = API.shared.baseURL.map(SavedGateways.displayName) ?? "Not connected"
+        let state = ok == true ? nil : ok == false ? "Not responding" : "Checking"
+        let detail = [state, app.health?.version.map { "Hermes\u{00A0}" + $0 },
+                      app.savedGateways.count > 1 ? "\(app.savedGateways.count) gateways" : nil].compactMap { $0 }
+        HStack(spacing: 14) {
+            // The Mac tile steps aside at accessibility sizes so the name and state keep the width.
+            if !typeSize.isAccessibilitySize {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(HMDesign.accent.opacity(0.16))
+                    PIcon(.mac, relativeTo: .title3).foregroundStyle(HMDesign.accent)
+                }
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.headline)
+                // The dot is part of the line, so it stays on the first line's center however the text wraps.
+                (Text(Image(systemName: "circle.fill")).font(.system(size: dot)).foregroundStyle(ok == true ? HMDesign.success : HMDesign.caution)
+                    .baselineOffset(lift)
+                 + Text("\u{2002}" + detail.joined(separator: " · ")).font(.subheadline).foregroundStyle(HMDesign.text2))
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(([name, ok == true ? "Connected" : nil] + detail).compactMap { $0 }.joined(separator: ", "))
     }
 }
