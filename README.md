@@ -180,7 +180,7 @@ from Files, Photos or Safari.
 <img src="docs/screenshots/fallback.png" align="right" width="230" alt="The chat header saying Grok 4.7 answered, Opus 5.5 next">
 
 - **Per-chat model and effort.** Tap the header, or type `/model` and `/effort`. The desktop sees the same setting.
-- **Switch during a reply.** The header shows the current model and which one is waiting. If Hermes needs
+- **Switch during a reply.** The header shows the current model. A line above the message box names the model waiting to take over. If Hermes needs
   permission, confirm on your phone. A message waiting for that decision stays with the chat.
 - **Large chats.** Switching can make the next reply read the whole chat again at the new model’s input price.
   Under **Settings → Model switching**, Smart uses a $0.50 limit that you can adjust. It asks when the price is
@@ -283,6 +283,8 @@ each preview for your phone and sends it through the hosted relay. [Notification
 
 **In a chat**
 
+- **Tap the chat title** to see how much of the model's context window is in use. The breakdown estimates how
+  much space each category takes and lists the biggest individual items.
 - **Swipe left** anywhere in a chat to reveal every message's time, like iMessage.
 - **Touch and hold Send** to schedule it: **Send at…** or **Send at next reset**.
 - **While a reply runs**, touch and hold Queue for **Guide this reply now**. Tap a queued message to edit it, or

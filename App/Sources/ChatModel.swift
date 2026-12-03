@@ -912,7 +912,8 @@ final class ChatModel {
         pendingRuntime = pending
         if let guardInfo = s.switchState?.confirmation, let pending, runtimeConfirmation?.token != guardInfo.token {
             if guardInfo.automatic, let token = guardInfo.token {
-                await apply(pending, confirm: true, token: token)
+                let modelName = ModelName.short(pending.model ?? "the selected model")
+                await apply(pending, confirm: true, token: token, automaticNotice: "Switched to " + modelName + ". " + guardInfo.detail)
                 return
             }
             runtimeConfirmation = .init(choice: pending, title: guardInfo.title, message: guardInfo.detail,
@@ -1070,7 +1071,7 @@ final class ChatModel {
     }
     var runtimeConfirmation: RuntimeConfirmation?
 
-    func apply(_ new: RuntimeChoice, confirm: Bool = false, token: String? = nil) async {
+    func apply(_ new: RuntimeChoice, confirm: Bool = false, token: String? = nil, automaticNotice: String? = nil) async {
         guard new != choice || pendingRuntime != nil || confirm, !savingRuntime else { return }
         guard let sid = sessionId else { choice = new; picked = !new.isDefault; return }
         savingRuntime = true
@@ -1105,6 +1106,7 @@ final class ChatModel {
                 // Local marker only: not sent to Hermes, and it may vanish when history reloads.
                 var text = new.isDefault ? "Requested bot default" : (deferred ? "Requested " : "Switched to ") + [new.model ?? "bot default model", new.effort.flatMap { Effort(rawValue: $0)?.label }].compactMap { $0 }.joined(separator: " · ")
                 if case .automatic(let notice) = lock { text = notice }
+                if !deferred, let automaticNotice { text = automaticNotice }
                 items.append(ChatItem(id: "n-switch-\(UUID().uuidString)", kind: .notice, text: text))
             }
             if !deferred {
