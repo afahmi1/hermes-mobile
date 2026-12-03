@@ -39,7 +39,7 @@ It contains no messages, chat names or other content, and nothing that identifie
 
 ## What stays on your iPhone
 
-Prometheus keeps a cached copy of recent chats, your drafts and messages waiting to send, so the app works smoothly and nothing you type is lost. Sign-in tokens are stored in the iOS Keychain. Cached chats are protected with iOS Data Protection and are excluded from backups. Signing out of a gateway removes its saved chats and drafts from the phone, and deleting the app removes everything.
+Prometheus keeps a cached copy of recent chats, your drafts and messages waiting to send, so the app works smoothly and nothing you type is lost. Sign-in tokens are stored in the iOS Keychain. Cached chats are protected with iOS Data Protection and are excluded from backups. Signing out of a gateway removes its saved chats from the phone. Unsent drafts stay, so they come back when you sign in to that gateway again, and your gateway keeps a backup copy of each one; **Settings › Drafts** deletes them. Deleting the app removes everything on the phone.
 
 ## Sample mode
 
@@ -47,7 +47,9 @@ Prometheus keeps a cached copy of recent chats, your drafts and messages waiting
 
 ## Permissions
 
-- Camera: only when you take a photo to attach to a message. Photos you pick from your library are shared with the app one at a time by iOS, without library access.
+- Camera: only when you take a photo or video, or scan a document, to attach to a message.
+- Microphone: only when you record a voice message or a video to send.
+- Photo library: only to send the video half of a Live Photo along with the photo. Photos you pick are otherwise shared with the app one at a time by iOS, without library access.
 - Local network: to reach a gateway on your home network.
 - Notifications: to tell you when a reply is ready, a run failed, a long task finished, or Hermes needs your approval or has a question. If you set up push notifications, your gateway sends them through Apple Push Notification service. Each one carries the chat's title and the first line of the reply, error or question, encrypted in transit to Apple and on to your iPhone. iOS shows that text on a locked phone only if you allow notification previews there.
 

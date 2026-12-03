@@ -51,7 +51,8 @@ iPhone app (App/)  ──HTTPS over Tailscale──▶  bridge (Bridge/, port 91
      widgets. Desktop turns in the same chat get nothing. Hermes loads a new or changed plugin when the gateway
      restarts (`hermes plugins enable` asks a running gateway to load a first install at once). The doctor's
      `phone-note` line says whether every bot has it.
-   * Optional: `Status/install.sh` (macOS) adds the status dashboard on port 9230.
+   * Optional: `Status/install.sh` (macOS) adds the status dashboard on port 9230. The Windows installer sets it up
+     next to the bridge.
 2. **Put it on the tailnet:** `tailscale serve --bg --https=10001 http://127.0.0.1:9131`
 3. **Check everything:** `Bridge/run-bridge.sh --doctor`. On Windows: `Windows\Start-HermesMobile.ps1 -Service Bridge --doctor`.
    * You get one ✓/!/✗ line per check, and the exact fix for anything that fails. Add `--json` for machine-readable output.
@@ -104,7 +105,7 @@ Without a password the app can still pair with a code, but it cannot sign in as 
 Then, on the phone: **Settings → Sign Out**, enter the same Tailscale Serve address, choose **Password** (not
 **Pairing code**) and sign in. Tailscale Serve supplies the `Tailscale-User-Login` header; the bridge elevates a
 password login only when it arrives through Serve from the configured login, with no Funnel marker. Owner tokens
-minted before owner mode was enabled are not upgraded — sign in again.
+minted before owner mode was enabled are not upgraded, so sign in again.
 
 Verify: `Bridge/run-bridge.sh --doctor` (or the Windows doctor), then `GET /m/capabilities` with the phone's token
 should say `can_manage_addons: true`, and **Settings → Add-ons** shows **Skills**, **Plugins** and **MCP**.
