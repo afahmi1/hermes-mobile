@@ -213,7 +213,7 @@ in **Settings → Notifications**. The chat you're reading never notifies, a qui
 quietly, and approvals and questions are time-sensitive so they can break through Focus. Long-press a notification
 to **reply right from it**.
 
-Allow notifications on your iPhone and the App Store app can receive alerts while it sleeps. Your bridge encrypts
+Allow notifications on your iPhone and the App Store app can receive alerts even when the app is closed. Your bridge encrypts
 each preview for your phone and sends it through the hosted relay. [Notification setup](#notifications-1)
 
 ### Bots, projects and add-ons
@@ -418,7 +418,7 @@ Media digests need `ffmpeg`; set `HM_MEDIA_DIGEST=0` to turn them off. Engines a
 ### Notifications
 
 For the App Store app, allow notifications and open the app once to register your phone. The hosted relay handles
-delivery to Apple. To use only the in-app feed on a bridge without an owner key, set
+delivery to Apple without requiring an Apple Developer account or push key on your computer. To use only the in-app feed on a bridge without an owner key, set
 `HERMES_MOBILE_PUSH_RELAY=off`. The feed works while the app is open or iOS lets it run in the background.
 
 If you sign your own build, configure an APNs key from the same Apple Developer team. A configured owner key takes
