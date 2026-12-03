@@ -10,3 +10,5 @@ Review these draft answers before submitting the first build with the hosted rel
 | Tracking, advertising and analytics | The relay uses none of these. |
 
 Check the production Cloudflare logging and retention settings against these answers before changing the App Store Connect questionnaire. Review the app’s encryption export answers alongside the new CryptoKit use.
+
+Use Apple’s current definitions when completing the submission. [App privacy details](https://developer.apple.com/app-store/app-privacy-details/)

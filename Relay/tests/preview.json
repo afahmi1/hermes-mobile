@@ -1,0 +1,10 @@
+{
+  "aps": {
+    "alert": {"title":"Approval","body":"Encrypted fixture 🔑"},
+    "category":"reply",
+    "thread-id":"chat-thread",
+    "interruption-level":"time-sensitive",
+    "badge":2
+  },
+  "session":"test-session"
+}

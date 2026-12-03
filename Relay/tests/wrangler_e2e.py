@@ -75,12 +75,13 @@ export default {async fetch(request) {
             credentials = post("/confirm",{**route,"nonce":nonce,"proof":proof,"signature":signature})
             device = x25519.X25519PrivateKey.generate()
             public = base64.b64encode(device.public_key().public_bytes_raw()).decode()
-            blob = seal({"body": "Encrypted fixture 🔑"}, public)
+            blob = seal(json.loads((root/"tests/preview.json").read_text()), public)
             post("/send",{**route,"sealed":blob,"urgent":True},credentials["send"])
             delivered = wait(lambda:(tmp/"log").read_text().split("TEST_DELIVERY ")[1].split()[0])
             assert delivered == blob
             fixture = tmp / "fixture"
-            subprocess.run(["swiftc",root.parent/"App/PushShared/RelayEnvelope.swift",root/"tests/DecryptFixture.swift",
+            subprocess.run(["swiftc",root.parent/"App/PushShared/RelayEnvelope.swift",root.parent/"App/PushShared/RelayDeviceKey.swift",
+                            root.parent/"App/NotificationService/NotificationService.swift",root/"tests/DecryptFixture.swift",
                             "-o",fixture],check=True)
             subprocess.run([fixture,base64.b64encode(device.private_bytes_raw()).decode(),delivered],check=True)
             post("/revoke",route,credentials["revoke"])

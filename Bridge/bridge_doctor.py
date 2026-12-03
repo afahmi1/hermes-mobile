@@ -542,7 +542,7 @@ def run(hermes_home: Path, port: int, profiles, profile_home, state_dir: Path | 
     config = bridge_push.Config.from_env(push_env())
     if isinstance(config, bridge_push.relay.RelayConfig):
         try:
-            opener = bridge_push.relay.urllib.request.build_opener(bridge_push.relay.NoRedirect())
+            opener = urllib.request.build_opener(bridge_push.relay.NoRedirect())
             with opener.open(config.url + "/health", timeout=3) as response:
                 healthy = json.loads(response.read(1024)).get("version") == 1
         except (ValueError, OSError, AttributeError):

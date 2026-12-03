@@ -42,6 +42,8 @@ test('device possession, send limits, priority, retries and invalidation', async
   assert.equal((await post('/send',data,send)).status,429);
   status=429;
   assert.equal((await post('/deliver',jobs[0])).status,503);
+  status=503;
+  assert.equal((await post('/deliver',jobs[0])).status,503);
   status=410;
   await post('/deliver',jobs[0]);
   assert.equal(last.aps.alert.body,'New activity in Prometheus');
