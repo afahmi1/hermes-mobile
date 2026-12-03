@@ -927,9 +927,11 @@ struct ChatScreen: View {
             HStack(alignment: .bottom, spacing: 0) {
                 if canAttach { attachmentMenu }
                 Button { showCommands = true } label: {
-                    Image(systemName: "command").font(.body).frame(width: 34, height: HMDesign.touch).contentShape(Rectangle())
+                    Image(systemName: "command").font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .frame(width: 34, height: HMDesign.touch).contentShape(Rectangle())
                 }
                 .foregroundStyle(HMDesign.text2)
+                .accessibilityShowsLargeContentViewer()
                 .accessibilityLabel("Commands and skills")
                 composerField(expanded: false)
                     .padding(.leading, HMDesign.medium).padding(.vertical, HMDesign.small)
@@ -1103,7 +1105,10 @@ struct ChatScreen: View {
                 if preparingMedia { ProgressView() }
                 else { Image(systemName: "plus.circle").font(.title2) }
             }
+            // Bar glyphs stop growing at the largest sizes, like system toolbars; touch and hold shows them large.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .hmTouchTarget()
+            .accessibilityShowsLargeContentViewer()
         }
         .disabled(attachmentLimitReached || preparingMedia)
         .accessibilityLabel(preparingMedia ? "Preparing attachment" : "Add attachment")
@@ -2373,6 +2378,9 @@ final class PasteTextView: UITextView {
         let y = textContainerInset.top
         placeholderLabel.sizeToFit()
         placeholderLabel.frame.origin = CGPoint(x: x, y: y)
+        // A long bot name at large text would run past the field and be cut mid-letter; end it with an ellipsis.
+        let room = bounds.width - x - textContainerInset.right - textContainer.lineFragmentPadding
+        if room > 0 { placeholderLabel.frame.size.width = min(placeholderLabel.frame.width, room) }
     }
 }
 
@@ -2769,6 +2777,7 @@ struct ApprovalSheet: View {
     let busy: Bool
     let error: String?
     let answer: (String) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
@@ -2784,20 +2793,26 @@ struct ApprovalSheet: View {
                             if HMTheme.isThermocline && c == "deny" {
                                 Label(label(c), systemImage: "xmark.circle").hmProblem()
                             } else {
-                                Text(label(c))
+                                Text(label(c)).fontWeight(c == primary ? .semibold : .regular)
                             }
                         }
                     }
                 }.hmRows()
             }
+            .listSectionSpacing(.compact)
+            .contentMargins(.top, HMDesign.small, for: .scrollContent)
             .disabled(busy)
             .hmCanvas()
             .navigationTitle("Approve?")
             .navigationBarTitleDisplayMode(.inline)
         }
-        .presentationDetents([.medium])
+        // At accessibility sizes a half-height sheet hides every choice below the fold.
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium])
         .interactiveDismissDisabled()
     }
+
+    /// The narrowest grant is the one to reach for: once, then this chat, then always.
+    private var primary: String? { ["once", "session", "always"].first(where: req.choices.contains) ?? req.choices.first { $0 != "deny" } }
 
     private func label(_ c: String) -> String {
         switch c {
@@ -4425,24 +4440,32 @@ struct SubagentCard: View {
     @AppStorage(KawaiiFilter.key) private var kawaiiFaces = true
     @AppStorage(ThinkingStyle.key) private var mainRaw = ThinkingStyle.orbs.rawValue
     @AppStorage(ThinkingStyle.subagentKey) private var subagentRaw = "auto"
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let title = task.title.replacingOccurrences(of: "Subagent: ", with: "")
+        // One line reads at a glance; at accessibility sizes one line is two or three words, so let it wrap.
+        let lines = typeSize.isAccessibilitySize ? 3 : 1
         let card = VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 // Helpers get their own sprite (a trout swimming beside your salmon, by default).
                 ThinkingIndicator(size: 14, style: ThinkingStyle.forSubagents(main: ThinkingStyle(rawValue: mainRaw) ?? .orbs,
                                                                              choice: subagentRaw),
                                   activity: task.goal ?? task.title)
-                Text(kawaiiFaces ? title : KawaiiFilter.strip(title)).font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if let started = task.started {
-                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        Text(ActivityBadge.elapsed(ctx.date.timeIntervalSince(started))).monospacedDigit()
+                let head = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+                head {
+                    Text(kawaiiFaces ? title : KawaiiFilter.strip(title)).font(.subheadline.weight(.semibold))
+                        .lineLimit(lines)
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
+                    if let started = task.started {
+                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                            Text(ActivityBadge.elapsed(ctx.date.timeIntervalSince(started))).monospacedDigit()
+                        }
+                        .font(.system(.caption, design: .monospaced)).foregroundStyle(HMDesign.text2)
                     }
-                    .font(.system(.caption, design: .monospaced)).foregroundStyle(HMDesign.text2)
                 }
+                if typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 if task.sessionID != nil { Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
             }
             if let goal = task.goal, !goal.isEmpty {
@@ -4451,12 +4474,12 @@ struct SubagentCard: View {
             Text([ModelName.short(task.model).components(separatedBy: " · ").first,
                   task.provider.map(ProviderUsageSection.displayName),
                   task.steps.map { "\($0) steps" }].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.system(.caption2, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(1)
+                .font(.system(.caption2, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(lines)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(HMDesign.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(HMDesign.separator, lineWidth: 0.5))
+        .background(HMDesign.panel, in: RoundedRectangle(cornerRadius: HMDesign.panelRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: HMDesign.panelRadius, style: .continuous).strokeBorder(HMDesign.separator, lineWidth: 0.5))
         if let id = task.sessionID {
             NavigationLink(value: ChatRef(profile: task.profile, sessionId: id)) { card }.buttonStyle(.plain)
         } else {

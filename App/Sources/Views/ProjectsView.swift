@@ -189,6 +189,7 @@ struct ProjectRow: View {
     let bots: [Bot]
     /// Hermes grew this project since he last opened it (Build 59).
     var updated = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// One marker at most: a new suggestion first, then news, then where it came from.
     private var badge: (text: String, symbol: String)? {
@@ -199,19 +200,24 @@ struct ProjectRow: View {
     }
 
     var body: some View {
+        let large = typeSize.isAccessibilitySize
+        // At accessibility sizes the marker goes under the title instead of being cut to "Spot…" beside it.
+        let head = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
         VStack(alignment: .leading, spacing: HMDesign.micro) {
-            HStack(spacing: HMDesign.small) {
+            head {
                 Text(project.title).font(HMDesign.rowTitle)
                 if let badge {
-                    Label { Text(badge.text) } icon: { HMIcon(badge.symbol, relativeTo: .footnote) }
+                    // Words only at accessibility sizes, so a wrapped marker reads as one block under the title.
+                    Label { Text(badge.text) } icon: { if !large { HMIcon(badge.symbol, relativeTo: .footnote) } }
                         .font(HMDesign.data.weight(.semibold))
                         .foregroundStyle(HMDesign.accent)
-                        .lineLimit(1)
+                        .lineLimit(large ? 2 : 1)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityLabel(badge.text)
                 }
             }
             if let summary = project.summary, !summary.isEmpty {
-                Text(summary).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(2)
+                Text(summary).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(large ? 6 : 2)
             }
             if let hermes = project.hermes {
                 Label(hermes.line, icon: .folder, relativeTo: .footnote)
@@ -221,6 +227,8 @@ struct ProjectRow: View {
                     .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(2)
             }
         }
+        // The List sizes rows from an estimate; at large text that estimate clipped the summary's last line.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, HMDesign.micro)
         .accessibilityElement(children: .combine)
     }

@@ -168,33 +168,6 @@ struct StatusView: View {
         }
     }
 
-    /// One compact tile: tinted symbol, value, caption. A single accessibility element.
-    @ScaledMetric(relativeTo: .body) private var iconHeight: CGFloat = 20
-
-    private func tile(_ caption: String, _ value: String, _ symbol: String, _ tint: Color, badge: Bool = false) -> some View {
-        VStack(spacing: HMTheme.isThermocline ? 3 : 2) {
-            HMIcon(symbol).foregroundStyle(tint).imageScale(.medium).frame(height: iconHeight).accessibilityHidden(true)
-            HStack(spacing: 3) {
-                Text(value).font(HMDesign.number(.headline, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.65)
-                if badge { NewBadge() }
-            }
-            if HMTheme.isThermocline {
-                Text(caption).font(HMType.label).tracking(0.6).textCase(.uppercase).foregroundStyle(HMDesign.text3)
-                    .lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.85)
-            } else {
-                Text(caption).font(.caption2).foregroundStyle(HMDesign.text2).lineLimit(1).truncationMode(.tail)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .hmCard()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(caption)
-        .accessibilityValue(badge ? "\(value), new" : value)
-    }
-
-    /// Neutral tile symbols: text-3 in Thermocline, the system's secondary in Classic.
-    private var quiet: Color { HMTheme.isThermocline ? HMDesign.text3 : .secondary }
-
     /// One sentence for how everything is, then only the numbers that say something. Zeros stay out.
     @ViewBuilder private func summary(_ p: JV) -> some View {
         let g = p["gateway"], J = p["jobs"]
@@ -213,12 +186,13 @@ struct StatusView: View {
             if failing > 0 || incidents > 0 || health == "degraded" { return ("\(name) needs a look", .orange) }
             return (running > 0 ? "\(name) is working" : "All good on \(name)", HMDesign.success)
         }()
+        // What needs a look comes first: the headline promises it, so the line opens with it.
         let detail: [String] = [
+            failing > 0 ? "\(failing) failing job\(failing == 1 ? "" : "s")" : nil,
+            incidents > 0 ? "\(incidents) incident\(incidents == 1 ? "" : "s")" : nil,
             running > 0 ? (running == 1 ? "1 reply running" : "\(running) replies running") : "Idle",
             heard.map { $0 <= 2 ? "heard just now" : $0 < 120 ? "heard \($0)s ago" : "last heard \($0 / 60) min ago" },
             "\(p["bots"].array.count) bots",
-            failing > 0 ? "\(failing) failing job\(failing == 1 ? "" : "s")" : nil,
-            incidents > 0 ? "\(incidents) incident\(incidents == 1 ? "" : "s")" : nil,
         ].compactMap { $0 }
         Section {
             HStack(alignment: .center, spacing: 14) {
@@ -229,7 +203,7 @@ struct StatusView: View {
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(headline).font(.headline)
-                    Text(detail.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
+                    Text(detail.joined(separator: " · ")).font(.subheadline).foregroundStyle(HMDesign.text2)
                 }
             }
             .padding(.vertical, 6)
@@ -242,54 +216,19 @@ struct StatusView: View {
                 tokens > 0 ? ("Cron tokens 24h", Self.compact(tokens)) : nil,
             ].compactMap { $0 }
             if !stats.isEmpty {
-            HStack(spacing: 0) {
+            // Top-aligned: a caption that wraps at large text must not push its neighbor's number down.
+            HStack(alignment: .top, spacing: 0) {
                 ForEach(stats, id: \.0) { s in
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(s.1).font(.system(.title3, design: .rounded).weight(.semibold)).monospacedDigit()
-                        Text(s.0).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(s.1).font(HMDesign.number(.title3, weight: .semibold))
+                        Text(s.0).font(.caption).foregroundStyle(HMDesign.text2).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             }
         }
-    }
-
-    @ViewBuilder private func legacySummary(_ p: JV) -> some View {
-        let g = p["gateway"], J = p["jobs"]
-        let jobs = J["jobs"].array
-        let active = jobs.filter { !$0["paused"].bool }.count
-        let failing = jobs.filter(isFailing).count
-        let incidents = J["incidents"].array.count
-        let tokens = J["tokens_24h"].array.reduce(0) { $0 + ($1["prompt"].int ?? 0) + ($1["completion"].int ?? 0) }
-        let health = g["health"].string ?? "unknown"
-        let gatewayName = API.shared.baseURL.map(SavedGateways.displayName) ?? "Gateway"
-        let running = p["agents"].array.count
-        let columns = Array(repeating: GridItem(.flexible(), spacing: HMDesign.small, alignment: .top), count: typeSize.isAccessibilitySize ? 2 : 4)
-        Section {
-            LazyVGrid(columns: columns, alignment: .center, spacing: HMDesign.medium) {
-                tile(gatewayName, health.capitalized,
-                     health == "healthy" ? "checkmark.circle.fill" : health == "down" ? "xmark.octagon.fill" : "exclamationmark.triangle.fill",
-                     health == "healthy" ? HMDesign.success : health == "down" ? HMDesign.danger : HMDesign.caution)
-                if let hb = g["heartbeat_age_s"].double {
-                    let age = max(0, Int(hb.rounded()))
-                    tile("Heartbeat", age == 0 ? "Now" : "\(age)s", hb > 120 ? "clock.badge.exclamationmark" : "clock", hb > 120 ? HMDesign.caution : quiet)
-                }
-                tile("Running", "\(running)", running == 0 ? "moon.zzz" : "play.circle.fill", running == 0 ? quiet : HMDesign.success)
-                tile("Jobs", "\(active)", PrometheusIcon.clockRepeat.symbol, quiet)
-                if failing > 0 { tile("Failing", "\(failing)", "exclamationmark.triangle.fill", HMDesign.danger) }
-                tile("Incidents", "\(incidents)", incidents == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
-                     incidents == 0 ? HMDesign.success : HMDesign.danger)
-                tile("Bots", "\(p["bots"].array.count)", PrometheusIcon.botFilled.symbol, quiet,
-                     badge: p["bots"].array.contains(where: { $0["new"].bool }))
-                tile("Tokens 24h", Self.compact(tokens), "number.circle", quiet)
-            }
-            .padding(.vertical, HMDesign.micro)
-            .listRowInsets(HMTheme.isThermocline ? EdgeInsets(top: HMDesign.micro, leading: 0, bottom: HMDesign.small, trailing: 0)
-                           : EdgeInsets(top: HMDesign.small, leading: HMDesign.medium, bottom: HMDesign.small, trailing: HMDesign.medium))
-            // Thermocline: the tiles are glass cards straight on the depth field, not cards inside a card.
-            .listRowBackground(HMTheme.isThermocline ? Color.clear : nil)
-        }
+        .hmRows()
     }
 
     // MARK: sections
@@ -575,8 +514,7 @@ private struct RelTime: View {
         // A just-logged event can be a fraction of a second "in the future" when the phone's and the Mac's
         // clocks differ slightly; show that as now instead of "in 0 sec".
         if let date {
-            let shown = date > .now && date.timeIntervalSinceNow < 5 ? Date.now : date
-            Text(shown, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+            Self.text(date)
         } else { Text("Unknown") }
     }
 
@@ -587,7 +525,9 @@ private struct RelTime: View {
     static func text(_ date: Date?) -> Text {
         guard let date else { return Text("Unknown") }
         let shown = date > .now && date.timeIntervalSinceNow < 5 ? Date.now : date
-        return Text(shown, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+        // "2 min. ago" stays on one line: a wrapped metadata line must not leave "2" behind and start with "min."
+        return Text(shown.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+            .replacingOccurrences(of: " ", with: "\u{00A0}"))
     }
 }
 
@@ -612,13 +552,16 @@ private struct AgentRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: HMDesign.medium) {
-            Image(systemName: ["chat": "bubble.left.and.bubble.right.fill", "subagent": "person.2.fill",
-                               "cron": "clock.fill", "phone": "iphone"][kind] ?? "bolt.fill")
-                .foregroundStyle(.tint).frame(width: 24).accessibilityHidden(true)
+            // Like the inbox, the kind symbol steps aside at accessibility sizes, where it would overlap the title.
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: ["chat": "bubble.left.and.bubble.right.fill", "subagent": "person.2.fill",
+                                   "cron": "clock.fill", "phone": "iphone"][kind] ?? "bolt.fill")
+                    .foregroundStyle(.tint).frame(width: 24).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: HMDesign.micro) {
                 Text(agent["title"].string ?? (kind == "subagent" ? "Delegated task" : "Running chat"))
-                    .font(HMDesign.rowTitle).lineLimit(2)
-                (Text([agent["model"].string.map(SessionRow.shortModel), kind == "subagent" ? nil : source, botName]
+                    .font(HMDesign.rowTitle).lineLimit(typeSize.isAccessibilitySize ? 5 : 2)
+                (Text([agent["model"].string.map { ModelName.short($0).components(separatedBy: " · ").first ?? $0 }, kind == "subagent" ? nil : source, botName]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")) + RelTime.suffix(agent["started_at"].date))
                     .font(HMDesign.data).foregroundStyle(HMDesign.text2).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 if !["subagent", "cron"].contains(kind), let sid = agent["session_id"].string, let bot = agent["profile"].string {
@@ -631,7 +574,8 @@ private struct AgentRow: View {
                     layout {
                         StatusPill(text: "subagent", label: "Subagent")
                         if let title = agent["parent_title"].string {
-                            Text("in \(title)").font(HMDesign.metadata).foregroundStyle(HMDesign.text2).lineLimit(2)
+                            Text("in \(title)").font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
+                                .lineLimit(typeSize.isAccessibilitySize ? 5 : 2)
                         }
                     }
                 }
@@ -702,7 +646,7 @@ struct HeartbeatStrip: View {
                     for r in 0..<rows {
                         let on = rows - r <= lit
                         let color: Color = b == nil ? HMDesign.separator.opacity(0.5)
-                            : b!.ok ? (on ? HMDesign.accent : HMDesign.separator) : (r == rows - 1 ? Color.red.opacity(0.8) : HMDesign.separator)
+                            : b!.ok ? (on ? HMDesign.accent : HMDesign.separator) : (r == rows - 1 ? HMDesign.danger : HMDesign.separator)
                         let x = CGFloat(c) * cell + (cell - dot) / 2
                         let y = CGFloat(r) * (box.height / CGFloat(rows)) + (box.height / CGFloat(rows) - dot) / 2
                         ctx.fill(Path(roundedRect: CGRect(x: x, y: y, width: dot, height: dot), cornerRadius: dot * 0.25),
@@ -712,13 +656,14 @@ struct HeartbeatStrip: View {
             }
             .frame(height: 26)
             HStack {
-                Text(beats.first.map { "\($0.at, style: .relative)" } ?? "Waiting for checks").monospacedDigit()
+                // Say what the two numbers are: how far back the strip reaches, and the latest answer time.
+                Text(beats.first.map { "Last \($0.at, style: .relative)" } ?? "Waiting for checks").monospacedDigit()
                 Spacer()
                 if let last = beats.last {
-                    Text(last.ms.map { "\($0) ms" } ?? "no answer").monospacedDigit()
+                    Text(last.ms.map { "Latest \($0) ms" } ?? "No answer").monospacedDigit()
                 }
             }
-            .font(.system(.caption2, design: .monospaced)).foregroundStyle(.tertiary)
+            .font(.system(.caption2, design: .monospaced)).foregroundStyle(HMDesign.text3)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .ignore)

@@ -263,8 +263,8 @@ struct ChatListView: View {
                     Label(error, icon: .macOff)
                     if let lastSync { Text("Last synced \(lastSync, style: .relative) ago").font(.footnote) }
                     Button("Try again") { Task { await reload() } }
-                        .buttonStyle(.borderless)
-                        .hmTouchTarget()
+                        .hmButton(.quiet, classic: .bordered)
+                        .padding(.top, HMDesign.micro)
                         .disabled(loading)
                 }.foregroundStyle(HMDesign.text2).hmRows(onCanvasInDark: colorScheme == .dark)
             }
@@ -274,6 +274,7 @@ struct ChatListView: View {
                         HMUnavailable(title: "No results for “\(query.trimmingCharacters(in: .whitespaces))”", symbol: "magnifyingglass",
                                       message: "Check the spelling or try another word.")
                             .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     } else {
                         ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
                     }
@@ -282,19 +283,21 @@ struct ChatListView: View {
             } else {
                 ForEach(grouped, id: \.0) { section in
                     // The day label is a slim row, not a section header: plain-list headers add a tall gap.
-                    Text(section.0).font(.footnote.weight(.semibold)).foregroundStyle(HMDesign.text2)
+                    dayLabel(section.0)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 2, trailing: 16))
                         .accessibilityAddTraits(.isHeader)
-                    ForEach(section.1, id: \.key) { row($0) }
+                    ForEach(section.1, id: \.key) { row($0, sectioned: true) }
                 }
                 if cursor != nil {
                     HStack { Spacer(); ProgressView().accessibilityLabel("Loading more chats"); Spacer() }
                         .task(id: cursor) { await loadMore() }  // re-runs for every new page, even an empty one
                         .listRowBackground(HMTheme.isThermocline && colorScheme == .dark ? Color.clear : nil)
                 } else if sessions.isEmpty && !loading {
-                    Group { if let error { failureState(error) } else { emptyState } }.listRowBackground(Color.clear)
+                    Group { if let error { failureState(error) } else { emptyState } }
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
             }
         }
@@ -310,6 +313,15 @@ struct ChatListView: View {
                     ProgressView("Loading chats…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: HMDesign.panelRadius))
                 }
             }
+        }
+    }
+
+    /// Thermocline: the mono section label every other list uses. Classic keeps its footnote label.
+    @ViewBuilder private func dayLabel(_ title: String) -> some View {
+        if HMTheme.isThermocline {
+            Text(title).hmLabel()
+        } else {
+            Text(title).font(.footnote.weight(.semibold)).foregroundStyle(HMDesign.text2)
         }
     }
 
@@ -381,7 +393,8 @@ struct ChatListView: View {
         .scrollClipDisabled()  // the selected chip's halo would be cut off at the row's edges
     }
 
-    @ViewBuilder private func row(_ s: SessionSummary) -> some View {
+    /// `sectioned`: the row sits under a day or Pinned label, so a pinned chat's section already says it is pinned.
+    @ViewBuilder private func row(_ s: SessionSummary, sectioned: Bool = false) -> some View {
         if selecting {
             Button { toggle(s) } label: {
                 HStack(spacing: HMDesign.medium) {
@@ -423,7 +436,7 @@ struct ChatListView: View {
                         }
                     }
                     SessionRow(session: s, botName: app.botName(s.profile), showAvatar: false, showBot: mixedBots,
-                               activity: activity[s.profile + "|" + s.id],
+                               pinnedBySection: sectioned, activity: activity[s.profile + "|" + s.id],
                                hasDraft: draftScopes.contains(s.profile + "|session/" + s.id))
                 }
                 .contentShape(Rectangle())
@@ -823,6 +836,8 @@ struct SessionRow: View {
     var showAvatar = true
     /// The bot's name in the meta line. Off when every row is the same bot.
     var showBot = true
+    /// The list's Pinned label already says this chat is pinned.
+    var pinnedBySection = false
     var activity: ChatActivity? = nil
     var hasDraft = false
 
@@ -830,6 +845,9 @@ struct SessionRow: View {
 
     private var large: Bool { typeSize.isAccessibilitySize }
     private var isWorking: Bool { if case .working = activity { true } else { false } }
+
+    /// Pinned is worth a word only where no Pinned label sits above the row (search results).
+    private var showsPinned: Bool { session.pinned == true && !pinnedBySection }
 
     private var metadata: [String] {
         var parts: [String] = []
@@ -857,6 +875,7 @@ struct SessionRow: View {
                 head {
                     // Working chats dim, like T3: it's busy, nothing to read yet.
                     Text(session.displayTitle).font(HMDesign.rowTitle).lineLimit(large ? 4 : 2)
+                        .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(isWorking ? Color.secondary : Color.primary)
                     if !large { Spacer(minLength: HMDesign.micro) }
                     if let activity { ActivityBadge(activity: activity) } else {
@@ -877,10 +896,10 @@ struct SessionRow: View {
                     .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2)
                     .lineLimit(large ? 4 : 2).truncationMode(.middle)
                     .accessibilityLabel(spokenMetadata)
-                if session.pinned == true || session.pinnedMessages > 0 {
+                if showsPinned || session.pinnedMessages > 0 {
                     let pins = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
                     pins {
-                        if session.pinned == true {
+                        if showsPinned {
                             Label("Pinned", icon: .pinFilled, relativeTo: .footnote)
                         }
                         if session.pinnedMessages > 0 {
@@ -893,14 +912,6 @@ struct SessionRow: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
-    }
-
-    /// "deepseek/deepseek-v4.1-pro" reads as "deepseek-v4.1-pro": the provider prefix repeats the family
-    /// and pushes the part that differs off the row. Bracketed routing suffixes are dropped the same way.
-    static func shortModel(_ model: String) -> String {
-        var name = model.split(separator: "/").last.map(String.init) ?? model
-        if let bracket = name.firstIndex(of: "["), bracket > name.startIndex { name = String(name[..<bracket]) }
-        return name
     }
 
     private var relative: Date.FormatStyle {
