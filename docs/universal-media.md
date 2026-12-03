@@ -54,7 +54,7 @@ How each step works, and why:
   present.
 - **Speech.** Audio is decoded to 16 kHz mono. Loudness per 100 ms finds the audible stretches, and only those
   are passed to whisper as clip timestamps. Engines are tried in this order: mlx-whisper (Apple silicon, cached
-  large-v3-turbo), faster-whisper (CUDA on Mothership), whisper.cpp, openai-whisper. The profile's own configured
+  large-v3-turbo), faster-whisper (CUDA, typically on Windows), whisper.cpp, openai-whisper. The profile's own configured
   speech-to-text is the last resort and the digest says so.
 - **Cleaning whisper's output.** Segments over silence are dropped, as are symbol-only lines and loops (a stock
   line like "Thank you." three or more times, or any short line repeated through most of the file). Fewer than
@@ -205,7 +205,7 @@ used and the output says so.
 | `HM_MEDIA_PARALLEL` | `2` | Digests built at once |
 | `HM_MEDIA_STT` | (first available) | Force a speech engine: `mlx-whisper`, `faster-whisper`, `whisper.cpp`, `openai-whisper`, `hermes-stt` |
 | `HM_WHISPER_MODEL` | cached large-v3-turbo | mlx-whisper model (Hugging Face repo) |
-| `HM_FASTER_WHISPER_PYTHON`, `HM_FASTER_WHISPER_MODEL` | | faster-whisper interpreter and model (Mothership) |
+| `HM_FASTER_WHISPER_PYTHON`, `HM_FASTER_WHISPER_MODEL` | | faster-whisper interpreter and model (Windows with CUDA) |
 | `HM_WHISPER_CPP_MODEL` | | Path to a ggml model; enables whisper.cpp |
 | `HERMES_MOBILE_DIGEST_DAYS` | `0` (keep) | Prune digests unused this many days |
 
@@ -264,10 +264,10 @@ when one is missing.
   that run Gemini.
 - **Hermes's interpreter relaunches itself** when `hermes_cli` is imported with `HERMES_HOME` set and
   `HERMES_DISABLE_LAZY_INSTALLS` unset. The relaunched interpreter lacks the venv's packages. Child probes set it.
-- **Mothership (2026-11-29) has ffmpeg but no OCR, local whisper or yt-dlp.** There, digests get key frames, sheets
+- **The Windows test gateway (2026-11-29) had ffmpeg but no OCR, local whisper or yt-dlp.** There, digests get key frames, sheets
   and the watch copy, with speech only through the profile's speech-to-text. To match the Mac:
   - `winget install UB-Mannheim.TesseractOCR`
-  - faster-whisper in a venv with CUDA for the 2080 Ti, then set `HM_FASTER_WHISPER_PYTHON`
+  - faster-whisper in a venv with CUDA for the GPU, then set `HM_FASTER_WHISPER_PYTHON`
   - `winget install yt-dlp`
 - **Atomic writes from several threads need unique temporary names.** The build, `ensure()` and `export()` all
   write `status.json`. With one shared `status.json.tmp`, one writer renamed another's file away, and a deck's

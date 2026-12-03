@@ -26,7 +26,7 @@ Goal: you send Prometheus any file (a 2 GB 4K screen recording, an hour of audio
 
 **Tier 1, the digest (new, on the Mac, while it uploads).** For video and audio the bridge builds a sidecar folder keyed by SHA-256, cached forever and reused on re-send:
 - `probe.json`: duration, size, fps (VFR aware), rotation, HDR/Dolby Vision, codec, tracks (stereo/spatial, Cinematic metadata), audio.
-- `transcript.vtt` + `.json`: mlx-whisper on the Mac (Mothership: faster-whisper on the 2080 Ti), word timestamps, language detected.
+- `transcript.vtt` + `.json`: mlx-whisper on the Mac (Windows: faster-whisper on an NVIDIA GPU), word timestamps, language detected.
 - `scenes.json` + `frames/`: scene-cut keyframes (ffmpeg `scdet`/`select=gt(scene,T)`) with a floor of one per N seconds and near-duplicate removal. Screen recordings barely change, so fall back to uniform sampling and rely on OCR.
 - `sheets/`: contact sheets, 3x3 frames, timestamp burned into each cell.
 - `ocr.json`: on-screen text per key frame (Apple Vision `VNRecognizeTextRequest` via a tiny Swift helper; tesseract fallback).
@@ -51,7 +51,7 @@ Long work runs in the background; the phone shows "Preparing video: transcript 4
 - Several videos in one message; the same video sent twice (cache hit by hash).
 - Very long (2 h): chunked transcript, overview sheets, never everything inline.
 - Links (YouTube, X, TikTok): yt-dlp with captions first.
-- Mothership (Windows) parity: ffmpeg and whisper present, paths.
+- Windows parity: ffmpeg and whisper present, paths.
 - Privacy: everything local; no upload to a third party unless the chosen model is that provider.
 
 ## Acceptance
