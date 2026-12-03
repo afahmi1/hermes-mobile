@@ -59,12 +59,18 @@ final class HMUITests: XCTestCase {
         XCTAssertTrue(summary.label.contains("41 percent of the context window is in use"), summary.label)
         XCTAssertTrue(summary.label.contains("The largest part is tool results"), summary.label)
         summary.tap()
-        let biggest = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@",
-                                                                           "terminal output, 41 thousand tokens")).firstMatch
-        XCTAssertTrue(biggest.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Context"].waitForExistence(timeout: 10))
+        // The page is a lazy list: rows below the fold exist only once scrolled into view.
+        func reveal(_ element: XCUIElement) -> Bool {
+            for _ in 0..<6 where !element.exists { app.swipeUp() }
+            return element.exists
+        }
         let legend = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@",
                                                                           "Tool results, 236 thousand tokens, 57 percent")).firstMatch
-        XCTAssertTrue(legend.exists)
+        XCTAssertTrue(reveal(legend))
+        let biggest = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@",
+                                                                           "terminal output, 41 thousand tokens")).firstMatch
+        XCTAssertTrue(reveal(biggest))
         let compact = app.buttons["Compact chat"]
         for _ in 0..<4 where !compact.isHittable { app.swipeUp() }
         compact.tap()
