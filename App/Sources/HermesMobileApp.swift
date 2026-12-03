@@ -308,6 +308,7 @@ struct ConnectionBadge: View {
     /// The inbox's gateway pill: a status dot and the gateway's name. Its popover offers "Switch gateway".
     var pill = false
     var onSwitch: (() -> Void)? = nil
+    @State private var battery: GatewayBattery?
     @State private var detail = false
     @State private var reloading = false
     @Environment(AppModel.self) private var app
@@ -378,6 +379,19 @@ struct ConnectionBadge: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(state.label).font(.headline)
                 Text(API.shared.baseURL?.absoluteString ?? "Hermes gateway").textSelection(.enabled).font(.footnote).foregroundStyle(HMDesign.text2)
+                if let battery {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label("\(battery.percent)%", systemImage: battery.symbol)
+                            .font(.headline)
+                            .foregroundStyle(battery.warning ? HMDesign.warning : Color.primary)
+                            .accessibilityLabel("Gateway battery, \(battery.percent) percent")
+                        Text(battery.description)
+                        if battery.lowPower { Text("Low Power Mode") }
+                        if let health = battery.health { Text("Battery health \(health)%").font(.caption) }
+                        if let cycles = battery.cycles { Text("\(cycles) cycles").font(.caption) }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
                 if let at = app.lastHealthCheck {
                     Text("Last response \(at, style: .relative) ago").font(.caption).foregroundStyle(HMDesign.text2)
                 }
@@ -437,6 +451,12 @@ struct ConnectionBadge: View {
             }
             .font(.footnote)
             .padding().frame(idealWidth: 275, maxWidth: 340, alignment: .leading)
+            .task(id: API.shared.baseURL) {
+                battery = nil
+                let current = try? await API.shared.capabilities().gatewayBattery
+                if !Task.isCancelled { battery = current }
+            }
+            .onDisappear { battery = nil }
             .presentationCompactAdaptation(.popover)
         }
     }

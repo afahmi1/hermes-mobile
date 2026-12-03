@@ -42,6 +42,9 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 88, items: [
+            WhatsNewItem(symbol: "battery.75percent", text: "See your computer's battery from the connection dot"),
+        ]),
         WhatsNewRelease(build: 87, items: [
             .fix("Approvals appear while Thinking is open"),
             .fix("New replies stay visible after you tap the chat"),

@@ -93,7 +93,10 @@ class DeviceGrantTests(unittest.TestCase):
             results = list(pool.map(lambda _: self.request("POST", "/m/pair", data={"code": offer["code"]}), range(2)))
         self.assertEqual(sorted(s for s, _ in results), [200, 401])
         token = next(d["token"] for s, d in results if s == 200)
-        own = self.request("GET", "/m/capabilities", self.owner)[1]
+        with patch("bridge_battery.cached", return_value={"percent": 28, "state": "onBattery"}):
+            own = self.request("GET", "/m/capabilities", self.owner)[1]
+        self.assertIn("gateway_battery_v1", own["features"])
+        self.assertEqual(own["battery"], {"percent": 28, "state": "onBattery"})
         paired = self.request("GET", "/m/capabilities", token)[1]
         self.assertTrue(own["manage_devices"])
         self.assertFalse(paired["manage_devices"])
