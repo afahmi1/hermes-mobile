@@ -9,7 +9,7 @@
   "vars": {"APPLE_TEAM": "9H224CYHBX"},
   "durable_objects": {"bindings": [{"name":"DEVICES","class_name":"Device"}]},
   "migrations": [{"tag":"v1","new_sqlite_classes":["Device"]}],
-  "ratelimits": [{"name":"REQUEST_LIMIT","namespace_id":"1002","simple":{"limit":240,"period":60}},{"name":"REGISTRATION_LIMIT","namespace_id":"1001","simple":{"limit":10,"period":60}}],
+  "ratelimits": [{"name":"REQUEST_LIMIT","namespace_id":"1002","simple":{"limit":24,"period":60}},{"name":"REGISTRATION_LIMIT","namespace_id":"1001","simple":{"limit":3,"period":60}}],
   "queues": {
     "producers": [{"binding":"URGENT","queue":"prometheus-push-urgent"},{"binding":"NORMAL","queue":"prometheus-push-normal"}],
     "consumers": [{"queue":"prometheus-push-urgent","max_batch_size":1,"max_retries":8},{"queue":"prometheus-push-normal","max_batch_size":10,"max_batch_timeout":2,"max_retries":8}]

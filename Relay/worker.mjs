@@ -2,11 +2,30 @@ import {protect, recover} from './routing.mjs';
 import {deliver} from './apns.mjs';
 
 const reply = (status, value = {}) => Response.json(value, {status, headers: {'cache-control': 'no-store'}});
-const random = () => crypto.randomUUID() + crypto.randomUUID();
 const digest = async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
   new TextEncoder().encode(value))), b => b.toString(16).padStart(2, '0')).join('');
 const fallback = sealed => ({aps: {alert: {title: 'Prometheus', body: 'New activity in Prometheus'},
   'mutable-content': 1}, sealed});
+
+const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+const credentialFormat = /^[0-9a-f]{72}$/;
+async function signature(env, id, purpose, nonce) {
+  const raw = Uint8Array.from(atob(env.AUTH_KEY), c => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('raw', raw, {name:'HMAC', hash:'SHA-256'}, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode([id,purpose,nonce].join('/')));
+  return hex(new Uint8Array(mac, 0, 16));
+}
+async function issue(env, id, purpose) {
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(20)));
+  return nonce + await signature(env, id, purpose, nonce);
+}
+async function authentic(env, id, purpose, token) {
+  if (typeof token !== 'string' || !credentialFormat.test(token)) return false;
+  const expected = await signature(env, id, purpose, token.slice(0,40));
+  let difference = 0;
+  for (let i = 0; i < expected.length; i++) difference |= expected.charCodeAt(i) ^ token.charCodeAt(40+i);
+  return difference === 0;
+}
 
 async function readBody(request) {
   const reader = request.body?.getReader();
@@ -25,33 +44,40 @@ async function readBody(request) {
 
 // Queue operations are shared by both lanes. Reserve 10% for urgent work and
 // leave 1,000 of the provider's daily operations for redelivery and UTC rollover.
-async function budget(env, units, urgent) {
+async function budget(env, units, urgent, id) {
   const meter = env.DEVICES.get(env.DEVICES.idFromName('queue-budget-v1'));
   const response = await meter.fetch('https://device/budget', {
-    method: 'POST', body: JSON.stringify({units, urgent})
+    method: 'POST', body: JSON.stringify({units, urgent, id})
   });
-  return response.ok;
+  return response.ok ? null : (await response.json()).reason;
 }
 
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
+    const ip = request.headers.get('CF-Connecting-IP') || 'local';
+    if (!(await env.REQUEST_LIMIT.limit({key: ip})).success) return reply(429, {reason:'ip_limit'});
     if (path === '/health' && request.method === 'GET') return reply(200, {version: 1});
     if (request.method !== 'POST') return reply(405);
+    if (!['/register','/confirm','/send','/revoke','/verify'].includes(path)) return reply(404);
+    const protectedPath = ['/send','/verify','/revoke'].includes(path);
+    const token = request.headers.get('authorization')?.match(/^Bearer ([0-9a-f]{72})$/)?.[1];
+    if (protectedPath && !token) return reply(403);
+    if (path === '/register' && !(await env.REGISTRATION_LIMIT.limit({key: ip})).success) return reply(429);
     const data = await readBody(request);
     if (!data || typeof data !== 'object') return reply(400);
     let id = data.id;
-    const ip = request.headers.get('CF-Connecting-IP') || 'local';
-    if (!(await env.REQUEST_LIMIT.limit({key: ip})).success) return reply(429);
     if (path === '/register') {
       if (typeof data.token !== 'string' || !/^(?:[a-f0-9]{2}){16,256}$/.test(data.token) ||
           !['sandbox', 'production'].includes(data.environment) ||
           typeof data.signingKey !== 'string' || !/^[A-Za-z0-9+/]{87}=$/.test(data.signingKey) ||
           !/^[a-f0-9]{64}$/.test(data.scope) || !/^[a-f0-9]{64}$/.test(data.nonce)) return reply(400);
-      if (!(await env.REGISTRATION_LIMIT.limit({key: ip})).success)
-        return reply(429);
       id = await digest(data.environment + '/' + data.token);
-    } else if (!['/confirm','/send','/revoke','/verify'].includes(path) || !/^[a-f0-9]{64}$/.test(id)) return reply(404);
+    } else {
+      if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) return reply(404);
+      const purpose = path === '/verify' ? 'send' : path.slice(1);
+      if (!await authentic(env, id, purpose, protectedPath ? token : data.proof)) return reply(403);
+    }
     return env.DEVICES.get(env.DEVICES.idFromName(id)).fetch('https://device' + path, {
       method: 'POST', headers: {authorization: request.headers.get('authorization') || ''},
       body: JSON.stringify({...data, id})
@@ -66,7 +92,7 @@ export default {
         response = await device.fetch('https://device/deliver', {method: 'POST', body: JSON.stringify(job)});
       } catch { /* Transport errors take the same backoff as transient APNs failures. */ }
       if ((!response || response.status >= 500) && message.attempts <= 8 &&
-          await budget(env, 1, job.urgent).catch(() => false)) {
+          !await budget(env, 1, job.urgent, job.id).catch(() => 'unavailable')) {
         message.retry({delaySeconds: Math.min(300, 2 ** message.attempts)});
       } else {
         message.ack();
@@ -100,15 +126,23 @@ export class Device {
       const allowed = await this.storage.transaction(async tx => {
         const entry = await tx.get('queue-operations');
         const used = entry?.day === day ? entry.used : 0;
-        if (used + data.units > (data.urgent ? 9000 : 8100)) return false;
+        if (used + data.units > (data.urgent ? 9000 : 8100)) return 'queue_daily_limit';
+        const reserved = Math.max(0, used + data.units - Math.max(used, 8100));
+        if (reserved) {
+          const key = 'reserve:' + data.id;
+          const record = await tx.get(key);
+          const count = record?.day === day ? record.count : 0;
+          if (count + reserved > 30) return 'device_urgent_reserve_limit';
+          await tx.put(key, {day, count:count + reserved});
+        }
         await tx.put('queue-operations', {day, used: used + data.units});
-        return true;
+        return null;
       });
-      return reply(allowed ? 200 : 429);
+      return allowed ? reply(429, {reason:allowed}) : reply(200);
     }
     if (path === '/register') {
       if (!await this.limit('registrations', 5, 3600000)) return reply(429);
-      const proof = random();
+      const proof = await issue(this.env, data.id, 'confirm');
       await this.storage.put('pending', {proof: await digest(proof), nonce: data.nonce, scope: data.scope, signingKey: data.signingKey, ticket: await protect(this.env, data.token),
         environment: data.environment, expires: Date.now() + 600000});
       await this.storage.transaction(tx => this.schedule(tx, Date.now() + 600000));
@@ -128,7 +162,7 @@ export class Device {
         if (!await crypto.subtle.verify({name: 'ECDSA', hash: 'SHA-256'}, key, raw(data.signature), signed))
           return reply(403);
       } catch { return reply(403); }
-      const send = random(), revoke = random();
+      const send = await issue(this.env, data.id, 'send'), revoke = await issue(this.env, data.id, 'revoke');
       const registration = {send: await digest(send), revoke: await digest(revoke)};
       const success = await this.storage.transaction(async tx => {
         const p = await tx.get('pending');
@@ -194,6 +228,12 @@ export class Device {
       const deviceCount = device?.bucket === bucket ? device.count : 0;
       const senderCount = sender?.bucket === bucket ? sender.count : 0;
       if (deviceCount >= 90 || senderCount >= 60) return 429;
+      const dailyKey = data.urgent === true ? 'daily:urgent' : 'daily:ordinary';
+      const day = Math.floor(now / 86400000);
+      const daily = await tx.get(dailyKey);
+      const count = daily?.day === day ? daily.count : 0;
+      if (count >= (data.urgent === true ? 100 : 300)) return 'device_daily_limit';
+      await tx.put(dailyKey, {day, count:count + 1});
       await tx.put('device', {bucket, count: deviceCount + 1});
       await tx.put(senderKey, {bucket, count: senderCount + 1});
       await tx.put(receipt, {message: data.message, created: now, expires, status: 202});
@@ -201,12 +241,14 @@ export class Device {
       await this.schedule(tx, expires);
       return 0;
     });
+    if (status === 'device_daily_limit') return reply(429, {reason:status});
     if (status) return reply(status, status === 200 ? {apns: 200} : {});
     const queue = data.urgent === true ? this.env.URGENT : this.env.NORMAL;
     try {
-      if (!await budget(this.env, 3, data.urgent === true)) {
+      const rejection = await budget(this.env, 3, data.urgent === true, data.id);
+      if (rejection) {
         await this.storage.transaction(async tx => { await tx.delete(receipt); await tx.delete(expiryKey); });
-        return reply(429);
+        return reply(429, {reason:rejection});
       }
       await queue.send({id: data.id, urgent: data.urgent === true, generation: r.send, sealed: data.sealed, message: data.message,
         receipt, expires: now + 600000});

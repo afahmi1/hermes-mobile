@@ -5,7 +5,7 @@ import worker, {Device} from '../worker.mjs';
 import {signJWT} from '../apns.mjs';
 
 const keys = generateKeyPairSync('ec', {namedCurve:'P-256'});
-const env = {ROUTING_KEY:Buffer.alloc(32,42).toString('base64'), APPLE_TEAM:'team', APNS_KEY_ID:'key', APNS_KEY:keys.privateKey.export({format:'pem',type:'pkcs8'})};
+const env = {AUTH_KEY:Buffer.alloc(32,17).toString('base64'), ROUTING_KEY:Buffer.alloc(32,42).toString('base64'), APPLE_TEAM:'team', APNS_KEY_ID:'key', APNS_KEY:keys.privateKey.export({format:'pem',type:'pkcs8'})};
 test('ES256 provider token uses a raw P-256 signature', async () => {
   const [header, payload, signature] = (await signJWT(env, 123)).split('.');
   assert.deepEqual(JSON.parse(Buffer.from(header,'base64url')), {alg:'ES256',kid:'key'});
@@ -41,6 +41,29 @@ test('device possession, send limits, priority, retries and invalidation', async
   assert.equal((await post('/send',{...data,sealed:'B'.repeat(4100)},send)).status,413);
   for(let i=0;i<60;i++) assert.equal((await post('/send',{...data,message:i.toString(16).padStart(3,'0')+'1'.repeat(61)},send)).status,202);
   assert.equal((await post('/send',data,send)).status,429);
+  const day = Math.floor(Date.now()/86400000);
+  values.delete('device');
+  for (const key of values.keys()) if (key.startsWith('limit:')) values.delete(key);
+  for (const [lane, count] of [['urgent',100],['ordinary',300]]) {
+    values.set('daily:'+lane,{day,count});
+    const response = await post('/send',{...data,urgent:lane==='urgent'},send);
+    assert.equal(response.status,429);
+    assert.equal((await response.json()).reason,'device_daily_limit');
+  }
+  values.set('daily:urgent',{day:day-1,count:100});
+  assert.equal((await post('/send',data,send)).status,202);
+  const edgeEnv = {...env, REQUEST_LIMIT:{limit:()=>({success:true})}, DEVICES:{
+    idFromName:id=>id,get:()=>({fetch:(url,options)=>device.fetch(new Request(url,options))})}};
+  const edge = (path,id,token,e=edgeEnv)=>worker.fetch(new Request('https://example'+path,{
+    method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify({id})}),e);
+  assert.equal((await edge('/verify',id,send)).status,200);
+  const noObject = {...edgeEnv,DEVICES:null};
+  for (const [path,route,key] of [['/verify',id,''],['/send','f'.repeat(64),send],
+    ['/revoke',id,send],['/verify',id,revoke],['/confirm',id,''],['/send',id,'0'.repeat(72)]])
+    assert.equal((await edge(path,route,key,noObject)).status,403);
+  const unread = {url:'https://example/register',method:'POST',headers:new Headers(),
+    get body(){throw Error('read before IP limit')}};
+  assert.equal((await worker.fetch(unread,{REQUEST_LIMIT:{limit:()=>({success:false})}})).status,429);
   status=429;
   assert.equal((await post('/deliver',jobs[0])).status,503);
   status=503;
@@ -59,12 +82,14 @@ test('daily budget reserves queue operations for approvals and questions', async
   const values = new Map();
   const tx = {get:k=>values.get(k),put:(k,v)=>values.set(k,v)};
   const meter = new Device({storage:{transaction:fn=>fn(tx)}},{});
-  const take = async (units, urgent) => (await meter.fetch(new Request('https://device/budget',{
-    method:'POST',body:JSON.stringify({units,urgent})
+  const take = async (units, urgent, id='device') => (await meter.fetch(new Request('https://device/budget',{
+    method:'POST',body:JSON.stringify({units,urgent,id})
   }))).status;
   assert.equal(await take(8100,false),200);
   assert.equal(await take(3,false),429);
-  assert.equal(await take(900,true),200);
+  assert.equal(await take(30,true),200);
+  assert.equal(await take(1,true),429);
+  for(let i=0;i<29;i++) assert.equal(await take(30,true,String(i)),200);
   assert.equal(await take(1,true),429);
 });
 test('queue acknowledges success and delays transient failures', async () => {

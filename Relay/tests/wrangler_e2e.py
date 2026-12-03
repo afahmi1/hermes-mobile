@@ -38,7 +38,7 @@ export default {async fetch(request) {
 }};
 """)
     key = ec.generate_private_key(ec.SECP256R1()).private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()).decode()
-    (tmp/".dev.vars").write_text('ROUTING_KEY='+base64.b64encode(os.urandom(32)).decode()+'\nAPNS_KEY_ID=test\nAPNS_KEY="'+key+'"\n')
+    (tmp/".dev.vars").write_text('AUTH_KEY='+base64.b64encode(os.urandom(32)).decode()+'\nROUTING_KEY='+base64.b64encode(os.urandom(32)).decode()+'\nAPNS_KEY_ID=test\nAPNS_KEY="'+key+'"\n')
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
         port = sock.getsockname()[1]
