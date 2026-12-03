@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Give the simulator compiler a private version of the app root."""
+import json
+from pathlib import Path
+import sys
+
+tools = Path(__file__).resolve().parent
+app = tools.parents[1] / "App/Sources/HermesMobileApp.swift"
+state = Path(sys.argv[1])
+source = app.read_text()
+anchor = ".id(look)"
+if source.count(anchor) != 1:
+    sys.exit("The app root changed. Update the reload modifier anchor before launching.")
+overlay = state / "HermesMobileApp.swift"
+config = state / "overlay.json"
+files = {
+    overlay: source.replace(anchor, ".modifier(ReloadRoot(look: look))") + "\n" + (tools / "ReloadRoot.swift").read_text(),
+    config: json.dumps({"version": 0, "use-external-names": False, "roots": [
+        {"type": "file", "name": str(app), "external-contents": str(overlay)}
+    ]})
+}
+for path, contents in files.items():
+    if not path.exists() or path.read_text() != contents:
+        path.write_text(contents)
