@@ -5,11 +5,12 @@ import json
 import re
 from dataclasses import dataclass
 import os
+import hmac
 import urllib.request
 
 
-# Set the default after the first authorized production verification.
-DEFAULT_URL = ""
+DEFAULT_URL = "https://push.zayd.wtf"
+USER_AGENT = "PrometheusBridge/1.1"
 SETTING = "HERMES_MOBILE_PUSH_RELAY"
 
 
@@ -67,13 +68,18 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def send(url, registration, payload, urgent=False):
+def send(url, registration, payload, urgent=False, event_id=None):
     """The URL is operator configuration. Never take a relay URL from a registration."""
     if not url.startswith("https://"):
         raise ValueError("Push relay requires HTTPS")
     body = {"id": registration["id"], "sealed": seal(payload, registration["publicKey"]), "urgent": urgent}
+    # An opaque stable ID lets a bridge retry or read the APNs result without duplicating a queued alert.
+    message = event_id.encode() if event_id else os.urandom(32)
+    body["message"] = hmac.digest(registration["send"].encode(), message, "sha256").hex()
     req = urllib.request.Request(url.rstrip("/") + "/send", data=json.dumps(body).encode(),
-                                 headers={"Authorization": "Bearer " + registration["send"],
+                                 headers={"User-Agent": USER_AGENT, "Authorization": "Bearer " + registration["send"],
                                           "Content-Type": "application/json"})
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=10) as response:
+        if response.status == 200 and json.loads(response.read(1024)).get("apns") != 200:
+            raise OSError("Missing APNs acceptance receipt")
         return response.status

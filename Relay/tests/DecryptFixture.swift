@@ -12,6 +12,11 @@ import UserNotifications
         let preview = NotificationService.preview(plaintext, fallback: fallback)
         precondition(preview?.body == "Encrypted fixture 🔑" && preview?.title == "Approval")
         precondition(preview?.threadIdentifier == "chat-thread" && preview?.categoryIdentifier == "reply")
+        let category = NotificationActions.replyCategory
+        precondition(preview?.categoryIdentifier == category.identifier)
+        precondition(category.actions.first is UNTextInputNotificationAction && category.actions.first?.identifier == "reply")
+        precondition(preview?.userInfo["account"] as? String == "test-account")
+        precondition(preview?.userInfo["profile"] as? String == "test-profile")
         precondition(preview?.interruptionLevel == .timeSensitive && preview?.badge == 2)
         precondition(preview?.userInfo["session"] as? String == "test-session")
         precondition(NotificationService.preview(Data(), fallback: fallback) == nil)

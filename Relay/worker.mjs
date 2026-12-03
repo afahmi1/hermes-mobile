@@ -23,6 +23,16 @@ async function readBody(request) {
   try { return JSON.parse(new TextDecoder().decode(buf.subarray(0, length))); } catch { return null; }
 }
 
+// Queue operations are shared by both lanes. Reserve 10% for urgent work and
+// leave 1,000 of the provider's daily operations for redelivery and UTC rollover.
+async function budget(env, units, urgent) {
+  const meter = env.DEVICES.get(env.DEVICES.idFromName('queue-budget-v1'));
+  const response = await meter.fetch('https://device/budget', {
+    method: 'POST', body: JSON.stringify({units, urgent})
+  });
+  return response.ok;
+}
+
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
@@ -31,12 +41,14 @@ export default {
     const data = await readBody(request);
     if (!data || typeof data !== 'object') return reply(400);
     let id = data.id;
+    const ip = request.headers.get('CF-Connecting-IP') || 'local';
+    if (!(await env.REQUEST_LIMIT.limit({key: ip})).success) return reply(429);
     if (path === '/register') {
       if (typeof data.token !== 'string' || !/^(?:[a-f0-9]{2}){16,256}$/.test(data.token) ||
           !['sandbox', 'production'].includes(data.environment) ||
           typeof data.signingKey !== 'string' || !/^[A-Za-z0-9+/]{87}=$/.test(data.signingKey) ||
           !/^[a-f0-9]{64}$/.test(data.scope) || !/^[a-f0-9]{64}$/.test(data.nonce)) return reply(400);
-      if (!(await env.REGISTRATION_LIMIT.limit({key: request.headers.get('CF-Connecting-IP') || 'local'})).success)
+      if (!(await env.REGISTRATION_LIMIT.limit({key: ip})).success)
         return reply(429);
       id = await digest(data.environment + '/' + data.token);
     } else if (!['/confirm','/send','/revoke','/verify'].includes(path) || !/^[a-f0-9]{64}$/.test(id)) return reply(404);
@@ -53,8 +65,12 @@ export default {
       try {
         response = await device.fetch('https://device/deliver', {method: 'POST', body: JSON.stringify(job)});
       } catch { /* Transport errors take the same backoff as transient APNs failures. */ }
-      if (!response || response.status >= 500) message.retry({delaySeconds: Math.min(300, 2 ** message.attempts)});
-      else message.ack();
+      if ((!response || response.status >= 500) && message.attempts <= 8 &&
+          await budget(env, 1, job.urgent).catch(() => false)) {
+        message.retry({delaySeconds: Math.min(300, 2 ** message.attempts)});
+      } else {
+        message.ack();
+      }
     }
   }
 };
@@ -71,15 +87,31 @@ export class Device {
       return true;
     });
   }
+  async schedule(tx, at) {
+    const alarm = await tx.getAlarm();
+    if (alarm === null || alarm > at) await tx.setAlarm(at);
+  }
+
   async fetch(request) {
     const data = await request.json();
     const path = new URL(request.url).pathname;
+    if (path === '/budget') {
+      const day = Math.floor(Date.now() / 86400000);
+      const allowed = await this.storage.transaction(async tx => {
+        const entry = await tx.get('queue-operations');
+        const used = entry?.day === day ? entry.used : 0;
+        if (used + data.units > (data.urgent ? 9000 : 8100)) return false;
+        await tx.put('queue-operations', {day, used: used + data.units});
+        return true;
+      });
+      return reply(allowed ? 200 : 429);
+    }
     if (path === '/register') {
       if (!await this.limit('registrations', 5, 3600000)) return reply(429);
       const proof = random();
       await this.storage.put('pending', {proof: await digest(proof), nonce: data.nonce, scope: data.scope, signingKey: data.signingKey, ticket: await protect(this.env, data.token),
         environment: data.environment, expires: Date.now() + 600000});
-      await this.storage.setAlarm(Date.now() + 600000);
+      await this.storage.transaction(tx => this.schedule(tx, Date.now() + 600000));
       const response = await deliver(this.env, data.token, data.environment,
         {aps: {'content-available': 1}, relayChallenge: proof, relayNonce: data.nonce}, true);
       return response.ok ? reply(202, {id: data.id}) : reply(503);
@@ -116,7 +148,9 @@ export class Device {
     if (path === '/deliver') {
       const r = await this.storage.get('send:' + data.generation);
       if (!r || data.generation !== r.send || Date.now() >= data.expires) return reply(200);
-      const response = await deliver(this.env, await recover(this.env, r.ticket), r.environment, fallback(data.sealed));
+      const existing = await this.storage.get(data.receipt);
+      if (existing?.message !== data.message || existing.status !== 202) return reply(200);
+      const response = await deliver(this.env, await recover(this.env, r.ticket), r.environment, fallback(data.sealed), false, data.message);
       if (response.status === 429 || response.status >= 500) return reply(503);
       const reason = response.ok ? '' : (await response.json().catch(() => ({}))).reason;
       if (response.status === 410 || reason === 'BadDeviceToken') {
@@ -125,6 +159,7 @@ export class Device {
           for (const generation of (await tx.list({prefix: 'scope:'})).values()) await this.erase(tx, generation);
         });
       }
+      await this.storage.put(data.receipt, {...existing, status: response.ok ? 200 : 422});
       return reply(200);
     }
     const credential = await digest(request.headers.get('authorization')?.replace(/^Bearer /, '') || '');
@@ -141,9 +176,44 @@ export class Device {
     if (path !== '/send') return reply(404);
     if (typeof data.sealed !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(data.sealed) ||
         data.sealed.length < 80 || JSON.stringify(fallback(data.sealed)).length > 4096) return reply(413);
-    if (!await this.limit('device', 90, 60000) || !await this.limit('limit:' + credential, 60, 60000)) return reply(429);
+    if (typeof data.message !== 'string' || !/^[0-9a-f]{64}$/.test(data.message)) return reply(400);
+    const receipt = 'result:' + credential + ':' + data.message;
+    const now = Date.now();
+    const expires = now + 86400000;
+    const expiryKey = 'expiry:' + expires + ':' + receipt;
+    const status = await this.storage.transaction(async tx => {
+      const previous = await tx.get(receipt);
+      if (previous && previous.expires > now && (previous.status !== 202 || now - previous.created < 600000)) {
+        if (previous.status === 202 && now - previous.created > 30000) return 503;
+        return previous.status;
+      }
+      const bucket = Math.floor(now / 60000);
+      const device = await tx.get('device');
+      const senderKey = 'limit:' + credential;
+      const sender = await tx.get(senderKey);
+      const deviceCount = device?.bucket === bucket ? device.count : 0;
+      const senderCount = sender?.bucket === bucket ? sender.count : 0;
+      if (deviceCount >= 90 || senderCount >= 60) return 429;
+      await tx.put('device', {bucket, count: deviceCount + 1});
+      await tx.put(senderKey, {bucket, count: senderCount + 1});
+      await tx.put(receipt, {message: data.message, created: now, expires, status: 202});
+      await tx.put(expiryKey, receipt);
+      await this.schedule(tx, expires);
+      return 0;
+    });
+    if (status) return reply(status, status === 200 ? {apns: 200} : {});
     const queue = data.urgent === true ? this.env.URGENT : this.env.NORMAL;
-    await queue.send({id: data.id, generation: r.send, sealed: data.sealed, expires: Date.now() + 600000});
+    try {
+      if (!await budget(this.env, 3, data.urgent === true)) {
+        await this.storage.transaction(async tx => { await tx.delete(receipt); await tx.delete(expiryKey); });
+        return reply(429);
+      }
+      await queue.send({id: data.id, urgent: data.urgent === true, generation: r.send, sealed: data.sealed, message: data.message,
+        receipt, expires: now + 600000});
+    } catch {
+      await this.storage.transaction(async tx => { await tx.delete(receipt); await tx.delete(expiryKey); });
+      return reply(503);
+    }
     return reply(202);
   }
   async erase(tx, generation) {
@@ -155,7 +225,17 @@ export class Device {
   async alarm() {
     await this.storage.transaction(async tx => {
       const p = await tx.get('pending');
-      if (p && p.expires <= Date.now()) await tx.delete('pending');
+      const now = Date.now();
+      if (p && p.expires <= now) await tx.delete('pending');
+      else if (p) await this.schedule(tx, p.expires);
+      const entries = await tx.list({prefix: 'expiry:', limit: 128});
+      for (const [key, receipt] of entries) {
+        const expiry = Number(key.split(':')[1]);
+        if (expiry > now) { await this.schedule(tx, expiry); return; }
+        if ((await tx.get(receipt))?.expires <= now) await tx.delete(receipt);
+        await tx.delete(key);
+      }
+      if (entries.size === 128) await this.schedule(tx, now + 1000);
     });
   }
 }

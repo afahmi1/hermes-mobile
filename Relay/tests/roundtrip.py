@@ -19,7 +19,7 @@ payload = json.loads((root/"Relay/tests/preview.json").read_text())
 blob = seal(payload, encode(key.public_key().public_bytes_raw()))
 with tempfile.TemporaryDirectory() as tmp:
     executable = Path(tmp) / "fixture"
-    subprocess.run(["swiftc", root/"App/PushShared/RelayEnvelope.swift", root/"App/PushShared/RelayDeviceKey.swift",
+    subprocess.run(["swiftc", root/"App/PushShared/RelayEnvelope.swift", root/"App/PushShared/RelayDeviceKey.swift", root/"App/PushShared/NotificationActions.swift",
                     root/"App/NotificationService/NotificationService.swift", root/"Relay/tests/DecryptFixture.swift",
                     "-o", executable], check=True)
     subprocess.run([executable, encode(key.private_bytes_raw()), blob], check=True)

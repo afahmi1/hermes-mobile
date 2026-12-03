@@ -6,5 +6,7 @@
     "interruption-level":"time-sensitive",
     "badge":2
   },
+  "account":"test-account",
+  "profile":"test-profile",
   "session":"test-session"
 }

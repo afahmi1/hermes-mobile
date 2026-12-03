@@ -186,7 +186,12 @@ class Devices:
             latest = db.execute("SELECT seq FROM sqlite_sequence WHERE name='push_events'").fetchone()
             latest = latest[0] if latest else 0
             if after is None or after > latest:
-                return latest, []
+                # A lost cursor must still surface prompts that could not reach the phone.
+                first = db.execute("SELECT MIN(seq) FROM push_events WHERE remote=0 AND expires>? "
+                                   "AND json_extract(payload,'$.relay_fallback')=1", (now,)).fetchone()[0]
+                if first is None:
+                    return latest, []
+                after = first - 1
             rows = list(db.execute("SELECT seq,payload FROM push_events WHERE remote=0 AND seq>? AND expires>? "
                                    "ORDER BY seq LIMIT 50", (after, now)))
             return (rows[-1][0] if len(rows) == 50 else latest), [json.loads(row[1]) for row in rows]

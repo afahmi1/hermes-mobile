@@ -495,8 +495,12 @@ class Pusher:
             quiet = {device: self._quiet_since(alert, self.last_sound.get((alert.chat, device)), now)
                      for device, allowed, _, _ in plans if allowed}
             payload["local_targets"] = quiet
+            durable_prompt = relay_mode and alert.kind in TIME_SENSITIVE
+            if durable_prompt:
+                payload["relay_fallback"] = True
+            lifetime = 7 * 86400 if durable_prompt else LOCAL_TTL
             unread = alert.chat if quiet and not reading else None
-            if not self.devices.queue_push(identity, json.dumps(payload), False, now, now + LOCAL_TTL, unread):
+            if not self.devices.queue_push(identity, json.dumps(payload), False, now, now + lifetime, unread):
                 return
             for device, allowed, _, visible in plans:
                 if allowed and not visible and not quiet[device]:
@@ -517,6 +521,7 @@ class Pusher:
             targets = event.pop("local_targets", None)  # older queued events predate per-device decisions
             if prefs.get(KIND_CATEGORY[event["kind"]]) is False or (targets is not None and device not in targets):
                 continue
+            event.pop("relay_fallback", None)
             event["quiet"] = bool(targets and targets.get(device))
             result.append(event)
         return cursor, result
@@ -625,12 +630,16 @@ class Pusher:
                 try:
                     status, reason, dropped, env = self._send(config, row, alert, badge, quiet, deadline=deadline)
                 except Exception as exc:
+                    if isinstance(config, relay.RelayConfig):
+                        self._relay_fallback(alert, row["device_id"], quiet)
                     if retry is None:
                         raise
                     retry.append(row["device_id"])
                     self.log("push deferred for device: %s" % type(exc).__name__)
                     continue
-                if retry is not None and _transient(status, reason):
+                if isinstance(config, relay.RelayConfig) and status not in (200, 202):
+                    self._relay_fallback(alert, row["device_id"], quiet)
+                if retry is not None and (status == 202 or _transient(status, reason)):
                     retry.append(row["device_id"])
                 if status in (200, 202) and not quiet:
                     with self.lock:
@@ -647,6 +656,16 @@ class Pusher:
                 raise
             self.log("push failed: %s" % type(exc).__name__)
             return []
+
+    def _relay_fallback(self, alert, device, quiet):
+        now = self.clock()
+        data = {key: getattr(alert, key) for key in
+                ("kind", "profile", "session", "chat", "title", "subtitle", "body", "key", "origin", "asked_at")}
+        data["local_targets"] = {device: quiet}
+        data["relay_fallback"] = alert.kind in TIME_SENSITIVE
+        identity = json.dumps(["relay-fallback", device, alert.profile, alert.session, alert.key])
+        lifetime = 7 * 86400 if alert.kind in TIME_SENSITIVE else LOCAL_TTL
+        self.devices.queue_push(identity, json.dumps(data), False, now, now + lifetime, alert.chat)
 
     def _bot(self, profile):
         try:
@@ -694,13 +713,17 @@ class Pusher:
             if deadline is not None and self.clock() >= deadline:
                 return 0, "expired", False, "relay"
             try:
-                status = relay.send(config.url, json.loads(row["relay"]), json.loads(body), label in TIME_SENSITIVE)
+                status = relay.send(config.url, json.loads(row["relay"]), json.loads(body),
+                                    label in TIME_SENSITIVE, event_id=collapse if label != "push.test" else None)
             except urllib.error.HTTPError as error:
                 status = error.code
-            except (OSError, TimeoutError):
+                if status == 403 and error.headers.get_content_type() != "application/json":
+                    status = 503
+            except (OSError, ValueError):
                 return 0, "transport", False, "relay"
             dropped = status == 403 and self.devices.drop_push_token(row["token"], row["updated"])
-            return status, "relay accepted" if status == 202 else "relay refused", dropped, "relay"
+            reason = {200: "APNs accepted", 202: "relay queued"}.get(status, "relay refused")
+            return status, reason, dropped, "relay"
         topic = row.get("topic") or config.topic
         bearer = self._bearer(config)
         env = row["env"] if row["env"] in HOSTS else "production"

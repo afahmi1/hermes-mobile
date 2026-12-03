@@ -76,11 +76,12 @@ export default {async fetch(request) {
             device = x25519.X25519PrivateKey.generate()
             public = base64.b64encode(device.public_key().public_bytes_raw()).decode()
             blob = seal(json.loads((root/"tests/preview.json").read_text()), public)
-            post("/send",{**route,"sealed":blob,"urgent":True},credentials["send"])
+            post("/send",{**route,"message":"a"*64,"sealed":blob,"urgent":True},credentials["send"])
             delivered = wait(lambda:(tmp/"log").read_text().split("TEST_DELIVERY ")[1].split()[0])
             assert delivered == blob
+            assert wait(lambda:post("/send",{**route,"message":"a"*64,"sealed":blob},credentials["send"]).get("apns")) == 200
             fixture = tmp / "fixture"
-            subprocess.run(["swiftc",root.parent/"App/PushShared/RelayEnvelope.swift",root.parent/"App/PushShared/RelayDeviceKey.swift",
+            subprocess.run(["swiftc",root.parent/"App/PushShared/RelayEnvelope.swift",root.parent/"App/PushShared/RelayDeviceKey.swift",root.parent/"App/PushShared/NotificationActions.swift",
                             root.parent/"App/NotificationService/NotificationService.swift",root/"tests/DecryptFixture.swift",
                             "-o",fixture],check=True)
             subprocess.run([fixture,base64.b64encode(device.private_bytes_raw()).decode(),delivered],check=True)

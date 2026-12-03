@@ -159,13 +159,14 @@ def push_check(env=None, service=None, sign=None, readers=None) -> tuple[str, st
         setting = source.get(relay.SETTING, relay.DEFAULT_URL).strip()
         if setting and setting.lower() not in ("off", "false", "0"):
             return FAIL, "Push relay configuration is unusable.", "Check the HTTPS relay URL and install cryptography in the bridge Python."
-        return WARN, "Push notifications are not configured. Without an APNs key, alerts can only appear while the app is open or was just backgrounded.", _push_fix()
+        return WARN, "Remote notifications are not configured. Alerts use the feed while the app is open or was just backgrounded.", (
+            "Remove HERMES_MOBILE_PUSH_RELAY=off to use the hosted relay. For owner-key delivery: " + _push_fix())
     if len(have) < len(APNS_KEYS):
         missing = ", ".join(k for k in APNS_KEYS if k not in have)
-        return FAIL, "Push is half configured: %s missing, so push stays off." % missing, _push_fix()
+        return FAIL, "Owner-key push is half configured: %s missing. Check relay health for alternate delivery." % missing, _push_fix()
     key = Path(source["HERMES_MOBILE_APNS_KEY_PATH"].strip()).expanduser()
     if not key.is_file():
-        return FAIL, "Push is configured but the APNs key file isn't there, so push stays off.", \
+        return FAIL, "Owner-key delivery is configured but its APNs key file is missing. Check relay health for alternate delivery.", \
             "Put the .p8 back at the configured HERMES_MOBILE_APNS_KEY_PATH, or point the setting at it and reinstall."
     if not os.access(key, os.R_OK):
         return FAIL, "The APNs key file is there but this user can't read it, so push fails.", \
@@ -543,7 +544,8 @@ def run(hermes_home: Path, port: int, profiles, profile_home, state_dir: Path | 
     if isinstance(config, bridge_push.relay.RelayConfig):
         try:
             opener = urllib.request.build_opener(bridge_push.relay.NoRedirect())
-            with opener.open(config.url + "/health", timeout=3) as response:
+            request = urllib.request.Request(config.url + "/health", headers={"User-Agent": bridge_push.relay.USER_AGENT})
+            with opener.open(request, timeout=3) as response:
                 healthy = json.loads(response.read(1024)).get("version") == 1
         except (ValueError, OSError, AttributeError):
             healthy = False

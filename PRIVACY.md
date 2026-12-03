@@ -2,13 +2,13 @@
 
 Last updated: December 3, 2026
 
-Prometheus is an iPhone app for talking to Hermes Agent, an AI agent you run on your own computer. This policy explains what the app does with your information.
+Prometheus is an iPhone app for talking to Hermes Agent, software you run on your own computer. This policy explains what the app does with your information.
 
 ## The short version
 
 - Prometheus uses a notification relay for gateways that enable it. It collects no analytics, advertising data or tracking data. Optional scroll diagnostics go to your own gateway.
 - Your chats go to the Hermes gateway you sign in to, usually your own Mac or PC. The optional notification relay delivers encrypted previews.
-- Your Hermes sends your messages to the AI model provider you chose in Hermes (for example Anthropic, OpenAI, DeepSeek or a local model). That provider's own privacy policy covers what it does with them.
+- Your Hermes sends your messages to the model provider you chose in Hermes (for example a hosted or local model). That provider's own privacy policy covers what it does with them.
 
 ## What the app sends, and where
 
@@ -21,13 +21,13 @@ When you sign in to your gateway, Prometheus sends it:
 
 Everything goes over an encrypted HTTPS connection to the address you enter. Prometheus asks you to agree to this before you first sign in.
 
-Your Hermes gateway then decides what to send to AI model providers. That is set up in Hermes, on your computer, not in this app.
+Your Hermes gateway then decides what to send to model providers. That is set up in Hermes, on your computer, not in this app.
 
 ## Notification delivery
 
-When your gateway uses the Prometheus relay, your phone registers its Apple push token and confirms a one-time challenge delivered by Apple. The relay runs on Cloudflare. It uses the token to address your phone and keeps an encrypted routing token, registration identifiers and delivery limits. Cloudflare processes the registering phone’s IP address to limit requests. The gateway encrypts the notification preview and chat destination with your phone’s public key before sending them. The relay queues that ciphertext and can see delivery timing, size, urgency and whether Apple accepts it. The relay does not log notification payloads. Apple receives the ciphertext and a generic alert. Your phone decrypts the preview using a private key in its Keychain.
+When your gateway uses the Prometheus relay, your phone registers its Apple push token and confirms a one-time challenge delivered by Apple. The relay runs on Cloudflare at `push.zayd.wtf`. It uses the token to address your phone and keeps an encrypted routing token, registration identifiers, delivery limits and short-lived delivery receipts. Cloudflare processes the phone’s and bridge’s IP addresses to limit requests. The gateway encrypts the notification preview and chat destination with your phone’s public key before sending them. The relay queues that ciphertext and can see delivery timing, size, urgency and whether Apple accepts it. The relay does not log notification payloads. Apple receives the ciphertext and a generic alert. Your phone decrypts the preview using a private key in its Keychain.
 
-Signing out schedules revocation of that gateway’s send credential. If your phone is offline, it retries after reconnecting. The relay removes registrations when Apple reports the device token is invalid. Gateways configured with their own Apple push key can send directly to Apple. In that mode Apple receives the preview in the push request.
+Signing out schedules revocation of that gateway’s send credential. If your phone is offline, the app retries when it next becomes active or learns the gateway’s capabilities. The relay removes registrations when Apple reports the device token is invalid. Gateways configured with their own Apple push key can send directly to Apple. In that mode Apple receives the preview in the push request.
 
 ## Scroll diagnostics
 
@@ -49,7 +49,7 @@ Prometheus keeps a cached copy of recent chats, your drafts and messages waiting
 
 ## Sample mode
 
-"Explore a Sample" shows built-in example chats. In sample mode nothing you type leaves your iPhone, and replies are written by the app, not by an AI.
+"Explore a Sample" shows built-in example chats. In sample mode nothing you type leaves your iPhone, and the app supplies the sample replies.
 
 ## Permissions
 

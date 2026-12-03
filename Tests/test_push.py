@@ -328,6 +328,19 @@ class Delivery(unittest.TestCase):
         self.assertEqual([], self.pusher.local_events("dev1", 0)[1])
         self.assertEqual(1, len(self.pusher.local_events("dev2", 0)[1]))
 
+    def test_relay_quota_failure_keeps_an_approval_for_the_next_open(self):
+        from unittest.mock import patch
+        self.config = bridge_push.relay.RelayConfig("https://relay.example")
+        self.devices.set_push_token("dev1", TOKEN, "sandbox", ACCOUNT, relay={"id": "route"})
+        with patch.object(bridge_push.relay, "send", return_value=429):
+            self.pusher.announce_soon(alert(kind="approval"))
+            self.clock[0] += 180
+            self.pusher.resume_pending()
+        cursor, events = self.pusher.local_events("dev1", None)
+        self.assertEqual(["approval"], [e["kind"] for e in events])
+        self.assertFalse(self.pusher.local_events("dev1", cursor)[1])
+        self.assertFalse(self.pusher.local_events("another-phone", 0)[1])
+
     def test_reply_pushes_with_the_chat_title_and_first_line(self):
         turn = FakeTurn()
         turn.started = self.clock[0] - 125
@@ -866,9 +879,9 @@ class Config(unittest.TestCase):
             env["HERMES_MOBILE_APNS_TOPIC"] = "com.me.app"
             self.assertEqual("com.me.app", bridge_push.Config.from_env(env).topic)
             del env["HERMES_MOBILE_APNS_TEAM_ID"]
-            self.assertIsNone(bridge_push.Config.from_env(env))
-        self.assertIsNone(bridge_push.Config.from_env({}))
-        self.assertIsNone(bridge_push.Config.from_env({"HERMES_MOBILE_APNS_KEY_PATH": "/nope", "HERMES_MOBILE_APNS_KEY_ID": "K",
+            self.assertIsInstance(bridge_push.Config.from_env(env), bridge_push.relay.RelayConfig)
+        self.assertIsInstance(bridge_push.Config.from_env({}), bridge_push.relay.RelayConfig)
+        self.assertIsNone(bridge_push.Config.from_env({"HERMES_MOBILE_PUSH_RELAY":"off", "HERMES_MOBILE_APNS_KEY_PATH": "/nope", "HERMES_MOBILE_APNS_KEY_ID": "K",
                                                         "HERMES_MOBILE_APNS_TEAM_ID": "T"}))
 
     def test_host_override_is_for_a_local_mock_only(self):

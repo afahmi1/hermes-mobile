@@ -54,7 +54,7 @@ class DoctorPushTest(unittest.TestCase):
             self.assertNotIn(value, text)
 
     def test_not_configured_is_a_warning(self):
-        result = bridge_doctor.push_check(env={}, service={})
+        result = bridge_doctor.push_check(env={"HERMES_MOBILE_PUSH_RELAY":"off"}, service={})
         self.assertEqual(result[0], bridge_doctor.WARN)
         self.assertIn("not configured", result[1])
         self.assertIn("open or was just backgrounded", result[1])

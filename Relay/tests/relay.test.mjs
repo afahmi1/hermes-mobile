@@ -17,11 +17,12 @@ test('ES256 provider token uses a raw P-256 signature', async () => {
 test('device possession, send limits, priority, retries and invalidation', async () => {
   const values = new Map();
   const storage = {list:({prefix})=>new Map([...values].filter(([k])=>k.startsWith(prefix))), get:k=>values.get(k), put:(k,v)=>values.set(k,v), delete:k=>values.delete(k),
-    transaction:fn=>fn(storage),setAlarm:()=>{}};
+    transaction:fn=>fn(storage),getAlarm:()=>null,setAlarm:()=>{}};
   const jobs = [];
-  let last, status = 200;
+  let last, collapse, status = 200;
   const device = new Device({storage}, {...env, URGENT:{send:j=>jobs.push(j)},
-    APNS_STUB:{fetch:async req=>{last=await req.json();return Response.json({}, {status});}}});
+    DEVICES:{idFromName:k=>k,get:()=>({fetch:()=>new Response()})},
+    APNS_STUB:{fetch:async req=>{last=await req.json();collapse=req.headers.get("apns-collapse-id");return Response.json({}, {status});}}});
   const post = (path,data,key='') => device.fetch(new Request('https://example'+path, {
     method:'POST',headers:{authorization:'Bearer '+key},body:JSON.stringify(data)}));
   const id = 'a'.repeat(64), nonce = 'b'.repeat(64);
@@ -35,10 +36,10 @@ test('device possession, send limits, priority, retries and invalidation', async
   assert.equal((await post('/confirm',{id,nonce,proof,signature:'bad'})).status,403);
   const {send,revoke} = await (await post('/confirm',{id,nonce,proof,signature})).json();
   assert.ok(send && revoke);
-  const data = {id, urgent:true, sealed:'A'.repeat(120)};
+  const data = {id, message:id, urgent:true, sealed:'A'.repeat(120)};
   assert.equal((await post('/send',data,'wrong')).status,403);
   assert.equal((await post('/send',{...data,sealed:'B'.repeat(4100)},send)).status,413);
-  for(let i=0;i<60;i++) assert.equal((await post('/send',data,send)).status,202);
+  for(let i=0;i<60;i++) assert.equal((await post('/send',{...data,message:i.toString(16).padStart(3,'0')+'1'.repeat(61)},send)).status,202);
   assert.equal((await post('/send',data,send)).status,429);
   status=429;
   assert.equal((await post('/deliver',jobs[0])).status,503);
@@ -48,7 +49,32 @@ test('device possession, send limits, priority, retries and invalidation', async
   await post('/deliver',jobs[0]);
   assert.equal(last.aps.alert.body,'New activity in Prometheus');
   assert.equal(last.sealed,data.sealed);
+  assert.equal(collapse,jobs[0].message);
   assert.equal((await post('/send',data,send)).status,403);
   assert.ok(![...values.keys()].some(key => key.startsWith('send:')));
-  assert.equal((await worker.fetch(new Request('https://example/deliver',{method:'POST',body:'{}'}),{})).status,404);
+  assert.equal((await worker.fetch(new Request('https://example/deliver',{method:'POST',body:'{}'}),{REQUEST_LIMIT:{limit:()=>({success:true})}})).status,404);
+});
+
+test('daily budget reserves queue operations for approvals and questions', async () => {
+  const values = new Map();
+  const tx = {get:k=>values.get(k),put:(k,v)=>values.set(k,v)};
+  const meter = new Device({storage:{transaction:fn=>fn(tx)}},{});
+  const take = async (units, urgent) => (await meter.fetch(new Request('https://device/budget',{
+    method:'POST',body:JSON.stringify({units,urgent})
+  }))).status;
+  assert.equal(await take(8100,false),200);
+  assert.equal(await take(3,false),429);
+  assert.equal(await take(900,true),200);
+  assert.equal(await take(1,true),429);
+});
+test('queue acknowledges success and delays transient failures', async () => {
+  const outcomes=[];
+  const env={DEVICES:{idFromName:id=>id,get:()=>({fetch:path=>new Response(null,{
+    status:path.endsWith('/budget')?200:503
+  })})}};
+  const message={body:{id:'test',urgent:true},attempts:2,retry:delay=>outcomes.push(delay),ack:()=>outcomes.push('ack')};
+  await worker.queue({messages:[message]},env);
+  env.DEVICES.get=()=>({fetch:()=>new Response()});
+  await worker.queue({messages:[message]},env);
+  assert.deepEqual(outcomes,[{delaySeconds:4},'ack']);
 });

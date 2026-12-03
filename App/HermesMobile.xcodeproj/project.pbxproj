@@ -53,6 +53,7 @@
 		A3443EAB48D059B4AEEAD94A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D7223536BDFD6A8A524C9B2B /* Assets.xcassets */; };
 		A361553D096D10E613B2CFEE /* StatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2DA9159DDC16BE2AF3476DE /* StatusView.swift */; };
 		A4A842B468F6E4BFD7629888 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBF6F2AB0BD3858AAAAF4FFA /* AppModel.swift */; };
+		A5F6FD9E619276C8D804AC0A /* NotificationActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61E10ADFF2E3A4AFD313C17C /* NotificationActions.swift */; };
 		AF5C782501B3B3963BEE4E4E /* SharedInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1509DF68364FC0FF54F1ADE8 /* SharedInbox.swift */; };
 		B008ADF2A4507701EEF5A8AE /* ThinkingLines.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F6758DCD86ACDCB741631A1 /* ThinkingLines.swift */; };
 		B048D51CCFC37BDBB0C27F95 /* MediaFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5620514DF57CF1C4E3BA52E /* MediaFit.swift */; };
@@ -64,6 +65,7 @@
 		C6254CDC81B9E435FBB3B981 /* SignInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77BE1304B3824EAD4CAE8086 /* SignInView.swift */; };
 		C8D4EDAEA30591ABA31C19EE /* ScrollDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2841A3A9ECDD1E17342971A5 /* ScrollDiagnostics.swift */; };
 		CAF892D3C1189A1AA6AC1A17 /* RelayEnvelope.swift in Sources */ = {isa = PBXBuildFile; fileRef = 925E078A2AB1A98FC82CCAAF /* RelayEnvelope.swift */; };
+		CDE7CCA38B66483B1CF5D6CE /* NotificationActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61E10ADFF2E3A4AFD313C17C /* NotificationActions.swift */; };
 		CE8872AD244AC2FE04FB85DB /* API.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1476455C52D00777817E0CF2 /* API.swift */; };
 		D189692941351D9BD571504A /* ShareLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F7822BF9871262B1F0A2627 /* ShareLoader.swift */; };
 		D3BF1F3EF180E7C895F82195 /* MediaFormats.swift in Sources */ = {isa = PBXBuildFile; fileRef = 952F264C8E36D683C322191A /* MediaFormats.swift */; };
@@ -144,6 +146,7 @@
 		4AE99C7FBCE8F25EEF2DFFE7 /* NotificationService.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		587EB11B4B0982F2A981F8F5 /* ProjectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsView.swift; sourceTree = "<group>"; };
 		58F51569AD63B884F3438036 /* DemoServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoServer.swift; sourceTree = "<group>"; };
+		61E10ADFF2E3A4AFD313C17C /* NotificationActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationActions.swift; sourceTree = "<group>"; };
 		6686DC90CF4C5218AD9EE3C5 /* HermesMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesMobileApp.swift; sourceTree = "<group>"; };
 		66ACD344C8D0AAB1D4095EB2 /* WhatsNew.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatsNew.swift; sourceTree = "<group>"; };
 		70C90914453A6156397C039F /* KawaiiFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KawaiiFilter.swift; sourceTree = "<group>"; };
@@ -319,6 +322,7 @@
 		D078C6AC4E5498EBA62640EB /* PushShared */ = {
 			isa = PBXGroup;
 			children = (
+				61E10ADFF2E3A4AFD313C17C /* NotificationActions.swift */,
 				B78667CBE8AAC7D77E9C07E4 /* RelayDeviceKey.swift */,
 				925E078A2AB1A98FC82CCAAF /* RelayEnvelope.swift */,
 			);
@@ -483,6 +487,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A5F6FD9E619276C8D804AC0A /* NotificationActions.swift in Sources */,
 				50383C62B5AD983565F08744 /* NotificationService.swift in Sources */,
 				919AEF6E36FE9C9B0D9EA5F4 /* RelayDeviceKey.swift in Sources */,
 				3C3CB6708F071E74B960DA94 /* RelayEnvelope.swift in Sources */,
@@ -536,6 +541,7 @@
 				D3BF1F3EF180E7C895F82195 /* MediaFormats.swift in Sources */,
 				6BFCE82C26EA31F0239C7BC8 /* MediaStaging.swift in Sources */,
 				DC49B7D33B67F372F3FA8773 /* Models.swift in Sources */,
+				CDE7CCA38B66483B1CF5D6CE /* NotificationActions.swift in Sources */,
 				D5F239D42B50FB3447A1B8CA /* PasteEdit.swift in Sources */,
 				0088DC8FFC2469804DF87673 /* PasteProbe.swift in Sources */,
 				495F4675347EA814030B392F /* PerfHarness.swift in Sources */,
