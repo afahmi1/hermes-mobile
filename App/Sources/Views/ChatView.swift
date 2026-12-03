@@ -106,6 +106,9 @@ struct ChatScreen: View {
     @State private var mediaCapabilities: MediaCapabilities?
     @State private var showPins = false
     @State private var showCommands = false
+    /// Owned by the chat, not the working row: that row comes and goes with every status change, and a sheet
+    /// it owned closed each time.
+    @State private var showThinking = false
     @State private var keyboardUp = false
     @State private var toast: String?
     /// Which pin the bar shows; tapping the bar jumps to it, then moves to the next older pin (Telegram-style).
@@ -849,7 +852,7 @@ struct ChatScreen: View {
                 // The working row reads as part of the chat, not the message box: it sits on the transcript's own
                 // background, pinned to the bottom of the chat, just above the box's top line. It is still part of
                 // the bottom inset, so the last message is never hidden under it.
-                ThinkingStatus(chat: chat, status: s)
+                ThinkingStatus(chat: chat, status: s, showThinking: $showThinking)
                     .padding(.horizontal, 16).padding(.vertical, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
@@ -861,6 +864,7 @@ struct ChatScreen: View {
             composerBox
         }
         .animation(reduceMotion ? nil : HMMotion.standard, value: chat.status != nil)
+        .sheet(isPresented: $showThinking) { ThinkingSheet(chat: chat) }
     }
 
     private var composerBox: some View {
