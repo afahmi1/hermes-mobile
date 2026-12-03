@@ -235,7 +235,8 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", ["manage", "archived"]): body = ["projects": [Any](), "bots": [Any]()]
         case ("GET", ["manage", "pin"]): body = ["configured": true]
         case ("GET", ["capabilities"]):
-            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "project_rules_v1", "addons_v1", "schedule_v1"],
+            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "project_rules_v1", "addons_v1", "schedule_v1", "gateway_battery_v1"],
+                    "battery": ["percent": 28, "state": "onBattery", "minutes": 29, "health": 100, "cycles": 428],
                     "device_id": "dev_demo",
                     "manage_devices": true, "can_restart": true, "can_manage_addons": true]
         case ("POST", ["autoprojects", "from-chat"]):

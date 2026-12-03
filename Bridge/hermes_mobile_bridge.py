@@ -83,6 +83,7 @@ import bridge_titles  # title suggestions from Hermes's own generator
 import bridge_schedule  # "try again when limits reset": sends at a set time, from the Mac (stdlib only)
 import bridge_addons  # owner-only Skills Hub, plugin and MCP catalogs (Hermes calls run in a child process)
 import bridge_drafts  # composer drafts mirrored from the phone (stdlib only)
+import bridge_battery
 import bridge_diagnostics  # scroll diagnostics from the phone, kept on this Mac (stdlib only)
 try:
     import bridge_turns as turns  # needs Hermes's venv (hermes_cli.gateway_client)
@@ -2595,7 +2596,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(503, {"error": "Your Mac is busy for a moment. Trying again.", "retry": True})
             return self.send(401, {"error": "Sign in again."})
         if path == "/m/capabilities" and self.command == "GET":
-            features = ["device_grants", "pair_code", "push_v1", "push_v2"]
+            features = ["device_grants", "pair_code", "push_v1", "push_v2", "gateway_battery_v1"]
             if turns:
                 features.append("replay_checkpoint")
             if image_attachments_supported():
@@ -2622,6 +2623,7 @@ class H(BaseHTTPRequestHandler):
                 features.append("local_cli_v1")  # signed loopback CLI: POST /m/local/autoprojects/from-chat
             owner = self.owner_ok()
             return self.send(200, {"protocol": 2, "features": features,
+                                   "battery": bridge_battery.cached(),
                                    "device_id": self.device_claims["did"], "manage_devices": owner,
                                    "can_restart": owner, "can_manage_addons": owner, "bridge_id": bridge_id()})
         if path == "/m/restart" and self.command == "POST":
@@ -4083,4 +4085,5 @@ if __name__ == "__main__":
     push_watch.start()
     srv.daemon_threads = True
     log("Hermes Mobile bridge on http://%s:%d -> gateway %s:%d" % (srv.server_address[0], PORT, *UPSTREAM))
+    bridge_battery.start()
     srv.serve_forever()

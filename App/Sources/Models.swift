@@ -846,7 +846,38 @@ struct PushPrefs: Codable, Equatable {
     var body: [String: Bool] { ["replies": replies, "failures": failures, "approvals": approvals, "tasks": tasks] }
 }
 
+struct GatewayBattery: Decodable {
+    let percent: Int
+    let state: String
+    let minutes: Int?
+    let health: Int?
+    let cycles: Int?
+    let lowpowermode: Int?
+    let powermode: Int?
+
+    var lowPower: Bool { (lowpowermode ?? powermode) == 1 }
+    var warning: Bool { state == "onBattery" && percent < 20 }
+    var description: String {
+        switch state {
+        case "charging": return "Charging"
+        case "charged": return "Charged"
+        case "onBattery":
+            guard let minutes else { return "On battery" }
+            let time = minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
+            return "On battery · \(time) left"
+        default: return "Plugged in, not charging"
+        }
+    }
+    var symbol: String {
+        if state == "charging" { return "battery.100percent.bolt" }
+        let level = [100, 75, 50, 25, 0].first { percent >= $0 } ?? 0
+        return "battery.\(level)percent"
+    }
+}
+
 struct BridgeCapabilities: Decodable {
+    var battery: GatewayBattery? = nil
+    var gatewayBattery: GatewayBattery? { features.contains("gateway_battery_v1") ? battery : nil }
     let features: [String]
     let deviceID: String
     let manageDevices: Bool
@@ -866,7 +897,7 @@ struct BridgeCapabilities: Decodable {
     /// This bridge install's own id: the same Mac whatever address or sign-in reaches it. Older bridges don't send it.
     var bridgeID: String? = nil
     enum CodingKeys: String, CodingKey {
-        case features, deviceID = "device_id", manageDevices = "manage_devices", canRestart = "can_restart"
+        case battery, features, deviceID = "device_id", manageDevices = "manage_devices", canRestart = "can_restart"
         case canManageAddons = "can_manage_addons", bridgeID = "bridge_id"
     }
 }
