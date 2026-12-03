@@ -29,6 +29,37 @@ final class HMUITests: XCTestCase {
         XCTAssertTrue(reading.waitForExistence(timeout: 10))
     }
 
+    func testContextBreakdownOpensAndCompacts() {
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMOpenRuntime", "1"])
+        let summary = app.descendants(matching: .any).matching(identifier: "contextSummary").firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 20))
+        for _ in 0..<4 where !summary.isHittable { app.swipeUp() }
+        XCTAssertTrue(summary.label.contains("41 percent of the context window is in use"), summary.label)
+        XCTAssertTrue(summary.label.contains("The largest part is tool results"), summary.label)
+        summary.tap()
+        let biggest = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@",
+                                                                           "terminal output, 41 thousand tokens")).firstMatch
+        XCTAssertTrue(biggest.waitForExistence(timeout: 10))
+        let legend = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@",
+                                                                          "Tool results, 236 thousand tokens, 57 percent")).firstMatch
+        XCTAssertTrue(legend.exists)
+        let compact = app.buttons["Compact chat"]
+        for _ in 0..<4 where !compact.isHittable { app.swipeUp() }
+        compact.tap()
+        let confirm = app.sheets.buttons["Compact chat"].exists ? app.sheets.buttons["Compact chat"]
+            : app.buttons.matching(identifier: "Compact chat").element(boundBy: 1)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        let done = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "214 → 31 messages")).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+    }
+
+    func testStatusRowsShowContext() {
+        let app = launch(["-HMTab", "3"])
+        let bar = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Context 87 percent full")).firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 20))
+    }
+
     func testChatsSearchDismissesOutside() {
         let app = launch(["-HMTab", "0"])
         let field = app.textFields["Search chats"]

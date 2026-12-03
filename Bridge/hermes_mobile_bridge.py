@@ -84,6 +84,7 @@ import bridge_schedule  # "try again when limits reset": sends at a set time, fr
 import bridge_addons  # owner-only Skills Hub, plugin and MCP catalogs (Hermes calls run in a child process)
 import bridge_drafts  # composer drafts mirrored from the phone (stdlib only)
 import bridge_battery
+import bridge_context  # what fills a chat's context window (reads run off request threads)
 import bridge_diagnostics  # scroll diagnostics from the phone, kept on this Mac (stdlib only)
 try:
     import bridge_turns as turns  # needs Hermes's venv (hermes_cli.gateway_client)
@@ -2599,6 +2600,7 @@ class H(BaseHTTPRequestHandler):
             features = ["device_grants", "pair_code", "push_v1", "push_v2", "gateway_battery_v1"]
             if turns:
                 features.append("replay_checkpoint")
+                features.append(bridge_context.FEATURE)  # GET /m/chat/<bot>/<chat>/context, POST .../context/compact
             if image_attachments_supported():
                 features.append("image_attachments_v1")
             if turns:
@@ -3632,6 +3634,19 @@ class H(BaseHTTPRequestHandler):
                 command = str(self.json_body().get("command") or "").strip()
                 result = turns.run_slash(profile_home(pid), sid, command)
                 return self.send(200, transcript.public_slash(result))
+            context = re.fullmatch(r"/m/chat/([^/]+)/([^/]+)/context(/compact)?", path)
+            if context:
+                pid, sid, compacting = context.groups()
+                if pid not in profile_ids():
+                    return self.send(404, {"error": "unknown bot"})
+                if not _WS_SID.fullmatch(sid):
+                    return self.send(400, {"error": "Bad chat id."})
+                if compacting and self.command == "POST":
+                    return self.send(*bridge_context.compact(pid, profile_home(pid), sid))
+                if not compacting and self.command == "GET":
+                    # Never waits: a cached reading, or 202 while one is computed off this thread.
+                    return self.send(*bridge_context.breakdown(pid, profile_home(pid), sid, refresh=q.get("refresh") == "1"))
+                return self.send(405, {"error": "method not allowed"})
             media = re.fullmatch(r"/m/chat/([^/]+)/media-capabilities", path)
             if media and self.command == "GET":
                 pid = media.group(1)

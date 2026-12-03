@@ -148,6 +148,7 @@ struct RuntimeSheet: View {
                     }.hmRows()
                 }
                 if let s = fresh ?? served { chatSummary(s) }
+                if let sessionId { ContextSection(profile: profile, session: sessionId) }
                 Section {
                     effortStrip
                 } header: { HMHeader("Effort") } footer: {

@@ -65,7 +65,7 @@ struct ChatScreen: View {
     /// The Latest button appears only once you're clearly reading back, never for a nudge at the bottom.
     private let latestThreshold: CGFloat = 280
     @Environment(\.scenePhase) private var scenePhase
-    @State private var showRuntime = false
+    @State private var showRuntime = ContextStore.openSheetAtLaunch
     @State private var sendTick = 0
     /// (`-HMOpenComposer 1` opens the full editor at launch, for screenshots.)
     @State private var showFullComposer = UserDefaults.standard.bool(forKey: "HMOpenComposer")

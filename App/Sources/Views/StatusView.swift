@@ -621,6 +621,9 @@ private struct AgentRow: View {
                 (Text([agent["model"].string.map(SessionRow.shortModel), kind == "subagent" ? nil : source, botName]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")) + RelTime.suffix(agent["started_at"].date))
                     .font(HMDesign.data).foregroundStyle(HMDesign.text2).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                if !["subagent", "cron"].contains(kind), let sid = agent["session_id"].string, let bot = agent["profile"].string {
+                    ContextMiniBar(profile: bot, session: sid)
+                }
                 if kind == "subagent" {
                     let layout = typeSize.isAccessibilitySize
                         ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro))
