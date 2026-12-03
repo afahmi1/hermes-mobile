@@ -18,6 +18,28 @@ final class HMUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, description)
     }
 
+    func testPendingModelAndConfirmThenSend() {
+        let permission = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"]
+        if permission.exists { permission.tap() }
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoDraft", "1", "-HMDemoSwitch", "1"])
+        if permission.exists { permission.tap() }
+        let chip = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@",
+                                                    "Opus", "after this reply")).firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 20))
+        let send = app.buttons["Send message"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        send.tap()
+        if permission.waitForExistence(timeout: 3) { permission.tap() }
+        let ask = app.alerts["Switch to DeepSeek?"]
+        XCTAssertTrue(ask.waitForExistence(timeout: 12))
+        XCTAssertTrue(ask.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "180,000")).firstMatch.exists)
+        ask.buttons["Use this model"].tap()
+        let reply = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@",
+                                                             "This is sample mode")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 25))
+        XCTAssertFalse(chip.exists)
+    }
+
     func testConnectionDotShowsGatewayBattery() {
         let app = launch(["-HMTab", "0"])
         let dot = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Hermes connection")).firstMatch

@@ -383,6 +383,7 @@ struct ChatScreen: View {
             ToolbarItem(placement: .principal) {
                 Button { showRuntime = true } label: { titleBlock.frame(minHeight: HMDesign.touch).contentShape(Rectangle()) }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(runtimeLabel)
                     .accessibilityHint("Change model, provider and effort")
                     .disabled(chat.savingRuntime)
             }
@@ -481,7 +482,7 @@ struct ChatScreen: View {
                isPresented: Binding(get: { chat.runtimeConfirmation != nil }, set: { if !$0 { chat.runtimeConfirmation = nil } }),
                presenting: chat.runtimeConfirmation) { pending in
             Button("Use this model") { Task { await chat.apply(pending.choice, confirm: true, token: pending.token) } }
-            Button("Keep current", role: .cancel) {}
+            Button("Keep current", role: .cancel) { Task { await chat.keepRuntime(pending) } }
         } message: { pending in Text(pending.message) }
         .sheet(isPresented: $showCommands) {
             CommandsSheet(commands: chat.slashCommands, skills: chat.skillDetails, pick: { name in
@@ -657,7 +658,8 @@ struct ChatScreen: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(HMDesign.caution)
                         .accessibilityLabel("Your pick couldn't answer, so a fallback model did")
                 }
-                Text(runtimeLabel).lineLimit(1)
+                Text(chat.pendingRuntime == nil ? runtimeLabel : ModelName.short(chat.choice.model ?? bot?.model ?? "Default model"))
+                    .lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).imageScale(.small).accessibilityHidden(true)
             }
             .font(.caption2).foregroundStyle(HMDesign.text2)
@@ -670,14 +672,18 @@ struct ChatScreen: View {
     }
 
     private var runtimeLabel: String {
-        if chat.savingRuntime { return "Saving model…" }
+        if chat.savingRuntime { return "Switching model…" }
         let c = chat.choice
         let who = ModelName.short(c.model ?? bot?.model ?? "Default model").components(separatedBy: " · ").first ?? ""
+        if let pending = chat.pendingRuntime {
+            let target = ModelName.short(pending.model ?? "Default model")
+            return who + " · " + target + " after this reply"
+        }
         if let requested = c.model, let configured = chat.served?.policyChoice?.model,
            !ModelName.same(requested, configured) {
             return "\(who) requested · \(ModelName.short(configured)) configured"
         }
-        if chat.isRunning, chat.runtimeNotice != nil { return "Next · " + who }
+
         // A fallback (or an older answer) wrote the last reply: say both, so the header never claims a model
         // that didn't answer. "Grok 4.7 answered · Opus 5.5 next".
         if let other = answeredByOther {
@@ -909,10 +915,12 @@ struct ChatScreen: View {
             if let replaced = chat.replacedDraft { ReplacedDraftBar(chat: chat, replaced: replaced) }
             ImportProgressRow(intake: intake)
             draftShelf
-            if chat.isRunning, let notice = chat.runtimeNotice {
-                Text(notice).font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if let pending = chat.pendingRuntime {
+                Label(ModelName.short(pending.model ?? "Default model") + " after this reply", systemImage: "clock")
+                    .font(.subheadline).foregroundStyle(HMDesign.text2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, HMDesign.gutter)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             // One row: tools left, the field, send right. The model lives in the title, so no pill here,
             // and every line the composer does not take is a line of conversation.

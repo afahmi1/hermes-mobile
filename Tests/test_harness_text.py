@@ -58,7 +58,9 @@ class ModelGuardTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(engine, "_rpc", rpc):
             out = await engine._apply(object(), "chat", {"model": "big", "effort": "high"})
         self.assertEqual(out["model"], {"status": "confirmation_required", "title": "Expensive model",
-                                        "message": "This model costs $75/M output.", "token": "tok"})
+                                        "message": "This model costs $75/M output.", "token": "tok",
+                                        "scope": "session", "warnings": refusal["warnings"],
+                                        "target_model": None, "target_provider": None})
         self.assertEqual(rpc.await_count, 2)  # resume + the refused mutate; no confirm, no reasoning write
 
     async def test_confirmed_pick_sends_the_token(self):
