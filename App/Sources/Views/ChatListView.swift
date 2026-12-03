@@ -914,14 +914,6 @@ struct SessionRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// "deepseek/deepseek-v4.1-pro" reads as "deepseek-v4.1-pro": the provider prefix repeats the family
-    /// and pushes the part that differs off the row. Bracketed routing suffixes are dropped the same way.
-    static func shortModel(_ model: String) -> String {
-        var name = model.split(separator: "/").last.map(String.init) ?? model
-        if let bracket = name.firstIndex(of: "["), bracket > name.startIndex { name = String(name[..<bracket]) }
-        return name
-    }
-
     private var relative: Date.FormatStyle {
         Calendar.current.isDateInToday(session.date) ? .dateTime.hour().minute() : .dateTime.month(.abbreviated).day()
     }
