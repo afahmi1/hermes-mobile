@@ -18,6 +18,17 @@ final class HMUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, description)
     }
 
+    func testConnectionDotShowsGatewayBattery() {
+        let app = launch(["-HMTab", "0"])
+        let dot = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Hermes connection")).firstMatch
+        XCTAssertTrue(dot.waitForExistence(timeout: 20))
+        dot.tap()
+        let reading = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            "28 percent", "29m left", "428 cycles")).firstMatch
+        XCTAssertTrue(reading.waitForExistence(timeout: 10))
+    }
+
     func testChatsSearchDismissesOutside() {
         let app = launch(["-HMTab", "0"])
         let field = app.textFields["Search chats"]
