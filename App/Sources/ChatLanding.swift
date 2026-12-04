@@ -76,6 +76,20 @@ enum ChatLanding {
         var finished: Bool { steady >= Self.steadyTicks || ticks >= Self.maxTicks }
     }
 
+    /// A band shorter than this (the keyboard up, a tall working row) can't tell a blank landing from a drawn
+    /// one: two or three rows fill it and count as fewer than `drawnRowsWanted` views.
+    static let drawCheckBand: CGFloat = 360
+    static let drawnRowsWanted = 4
+    /// Re-scrolls allowed for one content size. A re-scroll moves the list, the move starts a new landing, and
+    /// without a budget that outlives the landing the two kept each other going: the chat hopped a few points
+    /// back and forth for as long as the keyboard was up.
+    static let rescrollBudget = 6
+
+    /// The list rests on its end but too few rows are drawn there: ask SwiftUI to scroll to the end itself.
+    static func shouldRescroll(drawn: Int, band: CGFloat, scrollable: CGFloat, spent: Int) -> Bool {
+        scrollable > 40 && band >= drawCheckBand && drawn < drawnRowsWanted && spent < rescrollBudget
+    }
+
     /// Parked this far below the content while following: snap to the measured end.
     static let snapPastEnd: CGFloat = -24
     /// Parked this far below the content with nobody scrolling: land again, following or not.
