@@ -162,6 +162,15 @@ struct LandingMathTests {
               "a shrinking sliver moves the offset by the change")
         check(ReadingAnchor(row: "283", edge: .top, position: -400).measured(top: after.top, bottom: after.bottom) == -400,
               "the top edge alone can't see that change")
+        // The keyboard is up: three rows fill a 215 pt band and count as one drawn view. Not a blank landing.
+        check(!ChatLanding.shouldRescroll(drawn: 1, band: 215, scrollable: 1100, spent: 0),
+              "a short band is never re-scrolled for looking empty")
+        check(ChatLanding.shouldRescroll(drawn: 1, band: 560, scrollable: 1100, spent: 0),
+              "a blank full-height landing is re-scrolled")
+        check(!ChatLanding.shouldRescroll(drawn: 9, band: 560, scrollable: 1100, spent: 0), "a drawn landing is left alone")
+        check(!ChatLanding.shouldRescroll(drawn: 1, band: 560, scrollable: 1100, spent: ChatLanding.rescrollBudget),
+              "the budget for one content size runs out")
+        check(!ChatLanding.shouldRescroll(drawn: 1, band: 560, scrollable: 20, spent: 0), "a chat that fits has nothing to draw")
         print("LandingMath: all checks passed")
     }
 }

@@ -375,8 +375,12 @@ final class DemoURLProtocol: URLProtocol {
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "HMDemoThinkingStream") {
             var sequence = events.count
-            let stream = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
-                self?.send(["event": "reasoning.delta", "seq": sequence, "delta": "\nStreaming update " + String(sequence)])
+            // `-HMDemoThinkingEvery 0.15` streams at a real model's pace, in words rather than whole lines.
+            let every = UserDefaults.standard.double(forKey: "HMDemoThinkingEvery")
+            let stream = Timer(timeInterval: every > 0 ? every : 4, repeats: true) { [weak self] _ in
+                let delta = every > 0 ? (sequence % 9 == 0 ? "\n" : " ") + "thinking about step " + String(sequence)
+                                      : "\nStreaming update " + String(sequence)
+                self?.send(["event": "reasoning.delta", "seq": sequence, "delta": delta])
                 sequence += 1
             }
             RunLoop.current.add(stream, forMode: .common)

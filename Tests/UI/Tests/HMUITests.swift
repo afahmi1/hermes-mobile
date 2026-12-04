@@ -183,4 +183,19 @@ final class HMUITests: XCTestCase {
 
         XCTAssertTrue(sheet.exists, "sheet stays open after the working row is gone")
     }
+
+    /// A live reply streaming its thinking with the keyboard up: the short band where landings used to re-scroll
+    /// without end. Run with `-HMLogGeo YES` in the log to count "undrawn" lines; here it must stay usable.
+    func testStreamingThinkingWithKeyboard() {
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoLive", "1", "-hm.streamThinking", "YES",
+                          "-HMDemoThinkingStream", "YES", "-HMDemoThinkingEvery", "0.15", "-HMLogGeo", "YES"])
+        XCTAssertTrue(app.buttons["Hermes is working"].waitForExistence(timeout: 20))
+        let box = app.textViews.firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 5))
+        box.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        print("HMKEYBOARDUP")
+        sleep(8)
+        XCTAssertTrue(app.buttons["Hermes is working"].isHittable, "the working row stays above the keyboard")
+    }
 }

@@ -208,6 +208,10 @@ final class ChatScroller {
     /// Called once a landing has proven the list rests on its end with rows drawn, so the chat can be shown.
     var onLanded: (() -> Void)?
     private var settling: Task<Void, Never>?
+    /// Re-scrolls already spent on the current content size (see `ChatLanding.rescrollBudget`). Kept across
+    /// landings on purpose.
+    private var rescrollsSpent = 0
+    private var rescrollContent: CGFloat = -1
 
     /// A finger on the list, or a flick still moving it. Never fight either.
     var touching: Bool {
@@ -315,7 +319,14 @@ final class ChatScroller {
                     let content = s.contentSize.height - s.bounds.height + s.adjustedContentInset.top + s.adjustedContentInset.bottom
                     // Resting on the end is not enough: the rows must be drawn there. If they aren't, ask SwiftUI
                     // to scroll there itself, which makes it lay out that band.
-                    if content > 40, self.drawnRows(s) < 4, ticks < 60 {
+                    let band = s.bounds.height - s.adjustedContentInset.top - s.adjustedContentInset.bottom
+                    if abs(s.contentSize.height - self.rescrollContent) > 1 {
+                        self.rescrollContent = s.contentSize.height
+                        self.rescrollsSpent = 0
+                    }
+                    if ticks < 60, ChatLanding.shouldRescroll(drawn: self.drawnRows(s), band: band, scrollable: content,
+                                                              spent: self.rescrollsSpent) {
+                        self.rescrollsSpent += 1
                         #if DEBUG
                         if UserDefaults.standard.bool(forKey: "HMLogGeo") { NSLog("HMGEO undrawn at %.0f, rescroll", s.contentOffset.y) }
                         #endif
