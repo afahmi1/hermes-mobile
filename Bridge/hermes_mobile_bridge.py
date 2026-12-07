@@ -302,11 +302,9 @@ def bots():
         if pid in hidden:
             continue
         m, pv = (gmodel, gprov) if pid == "default" else model_default(profile_home(pid) / "config.yaml")
-        if pid == "default":
-            name, blurb = front, "The front door. Does the work or hands it to the right bot."
-        else:
-            nm, blurb = meta.get(pid, ("", ""))
-            name = nm or pid.replace("-", " ").replace("_", " ").title().replace("Captains", "Captain's")
+        name = _bot_name(pid, meta, front)
+        blurb = "The front door. Does the work or hands it to the right bot." if pid == "default" \
+            else meta.get(pid, ("", ""))[1]
         out.append({"id": pid, "name": name, "blurb": blurb, "model": m or gmodel, "provider": pv or gprov,
                     "reachable": bool(key_for(pid)), "served": pid in served,
                     "front": pid == "default", "managed": False,
@@ -474,8 +472,22 @@ def devices():
 STREAMS = bridge_devices.Streams(lambda ids: devices().permitted(ids))
 
 
+def _bot_name(pid, meta, front):
+    """The name a bot is shown under: the front door's own name, its fleet-list name, or its id made readable."""
+    if pid == "default":
+        return front
+    name = meta.get(pid, ("", ""))[0]
+    return name or pid.replace("-", " ").replace("_", " ").title().replace("Captains", "Captain's")
+
+
 def _bot_title(profile):
-    return next((b["name"] for b in bots() if b["id"] == profile), profile)
+    """A notification's bot name, the same as the bot list shows. Reads only the cached fleet list: building the
+    whole bot list (every profile's config, fallbacks and skill catalog) for one label is too slow for the push
+    path."""
+    if profile not in profile_ids() or profile in archived_live_bots():
+        return profile
+    meta, front = fleet_meta()
+    return _bot_name(profile, meta, front)
 
 
 def _homes():

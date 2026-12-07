@@ -240,6 +240,7 @@ final class ChatModel {
     // Late work must never borrow the new gateway's account, including after A → B → A.
     private var app: AppModel? { API.shared === api ? owner : nil }
     private var recovery = StreamRecovery()
+    @ObservationIgnored private var settledRuns = SettledRuns()
     private var confirmedPrimary = false
     private var outboxRevision = UUID()
     private var returningSend = false
@@ -828,7 +829,7 @@ final class ChatModel {
     private func reattach() async {
         guard !isRunning, let sid = sessionId,
               let live = try? await api.liveTurns(),
-              let t = live.first(where: { $0.sessionId == sid && $0.profile == profile && !$0.done }),
+              let t = settledRuns.resumable(live, session: sid, profile: profile),
               !isRunning, sessionId == sid else { return }
         recovery = StreamRecovery()
         liveToolGroup = nil
@@ -1520,7 +1521,10 @@ final class ChatModel {
                     update(send.id) { $0.problem = problem.localizedDescription }
                     await persistOutgoing()
                 } else {
-                    Task { await reattach(); await pump() }
+                    // Busy or unreachable: follow a reply that may be running, and let the pump's backoff
+                    // (2 s up to 30 s) send this again. An immediate pump re-sent it in a tight loop while the
+                    // Mac kept answering "still working".
+                    Task { await reattach() }
                 }
                 return
             }
@@ -2030,7 +2034,7 @@ final class ChatModel {
         // The Mac may already be running something for this chat (this app was away when it started).
         // Follow that first; the queued message goes after it.
         if let sid = sessionId, let live = try? await api.liveTurns(),
-           live.contains(where: { $0.sessionId == sid && $0.profile == profile && !$0.done }) {
+           settledRuns.resumable(live, session: sid, profile: profile) != nil {
             await reattach()
             return
         }
@@ -2672,6 +2676,9 @@ final class ChatModel {
             } catch { self.error = "Could not clear this phone’s receipt. The same submission is safe to check again." }
         }
         confirmedPrimary = false
+        // The run reached its outcome (or the Mac no longer has it). A dropped connection settles nothing:
+        // the reply may still be running, and the next reattach must find it.
+        if !gaveUp, let runId { settledRuns.settle(runId) }
         questions = []
         promoteQueuedReceipts()
         closeStreamingBubble()
