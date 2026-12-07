@@ -215,6 +215,21 @@ class FixtureChatTests(unittest.TestCase):
         self.assertIsNone(ctx.compute(self.home, "nope", use_gateway=False))
         self.assertIsNone(ctx.compute(self.home / "elsewhere", "photos", use_gateway=False))
 
+    def test_sqlite_uri_with_literal_reserved_characters(self):
+        db_path = self.home / "bot #2?.db"
+        (self.home / "state.db").rename(db_path)
+        self.assertEqual(ctx.sqlite_history(db_path, "old")[0], "compacted")
+
+    def test_bounded_sqlite_history_does_not_reuse_an_anchor_from_full_history(self):
+        with patch.object(ctx, "MAX_ROWS", 2), patch.object(ctx, "gateway_breakdown") as gateway:
+            tip, rows, facts = ctx.sqlite_history(self.home / "state.db", "old")
+            payload = ctx.compute(self.home, "old")
+        self.assertEqual([row["content"] for row in rows], ["and now?", "here"])
+        self.assertTrue(facts["truncated"])
+        self.assertEqual(payload["session_id"], tip)
+        self.assertFalse(payload["measured"])
+        gateway.assert_not_called()
+
     def test_gateway_reading_wins(self):
         live = {"categories": [{"id": "system_prompt", "tokens": 1000}, {"id": "tool_definitions", "tokens": 3000}],
                 "context_used": 150000, "context_max": 1000000, "context_source": "provider_usage",
@@ -261,6 +276,9 @@ class HermesNativeTests(unittest.TestCase):
             payload = ctx.compute(home, "chat", use_gateway=False)
             self.assertEqual(payload["biggest"][0], {"label": "terminal output", "category": "tool_results", "tokens": 3000})
             self.assertFalse(ctx.hermes_history(home / "state.db", "missing"))
+            with patch.object(ctx, "MAX_ROWS", 2):
+                self.assertIsNone(ctx.hermes_history(home / "state.db", "chat"))
+                self.assertEqual(ctx.compute(home, "chat", use_gateway=False)["messages"], 2)
 
 
 class CacheTests(unittest.TestCase):
@@ -302,7 +320,9 @@ class CacheTests(unittest.TestCase):
         gate = threading.Event()
         with patch.object(ctx, "_compute", lambda *_: gate.wait(5) and self.payload()):
             status, body = ctx.breakdown("p", "/h", "s3", wait=0.1)
+            future = ctx._FLIGHTS[("p", "s3")]
             gate.set()
+            future.result(timeout=2)
         self.assertEqual((status, body["stale"]), (200, True))
 
     def test_failures(self):
@@ -310,8 +330,34 @@ class CacheTests(unittest.TestCase):
             raise RuntimeError("db locked")
         with patch.object(ctx, "_compute", boom):
             self.assertEqual(ctx.breakdown("p", "/h", "s4", wait=2)[0], 503)
+            self.assertEqual(ctx.breakdown("p", "/h", "s4")[0], 503)
         with patch.object(ctx, "_compute", lambda *_: None):
             self.assertEqual(ctx.breakdown("p", "/h", "s5", wait=2)[0], 404)
+            self.assertEqual(ctx.breakdown("p", "/h", "s5")[0], 404)
+
+    def test_invalidating_during_read_does_not_publish_old_context(self):
+        gate = threading.Event()
+        with patch.object(ctx, "_compute", lambda *_: gate.wait(5) and self.payload()):
+            self.assertEqual(ctx.breakdown("p", "/h", "old-context")[0], 202)
+            future = ctx._FLIGHTS[("p", "old-context")]
+            ctx.invalidate("p", "old-context")
+            gate.set()
+            self.assertIsNone(future.result(timeout=2))
+        self.assertNotIn(("p", "old-context"), ctx._CACHE)
+        with patch.object(ctx, "_compute", self.payload):
+            self.assertEqual(ctx.breakdown("p", "/h", "old-context", wait=2)[0], 200)
+
+    def test_context_reader_does_not_accept_an_unbounded_backlog(self):
+        gate = threading.Event()
+        with patch.object(ctx, "MAX_FLIGHTS", 1), patch.object(ctx, "_compute", lambda *_: gate.wait(5) and self.payload()):
+            self.assertEqual(ctx.breakdown("p", "/h", "first")[0], 202)
+            future = ctx._FLIGHTS[("p", "first")]
+            try:
+                self.assertEqual(ctx.breakdown("p", "/h", "first")[0], 202)
+                self.assertEqual(ctx.breakdown("p", "/h", "second")[0], 503)
+            finally:
+                gate.set()
+                future.result(timeout=2)
 
     def test_compact_runs_in_background_and_reports(self):
         gate = threading.Event()
@@ -405,6 +451,16 @@ class GatewayCompactTests(unittest.TestCase):
         outcome, sent = self.run_with([snap, dict(snap, revision=2)],
                                       [GatewayRPCError("revision_conflict"), {"status": "committed"}])
         self.assertEqual((outcome[0], len(sent), sent[1][1]["expected_revision"]), ("done", 2, 2))
+
+    def test_conflict_retry_rechecks_running_state_and_canonical_session(self):
+        from hermes_cli.gateway_client import GatewayRPCError
+        snap = {"session_id": "chat", "revision": 1, "execution_generation": 1}
+        conflict = GatewayRPCError("revision_conflict")
+        outcome, sent = self.run_with([snap, dict(snap, running=True)], [conflict])
+        self.assertEqual((outcome[0], len(sent)), ("refused", 1))
+        outcome, sent = self.run_with([snap, dict(snap, session_id="tip", revision=2)],
+                                      [conflict, {"status": "committed"}])
+        self.assertEqual((outcome[0], sent[1][1]["session_id"]), ("done", "tip"))
 
 
 class HttpTests(unittest.TestCase):

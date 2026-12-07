@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync, sign, verify} from 'node:crypto';
 import worker, {Device} from '../worker.mjs';
-import {signJWT} from '../apns.mjs';
+import {deliver, signJWT} from '../apns.mjs';
 
 const keys = generateKeyPairSync('ec', {namedCurve:'P-256'});
 const env = {AUTH_KEY:Buffer.alloc(32,17).toString('base64'), ROUTING_KEY:Buffer.alloc(32,42).toString('base64'), APPLE_TEAM:'team', APNS_KEY_ID:'key', APNS_KEY:keys.privateKey.export({format:'pem',type:'pkcs8'})};
@@ -14,20 +14,63 @@ test('ES256 provider token uses a raw P-256 signature', async () => {
     {key:keys.publicKey,dsaEncoding:'ieee-p1363'},Buffer.from(signature,'base64url')));
 });
 
-test('device possession, send limits, priority, retries and invalidation', async () => {
+test('APNs delivery caches a token for its signing identity and refreshes an expired token once', async () => {
+  const headers = [];
+  const expirations = [];
+  let expire = false;
+  const stub = {fetch: req => {
+    headers.push(req.headers.get('authorization'));
+    expirations.push(Number(req.headers.get('apns-expiration')));
+    if (expire) {
+      expire = false;
+      return Response.json({reason:'ExpiredProviderToken'}, {status:403});
+    }
+    return new Response();
+  }};
+  const first = {...env, APNS_STUB:stub};
+  const longExpiry = Math.floor(Date.now() / 1000) + 86400;
+  await deliver(first, 'device', 'sandbox', {}, false, null, longExpiry);
+  assert.ok(expirations[0] <= Math.floor(Date.now() / 1000) + 600);
+  await deliver(first, 'device', 'sandbox', {});
+  assert.equal(headers[0], headers[1]);
+  expire = true;
+  assert.equal((await deliver(first, 'device', 'sandbox', {})).status, 200);
+  assert.equal(headers[2], headers[0]);
+  assert.notEqual(headers[3], headers[2]);
+  await deliver({...first, APNS_KEY_ID:'replacement'}, 'device', 'sandbox', {});
+  const [, jwt] = headers[4].split(' ');
+  assert.equal(JSON.parse(Buffer.from(jwt.split('.')[0], 'base64url')).kid, 'replacement');
+});
+
+test('device possession, send limits, priority, retries and invalidation', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const values = new Map();
   const storage = {list:({prefix})=>new Map([...values].filter(([k])=>k.startsWith(prefix))), get:k=>values.get(k), put:(k,v)=>values.set(k,v), delete:k=>values.delete(k),
     transaction:fn=>fn(storage),getAlarm:()=>null,setAlarm:()=>{}};
   const jobs = [];
-  let last, collapse, status = 200;
+  let last, collapse, expiration, status = 200, posts = 0, rejectAdmission = false, failQueue = false;
+  let started, blocked;
   const device = new Device({storage}, {...env, URGENT:{send:j=>jobs.push(j)},
-    DEVICES:{idFromName:k=>k,get:()=>({fetch:()=>new Response()})},
-    APNS_STUB:{fetch:async req=>{last=await req.json();collapse=req.headers.get("apns-collapse-id");return Response.json({}, {status});}}});
+    NORMAL:{send: job => { if (failQueue) throw Error('queue unavailable'); jobs.push(job); }},
+    DEVICES:{idFromName:k=>k,get:()=>({fetch:()=>rejectAdmission ?
+      Response.json({reason:'queue_daily_limit'}, {status:429}) : new Response()})},
+    APNS_STUB:{fetch:async req=>{
+      posts++;
+      last = await req.json();
+      collapse = req.headers.get('apns-collapse-id');
+      expiration = req.headers.get('apns-expiration');
+      if (blocked) { started(); await blocked; }
+      return Response.json({}, {status});
+    }}});
   const post = (path,data,key='') => device.fetch(new Request('https://example'+path, {
     method:'POST',headers:{authorization:'Bearer '+key},body:JSON.stringify(data)}));
   const id = 'a'.repeat(64), nonce = 'b'.repeat(64);
   const jwk = keys.publicKey.export({format:'jwk'});
   const signingKey = Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]).toString('base64');
+  assert.equal((await post('/register',{id,token:id,scope:id,nonce,signingKey:'A'.repeat(87)+'=',environment:'sandbox'})).status,400);
+  assert.equal(posts, 0);
+  assert.equal(values.size, 0);
   assert.equal((await post('/register',{id,token:id,scope:id,nonce,signingKey,environment:'sandbox'})).status,202);
   assert.equal((await post('/confirm',{nonce,proof:'wrong'})).status,403);
   const proof = last.relayChallenge;
@@ -39,6 +82,19 @@ test('device possession, send limits, priority, retries and invalidation', async
   const data = {id, message:id, urgent:true, sealed:'A'.repeat(120)};
   assert.equal((await post('/send',data,'wrong')).status,403);
   assert.equal((await post('/send',{...data,sealed:'B'.repeat(4100)},send)).status,413);
+  assert.equal((await post('/send',{...data,sealed:'A'.repeat(121)},send)).status,413);
+  assert.equal((await post('/send',{...data,urgent:'false'},send)).status,400);
+  assert.equal((await post('/send',{...data,ttl:0},send)).status,400);
+  rejectAdmission = true;
+  const rejected = await post('/send',data,send);
+  assert.equal(rejected.status, 429);
+  assert.equal((await rejected.json()).reason, 'queue_daily_limit');
+  rejectAdmission = false;
+  failQueue = true;
+  assert.equal((await post('/send',{...data,urgent:false},send)).status,503);
+  assert.equal(values.get('daily:ordinary').count, 0);
+  assert.equal(values.get('daily:urgent').count, 0);
+  failQueue = false;
   for(let i=0;i<60;i++) assert.equal((await post('/send',{...data,message:i.toString(16).padStart(3,'0')+'1'.repeat(61)},send)).status,202);
   assert.equal((await post('/send',data,send)).status,429);
   const day = Math.floor(Date.now()/86400000);
@@ -51,21 +107,50 @@ test('device possession, send limits, priority, retries and invalidation', async
     assert.equal((await response.json()).reason,'device_daily_limit');
   }
   values.set('daily:urgent',{day:day-1,count:100});
-  assert.equal((await post('/send',data,send)).status,202);
+  assert.equal((await post('/send',{...data,ttl:20},send)).status,202);
+  const fresh = jobs.at(-1);
+  assert.equal(fresh.expires, (Math.floor(now / 1000) + 20) * 1000);
+  const before = posts;
+  assert.equal((await post('/deliver',{...fresh,created:now-1})).status,200);
+  assert.equal(posts, before);
+  let unblock;
+  blocked = new Promise(resolve => { unblock = resolve; });
+  const reachedAPNs = new Promise(resolve => { started = resolve; });
+  const first = post('/deliver',fresh);
+  await reachedAPNs;
+  const duplicate = post('/deliver',fresh);
+  // Let the duplicate enter while the first APNs request is still outstanding.
+  await new Promise(resolve => setImmediate(resolve));
+  unblock();
+  assert.deepEqual((await Promise.all([first,duplicate])).map(r => r.status), [200,200]);
+  assert.equal(posts, before + 1);
+  assert.equal(expiration, String(Math.floor(now / 1000) + 20));
+  blocked = null;
   const edgeEnv = {...env, REQUEST_LIMIT:{limit:()=>({success:true})}, DEVICES:{
     idFromName:id=>id,get:()=>({fetch:(url,options)=>device.fetch(new Request(url,options))})}};
   const edge = (path,id,token,e=edgeEnv)=>worker.fetch(new Request('https://example'+path,{
     method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify({id})}),e);
   assert.equal((await edge('/verify',id,send)).status,200);
   const noObject = {...edgeEnv,DEVICES:null};
+  const register = body => worker.fetch(new Request('https://example/register',{method:'POST',body}),
+    {...noObject,REGISTRATION_LIMIT:{limit:()=>({success:true})}});
+  assert.equal((await register('[]')).status,400);
+  assert.equal((await register(JSON.stringify({token:id, scope:[id], nonce, signingKey, environment:'sandbox'}))).status,400);
+  assert.equal((await register(JSON.stringify({token:id, scope:id, nonce:[nonce], signingKey, environment:'sandbox'}))).status,400);
+  const malformed = Buffer.from(JSON.stringify({token:id, scope:id, nonce, signingKey, environment:'sandbox', extra:'x'}));
+  malformed[malformed.length-3] = 0xff;
+  assert.equal((await register(malformed)).status,400);
   for (const [path,route,key] of [['/verify',id,''],['/send','f'.repeat(64),send],
     ['/revoke',id,send],['/verify',id,revoke],['/confirm',id,''],['/send',id,'0'.repeat(72)]])
     assert.equal((await edge(path,route,key,noObject)).status,403);
   const unread = {url:'https://example/register',method:'POST',headers:new Headers(),
     get body(){throw Error('read before IP limit')}};
   assert.equal((await worker.fetch(unread,{REQUEST_LIMIT:{limit:()=>({success:false})}})).status,429);
+  const legacyJob = {...jobs[0], expires:jobs[0].created + 600000};
+  delete legacyJob.created;
+  delete legacyJob.expiration;
   status=429;
-  assert.equal((await post('/deliver',jobs[0])).status,503);
+  assert.equal((await post('/deliver',legacyJob)).status,503);
   status=503;
   assert.equal((await post('/deliver',jobs[0])).status,503);
   status=410;

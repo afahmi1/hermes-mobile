@@ -307,15 +307,19 @@ async def _prepare_pick(c, turn):
         guard = applied["model"]
         key = str(turn.home), turn.sid
         waiting = asyncio.get_running_loop().create_future()
-        _WAITING_SEND[key] = (guard["token"], waiting)
+        if not guard.get("token"):
+            raise TurnError("Hermes couldn't confirm this model switch. Refresh the chat and try again.", 409)
+        _WAITING_SEND[key] = (guard["token"], waiting, turn)
         _RUNTIME_STATE[key] = {"pending": turn.choice, "confirmation": guard}
         turn.push("runtime.confirmation", choice=turn.choice, guard=guard)
         try:
             switched = await waiting
         finally:
-            if _WAITING_SEND.get(key, (None, None))[1] is waiting:
+            entry = _WAITING_SEND.get(key)
+            if entry and entry[1] is waiting:
                 _WAITING_SEND.pop(key, None)
-                _RUNTIME_STATE.pop(key, None)
+                if (_RUNTIME_STATE.get(key, {}).get("confirmation") or {}).get("token") == entry[0]:
+                    _RUNTIME_STATE.pop(key, None)
         # The decision has already committed the setting, or kept the existing one.
         turn.runtime = {}
         return {"model": {"status": "applied"}} if switched else {}
@@ -509,10 +513,17 @@ async def _observe_runtime(home, sid, choice, mode, limit, profile):
                         if event.get("session_id") != canonical or event.get("type") != "session.updated":
                             continue
                         result = event.get("payload") or {}
-                        if result.get("status") == "refused" and result.get("target_model") == choice.get("model"):
+                        # The gateway can resolve a requested model/provider alias to a different spelling.
+                        requested = result.get("payload") or {}
+                        if (requested.get("model") or result.get("target_model")) != choice.get("model"):
+                            continue
+                        provider = requested.get("provider") if requested else result.get("target_provider")
+                        if choice.get("provider") and provider not in (None, choice["provider"]):
+                            continue
+                        if result.get("status") == "refused":
                             _RUNTIME_STATE[key] = {"notice": "Hermes could not switch. This chat kept its current model."}
                             return
-                        if result.get("status") != "confirmation_required" or result.get("target_model") != choice.get("model"):
+                        if result.get("status") != "confirmation_required":
                             continue
                         guard = await asyncio.to_thread(bridge_model_guard.confirmation, result)
                         if bridge_model_guard.automatic(guard, mode, limit):
@@ -538,7 +549,7 @@ async def _set_runtime(home, sid, choice, confirmation, mode="ask", limit=0.5, p
     change = _real_change(choice, await asyncio.to_thread(_session_setting, home, sid))
     key = str(home), sid
     previous = (_RUNTIME_STATE.get(key) or {}).get("pending")
-    if previous and choice.get("model") and choice.get("model") != previous.get("model"):
+    if previous and choice.get("model") and _real_change(choice, previous).get("model"):
         # Selecting the running model again supersedes an older deferred pick even
         # though it matches the committed policy.
         change = choice
@@ -563,12 +574,13 @@ async def _set_runtime(home, sid, choice, confirmation, mode="ask", limit=0.5, p
                         applied["model"]["notice"] = bridge_model_guard.notice(model)
                 model = applied.get("model") or {}
                 waiting = _WAITING_SEND.get(key)
-                if model.get("status") == "confirmation_required" and waiting and confirmation == waiting[0]:
-                    _WAITING_SEND[key] = (model["token"], waiting[1])
-                    _RUNTIME_STATE[key] = {"pending": choice, "confirmation": model}
-                if model.get("status") != "confirmation_required":
-                    if waiting and confirmation == waiting[0] and not waiting[1].done():
-                        waiting[1].set_result(True)
+                if model.get("status") == "confirmation_required":
+                    if waiting and model.get("token"):
+                        _WAITING_SEND[key] = (model["token"], waiting[1], waiting[2])
+                        _RUNTIME_STATE[key] = {"pending": choice, "confirmation": model}
+                elif model:
+                    if waiting and not waiting[1].done():
+                        waiting[1].set_result(confirmation == waiting[0] and model.get("status") != "deferred")
                     prior = _RUNTIME_WATCH.pop(key, None)
                     if prior:
                         prior.cancel()
@@ -704,7 +716,7 @@ def branch(home, sid, message_id, title=None):
 async def _interrupt(turn):
     """Stop a turn. session.interrupt is generation-fenced; a turn still queued is cancelled instead."""
     waiting = _WAITING_SEND.get((str(turn.home), turn.sid))
-    if not turn.admission and waiting and not waiting[1].done():
+    if not turn.admission and waiting and waiting[2] is turn and not waiting[1].done():
         turn.stop_requested = True
         waiting[1].set_result(False)
         return {"status": "cancelled"}

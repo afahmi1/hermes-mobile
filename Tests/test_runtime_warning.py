@@ -63,9 +63,19 @@ class SmartTests(unittest.TestCase):
         for estimate, expected in ((0.03, True), (0.5, False), (0.51, False)):
             self.assertEqual(guards.automatic(dict(guard, estimated_usd=estimate), "smart", 0.5), expected)
         self.assertFalse(guards.automatic(dict(guard, estimated_usd=0.03), "ask", 0.5))
+        self.assertFalse(guards.automatic(dict(guard, estimated_usd=0.03), "smart", 10 ** 400))
+        self.assertFalse(guards.automatic(dict(guard, estimated_usd="0.03"), "smart", 0.5))
         for kind in ("data_policy", "cost", "future"):
             self.assertFalse(guards.automatic(dict(guard, warnings=[{"kind": kind}]), "always", 1))
             self.assertFalse(guards.automatic(dict(guard, warnings=guard["warnings"] + [{"kind": kind}]), "always", 1))
+
+    def test_malformed_context_size_keeps_confirmation_without_cost_estimate(self):
+        import bridge_model_guard as guards
+        for size in (",,", "9" * 5000):
+            guard = guards.confirmation({"confirm": "bound", "warnings": [
+                {"kind": "context_cache", "message": f"Chat holds ~{size} tokens of context."}]})
+            self.assertEqual(guard["token"], "bound")
+            self.assertNotIn("context_tokens", guard)
 
 
 class RetryTests(unittest.IsolatedAsyncioTestCase):
@@ -112,6 +122,57 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(apply.await_args.kwargs["confirmation"], "bound")
         self.assertEqual(turn.runtime, {})
 
+    async def test_new_picker_choice_releases_old_guard_without_resubmitting_it(self):
+        from contextlib import asynccontextmanager
+        turn = turns.Turn("default", Path("."), "superseded", "keep my text", {"model": "guarded"})
+        guard = {"status": "confirmation_required", "token": "bound", "message": "Ask"}
+
+        @asynccontextmanager
+        async def connect(home):
+            yield None
+
+        mock_apply = AsyncMock(side_effect=[
+            {"model": guard}, {"reasoning": {"status": "applied"}}, {"model": {"status": "applied"}}])
+        with patch.object(turns, "_session_setting", return_value={"model": "old"}), \
+             patch.object(turns, "connect", connect), patch.object(turns, "_apply", mock_apply):
+            message = asyncio.create_task(turns._prepare_pick(None, turn))
+            async with asyncio.timeout(2):
+                while not turns.runtime_state(turn.home, turn.sid).get("confirmation"):
+                    await asyncio.sleep(0.01)
+            await turns._set_runtime(turn.home, turn.sid, {"effort": "high"}, None)
+            self.assertEqual(turns.runtime_state(turn.home, turn.sid).get("confirmation"), guard)
+            await turns._set_runtime(turn.home, turn.sid, {"model": "replacement"}, None)
+            self.assertEqual(await asyncio.wait_for(message, timeout=2), {})
+        self.assertEqual(turn.runtime, {})
+        self.assertEqual(turns.runtime_state(turn.home, turn.sid), {})
+
+    async def test_send_rejects_confirmation_without_token(self):
+        turn = turns.Turn("default", Path("."), "missing-token", "keep my text", {"model": "guarded"})
+        guard = {"status": "confirmation_required", "message": "Ask"}
+        with patch.object(turns, "_session_setting", return_value={"model": "old"}), \
+             patch.object(turns, "_apply", AsyncMock(return_value={"model": guard})):
+            with self.assertRaisesRegex(turns.TurnError, "couldn't confirm"):
+                await asyncio.wait_for(turns._prepare_pick(None, turn), 1)
+        self.assertEqual(turns.runtime_state(turn.home, turn.sid), {})
+
+    async def test_reselecting_committed_provider_supersedes_another_provider_for_same_model(self):
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def connect(home):
+            yield None
+
+        home, sid = Path("."), "provider-switch"
+        current = {"model": "shared", "provider": "original"}
+        key = str(home), sid
+        apply = AsyncMock(return_value={"model": {"status": "applied"}})
+        with patch.object(turns, "_RUNTIME_STATE", {key: {"pending": {"model": "shared", "provider": "other"}}}), \
+             patch.object(turns, "_session_setting", return_value=current), patch.object(turns, "connect", connect), \
+             patch.object(turns, "_apply", apply):
+            await turns._set_runtime(home, sid, current, None)
+            self.assertEqual(turns.runtime_state(home, sid), {})
+        apply.assert_awaited_once_with(None, sid, current, confirmation=None)
+
     async def test_deferred_event_reaches_phone_and_refusal_clears_pending(self):
         from contextlib import asynccontextmanager
         from types import SimpleNamespace
@@ -125,6 +186,11 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
         for status in ("confirmation_required", "refused"):
             payload = {"target_model": "deepseek", "target_provider": "venice", "status": status,
                        "confirm": "bound", "warnings": [{"kind": "data_policy", "title": "Data sharing"}]}
+            if status == "confirmation_required":
+                wrong_provider = dict(payload, target_provider="other", confirm="unrelated")
+                client.events.put_nowait({"params": {"type": "session.updated", "session_id": "chat", "payload": wrong_provider}})
+                payload.update(target_model="resolved-deepseek", target_provider="resolved-venice",
+                               payload={"model": "deepseek", "provider": "venice"})
             client.events.put_nowait({"params": {"type": "session.updated", "session_id": "chat", "payload": payload}})
             with patch.object(turns, "connect", connect), patch.object(turns, "RUNTIME_NOTIFY", notify), \
                  patch.object(turns, "_resume", AsyncMock(return_value={"session_id": "chat"})):

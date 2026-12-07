@@ -11,17 +11,28 @@ export async function signJWT(env, now) {
   return parts + '.' + url64(signature);
 }
 let cached;
-export async function deliver(env, token, environment, body, background = false, message = null) {
+export async function deliver(env, token, environment, body, background = false, message = null, expiration = null) {
   const now = Math.floor(Date.now() / 1000);
-  if (!cached || now - cached.at >= 3000) cached = {at: now, jwt: signJWT(env, now)};
-  let jwt;
-  try { jwt = await cached.jwt; } catch (error) { cached = undefined; throw error; }
+  const expires = Math.min(expiration ?? Infinity, now + 600);
   const host = environment === 'production' ? 'api.push.apple.com' : 'api.sandbox.push.apple.com';
-  return (env.APNS_STUB || globalThis).fetch(new Request('https://' + host + '/3/device/' + token, {
-    method: 'POST', redirect: 'manual', headers: {authorization: 'bearer ' + jwt,
+  const post = jwt => (env.APNS_STUB || globalThis).fetch(new Request('https://' + host + '/3/device/' + token, {
+    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000), headers: {authorization: 'bearer ' + jwt,
       ...(message ? {'apns-collapse-id': message} : {}),
       'apns-topic': 'wtf.zayd.hermesmobile', 'apns-push-type': background ? 'background' : 'alert',
-      'apns-priority': background ? '5' : '10', 'apns-expiration': String(now + 600)},
+      'apns-priority': background ? '5' : '10', 'apns-expiration': String(expires)},
     body: JSON.stringify(body)
   }));
+  for (let attempt = 0; ; attempt++) {
+    if (!cached || cached.key !== env.APNS_KEY || cached.id !== env.APNS_KEY_ID || cached.team !== env.APPLE_TEAM ||
+        now < cached.at || now - cached.at >= 3000) {
+      cached = {at: now, key: env.APNS_KEY, id: env.APNS_KEY_ID, team: env.APPLE_TEAM, jwt: signJWT(env, now)};
+    }
+    const entry = cached;
+    const jwt = await entry.jwt.catch(error => { if (cached === entry) cached = undefined; throw error; });
+    const response = await post(jwt);
+    if (response.status !== 403 ||
+        (await response.clone().json().catch(() => ({})))?.reason !== 'ExpiredProviderToken') return response;
+    if (cached === entry) cached = undefined;
+    if (attempt) return response;
+  }
 }

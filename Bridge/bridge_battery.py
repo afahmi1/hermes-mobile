@@ -9,7 +9,7 @@ import time
 
 
 def parse_mac(batt, settings, registry):
-    match = re.search(r'(\d{1,3})%;\s*([^;\n]+)', batt)
+    match = re.search(r'(?<!\d)(\d{1,3})%;\s*([^;\n]+)', batt)
     if not match or int(match[1]) > 100:
         return None
     ac = "'AC Power'" in batt
@@ -40,14 +40,16 @@ def parse_windows(raw):
     if not isinstance(data, dict):
         return None
     percent = data.get("EstimatedChargeRemaining")
-    if not isinstance(percent, int) or not 0 <= percent <= 100:
+    if type(percent) is not int or not 0 <= percent <= 100:
         return None
     status = data.get("BatteryStatus")
+    if type(status) is not int:
+        return None
     state = {2: "pluggedIn", 3: "charged", 6: "charging", 7: "charging",
              8: "charging", 9: "charging", 11: "pluggedIn"}.get(status, "onBattery")
     result = {"percent": percent, "state": state}
     minutes = data.get("EstimatedRunTime")
-    if state == "onBattery" and isinstance(minutes, int) and 0 <= minutes < 71582788:
+    if state == "onBattery" and type(minutes) is int and 0 <= minutes < 71582788:
         result["minutes"] = minutes
     return result
 

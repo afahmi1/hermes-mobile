@@ -82,6 +82,13 @@ class DoctorPushTest(unittest.TestCase):
         self.assertEqual(result[0], bridge_doctor.FAIL)
         self.assert_no_values(result)
 
+    def test_explicit_empty_relay_setting_stays_disabled_in_doctor(self):
+        name = "HERMES_MOBILE_PUSH_RELAY"
+        for env, service in (({name: ""}, {}), ({}, {name: ""}), ({name: ""}, {name: "https://relay.example"})):
+            with self.subTest(env=env, service=service):
+                self.assertEqual(bridge_doctor.push_env(env, service)[name], "")
+                self.assertEqual(bridge_doctor.push_check(env=env, service=service)[0], bridge_doctor.WARN)
+
     def test_a_file_that_is_not_an_apns_key_fails(self):
         self.key.write_text("not a real key")
         result = bridge_doctor.push_check(env=self.full(), service={})
