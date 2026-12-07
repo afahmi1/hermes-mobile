@@ -3,7 +3,14 @@ import Foundation
 /// Uses an isolated preferences suite and fake Keychain, then two independent localhost HTTP servers.
 /// The API client under test is the same class used by the app.
 @main struct DeviceAccountsTests {
-    static func main() async throws {
+    @MainActor static func main() async throws {
+        let privacyData = try Data(contentsOf: URL(fileURLWithPath: "App/ShareExtension/PrivacyInfo.xcprivacy"))
+        let privacy = try PropertyListSerialization.propertyList(from: privacyData, format: nil) as? [String: Any]
+        let requiredAPIs = privacy?["NSPrivacyAccessedAPITypes"] as? [[String: Any]]
+        let userDefaults = requiredAPIs?.first { $0["NSPrivacyAccessedAPIType"] as? String == "NSPrivacyAccessedAPICategoryUserDefaults" }
+        precondition(userDefaults?["NSPrivacyAccessedAPITypeReasons"] as? [String] == ["1C8F.1"],
+                     "the Share extension uses App Group preferences")
+
         let suite = "HermesTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -64,7 +71,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.label == 'first-fixture': time.sleep(0.40)
             result = dict(data=[dict(id='shared-id', profile='default', title=self.server.label)])
         elif path.path == '/m/capabilities':
-            result = dict(protocol=2, features=[], device_id=self.server.label, manage_devices=False)
+            result = dict(protocol=2, features=['context_breakdown_v1'], device_id=self.server.label, manage_devices=False)
+        elif path.path == '/m/chat/default/shared-id/context':
+            if self.server.label == 'first-fixture': time.sleep(0.35)
+            result = dict(used=100 if self.server.label == 'first-fixture' else 200)
         else: self.send_error(404); return
         payload = json.dumps(result).encode()
         self.send_response(200); self.send_header('Content-Length', str(len(payload))); self.end_headers(); self.wfile.write(payload)
@@ -158,6 +168,15 @@ sys.stdin.read()
         API.activate(first)
         let returned = try await API.shared.capabilities()
         precondition(returned.deviceID == first.token)
+        let context = ContextStore()
+        let oldRead = Task { await context.load("default", "shared-id") }
+        try await Task.sleep(for: .milliseconds(80))
+        API.activate(second)
+        context.reset()
+        await context.load("default", "shared-id")
+        await oldRead.value
+        precondition(context.reading("default", "shared-id")?.used == 200 && context.error("default", "shared-id") == nil,
+                     "a late context result or cancellation from another gateway cannot overwrite the current reading")
         API.activate(nil)
         print("Gateway migration, origin isolation, scoped sign-out, redirect rejection and switching across two HTTP endpoints passed.")
     }

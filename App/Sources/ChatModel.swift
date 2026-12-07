@@ -226,6 +226,8 @@ final class ChatModel {
     var choice: RuntimeChoice = .botDefault
     private(set) var pendingRuntime: RuntimeChoice?
     private var seenSwitchNotice: String?
+    private var runtimeRequest = UUID()
+    private var lastAutomaticConfirmation: String?
     private(set) var savingRuntime = false
     var served: ServedRuntime?
     /// Bumped on events the UI gives haptic feedback for.
@@ -893,31 +895,42 @@ final class ChatModel {
     }
 
     func refreshServed() async {
-        guard let sid = sessionId, let s = try? await api.served(profile: profile, session: sid), sessionId == sid, app != nil else { return }
+        guard !savingRuntime, let sid = sessionId else { return }
+        let request = UUID()
+        runtimeRequest = request
+        guard let s = try? await api.served(profile: profile, session: sid),
+              runtimeRequest == request, !Task.isCancelled, API.shared === api, sessionId == sid, app != nil else { return }
         served = s
-        guard !savingRuntime else { return }
         let pending = s.switchState?.pending
-        if let pc = s.policyChoice {
+        // Current bridges include switch_state even when the session has reset to the bot's defaults.
+        if let pc = s.policyChoice ?? (s.switchState == nil ? nil : .botDefault) {
             if let prior = pendingRuntime, pending == nil {
-                if let requested = prior.model, let committed = pc.model, !ModelName.same(requested, committed),
-                   s.switchState?.notice == nil {
+                if let requested = prior.model, s.switchState?.notice == nil,
+                   pc.model.map({ !ModelName.same(requested, $0) }) ?? true {
+                    let committed = pc.model.map(ModelName.short) ?? "the bot’s default model"
                     items.append(ChatItem(id: "n-switch-" + UUID().uuidString, kind: .notice,
-                                          text: "The switch did not finish. This chat kept " + ModelName.short(committed) + "."))
+                                          text: "The switch did not finish. This chat kept " + committed + "."))
                 }
             }
+            if lastPolicy != pc { app?.saveChoice(pc, profile: profile, session: sid) }
             choice = pc
             lastPolicy = pc
             picked = false
         }
         pendingRuntime = pending
-        if let guardInfo = s.switchState?.confirmation, let pending, runtimeConfirmation?.token != guardInfo.token {
-            if guardInfo.automatic, let token = guardInfo.token {
-                let modelName = ModelName.short(pending.model ?? "the selected model")
-                await apply(pending, confirm: true, token: token, automaticNotice: "Switched to " + modelName + ". " + guardInfo.detail)
-                return
+        if let guardInfo = s.switchState?.confirmation, let pending {
+            if runtimeConfirmation?.awaitingDecision != true || runtimeConfirmation?.token != guardInfo.token {
+                if guardInfo.automatic, let token = guardInfo.token, token != lastAutomaticConfirmation {
+                    lastAutomaticConfirmation = token
+                    let modelName = ModelName.short(pending.model ?? "the selected model")
+                    await apply(pending, confirm: true, token: token, automaticNotice: "Switched to " + modelName + ". " + guardInfo.detail)
+                    return
+                }
+                runtimeConfirmation = .init(choice: pending, title: guardInfo.title, message: guardInfo.detail,
+                                            token: guardInfo.token, awaitingDecision: true)
             }
-            runtimeConfirmation = .init(choice: pending, title: guardInfo.title, message: guardInfo.detail,
-                                        token: guardInfo.token, awaitingDecision: true)
+        } else if runtimeConfirmation?.awaitingDecision == true {
+            runtimeConfirmation = nil
         }
         if let notice = s.switchState?.notice, seenSwitchNotice != notice {
             seenSwitchNotice = notice
@@ -1063,11 +1076,14 @@ final class ChatModel {
         var awaitingDecision = false
     }
     func keepRuntime(_ warning: RuntimeConfirmation) async {
-        guard warning.awaitingDecision, let sid = sessionId, let token = warning.token else { return }
+        guard warning.awaitingDecision, let sid = sessionId, let token = warning.token, !savingRuntime else { return }
+        savingRuntime = true
+        runtimeRequest = UUID()
         do {
+            defer { savingRuntime = false }
             try await api.keepRuntime(profile: profile, session: sid, token: token)
-            await refreshServed()
         } catch { self.error = error.localizedDescription }
+        await refreshServed()
     }
     var runtimeConfirmation: RuntimeConfirmation?
 
@@ -1075,10 +1091,13 @@ final class ChatModel {
         guard new != choice || pendingRuntime != nil || confirm, !savingRuntime else { return }
         guard let sid = sessionId else { choice = new; picked = !new.isDefault; return }
         savingRuntime = true
-        defer { savingRuntime = false }
+        runtimeRequest = UUID()
         let previous = lastPolicy ?? choice
+        var refresh = false
         do {
+            defer { savingRuntime = false }
             let lock = try await api.lockRuntime(profile: profile, session: sid, choice: new, previous: previous, confirm: confirm, token: token)
+            guard API.shared === api, sessionId == sid, app != nil else { return }
             if case .needsConfirmation(let title, let message, let token) = lock {
                 runtimeConfirmation = RuntimeConfirmation(choice: new, title: title, message: message, token: token)
                 return
@@ -1089,18 +1108,21 @@ final class ChatModel {
                 return
             }
             let deferred = lock == .nextTurn
-            guard app != nil else { return }
             pendingRuntime = deferred ? new : nil
-            if !deferred { choice = new }
-            picked = !deferred && !new.isDefault
-            if !deferred { app?.saveChoice(new, profile: profile, session: sid) }
-            // Messages still waiting on this phone go with the new pick, not the one they were queued under.
-            var repicked = false
-            for i in outgoing.indices where outgoing[i].mode == "queue" && outgoing[i].attempts == 0 && outgoing[i].admission == nil {
-                outgoing[i].choice = new.isDefault ? .botDefault : new
-                repicked = true
+            if !deferred {
+                choice = new
+                lastPolicy = new
+                picked = !new.isDefault
+                app?.saveChoice(new, profile: profile, session: sid)
+                // Unsent messages can use the committed choice. A deferred choice may still be declined.
+                var repicked = false
+                for i in outgoing.indices where outgoing[i].mode == "queue" && outgoing[i].attempts == 0 && outgoing[i].admission == nil {
+                    outgoing[i].choice = new
+                    repicked = true
+                }
+                if repicked { await persistOutgoing() }
+                refresh = true
             }
-            if repicked { await persistOutgoing() }
             RecentModels.record(new, profile: profile)
             if !items.isEmpty {
                 // Local marker only: not sent to Hermes, and it may vanish when history reloads.
@@ -1109,13 +1131,10 @@ final class ChatModel {
                 if !deferred, let automaticNotice { text = automaticNotice }
                 items.append(ChatItem(id: "n-switch-\(UUID().uuidString)", kind: .notice, text: text))
             }
-            if !deferred {
-                if new.isDefault { lastPolicy = nil }
-                await refreshServed()
-            }
         } catch {
             self.error = "Hermes couldn’t confirm this model change. \(error.localizedDescription)"
         }
+        if refresh { await refreshServed() }
     }
 
     // MARK: sending

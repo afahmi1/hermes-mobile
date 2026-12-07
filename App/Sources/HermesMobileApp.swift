@@ -335,7 +335,7 @@ struct ConnectionBadge: View {
 
     /// The popover's actions: one line each when side by side, free to wrap between words when stacked.
     @ViewBuilder private func actions(oneLine: Bool) -> some View {
-        if let onSwitch {
+        if let onSwitch, !DemoMode.isOn {
             Button {
                 detail = false
                 onSwitch()

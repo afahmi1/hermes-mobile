@@ -45,6 +45,7 @@ final class PushRegistration {
     private var token: String?
     private var sent: (key: String, enabled: Bool)? // "account|token" last accepted by the bridge
     private var sending = false
+    private var resync = false
     private var wanted = Presence.initial
     private var feedAccount: String?
     private var feedEnabled = false
@@ -72,19 +73,31 @@ final class PushRegistration {
     /// different gateway sends a request, and never two at once. Also brings a new grant up to date on presence.
     func sync(force: Bool = false) {
         defer { report() }
-        guard let token, let account = API.shared.accountID else { return }
+        guard !DemoMode.isOn, let token, let account = API.shared.accountID else { return }
         let key = account + "|" + token
-        guard (force || sent?.key != key), !sending else { return }
+        if sending { resync = resync || force; return }
+        guard force || sent?.key != key else { return }
         sending = true
         let api = API.shared
         Task {
-            let relay = await RelayRegistration.shared.registration(account: account, token: token, environment: Self.environment)
+            defer {
+                sending = false
+                let force = resync
+                resync = false
+                if force || API.shared !== api || self.token != token { sync(force: force) }
+            }
+            let registration = RelayRegistration.shared
+            guard await registration.checkSupport(for: api, fetch: api.capabilities) else { return }
+            let relay = await registration.registration(account: account, token: token, environment: Self.environment)
+            guard !DemoMode.isOn, API.shared === api, self.token == token else { return }
+            if relay == nil, registration.needsRegistration(account) {
+                sent = nil
+                return
+            }
             let enabled = try? await api.registerPush(token: token, environment: Self.environment, topic: Self.topic,
                                                       account: account, relay: relay)
-            sending = false
-            if let enabled, API.shared === api { sent = (key, enabled) }
-            if enabled == false && RelayRegistration.shared.needsRegistration(account) { sent = nil }
-            if API.shared !== api || self.token != token { sync() }
+            guard API.shared === api, self.token == token, let enabled else { return }
+            sent = enabled || !registration.needsRegistration(account) ? (key, enabled) : nil
         }
     }
 
@@ -112,7 +125,7 @@ final class PushRegistration {
     /// Does not wait on `macCanPush`: on a cold launch from a notification tap, APNs registration may still be
     /// in flight when the chat appears. Pre-v2 bridges simply return 404 and the try? ignores it.
     func read(_ chat: ReplyDestination) {
-        guard chat.account == API.shared.accountID else { return }
+        guard !DemoMode.isOn, chat.account == API.shared.accountID else { return }
         let api = API.shared
         Task {
             if let badge = try? await api.pushRead(profile: chat.profile, session: chat.session), API.shared === api {
@@ -151,7 +164,7 @@ final class PushRegistration {
 
     /// One report at a time, in order, until the bridge has the latest. A failed one is retried at the next change.
     private func report() {
-        guard !reporting, let account = API.shared.accountID else { return }
+        guard !DemoMode.isOn, !reporting, let account = API.shared.accountID else { return }
         let target = wanted
         if let confirmed, confirmed.account == account, confirmed.presence == target { return }
         reporting = true

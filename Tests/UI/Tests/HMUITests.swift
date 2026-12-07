@@ -18,6 +18,53 @@ final class HMUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, description)
     }
 
+    func testExploreSampleWithoutDebugDemoFlag() {
+        let app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-HMNoWhatsNew", "1", "-appTheme", "thermocline"]
+        app.launch()
+        let explore = app.buttons["Explore a Sample"]
+        XCTAssertTrue(explore.waitForExistence(timeout: 15))
+        if !explore.isHittable { app.swipeUp() }
+        explore.tap()
+        let tabs = app.tabBars.firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 15))
+        for title in ["Bots", "Projects", "Status", "Settings"] {
+            tabs.buttons[title].tap()
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
+        }
+        let leave = app.buttons["Leave Sample Mode"]
+        XCTAssertTrue(leave.waitForExistence(timeout: 10))
+        leave.tap()
+        XCTAssertTrue(explore.waitForExistence(timeout: 10))
+    }
+
+    func testKeyboardSignInRequiresDataConsent() {
+        let app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-hm.dataConsent", "NO"]
+        app.launch()
+        let server = app.textFields["Server address"]
+        XCTAssertTrue(server.waitForExistence(timeout: 15))
+        server.tap()
+        server.typeText("https://consent-test.invalid")
+        let username = app.textFields["Username"]
+        username.tap()
+        username.typeText("fixture")
+        let password = app.secureTextFields["Password"]
+        password.tap()
+        password.typeText("fixture\n")
+        let notice = app.alerts["Where your messages go"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "sends chat content and attachments to the model provider")).firstMatch.exists)
+        notice.buttons["Cancel"].tap()
+        let pair = app.buttons["Pairing code"]
+        pair.tap()
+        let code = app.secureTextFields["One-time code"]
+        code.tap()
+        code.typeText("987654\n")
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        notice.buttons["Cancel"].tap()
+    }
+
     func testPendingModelAndConfirmThenSend() {
         let permission = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"]
         if permission.exists { permission.tap() }

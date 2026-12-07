@@ -6,7 +6,7 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String, line
 
 @main
 struct ModelCommandTests {
-    static func main() {
+    @MainActor static func main() async throws {
         let catalog = [
             "anthropic": ["claude-opus-5-5", "claude-sonnet-5-5"],
             "openai": ["gpt-5", "gpt-5-mini"],
@@ -31,6 +31,27 @@ struct ModelCommandTests {
         let merged = RecentModels.merged([c("a"), c("b")], [c("b"), c("c"), c("d"), c("e"), c("f"), c("g"), c("h")])
         check(merged.map(\.model) == ["a", "b", "c", "d", "e", "f"], "dedupe, first wins, capped at 6: \(merged.map(\.model))")
         check(RecentModels.merged([RuntimeChoice.botDefault], []).isEmpty, "choices without a model are skipped")
+
+        let suite = "sample-runtime-tests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let vault = SavedGateways(defaults: defaults, read: { _ in nil }, write: { _, _ in false }, remove: { _ in true })
+        let app = AppModel(accounts: vault)
+        app.enterSample()
+        defer { app.leaveSample(); defaults.removePersistentDomain(forName: suite) }
+        let chat = app.chat(for: ChatRef(profile: "default", sessionId: DemoMode.chatID))
+        let other = app.chat(for: ChatRef(profile: "research", sessionId: "demo-brief"))
+        await chat.refreshServed()
+        let pick = RuntimeChoice(provider: "deepseek", model: "deepseek-v4-flash", effort: "low")
+        await chat.apply(pick)
+        check(chat.choice == pick && chat.served?.policyChoice == pick, "sample model change is committed and read back")
+        await other.refreshServed()
+        check(other.choice.model == "claude-opus-5-5", "sample runtime settings belong to one chat")
+        let reset = try await API.shared.lockRuntime(profile: "default", session: DemoMode.chatID,
+                                                      choice: .botDefault, previous: pick)
+        check(reset == .saved, "reset from another client returns success")
+        await chat.refreshServed()
+        check(chat.choice == .botDefault && app.savedChoice(profile: "default", session: DemoMode.chatID) == .botDefault,
+              "a reset observed on refresh clears the cached model and effort")
         print("ModelCommand suite passed")
     }
 }

@@ -5,7 +5,7 @@ import Foundation
         try JSONDecoder().decode(ContextAnswer.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
-    static func main() throws {
+    @MainActor static func main() async throws {
         // A full reading, as the bridge sends it.
         let full: [String: Any] = [
             "used": 393_364, "window": 1_000_000, "percent": 39, "measured": true, "source": "provider_usage",
@@ -49,15 +49,22 @@ import Foundation
         for id in ContextFormat.order { precondition(ContextFormat.meaning(id) != nil, id) }
 
         // The sample-mode fixtures decode, add up, and shrink after a compaction.
-        ContextBreakdown.demoCompactedAt = nil
         for session in ["demo-thermocline", "demo-brief"] {
             guard case .reading(let d) = try decode(ContextBreakdown.demoBody(session: session)) else { preconditionFailure(session) }
             precondition(d.categories.reduce(0) { $0 + $1.tokens } == d.used && d.percent != nil && d.biggest.count >= 3)
         }
-        ContextBreakdown.demoCompactedAt = Date(timeIntervalSinceNow: -10)
-        guard case .reading(let after) = try decode(ContextBreakdown.demoBody(session: "demo-thermocline")) else { preconditionFailure() }
+        let past = Date(timeIntervalSinceNow: -10)
+        guard case .reading(let after) = try decode(ContextBreakdown.demoBody(session: "demo-thermocline", compactedAt: past)) else {
+            preconditionFailure("compacted fixture decodes")
+        }
         precondition(after.compaction?.state == "done" && after.used < 300_000)
-        ContextBreakdown.demoCompactedAt = nil
+
+        guard case .reading(let empty) = try decode(["used": -1, "window": 0, "percent": 90]),
+              case .reading(let unknown) = try decode(["used": 100, "window": 0, "percent": 90]) else {
+            preconditionFailure("zero-budget readings decode")
+        }
+        precondition(empty.used == 0 && empty.window == nil && empty.percent == nil && empty.share(100) == 0)
+        precondition(unknown.fraction(50) == 0.5 && unknown.fraction(-100) == 0 && unknown.share(Int.min) == 0)
 
         // Older bridges don't offer it.
         func caps(_ features: [String]) throws -> BridgeCapabilities {
@@ -66,6 +73,30 @@ import Foundation
         }
         let new = try caps(["context_breakdown_v1"]), old = try caps(["push_v2"])
         precondition(new.contextBreakdown && !old.contextBreakdown)
+
+        let suite = "context-breakdown-tests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let vault = SavedGateways(defaults: defaults, read: { _ in nil }, write: { _, _ in false }, remove: { _ in true })
+        let app = AppModel(accounts: vault)
+        app.enterSample()
+        defer { app.leaveSample(); defaults.removePersistentDomain(forName: suite) }
+        let store = ContextStore.shared
+        await store.load("default", DemoMode.chatID)
+        await store.load("research", "demo-brief")
+        let initial = store.reading("research", "demo-brief")
+        await store.compact("default", DemoMode.chatID)
+        await store.load("research", "demo-brief", maxAge: 0)
+        precondition(store.reading("default", DemoMode.chatID)?.compaction?.state == "done")
+        precondition(store.error("default", DemoMode.chatID) == nil)
+        precondition(initial != nil && store.reading("research", "demo-brief") == initial,
+                     "compacting one sample chat must not change another")
+
+        app.leaveSample()
+        precondition(store.supported == nil && store.reading("default", DemoMode.chatID) == nil,
+                     "cached context must be cleared when leaving a gateway")
+        await store.compact("default", DemoMode.chatID)
+        precondition(!store.isSubmitting("default", DemoMode.chatID) && store.error("default", DemoMode.chatID) != nil,
+                     "a failed compaction surfaces its error and leaves the control available")
         print("Context breakdown passed")
     }
 }

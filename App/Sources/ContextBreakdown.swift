@@ -46,9 +46,9 @@ struct ContextBreakdown: Decodable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        used = try c.decode(Int.self, forKey: .used)
-        window = try c.decodeIfPresent(Int.self, forKey: .window)
-        percent = try c.decodeIfPresent(Int.self, forKey: .percent)
+        used = max(0, try c.decode(Int.self, forKey: .used))
+        window = try c.decodeIfPresent(Int.self, forKey: .window).flatMap { $0 > 0 ? $0 : nil }
+        percent = window == nil ? nil : try c.decodeIfPresent(Int.self, forKey: .percent).map { max(0, $0) }
         measured = try c.decodeIfPresent(Bool.self, forKey: .measured) ?? false
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? "estimate"
         categories = try c.decodeIfPresent([Category].self, forKey: .categories) ?? []
@@ -64,12 +64,16 @@ struct ContextBreakdown: Decodable, Equatable {
 
     /// The share of the window (or of the total, when the window is unknown) one category takes, 0...1.
     func fraction(_ tokens: Int) -> Double {
-        let whole = Double(window ?? used)
-        return whole > 0 ? min(1, Double(tokens) / whole) : 0
+        portion(tokens, of: window ?? used)
     }
 
     /// The share of what is in use one category takes, 0...1: the legend's percentages add up to 100.
-    func share(_ tokens: Int) -> Double { used > 0 ? min(1, Double(tokens) / Double(used)) : 0 }
+    func share(_ tokens: Int) -> Double { portion(tokens, of: used) }
+
+    private func portion(_ tokens: Int, of total: Int) -> Double {
+        guard total > 0 else { return 0 }
+        return Double(min(max(0, tokens), total)) / Double(total)
+    }
 
     var largest: Category? { categories.max { $0.tokens < $1.tokens } }
 
@@ -186,19 +190,22 @@ final class ContextStore {
     /// nil until checked: whether the bridge serves the breakdown at all (older bridges don't).
     private(set) var supported: Bool?
     private var checkedAt: Date?
-    private var inFlight: Set<Key> = []
+    private var inFlight: [Key: (id: UUID, peek: Bool)] = [:]
+    private var compacting: Set<Key> = []
 
     func reading(_ profile: String, _ session: String) -> ContextBreakdown? { readings[Key(profile: profile, session: session)] }
     func error(_ profile: String, _ session: String) -> String? { errors[Key(profile: profile, session: session)] }
+    func isSubmitting(_ profile: String, _ session: String) -> Bool { compacting.contains(Key(profile: profile, session: session)) }
 
     func reset() {
-        readings = [:]; loadedAt = [:]; errors = [:]; supported = nil; checkedAt = nil; inFlight = []
+        readings = [:]; loadedAt = [:]; errors = [:]; supported = nil; checkedAt = nil; inFlight = [:]; compacting = []
     }
 
     /// Asks the bridge once every five minutes whether it has the feature.
     func checkSupport() async -> Bool {
         if let supported, let checkedAt, Date().timeIntervalSince(checkedAt) < 300 { return supported }
-        guard let caps = try? await API.shared.capabilities() else { return supported ?? false }
+        let api = API.shared
+        guard let caps = try? await api.capabilities(), API.shared === api, !Task.isCancelled else { return false }
         supported = caps.contextBreakdown
         checkedAt = Date()
         return caps.contextBreakdown
@@ -210,15 +217,25 @@ final class ContextStore {
     func load(_ profile: String, _ session: String, peek: Bool = false, maxAge: TimeInterval = 20) async {
         let key = Key(profile: profile, session: session)
         if let at = loadedAt[key], Date().timeIntervalSince(at) < maxAge, readings[key]?.compaction?.isRunning != true { return }
-        guard !inFlight.contains(key), await checkSupport() else { return }
-        inFlight.insert(key)
-        defer { inFlight.remove(key) }
+        if let active = inFlight[key], peek || !active.peek { return }
+        let api = API.shared
+        let id = UUID()
+        inFlight[key] = (id, peek)
+        func current() -> Bool { API.shared === api && inFlight[key]?.id == id && !Task.isCancelled }
+        defer { if inFlight[key]?.id == id { inFlight[key] = nil } }
+        guard await checkSupport() else {
+            if current(), supported != false, !peek { errors[key] = "Couldn't check this chat's context. Pull down to retry." }
+            return
+        }
+        guard current() else { return }
+        errors[key] = nil
         let base = "/m/chat/\(API.escapePath(profile))/\(API.escapePath(session))/context"
         for attempt in 0..<(peek ? 4 : 20) {
-            if Task.isCancelled { return }
+            guard current() else { return }
             do {
-                guard case .reading(let reading) = try await API.shared.getJSON(base + (peek ? "?peek=1" : ""),
-                                                                                  as: ContextAnswer.self) else {
+                let answer = try await api.getJSON(base + (peek ? "?peek=1" : ""), as: ContextAnswer.self)
+                guard current() else { return }
+                guard case .reading(let reading) = answer else {
                     try await Task.sleep(for: .seconds(attempt == 0 ? 1 : 2))
                     continue
                 }
@@ -227,38 +244,51 @@ final class ContextStore {
                 errors[key] = nil
                 if reading.compaction?.isRunning == true && !peek {
                     try await Task.sleep(for: .seconds(3))
-                    loadedAt[key] = nil
                     continue
                 }
                 return
             } catch is CancellationError {
                 return
             } catch {
-                errors[key] = (error as? LocalizedError)?.errorDescription ?? "Couldn't read this chat's context."
+                if current(), !peek {
+                    errors[key] = (error as? LocalizedError)?.errorDescription ?? "Couldn't read this chat's context."
+                }
                 return
             }
         }
+        if current(), !peek { errors[key] = "Still waiting for the Mac. Pull down to check again." }
     }
 
     /// Asks Hermes to compact the chat (like /compress). Progress shows on the next reading.
     func compact(_ profile: String, _ session: String) async {
         let key = Key(profile: profile, session: session)
+        guard !compacting.contains(key), readings[key]?.compaction?.isRunning != true else { return }
+        let api = API.shared
+        compacting.insert(key)
+        defer { if API.shared === api { compacting.remove(key) } }
+        errors[key] = nil
         let path = "/m/chat/\(API.escapePath(profile))/\(API.escapePath(session))/context/compact"
         do {
-            _ = try await API.shared.postJSON(path, body: [:], as: ContextCompactAck.self)
+            let ack = try await api.postJSON(path, body: [:], as: ContextCompactAck.self)
+            guard API.shared === api else { return }
             loadedAt[key] = nil
+            inFlight[key] = nil  // a reading started before the POST can't report its outcome
             if var reading = readings[key] {
-                reading.compaction = .init(state: "running", message: "Compacting. This takes a minute or two.")
+                reading.compaction = ack.compaction
                 readings[key] = reading
             }
             await load(profile, session)
         } catch {
-            errors[key] = (error as? LocalizedError)?.errorDescription ?? "Couldn't start compacting."
+            if API.shared === api, !Task.isCancelled {
+                errors[key] = (error as? LocalizedError)?.errorDescription ?? "Couldn't start compacting."
+            }
         }
     }
 }
 
-private struct ContextCompactAck: Decodable {}
+private struct ContextCompactAck: Decodable {
+    let compaction: ContextBreakdown.Compaction
+}
 
 // MARK: - Sample mode
 
@@ -276,15 +306,14 @@ extension ContextStore {
 
 extension ContextBreakdown {
     /// Fixture readings for sample mode (DemoServer.swift): offline screenshots and UI tests.
-    nonisolated(unsafe) static var demoCompactedAt: Date?
-
-    static func demoBody(session: String) -> [String: Any] {
+    static func demoBody(session: String, compactedAt: Date? = nil) -> [String: Any] {
         let brief = session == "demo-brief"
         var compaction: [String: Any]?
         var shrink = 1.0
-        if let at = demoCompactedAt {
+        if let at = compactedAt {
             let done = Date().timeIntervalSince(at) > 2.5
-            compaction = done ? ["state": "done", "message": "Compressed: 214 → 31 messages"]
+            let counts = brief ? "96 → 18" : "214 → 31"
+            compaction = done ? ["state": "done", "message": "Compressed: \(counts) messages"]
                 : ["state": "running", "message": "Compacting. This takes a minute or two."]
             if done { shrink = 0.3 }
         }
@@ -314,7 +343,8 @@ extension ContextBreakdown {
         var body: [String: Any] = [
             "used": used, "window": window, "percent": Int((Double(used) * 100 / Double(window)).rounded()),
             "measured": true, "source": "provider_usage", "split_estimated": true, "categories": cats,
-            "biggest": biggest, "summaries": brief ? 0 : 1, "messages": brief ? 96 : 214,
+            "biggest": biggest, "summaries": shrink < 1 ? 1 : (brief ? 0 : 1),
+            "messages": shrink < 1 ? (brief ? 18 : 31) : (brief ? 96 : 214),
             "model": brief ? "gpt-6.2-sol" : "claude-opus-5-5", "running": false, "stale": false, "can_compact": true,
         ]
         body["compaction"] = compaction

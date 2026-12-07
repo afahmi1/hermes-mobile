@@ -48,11 +48,13 @@ struct SettingsView: View {
                     Link("Privacy Policy", destination: Legal.privacy)
                     Link("Help and Feedback", destination: Legal.support)
                 }.hmRows()
-                Section {
-                    NavigationLink {
-                        GatewaysPage(addingGateway: $addingGateway, gatewayError: $gatewayError, forgetting: $forgetting)
-                    } label: { GatewayCardLabel() }
-                }.hmRows()
+                if !DemoMode.isOn {
+                    Section {
+                        NavigationLink {
+                            GatewaysPage(addingGateway: $addingGateway, gatewayError: $gatewayError, forgetting: $forgetting)
+                        } label: { GatewayCardLabel() }
+                    }.hmRows()
+                }
                 AppearanceSection()
                 Section(header: HMHeader("Hermes")) {
                     NavigationLink { ModelSwitchSettings() } label: {
@@ -89,7 +91,9 @@ struct SettingsView: View {
                 DraftsSection(confirmDelete: $confirmDeleteDrafts)
                 DiagnosticsSection()
                 Section {
-                    Button("Sign Out", role: .destructive) { confirmSignOut = true }
+                    if !DemoMode.isOn {
+                        Button("Sign Out", role: .destructive) { confirmSignOut = true }
+                    }
                 } footer: {
                     HStack(spacing: 6) {
                         GodfireMark(monochrome: true).frame(width: 14).accessibilityHidden(true)
