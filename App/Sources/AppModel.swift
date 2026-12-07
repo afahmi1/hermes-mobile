@@ -100,7 +100,7 @@ final class AppModel {
 
     init(accounts: SavedGateways = API.accounts) {
         self.accounts = accounts
-        savedGateways = accounts.servers
+        savedGateways = DemoMode.isOn ? [] : accounts.servers
         #if DEBUG
         // Simulator / automation hook (debug builds only): `-HMServer <url> -HMToken <token>` signs in
         // without a password. Tokens come from `hermes_mobile_bridge.py --issue-token <name>` on the Mac.
@@ -414,6 +414,7 @@ final class AppModel {
     }
 
     func connect(_ login: GatewayLogin) throws {
+        guard !DemoMode.isOn else { throw APIError.notSignedIn }
         guard let origin = SavedGateways.origin(login.server) else { throw APIError.badResponse }
         let canonical = GatewayLogin(server: origin, token: login.token)
         guard accounts.remember(canonical) else {
@@ -454,11 +455,12 @@ final class AppModel {
     }
 
     func savedServer(forAccount id: String) -> URL? {
-        savedGateways.first { accounts.credential($0).map(API.accountID(for:)) == id }
+        guard !DemoMode.isOn else { return nil }
+        return savedGateways.first { accounts.credential($0).map(API.accountID(for:)) == id }
     }
 
     func switchGateway(_ url: URL) throws {
-        guard let login = accounts.credential(url) else { throw APIError.notSignedIn }
+        guard !DemoMode.isOn, let login = accounts.credential(url) else { throw APIError.notSignedIn }
         accounts.defaults.set(login.server.absoluteString, forKey: "server")
         changeGateway(login)
     }
@@ -472,7 +474,7 @@ final class AppModel {
     /// Remove the local entry before waiting for a best-effort revoke, so it cannot become
     /// the active destination during that request. Send the captured grant to its own host.
     func forgetGateway(_ url: URL) async {
-        guard let login = accounts.credential(url), login.server != API.shared.baseURL else { return }
+        guard !DemoMode.isOn, let login = accounts.credential(url), login.server != API.shared.baseURL else { return }
         let account = API.accountID(for: login)
         #if canImport(UIKit)
         RelayRegistration.shared.signOut(account)
@@ -497,6 +499,7 @@ final class AppModel {
     func leaveSample() {
         UserDefaults.standard.set(false, forKey: DemoMode.sampleKey)
         changeGateway(accounts.restore())
+        ReplyNotifier.shared.registerIfAuthorized()
     }
 
     func signOut() {
@@ -521,7 +524,11 @@ final class AppModel {
         for chat in chats.values { chat.cancelLocalFollow() }
         inboxes.removeAll()
         API.activate(login)
-        savedGateways = accounts.servers
+        ContextStore.shared.reset()
+        #if canImport(UIKit)
+        RelayRegistration.shared.reset()
+        #endif
+        savedGateways = DemoMode.isOn ? [] : accounts.servers
         gatewaySession = UUID()
         loadError = nil
         status.reset()

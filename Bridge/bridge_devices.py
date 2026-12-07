@@ -118,13 +118,19 @@ class Devices:
         """One APNs token per device grant. A token that moved to another grant leaves the old one. `topic` is the
         app's own bundle ID as the phone reports it (None from builds that predate it: the bridge's setting applies)."""
         with closing(self.connect()) as db, db:
+            # Serialize this liveness check with revoke and token moves across grants.
+            db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            if db.execute("SELECT 1 FROM devices WHERE id=? AND revoked=0 AND expires>?", (key, now)).fetchone() is None:
+                return False
             previous = db.execute("SELECT env, topic FROM push_tokens WHERE token=?", (token,)).fetchone()
             if not relay and previous and previous[1] == topic:
                 env = previous[0]  # keep an environment corrected by APNs on an idempotent registration
             db.execute("DELETE FROM push_tokens WHERE token=? AND device_id!=?", (token, key))
             db.execute("INSERT OR REPLACE INTO push_tokens(device_id,token,env,account,updated,topic,client_filters,relay) "
                        "VALUES(?,?,?,?,?,?,?,?)",
-                       (key, token, env, account, time.time(), topic, int(client_filters), json.dumps(relay) if relay else None))
+                       (key, token, env, account, now, topic, int(client_filters), json.dumps(relay) if relay else None))
+            return True
 
     def set_push_env(self, token, env):
         """APNs accepted this token only in the other environment: remember the one that works."""

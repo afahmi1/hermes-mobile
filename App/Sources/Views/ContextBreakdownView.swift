@@ -100,12 +100,12 @@ struct ContextSection: View {
     let profile: String
     let session: String
     @State private var store = ContextStore.shared
-    @State private var supported = true
 
     private var reading: ContextBreakdown? { store.reading(profile, session) }
 
     var body: some View {
-        if supported {
+        Group {
+          if store.supported != false {
             Section {
                 if let reading {
                     NavigationLink {
@@ -119,6 +119,7 @@ struct ContextSection: View {
                     .accessibilityIdentifier("contextSummary")
                 } else if let error = store.error(profile, session) {
                     Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(HMDesign.text2)
+                    Button("Retry") { Task { await store.load(profile, session, maxAge: 0) } }
                 } else {
                     HStack(spacing: HMDesign.small) {
                         ProgressView()
@@ -127,11 +128,9 @@ struct ContextSection: View {
                 }
             } header: { HMHeader("Context") }
             .hmRows()
-            .task(id: session) {
-                supported = await store.checkSupport()
-                if supported { await store.load(profile, session) }
-            }
+          }
         }
+        .task(id: ContextStore.Key(profile: profile, session: session)) { await store.load(profile, session) }
     }
 }
 
@@ -198,6 +197,8 @@ struct ContextDetailView: View {
                     } header: { HMHeader("Biggest single items") }.hmRows()
                 }
                 compactSection(r)
+            } else if let error = store.error(profile, session) {
+                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(HMDesign.text2)
             } else {
                 HStack(spacing: HMDesign.small) { ProgressView(); Text("Measuring this chat…").foregroundStyle(HMDesign.text2) }
             }
@@ -206,7 +207,7 @@ struct ContextDetailView: View {
         .navigationTitle("Context")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await store.load(profile, session, maxAge: 0) }
-        .task(id: session) { await store.load(profile, session) }
+        .task(id: ContextStore.Key(profile: profile, session: session)) { await store.load(profile, session) }
     }
 
     @ViewBuilder private func compactSection(_ r: ContextBreakdown) -> some View {
@@ -223,7 +224,7 @@ struct ContextDetailView: View {
                 } label: {
                     Label("Compact chat", systemImage: "arrow.down.right.and.arrow.up.left").hmTouchTarget()
                 }
-                .disabled(r.running)
+                .disabled(r.running || store.isSubmitting(profile, session))
                 .accessibilityHint("Summarizes earlier turns to free space. Asks first.")
                 .confirmationDialog("Compact this chat?", isPresented: $confirming, titleVisibility: .visible) {
                     Button("Compact chat") { Task { await store.compact(profile, session) } }
@@ -234,6 +235,10 @@ struct ContextDetailView: View {
             }
             if let c = r.compaction, !c.isRunning, let message = c.message {
                 Label(message, systemImage: c.failed ? "exclamationmark.triangle" : "checkmark.circle")
+                    .font(.footnote).foregroundStyle(HMDesign.text2)
+            }
+            if let error = store.error(profile, session) {
+                Label(error, systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(HMDesign.text2)
             }
         } footer: {
@@ -264,6 +269,8 @@ struct ContextMiniBar: View {
                 Color.clear.frame(height: 0).accessibilityHidden(true)  // an empty view never appears, so its task never runs
             }
         }
-        .task(id: session) { await store.load(profile, session, peek: true, maxAge: 60) }
+        .task(id: ContextStore.Key(profile: profile, session: session)) {
+            await store.load(profile, session, peek: true, maxAge: 60)
+        }
     }
 }

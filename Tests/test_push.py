@@ -82,6 +82,15 @@ class Store(unittest.TestCase):
         with closing(self.devices.connect()) as db, db:
             self.assertEqual(0, db.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0])
 
+    def test_late_registration_cannot_restore_a_revoked_grant_or_move_a_live_token(self):
+        self.grant("a"); self.grant("b")
+        self.devices.set_push_token("a", TOKEN, "production", ACCOUNT)
+        self.devices.revoke("a")
+        self.devices.set_push_token("b", TOKEN, "production", ACCOUNT)
+        self.assertFalse(self.devices.set_push_token("a", TOKEN, "production", ACCOUNT, relay={"id": "route"}))
+        self.assertFalse(self.devices.has_push_token("a"))
+        self.assertEqual([TOKEN], [row["token"] for row in self.devices.push_targets("b")])
+
     def test_issue_purges_orphans(self):
         self.grant("old", expires=int(time.time()) + 1)
         self.devices.set_push_token("old", TOKEN, "sandbox", ACCOUNT)
@@ -323,6 +332,7 @@ class Delivery(unittest.TestCase):
         self.assertEqual(1, send.call_count)
         url, registration, payload, urgent = send.call_args.args
         self.assertEqual((self.config.url, grant, True), (url, registration, urgent))
+        self.assertEqual(send.call_args.kwargs["ttl"], bridge_push.EXPIRY["question"])
         self.assertEqual("time-sensitive", payload["aps"]["interruption-level"])
         self.assertEqual(1, payload["aps"]["badge"])
         self.assertEqual([], self.pusher.local_events("dev1", 0)[1])
@@ -340,6 +350,34 @@ class Delivery(unittest.TestCase):
         self.assertEqual(["approval"], [e["kind"] for e in events])
         self.assertFalse(self.pusher.local_events("dev1", cursor)[1])
         self.assertFalse(self.pusher.local_events("another-phone", 0)[1])
+
+    def test_queued_relay_event_falls_back_if_its_active_phone_loses_registration(self):
+        from unittest.mock import patch
+        self.config = bridge_push.relay.RelayConfig("https://relay.example")
+        self.add_ipad()
+        self.devices.set_push_token("dev1", TOKEN, "sandbox", ACCOUNT, relay={"id": "route"})
+        with patch.object(bridge_push.relay, "send", return_value=202) as send:
+            self.pusher.announce_soon(alert(kind="question"))
+            self.devices.clear_push_token("dev1")
+            self.clock[0] += 2
+            self.pusher.resume_pending()
+        self.assertEqual(send.call_count, 1)
+        for device in ("dev1", "dev2"):
+            self.assertEqual([event["kind"] for event in self.pusher.local_events(device, 0)[1]], ["question"])
+
+    def test_relay_retry_uses_original_deadline_and_handles_headerless_http_error(self):
+        import urllib.error
+        from unittest.mock import patch
+        self.config = bridge_push.relay.RelayConfig("https://relay.example")
+        self.devices.set_push_token("dev1", TOKEN, "sandbox", ACCOUNT, relay={"id": "route"})
+        headerless = urllib.error.HTTPError(self.config.url, 403, "", None, None)
+        with patch.object(bridge_push.relay, "send", side_effect=[headerless, 202]) as send:
+            self.pusher.announce_soon(alert(kind="approval"))
+            self.clock[0] += 60
+            self.pusher.resume_pending()
+        self.assertTrue(self.devices.has_push_token("dev1"))
+        ttl = bridge_push.EXPIRY["approval"]
+        self.assertEqual([call.kwargs["ttl"] for call in send.call_args_list], [ttl, ttl - 60])
 
     def test_reply_pushes_with_the_chat_title_and_first_line(self):
         turn = FakeTurn()
@@ -1007,7 +1045,8 @@ class PushRoutes(unittest.TestCase):
         body = {"token": TOKEN, "environment": "sandbox", "account": ACCOUNT}
         self.assertEqual(401, self.request("POST", "/m/push/token", None, body)[0])  # grant auth required
         self.assertEqual(200, self.request("POST", "/m/push/token", phone, body)[0])
-        for bad in ({**body, "token": "nothex"}, {**body, "environment": "dev"}, {**body, "account": ""}, {},
+        for bad in ({**body, "token": "nothex"}, {**body, "environment": "dev"}, {**body, "environment": []},
+                    {**body, "account": ""}, {},
                     {**body, "topic": "not a bundle id"}, {**body, "topic": 7}):
             self.assertEqual(400, self.request("POST", "/m/push/token", phone, bad)[0], bad)
         self.assertEqual(200, self.request("POST", "/m/push/presence", phone, {"away": True})[0])

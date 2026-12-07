@@ -163,20 +163,22 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// Ask at the first send, when the reason is obvious, and never again.
     func askOnce() {
-        guard !asked else { return }
+        guard !DemoMode.isOn, !asked else { return }
         asked = true
         Task {
             let center = UNUserNotificationCenter.current()
-            guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
+            guard await center.notificationSettings().authorizationStatus == .notDetermined, !DemoMode.isOn else { return }
             let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-            if granted { UIApplication.shared.registerForRemoteNotifications() }
+            if granted, !DemoMode.isOn { UIApplication.shared.registerForRemoteNotifications() }
         }
     }
 
     /// Already allowed on an earlier launch: ask APNs for this install's token again (it can change).
     func registerIfAuthorized() {
+        guard !DemoMode.isOn else { return }
         Task {
             let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+            guard !DemoMode.isOn else { return }
             if status == .authorized || status == .provisional || status == .ephemeral {
                 UIApplication.shared.registerForRemoteNotifications()
             }

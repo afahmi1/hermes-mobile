@@ -141,10 +141,15 @@ def _clock(at):
 def push_env(env=None, service=None) -> dict:
     """APNs settings as the bridge service sees them: the shell's when it sets any, else the installed service's."""
     env = os.environ if env is None else env
-    if any((env.get(k) or "").strip() for k in APNS_KEYS + ("HERMES_MOBILE_PUSH_RELAY",)):
-        return {k: env[k] for k in APNS_SETTINGS if env.get(k)}
+    relay_key = "HERMES_MOBILE_PUSH_RELAY"
     service = _service_env() if service is None else service
-    return {k: service[k] for k in APNS_SETTINGS if service.get(k)}
+    direct = env if any((env.get(k) or "").strip() for k in APNS_KEYS) else service
+    settings = {k: direct[k] for k in APNS_SETTINGS if k != relay_key and direct.get(k)}
+    for source in (env, service):
+        if relay_key in source:
+            settings[relay_key] = source[relay_key]
+            break
+    return settings
 
 
 def push_check(env=None, service=None, sign=None, readers=None) -> tuple[str, str, str]:

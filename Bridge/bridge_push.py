@@ -595,6 +595,16 @@ class Pusher:
                 rows = [row for row in rows if row["device_id"] in audience]
             if only is not None:
                 rows = [row for row in rows if row["device_id"] in only]
+            if isinstance(config, relay.RelayConfig) and audience is not None:
+                missing = set(audience) - {row["device_id"] for row in rows}
+                if only is not None:
+                    missing.intersection_update(only)
+                now = self.clock()
+                for device in self.devices.permitted(missing):
+                    here, visible = self.here(device, now)
+                    allowed, _ = decide(alert, self.devices.push_prefs(device), here, visible)
+                    if allowed:
+                        self._relay_fallback(alert, device, quiet=False)
             if not rows:
                 self._decided(alert, None, "skipped", "no phone is registered for push")
                 return []
@@ -710,19 +720,33 @@ class Pusher:
     def _deliver_one(self, config, row, body, collapse, label, expires, deadline=None):
         """Send to one phone. Returns (status, reason, dropped, env)."""
         if isinstance(config, relay.RelayConfig):
-            if deadline is not None and self.clock() >= deadline:
+            ttl = int(deadline - self.clock()) if deadline is not None else expires
+            if ttl <= 0:
                 return 0, "expired", False, "relay"
+            reason = "relay refused"
             try:
                 status = relay.send(config.url, json.loads(row["relay"]), json.loads(body),
-                                    label in TIME_SENSITIVE, event_id=collapse if label != "push.test" else None)
+                                    label in TIME_SENSITIVE, event_id=collapse if label != "push.test" else None,
+                                    ttl=min(ttl, expires))
             except urllib.error.HTTPError as error:
-                status = error.code
-                if status == 403 and error.headers.get_content_type() != "application/json":
-                    status = 503
+                with error:
+                    status = error.code
+                    is_json = error.headers is not None and error.headers.get_content_type() == "application/json"
+                    if status == 403 and not is_json:
+                        status = 503
+                    if status == 429 and is_json:
+                        try:
+                            detail = json.loads(error.read(1024))
+                        except (OSError, ValueError):
+                            detail = None
+                        if isinstance(detail, dict) and detail.get("reason") in (
+                            "device_daily_limit", "device_urgent_reserve_limit", "queue_daily_limit", "ip_limit"
+                        ):
+                            reason = detail["reason"]
             except (OSError, ValueError):
                 return 0, "transport", False, "relay"
             dropped = status == 403 and self.devices.drop_push_token(row["token"], row["updated"])
-            reason = {200: "APNs accepted", 202: "relay queued"}.get(status, "relay refused")
+            reason = {200: "APNs accepted", 202: "relay queued"}.get(status, reason)
             return status, reason, dropped, "relay"
         topic = row.get("topic") or config.topic
         bearer = self._bearer(config)

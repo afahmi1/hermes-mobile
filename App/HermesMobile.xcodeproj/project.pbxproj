@@ -25,6 +25,7 @@
 		2D6EC1097BA97174EF7469E1 /* ChatModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 253437064A2D952503C4677C /* ChatModel.swift */; };
 		2DA9ED00AD66FD68506A0E7F /* MarkdownText.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA8AF41DA7F59809B8B46AA5 /* MarkdownText.swift */; };
 		3023275DB295BE734EE2C27A /* InlinePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C7879DC9953584656A398C6 /* InlinePlayer.swift */; };
+		36E89FB12899686726F9B801 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = D47FE2B5257D0430122305D1 /* PrivacyInfo.xcprivacy */; };
 		38D5ABE86429FF25D8801AE5 /* ManagementAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7064B9C91B578271B8CD8CC /* ManagementAPI.swift */; };
 		3BBF682D7E5335FF09BD3930 /* Changelog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14ABEDE9E3F12DE6866644A0 /* Changelog.swift */; };
 		3BCA6C3D1DD5C5F3F281F37E /* AddonsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D71F10B6E419CFE471B991D0 /* AddonsView.swift */; };
@@ -188,6 +189,7 @@
 		CBF6F2AB0BD3858AAAAF4FFA /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		CE95A2A79A8F8588B00C1E8A /* GodfireMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GodfireMark.swift; sourceTree = "<group>"; };
 		D2DA9159DDC16BE2AF3476DE /* StatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusView.swift; sourceTree = "<group>"; };
+		D47FE2B5257D0430122305D1 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		D5620514DF57CF1C4E3BA52E /* MediaFit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaFit.swift; sourceTree = "<group>"; };
 		D71F10B6E419CFE471B991D0 /* AddonsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddonsView.swift; sourceTree = "<group>"; };
 		D7223536BDFD6A8A524C9B2B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -316,6 +318,7 @@
 			isa = PBXGroup;
 			children = (
 				0149FE16E2C4E1FF0F3CAD62 /* Info.plist */,
+				D47FE2B5257D0430122305D1 /* PrivacyInfo.xcprivacy */,
 				46D0B8B1DCEBA6DD0FEE3307 /* ShareExtension.entitlements */,
 				3F7822BF9871262B1F0A2627 /* ShareLoader.swift */,
 				FB81FCA0E21BE42E64D61E4D /* ShareView.swift */,
@@ -394,6 +397,7 @@
 			buildConfigurationList = 7524AE62C6A51F435D39ABE8 /* Build configuration list for PBXNativeTarget "ShareExtension" */;
 			buildPhases = (
 				872BFA4FACF2F88E53033698 /* Sources */,
+				D90BEAA3FF3203D702E5F20E /* Resources */,
 			);
 			buildRules = (
 			);
@@ -483,6 +487,14 @@
 			files = (
 				A3443EAB48D059B4AEEAD94A /* Assets.xcassets in Resources */,
 				06F259BFBCA480D178465DCE /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D90BEAA3FF3203D702E5F20E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				36E89FB12899686726F9B801 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

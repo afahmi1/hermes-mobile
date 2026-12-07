@@ -15,8 +15,8 @@ def confirmation(result):
     if guard["target_model"]:
         guard["title"] = "Switch models?"
     # Current gateways expose the measured size in the context warning's own message.
-    size = re.search(r"holds ~([0-9,]+) tokens of context", str(warnings[0].get("message", "")))
-    if size:
+    size = re.search(r"holds ~([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+) tokens of context", str(warnings[0].get("message", "")))
+    if size and len(size[1]) <= 26:
         tokens = int(size[1].replace(",", ""))
         guard["context_tokens"] = tokens
         try:
@@ -38,8 +38,12 @@ def automatic(guard, mode, limit):
     if mode == "always":
         return True
     estimate = guard.get("estimated_usd")
-    return (mode == "smart" and type(limit) in (float, int) and math.isfinite(limit)
-            and estimate is not None and 0 <= estimate < limit)
+    if mode != "smart" or type(limit) not in (float, int) or type(estimate) not in (float, int):
+        return False
+    try:
+        return math.isfinite(limit) and math.isfinite(estimate) and 0 <= estimate < limit
+    except OverflowError:
+        return False
 
 
 def notice(guard):

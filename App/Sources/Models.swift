@@ -816,8 +816,9 @@ struct ServedRuntime: Codable, Hashable {
 
     /// The session's persisted setting as a picker choice (nil fields = not set on the session).
     var policyChoice: RuntimeChoice? {
-        guard let p = policy, let m = p.model, !m.isEmpty else { return nil }
-        return RuntimeChoice(provider: p.provider.flatMap { $0.isEmpty ? nil : $0 }, model: m,
+        guard let p = policy else { return nil }
+        return RuntimeChoice(provider: p.provider.flatMap { $0.isEmpty ? nil : $0 },
+                             model: p.model.flatMap { $0.isEmpty ? nil : $0 },
                              effort: p.effort.flatMap { $0.isEmpty ? nil : $0 })
     }
 }

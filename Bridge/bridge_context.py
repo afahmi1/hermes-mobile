@@ -319,16 +319,20 @@ def _decode(value):
 def sqlite_history(db_path, session_id):
     """Plain SQLite fallback for installs without Hermes's storage interface: follow compression continuations
     to the newest, then its live rows (``active = 1``), in order. Returns (tip id, messages, session facts)."""
-    with closing(sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=5)) as db:
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
+        db.execute("BEGIN")  # Read the compression tip and its rows from the same snapshot.
         cols = {r[1] for r in db.execute("PRAGMA table_info(sessions)")}
         tip, seen = session_id, set()
         while tip not in seen:
             seen.add(tip)
             row = db.execute("SELECT id FROM sessions WHERE parent_session_id = ? AND id != ? ORDER BY started_at DESC "
                              "LIMIT 1", (tip, tip)).fetchone() if "parent_session_id" in cols else None
+            if row is None or "end_reason" not in cols:
+                break
             parent = db.execute("SELECT end_reason FROM sessions WHERE id = ?", (tip,)).fetchone()
-            if row is None or parent is None or parent["end_reason"] != "compression":
+            if parent is None or parent["end_reason"] != "compression":
                 break
             tip = row["id"]
         record = db.execute("SELECT * FROM sessions WHERE id = ?", (tip,)).fetchone()
@@ -340,7 +344,7 @@ def sqlite_history(db_path, session_id):
                               "_compressed_summary") if c in mcols]
         live = "AND active = 1" if "active" in mcols else ""
         rows = db.execute("SELECT %s FROM (SELECT * FROM messages WHERE session_id = ? %s ORDER BY id DESC LIMIT ?) "
-                          "ORDER BY id" % (", ".join(wanted), live), (tip, MAX_ROWS)).fetchall()
+                          "ORDER BY id" % (", ".join(wanted), live), (tip, MAX_ROWS + 1)).fetchall()
         prompt = record["system_prompt"] if "system_prompt" in record.keys() else None
         if not prompt and "system_prompt_hash" in record.keys() and record["system_prompt_hash"]:
             try:
@@ -349,14 +353,14 @@ def sqlite_history(db_path, session_id):
             except sqlite3.Error:
                 prompt = None
     messages = []
-    for r in rows:
+    for r in rows[-MAX_ROWS:]:
         msg = {k: r[k] for k in wanted if r[k] not in (None, "")}
         for key in ("tool_calls", "reasoning_details"):
             if key in msg:
                 msg[key] = _decode(msg[key])
         messages.append(msg)
     facts = {"model": record["model"], "model_config": _decode(record["model_config"]) if "model_config" in record.keys() else None,
-             "system_prompt": prompt, "tool_defs": None}
+             "system_prompt": prompt, "tool_defs": None, "truncated": len(rows) > MAX_ROWS}
     return tip, messages, facts
 
 
@@ -375,6 +379,14 @@ def hermes_history(db_path, session_id):
             tip = str(store.lineage.tip(session_id) or session_id)
         except Exception:
             tip = str(store.lineage.resolve_resume_target(session_id) or session_id)
+        # The native API materializes the entire transcript before returning its first row.
+        limit = getattr(store.messages, "assert_resume_safe", None)
+        if limit is None:
+            return None
+        try:
+            limit(tip, max_messages=MAX_ROWS, tip_only=True)
+        except ValueError:
+            return None
         messages = []
         for message in store.messages.read_conversation(tip, ConversationRequest(repair_alternation=True)):
             if message.role != "session_meta":
@@ -464,7 +476,7 @@ def compute(home, session_id, use_gateway=True):
         return None
     tip, messages, facts = loaded
     conversation, items, summaries = split_conversation(messages, _image_cost())
-    live = gateway_breakdown(home, session_id) if use_gateway else None
+    live = gateway_breakdown(home, session_id) if use_gateway and not facts.get("truncated") else None
     used, source, window = None, "estimate", None
     fixed = gateway_fixed(live) if live else {}
     if live and isinstance(live.get("context_used"), int) and live["context_used"] > 0:
@@ -475,7 +487,7 @@ def compute(home, session_id, use_gateway=True):
         window = live["context_max"]
     if not fixed:
         fixed = stored_fixed(facts.get("system_prompt"), facts.get("tool_defs"))
-    if used is None:
+    if used is None and not facts.get("truncated"):
         anchored = anchored_total(facts.get("model_config"), messages)
         if anchored:
             used, source = anchored
@@ -495,28 +507,30 @@ _POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix=
 _LOCK = threading.Lock()
 _CACHE = {}  # (profile, session) -> (monotonic time, payload)
 _FLIGHTS = {}  # (profile, session) -> future
+_INVALIDATED = set()  # Active reads overtaken by a mutation.
 _COMPACTIONS = {}  # (profile, session) -> {"state", "message", "at"}
 _compute = compute  # tests swap this
-
-
-def _start(key, home, sid):
-    with _LOCK:
-        future = _FLIGHTS.get(key)
-        if future is None:
-            future = _POOL.submit(_run, key, home, sid)
-            _FLIGHTS[key] = future
-        return future
+MAX_FLIGHTS = 32
+FAILED_READ_SECONDS = 3
 
 
 def _run(key, home, sid):
     try:
         payload = _compute(home, sid)
-    finally:
-        with _LOCK:
-            _FLIGHTS.pop(key, None)
-    if payload is not None:
-        with _LOCK:
-            _CACHE[key] = (time.monotonic(), payload)
+        if payload is None:
+            payload = 404
+    except Exception:
+        payload = 503
+    with _LOCK:
+        _FLIGHTS.pop(key, None)
+        if key in _INVALIDATED:
+            _INVALIDATED.remove(key)
+            return None
+        now = time.monotonic()
+        cached = _CACHE.get(key)
+        # A temporary read failure should not erase a still usable reading.
+        if payload != 503 or not cached or now - cached[0] > KEEP_SECONDS or isinstance(cached[1], int):
+            _CACHE[key] = (now, payload)
             if len(_CACHE) > 200:
                 for old in sorted(_CACHE, key=lambda k: _CACHE[k][0])[:50]:
                     _CACHE.pop(old, None)
@@ -549,6 +563,12 @@ def _decorate(key, payload, age):
     return out
 
 
+def _read_error(status):
+    if status == 404:
+        return 404, {"error": "This chat has no context to show yet."}
+    return 503, {"error": "Couldn't read this chat's context right now. Try again in a moment."}
+
+
 def breakdown(profile, home, session_id, wait=0.0, refresh=False):
     """(status, body), without blocking: a fresh cached reading; else the computation starts on the worker pool
     and the answer is the older reading (marked stale) or 202 ``pending``. ``wait`` (tests) waits that long first."""
@@ -556,30 +576,42 @@ def breakdown(profile, home, session_id, wait=0.0, refresh=False):
     now = time.monotonic()
     with _LOCK:
         cached = _CACHE.get(key)
-    if cached and not refresh and now - cached[0] <= FRESH_SECONDS:
-        return 200, _decorate(key, cached[1], now - cached[0])
-    future = _start(key, home, session_id)
-    payload, failed = None, False
-    try:
-        payload = future.result(timeout=wait) if wait > 0 else None
-    except concurrent.futures.TimeoutError:
-        pass
-    except Exception:
-        failed = True
-    if payload is not None:
+        if cached and isinstance(cached[1], int):
+            if not refresh and now - cached[0] <= FAILED_READ_SECONDS:
+                return _read_error(cached[1])
+            cached = None
+        if cached and not refresh and now - cached[0] <= FRESH_SECONDS:
+            return 200, _decorate(key, cached[1], now - cached[0])
+        future = _FLIGHTS.get(key)
+        if future is None and len(_FLIGHTS) < MAX_FLIGHTS:
+            future = _POOL.submit(_run, key, home, session_id)
+            _FLIGHTS[key] = future
+    payload = None
+    if wait > 0 and future is not None:
+        try:
+            payload = future.result(timeout=wait)
+        except concurrent.futures.TimeoutError:
+            pass
+    if isinstance(payload, dict):
         return 200, _decorate(key, payload, 0)
     if cached and now - cached[0] <= KEEP_SECONDS:
         return 200, _decorate(key, cached[1], now - cached[0])
-    if future.done():
-        if failed:
-            return 503, {"error": "Couldn't read this chat's context right now. Try again in a moment."}
-        return 404, {"error": "This chat has no context to show yet."}
+    if isinstance(payload, int):
+        return _read_error(payload)
+    if future is None:
+        return _read_error(503)
     return 202, {"pending": True}
 
 
 def invalidate(profile, session_id):
     with _LOCK:
-        _CACHE.pop((profile, session_id), None)
+        _invalidate((profile, session_id))
+
+
+def _invalidate(key):
+    _CACHE.pop(key, None)
+    if key in _FLIGHTS:
+        _INVALIDATED.add(key)
 
 
 # ── compaction ───────────────────────────────────────────────────────────────
@@ -607,13 +639,11 @@ def gateway_compact(home, session_id):
 
     async def go():
         async with turns.connect(home) as client:
-            snapshot = await turns._resume(client, session_id)
-            if snapshot.get("running"):
-                return "refused", "Hermes is replying in this chat. Compact it when the reply finishes."
-            canonical = snapshot.get("session_id") or session_id
             for attempt in (1, 2):
-                if attempt == 2:
-                    snapshot = await turns._resume(client, session_id)
+                snapshot = await turns._resume(client, session_id)
+                if snapshot.get("running"):
+                    return "refused", "Hermes is replying in this chat. Compact it when the reply finishes."
+                canonical = snapshot.get("session_id") or session_id
                 try:
                     import uuid
                     result = await turns._rpc(
@@ -653,7 +683,7 @@ def compact(profile, home, session_id):
             outcome, message = "failed", "Couldn't compact this chat: %s" % (str(exc)[:200] or type(exc).__name__)
         with _LOCK:
             _COMPACTIONS[key] = {"state": outcome, "message": message, "at": time.time()}
-            _CACHE.pop(key, None)
+            _invalidate(key)
 
     threading.Thread(target=work, name="context-compact", daemon=True).start()
     return 202, {"compaction": dict(state)}

@@ -44,6 +44,17 @@ struct ChatOwnershipTests {
         precondition(destinationHost.inboxPath == [ChatRef(profile: "default", sessionId: "same")])
         _ = vault.forget(second.server)
         precondition(!secondTap.open(in: destinationHost) && destinationHost.inboxAccount == firstTap.account)
+
+        precondition(vault.remember(second))
+        destinationHost.enterSample()
+        precondition(destinationHost.savedGateways.isEmpty && !firstTap.open(in: destinationHost),
+                     "Sample Mode must not show or open real notification destinations")
+        do { try destinationHost.switchGateway(first.server); preconditionFailure("Sample Mode switched to a real gateway") }
+        catch APIError.notSignedIn {}
+        await destinationHost.forgetGateway(first.server)
+        precondition(vault.credential(first.server) == first, "Sample Mode must not delete a real sign-in")
+        destinationHost.leaveSample()
+        precondition(destinationHost.savedGateways.contains(first.server))
         API.activate(nil)
         print("Notification taps open their original saved gateway and reject a forgotten account")
         print("Late foreign completion cannot replace the active conversation")

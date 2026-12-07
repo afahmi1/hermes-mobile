@@ -2800,7 +2800,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/m/push/token" and self.command == "POST":
             token, env, account, topic = d.get("token"), d.get("environment"), d.get("account"), d.get("topic")
             if (not isinstance(token, str) or not bridge_push.TOKEN_RE.fullmatch(token)
-                    or env not in bridge_push.HOSTS or not isinstance(account, str)
+                    or not isinstance(env, str) or env not in bridge_push.HOSTS or not isinstance(account, str)
                     or not bridge_push.ACCOUNT_RE.fullmatch(account)
                     or (topic is not None and (not isinstance(topic, str) or not bridge_push.TOPIC_RE.fullmatch(topic)))):
                 return self.send(400, {"error": "Bad push registration."})
@@ -2814,7 +2814,8 @@ class H(BaseHTTPRequestHandler):
             if relay is not None and (topic != "wtf.zayd.hermesmobile" or
                                       not bridge_push.relay.valid_registration(relay, token, env)):
                 return self.send(400, {"error": "Bad relay registration."})
-            devices().set_push_token(did, token, env, account, topic, client_filters, relay)
+            if not devices().set_push_token(did, token, env, account, topic, client_filters, relay):
+                return self.send(401, {"error": "Sign in again."})
             return self.send(200, {"ok": True, "enabled": bool(relay) if relay_mode else config is not None})
         if path == "/m/push/token" and self.command == "DELETE":
             devices().clear_push_token(did)

@@ -1,8 +1,7 @@
 import Foundation
 
-/// Screenshot QA (debug builds only). `-HMDemo 1` signs in to a fixture gateway that lives in this file:
-/// every request to it is answered by `DemoURLProtocol`, so nothing reaches the network, the Keychain or the
-/// Mac's bridge, and no token is issued anywhere. Release builds compile none of this.
+/// Sample mode and screenshot QA sign in to a fixture gateway. `DemoURLProtocol` answers its requests
+/// locally. The `-HMDemo 1` launch shortcut is Debug-only.
 ///
 /// - `-HMOpenChat default/demo-thermocline` opens the demo conversation (existing DEBUG hook).
 /// - `-HMDemoDraft 1` puts a draft in that chat's composer, so the send button shows its live state.
@@ -58,6 +57,8 @@ final class DemoURLProtocol: URLProtocol {
     private static let stateLock = NSLock()
     nonisolated(unsafe) private static var schedules: [String: [[String: Any]]] = [:]
     nonisolated(unsafe) private static var draftSessions: [String: String] = [:]
+    nonisolated(unsafe) private static var compactedAt: [String: Date] = [:]
+    nonisolated(unsafe) private static var runtimePolicies: [String: [String: String]] = [:]
     /// Messages sent in sample mode and their replies, per chat, so they stay in the transcript after reloads.
     nonisolated(unsafe) static var sentRows: [String: [[String: Any]]] = [:]
     /// Sample turns waiting for their event stream: turn id -> (chat, reply).
@@ -68,7 +69,8 @@ final class DemoURLProtocol: URLProtocol {
     private static let fixtureChoice = ["model": "deepseek-v4-flash", "provider": "deepseek"]
     #endif
 
-    override class func canInit(with request: URLRequest) -> Bool { DemoMode.isOn }
+    // Installed only on sample sessions. Requests already queued there remain offline when the sample is closed.
+    override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
@@ -158,11 +160,13 @@ final class DemoURLProtocol: URLProtocol {
             body = DemoFixtures.catalog
         case ("GET", let p) where p.count == 3 && p[0] == "runtime":
             var runtime = DemoFixtures.runtime
+            let key = p[1] + "/" + p[2]
+            if let policy = Self.stateLock.withLock({ Self.runtimePolicies[key] }) { runtime["policy"] = policy }
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "HMDemoSwitch") {
                 let phase = Self.stateLock.withLock { Self.switchFixturePhase }
                 if phase == "applied" { runtime["policy"] = Self.fixtureChoice }
-                else {
+                else if phase != "kept" {
                     var state: [String: Any] = ["pending": Self.fixtureChoice]
                     if phase == "ask" {
                         state["confirmation"] = ["title": "Switch to DeepSeek?", "message": "Re-read this chat?",
@@ -175,21 +179,40 @@ final class DemoURLProtocol: URLProtocol {
             #endif
             body = runtime
         case ("POST", let p) where p.count == 4 && p[0] == "chat" && p[3] == "runtime":
+            let request = jsonBody()
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "HMDemoSwitch") {
-                guard jsonBody()["confirmation_token"] as? String == "sample-confirm" else {
+                guard request["confirmation_token"] as? String == "sample-confirm" else {
                     return respond(400, ["error": "Confirm the sample switch first."])
                 }
-                Self.stateLock.withLock { Self.switchFixturePhase = "applied" }
+                Self.stateLock.withLock {
+                    Self.switchFixturePhase = request["keep_current"] as? Bool == true ? "kept" : "applied"
+                }
+                return respond(200, ["timing": "saved"])
             }
             #endif
+            let key = p[1] + "/" + p[2]
+            Self.stateLock.withLock {
+                var policy = Self.runtimePolicies[key] ?? (DemoFixtures.runtime["policy"] as? [String: String] ?? [:])
+                if request["reset_model"] as? Bool == true {
+                    policy.removeValue(forKey: "model")
+                    policy.removeValue(forKey: "provider")
+                }
+                if request["reset_effort"] as? Bool == true { policy.removeValue(forKey: "effort") }
+                for field in ["model", "provider", "effort"] {
+                    if let value = request[field] as? String { policy[field] = value }
+                }
+                Self.runtimePolicies[key] = policy
+            }
             body = ["timing": "saved"]
         case ("GET", ["commands"]): body = DemoFixtures.commands
         case ("GET", let p) where p.count == 3 && p[0] == "chat" && p[2] == "media-capabilities":
             body = ["images": true, "files": true, "video": false, "max_file_bytes": 31_457_280, "max_video_bytes": 8_388_608]
-        case ("GET", let p) where p.count == 4 && p[0] == "chat" && p[3] == "context": body = ContextBreakdown.demoBody(session: p[2])
+        case ("GET", let p) where p.count == 4 && p[0] == "chat" && p[3] == "context":
+            let date = Self.stateLock.withLock { Self.compactedAt[p[1] + "/" + p[2]] }
+            body = ContextBreakdown.demoBody(session: p[2], compactedAt: date)
         case ("POST", let p) where p.count == 5 && p[0] == "chat" && p[3] == "context" && p[4] == "compact":
-            ContextBreakdown.demoCompactedAt = Date()
+            Self.stateLock.withLock { Self.compactedAt[p[1] + "/" + p[2]] = Date() }
             body = ["compaction": ["state": "running", "message": "Compacting. This takes a minute or two."]]
         case ("GET", let p) where p.count == 4 && p[0] == "chat" && p[3] == "queue": body = ["pending": [Any](), "paused": false]
         case ("POST", let p) where p.count == 4 && p[0] == "chat" && ["send", "send-once"].contains(p[3]):
@@ -469,7 +492,7 @@ final class DemoURLProtocol: URLProtocol {
             events.append(["event": "message.delta", "delta": (start == 0 ? "" : " ") + piece])
         }
         for (n, event) in events.enumerated() {
-            var e = event; e["seq"] = n
+            let e = event.merging(["seq": n]) { _, seq in seq }
             let timer = Timer(timeInterval: 0.6 + Double(n) * 0.08, repeats: false) { [weak self] _ in self?.send(e) }
             RunLoop.current.add(timer, forMode: .common); sampleTimers.append(timer)
         }

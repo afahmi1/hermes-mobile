@@ -23,6 +23,10 @@ struct SignInView: View {
     @FocusState private var focus: Field?
     private enum Field { case server, user, pass }
 
+    private var canSignIn: Bool {
+        !busy && !server.isEmpty && (pairing ? !code.isEmpty : !username.isEmpty && !password.isEmpty)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -84,7 +88,7 @@ struct SignInView: View {
                         SecureField("One-time code", text: $code, prompt: Text("One-time code").foregroundStyle(HMDesign.text2))
                             .accessibilityLabel("One-time code")
                             .textContentType(.oneTimeCode).autocorrectionDisabled().textInputAutocapitalization(.never)
-                            .onSubmit { Task { await signIn() } }
+                            .submitLabel(.go).onSubmit { Task { await signIn() } }
                     } else {
                         TextField("Username", text: $username, prompt: Text("Username").foregroundStyle(HMDesign.text2))
                             .accessibilityLabel("Username")
@@ -104,7 +108,7 @@ struct SignInView: View {
                 }
                 Section {
                     Button {
-                        if consented { Task { await signIn() } } else { askingConsent = true }
+                        Task { await signIn() }
                     } label: {
                         Group {
                             if busy { ProgressView(pairing ? "Pairing…" : "Signing in…") } else { Text("Sign In").font(.headline) }
@@ -113,7 +117,7 @@ struct SignInView: View {
                     }
                     .accessibilityLabel(busy ? (pairing ? "Pairing" : "Signing in") : "Sign In")
                     .hmButton(.primary)
-                    .disabled(busy || server.isEmpty || (pairing ? code.isEmpty : username.isEmpty || password.isEmpty))
+                    .disabled(!canSignIn)
                 }
                 .listRowBackground(HMTheme.isThermocline ? Color.clear : nil)
                 .listRowInsets(HMTheme.isThermocline ? EdgeInsets() : nil)
@@ -161,6 +165,8 @@ struct SignInView: View {
     }
 
     private func signIn() async {
+        guard canSignIn else { return }
+        guard consented else { askingConsent = true; return }
         var s = server.trimmingCharacters(in: .whitespacesAndNewlines)
         if !s.contains("://") { s = "https://" + s }
         while s.hasSuffix("/") { s.removeLast() }
@@ -200,6 +206,6 @@ enum Legal {
     static let support = URL(string: "https://github.com/afahmi1/hermes-mobile/issues")!
 
     static let dataFlow = """
-    Messages, photos, files and voice text go to your Hermes gateway, usually on your own computer. Hermes uses the model provider you configured to write replies and run tasks. If you enable notifications, the hosted relay can deliver encrypted previews to your iPhone. Prometheus collects no analytics. You can sign out in Settings.
+    Messages, photos, files and voice text go to the Hermes gateway you choose. Depending on its settings, your gateway sends chat content and attachments to the model provider you configured. If you allow notifications and your gateway uses the hosted relay, your iPhone shares its push identifier with the relay to receive encrypted previews. Prometheus collects no analytics. You can sign out in Settings.
     """
 }

@@ -1,9 +1,11 @@
 import UIKit
 import UniformTypeIdentifiers
+import CryptoKit
 
 @main
 enum MediaImportTests {
-    static func main() throws {
+    @MainActor static func main() async throws {
+        try await checkRelayLifecycle()
         // A screenshot-sized, many-colour PNG — the shape that failed to import on-device —
         // must decode through ImageIO and land inside the 1 MiB send budget.
         let screenshot = try render(CGSize(width: 1179, height: 2556))
@@ -387,4 +389,87 @@ enum MediaImportTests {
         guard CGImageDestinationFinalize(dest) else { return nil }
         return out as Data
     }
+
+    @MainActor private static func checkRelayLifecycle() async throws {
+        func encoded(_ fields: [String: String]) throws -> String {
+            try JSONEncoder().encode(fields).base64EncodedString()
+        }
+
+        let defaults = UserDefaults.standard
+        let oldSample = defaults.object(forKey: DemoMode.sampleKey)
+        defaults.set(false, forKey: DemoMode.sampleKey)
+        defer {
+            defaults.set(oldSample, forKey: DemoMode.sampleKey)
+            API.activate(nil)
+        }
+        let login = GatewayLogin(server: URL(string: "http://127.0.0.1:1")!, token: "relay-fixture")
+        API.activate(login)
+        let account = API.accountID(for: login)
+        let entry = "push.relay." + account
+        let queue = "push.relay.revocations"
+        let token = "test-apns-token"
+        let id = SHA256.hash(data: Data(("sandbox/" + token).utf8)).map { String(format: "%02x", $0) }.joined()
+        var storage = [entry: try encoded(["id": id, "send": "send-fixture", "revoke": "revoke-fixture"])]
+        var writable = true
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RelayAuditProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let relay = RelayRegistration(host: URL(string: "https://relay.example.invalid"), session: session,
+                                      read: { storage[$0] }, write: {
+                                          guard writable else { return false }
+                                          storage[$0] = $1
+                                          return true
+                                      }, delete: { storage.removeValue(forKey: $0); return true },
+                                      loadKey: { Curve25519.KeyAgreement.PrivateKey() }, registrationChanged: {})
+        let api = API.shared
+        let unavailable = await relay.checkSupport(for: api) { throw URLError(.notConnectedToInternet) }
+        precondition(!unavailable && RelayAuditProtocol.paths.isEmpty,
+                     "an offline launch must wait before replacing a gateway's relay registration")
+        relay.reset()
+        let available = await relay.checkSupport(for: api) {
+            try JSONDecoder().decode(BridgeCapabilities.self, from:
+                Data(#"{"features":["push_relay_v1"],"device_id":"test","manage_devices":false}"#.utf8))
+        }
+        precondition(available && relay.needsRegistration(account),
+                     "a successful capability read enables relay registration without signing in again")
+        relay.configure(account, supported: true)
+        storage[queue] = try encoded(["old-revoke": "old-device"])
+        defaults.set(true, forKey: DemoMode.sampleKey)
+        precondition(!relay.needsRegistration(account) && relay.drainRevocations() == nil)
+        let sampleRegistration = await relay.registration(account: account, token: token, environment: "sandbox")
+        precondition(sampleRegistration == nil && RelayAuditProtocol.paths.isEmpty,
+                     "registering and draining real relay credentials must stay offline in Sample Mode")
+        defaults.set(false, forKey: DemoMode.sampleKey)
+        await relay.drainRevocations()?.value
+        precondition(RelayAuditProtocol.paths == ["/revoke"])
+        let retry = await relay.registration(account: account, token: token, environment: "sandbox")
+        precondition(retry?["send"] == "send-fixture" && RelayAuditProtocol.paths.last == "/verify",
+                     "a relay timeout must not remove an existing registration")
+        writable = false
+        relay.signOut(account)
+        await relay.drainRevocations()?.value
+        precondition(storage[entry] == nil && RelayAuditProtocol.paths == ["/revoke", "/verify", "/revoke"],
+                     "sign-out still revokes in this launch when Keychain cannot save the retry queue")
+        print("Relay sample isolation, verification failure and sign-out revocation passed")
+    }
+}
+
+private final class RelayAuditProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var requested: [String] = []
+    static var paths: [String] { lock.withLock { requested } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url else { preconditionFailure("missing fixture URL") }
+        Self.lock.withLock { Self.requested.append(url.path) }
+        let status = url.path == "/verify" ? 503 : 200
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("{}".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
