@@ -256,7 +256,8 @@ struct ChatListView: View {
                 .disabled(selecting)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
+                // The chips carry 6 pt of tap padding above and below, so the row's own insets shrink to match.
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
             if let error, !(sessions.isEmpty && results == nil) {
                 // Cached or partial rows stay visible; say what failed and offer the existing refresh.
                 VStack(alignment: .leading, spacing: HMDesign.micro) {
@@ -367,10 +368,11 @@ struct ChatListView: View {
                                 Capsule().fill(filter == f ? HMDesign.accentFill : HMDesign.panel)
                                     .hmHalo(HMTheme.thermoclineAccent.tint, active: chipGlows && filter == f)
                             }
+                            // The chip is drawn 32 pt tall; the padding makes its tap area the 44 pt minimum.
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    // The chip is 32 pt tall to keep the strip compact; its tap area reaches the 44 pt minimum.
-                    .contentShape(Capsule().inset(by: -6))
                     // VoiceOver and Voice Control use the word on the chip ("Inbox"), with what it holds as the hint.
                     .accessibilityLabel(f.chip)
                     .accessibilityHint(f.explanation)
@@ -394,6 +396,8 @@ struct ChatListView: View {
                             Capsule().fill(selectedBot == nil ? HMDesign.panel : HMDesign.accentFill)
                                 .hmHalo(HMTheme.thermoclineAccent.tint, active: chipGlows && selectedBot != nil)
                         }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Bot, " + (selectedBot.map { app.botName($0) } ?? "All bots"))
                 }
