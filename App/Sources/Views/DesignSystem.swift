@@ -1260,7 +1260,8 @@ struct HMUnavailable<Actions: View>: View {
                     Label { Text(title) } icon: { HMIcon(symbol, relativeTo: .largeTitle) }
                 }
             } description: {
-                if let message { Text(message) }
+                // Inside a List row the system view cut the message to one line once its action was a bordered button.
+                if let message { Text(message).fixedSize(horizontal: false, vertical: true) }
             } actions: {
                 actions
             }

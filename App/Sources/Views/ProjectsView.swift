@@ -432,11 +432,11 @@ struct SpottedProjectCard: View {
                 Button(action: keep) {
                     Label("Keep", systemImage: "checkmark.circle.fill")
                         .frame(maxWidth: .infinity).frame(minHeight: HMDesign.touch)
-                }.hmButton(.primary).disabled(busy)
+                }.hmButton(.primary, classic: .prominent).disabled(busy)
                 Button(action: dismiss) {
                     Label("Dismiss", systemImage: "xmark.circle")
                         .frame(maxWidth: .infinity).frame(minHeight: HMDesign.touch)
-                }.hmButton(.quiet).disabled(busy)
+                }.hmButton(.quiet, classic: .bordered).disabled(busy)
             }
         }
     }

@@ -336,13 +336,13 @@ struct ChatListView: View {
         }
         // The first-run inbox carries the Horizon-eye mark; filtered views keep a quiet symbol.
         return HMUnavailable(title: title, symbol: symbol, message: detail, mark: filter == .chats) {
-            if filter != .archived { Button("New chat") { startNew() }.hmButton(.primary) }
+            if filter != .archived { Button("New chat") { startNew() }.hmButton(.primary, classic: .prominent) }
         }
     }
 
     private func failureState(_ message: String) -> some View {
         HMUnavailable(title: "Can't load chats", symbol: PrometheusIcon.macOff.symbol, message: message) {
-            Button("Try again") { Task { await reload() } }.disabled(loading).hmButton(.quiet)
+            Button("Try again") { Task { await reload() } }.disabled(loading).hmButton(.quiet, classic: .bordered)
         }
     }
 
