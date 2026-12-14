@@ -54,15 +54,15 @@ final class HMUITests: XCTestCase {
         password.typeText("fixture\n")
         let notice = app.alerts["Where your messages go"]
         XCTAssertTrue(notice.waitForExistence(timeout: 5))
-        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "sends chat content and attachments to the model provider")).firstMatch.exists)
-        notice.buttons["Cancel"].tap()
+        XCTAssertTrue(notice.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "then the outside AI provider Hermes is set to use")).firstMatch.exists)
+        notice.buttons["Don't Agree"].tap()
         let pair = app.buttons["Pairing code"]
         pair.tap()
         let code = app.secureTextFields["One-time code"]
         code.tap()
         code.typeText("987654\n")
         XCTAssertTrue(notice.waitForExistence(timeout: 5))
-        notice.buttons["Cancel"].tap()
+        notice.buttons["Don't Agree"].tap()
     }
 
     func testPendingModelAndConfirmThenSend() {
@@ -77,6 +77,17 @@ final class HMUITests: XCTestCase {
         XCTAssertTrue(send.waitForExistence(timeout: 10))
         send.tap()
         if permission.waitForExistence(timeout: 3) { permission.tap() }
+        // App Review 5.1.2(i): before anything goes to a provider, the app names it and asks.
+        let consent = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                                           "Allow Prometheus to send your chats to", "DeepSeek")).firstMatch
+        XCTAssertTrue(consent.waitForExistence(timeout: 10))
+        // TEST_RUNNER_HM_UI_SHOTS=<dir> keeps a picture of the question (used for the App Review reply).
+        if let dir = ProcessInfo.processInfo.environment["HM_UI_SHOTS"] {
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ai-consent.png"))
+            app.swipeUp()
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ai-consent-2.png"))
+        }
+        app.buttons["Allow"].tap()
         let ask = app.alerts["Switch to DeepSeek?"]
         XCTAssertTrue(ask.waitForExistence(timeout: 12))
         XCTAssertTrue(ask.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "180,000")).firstMatch.exists)

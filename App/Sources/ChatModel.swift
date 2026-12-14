@@ -1065,6 +1065,28 @@ final class ChatModel {
         return line.count > 180 ? String(line.prefix(180)) : line
     }
 
+    // MARK: AI data sharing
+
+    /// Who could receive what this chat sends next, named as Hermes names them: the provider the chat uses
+    /// now (its own locked or picked choice, else its bot's), a provider a pending switch moves it to, then the
+    /// bot's fallbacks. When in doubt, more are named, never fewer.
+    var aiRecipients: [AIRecipient] {
+        let bot = app?.bot(profile)
+        let primary = choice.provider ?? bot?.provider
+        let catalog = app?.catalogScope(profile).flatMap { app?.catalogStore.state($0).catalog }
+        return AIConsent.recipients(primary: primary, also: [pendingRuntime?.provider].compactMap { $0 },
+                                    fallbacks: bot?.fallbacks?.map(\.provider) ?? [], catalog: catalog)
+    }
+
+    /// App Review 5.1.1(i) and 5.1.2(i): nothing from a chat reaches an AI provider until the person has
+    /// allowed that provider by name. On a no, nothing is sent and the words stay where they were.
+    func allowAI() async -> Bool {
+        let recipients = aiRecipients
+        if await AIConsent.shared.request(recipients, sample: DemoMode.isOn) { return true }
+        error = AIConsent.notSentText(recipients)
+        return false
+    }
+
     // MARK: runtime choice
 
     /// A guarded model waiting for the person's yes: Hermes's own warning, shown before anything is written.
@@ -1361,6 +1383,8 @@ final class ChatModel {
             error = "Reconnecting the previous send. Your next message is saved in the composer."
             return
         }
+        // Retries of a message already allowed and on its way are not asked again.
+        if !fromQueue { guard await allowAI() else { return } }
         let account = app?.inboxAccount
         // A queued message never came from the composer as it is now: leave the message box alone.
         let authoredText: String? = fromQueue ? nil : draft
@@ -1679,6 +1703,7 @@ final class ChatModel {
         guard date > .now else { error = "Choose a future time."; return false }
         let text = combinedDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
+        guard await allowAI() else { return false }
         let authored = draft, pastes = pastedTexts
         let account = app?.inboxAccount
         let runtime = picked ? choice : .botDefault
@@ -1793,6 +1818,7 @@ final class ChatModel {
     /// clarify answer; whatever went through is shown as your message, whatever failed stays open.
     func answer(_ answers: [String: String]) async -> Bool {
         guard !answering else { return false }
+        guard await allowAI() else { return false }
         answering = true
         defer { answering = false }
         var sent: [(ClarifyRequest, String)] = []
@@ -1825,6 +1851,7 @@ final class ChatModel {
         flushDraft()
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return false }
+        guard await allowAI() else { return false }
         // Hermes is waiting on a question: what you send is the answer, as in any conversation.
         if question != nil, attachments.isEmpty, !text.isEmpty { return await answerQuestion(text) }
         var pick = mode == "queue" && picked ? choice : RuntimeChoice.botDefault
