@@ -116,7 +116,10 @@ struct ProjectsView: View {
     @ViewBuilder private var content: some View {
         switch model.state {
         case .idle, .loading:
-            ProgressView("Loading projects…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            ScrollView {
+                HMLoadingRows(label: "Loading projects", rows: 4, disc: false).padding(.top, HMDesign.small)
+            }
+            .scrollDisabled(true)
         case .notConfigured:
             panel("Projects aren't set up", "folder.badge.questionmark",
                   "Your Mac's bridge doesn't list projects yet. Update it (Bridge/install.sh), then make projects in the Hermes desktop app's Projects view.") {

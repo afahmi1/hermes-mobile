@@ -294,6 +294,11 @@ struct ChatListView: View {
                     HStack { Spacer(); ProgressView().accessibilityLabel("Loading more chats"); Spacer() }
                         .task(id: cursor) { await loadMore() }  // re-runs for every new page, even an empty one
                         .listRowBackground(HMTheme.isThermocline && colorScheme == .dark ? Color.clear : nil)
+                } else if sessions.isEmpty && loading {
+                    HMLoadingRows(label: "Loading chats")
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 } else if sessions.isEmpty && !loading {
                     Group { if let error { failureState(error) } else { emptyState } }
                         .listRowBackground(Color.clear)
@@ -306,7 +311,8 @@ struct ChatListView: View {
         .listSectionSpacing(.compact)
         .safeAreaInset(edge: .bottom, spacing: 0) { if selecting { selectionActions } }
         .overlay {
-            if loading && sessions.isEmpty {
+            // Search has no rows to sketch yet; the list itself shows placeholder rows on a first load.
+            if loading && sessions.isEmpty && results != nil {
                 if HMTheme.isThermocline {
                     ProgressView("Loading chats…").padding().hmGlass(RoundedRectangle(cornerRadius: HMDesign.panelRadius, style: .continuous))
                 } else {

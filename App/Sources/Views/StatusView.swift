@@ -49,7 +49,8 @@ struct StatusView: View {
                     ProviderUsageSection()
                     tokens(p)
                 } else if status.error == nil {
-                    HStack { Spacer(); ProgressView("Loading status…"); Spacer() }.listRowBackground(Color.clear)
+                    HMLoadingRows(label: "Loading status", rows: 3, disc: false)
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
                 // Outside the payload: a stuck or crashed Hermes is exactly when the status dashboard is gone.
                 if restartAllowed { RestartSection() }

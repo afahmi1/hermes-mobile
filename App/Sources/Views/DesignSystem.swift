@@ -1269,6 +1269,60 @@ struct HMUnavailable<Actions: View>: View {
     }
 }
 
+/// A first load: placeholder rows shaped like the rows that are coming (an optional disc, a title, two preview lines,
+/// a short mono meta line), so the screen keeps its layout and nothing jumps when the data lands. The bars breathe
+/// slowly on the standard curve; under Reduce Motion they hold still. VoiceOver hears one element, `label`.
+struct HMLoadingRows: View {
+    let label: String
+    var rows = 4
+    var disc = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var dim = false
+
+    /// Varied widths, so the placeholder reads as text rather than a grid of identical bars.
+    private static let titles: [CGFloat] = [0.62, 0.78, 0.48, 0.7, 0.56]
+    private static let previews: [CGFloat] = [0.9, 0.74, 0.84, 0.66, 0.8]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(0..<rows, id: \.self) { i in
+                HStack(alignment: .top, spacing: HMDesign.medium) {
+                    if disc && !typeSize.isAccessibilitySize { Circle().fill(fill).frame(width: 38, height: 38) }
+                    VStack(alignment: .leading, spacing: HMDesign.small) {
+                        bar(Self.titles[i % Self.titles.count], height: 14)
+                        bar(Self.previews[i % Self.previews.count], height: 10)
+                        bar(Self.previews[(i + 2) % Self.previews.count] * 0.7, height: 10)
+                        bar(0.32, height: 8)
+                    }
+                    .padding(.top, 3)
+                }
+                .padding(.vertical, HMDesign.medium)
+                if i < rows - 1 { Rectangle().fill(HMDesign.separator).frame(height: 0.5).padding(.leading, disc ? 50 : 0) }
+            }
+        }
+        .padding(.horizontal, HMDesign.gutter)
+        .opacity(dim ? 0.55 : 1)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(Thermocline.Motion.large.speed(0.32).repeatForever(autoreverses: true)) { dim = true }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+
+    /// Text-3 at a fifth: visible on paper, on surface-2 rows and on the OLED canvas (surface-3 vanished on paper).
+    private var fill: Color { HMTheme.isThermocline ? Thermocline.text3.opacity(0.2) : Color(uiColor: .tertiarySystemFill) }
+
+    private func bar(_ fraction: CGFloat, height: CGFloat) -> some View {
+        GeometryReader { proxy in
+            Capsule().fill(fill).frame(width: proxy.size.width * fraction, height: height)
+        }
+        .frame(height: height)
+    }
+}
+
 extension HMUnavailable where Actions == EmptyView {
     init(title: String, symbol: String, message: String? = nil, mark: Bool = false) {
         self.init(title: title, symbol: symbol, message: message, mark: mark) { EmptyView() }

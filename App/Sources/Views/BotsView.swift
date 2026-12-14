@@ -13,7 +13,8 @@ struct BotsView: View {
                         Button("Try again") { Task { await app.refreshBots() } }.hmTouchTarget()
                     }.hmRows()
                 } else if !app.botsLoaded {
-                    HStack { Spacer(); ProgressView("Loading bots…"); Spacer() }.listRowBackground(Color.clear)
+                    HMLoadingRows(label: "Loading bots", rows: 3)
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
                 } else if app.bots.isEmpty {
                     Text("No bots reported. Pull to refresh.").foregroundStyle(HMDesign.text2).hmRows()
                 }
