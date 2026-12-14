@@ -287,6 +287,9 @@ final class AppModel {
         chats.values.compactMap { c in c.sessionId.map { (c.profile + "|" + $0, c) } }
     }
 
+    /// Every chat the app opens in memory, for the Live Activity that follows its turns (AgentActivities.swift).
+    static var chatOpened: ((ChatModel) -> Void)?
+
     func chat(for ref: ChatRef) -> ChatModel {
         let key = ref.id
         let unfinished = ref.startIn == nil ? newChats[ref.profile] : nil
@@ -300,6 +303,7 @@ final class AppModel {
         chats[key] = chat
         if ref.sessionId == nil && chat.sessionId == nil && ref.startIn == nil { newChats[ref.profile] = chat }
         visibleChats.setObject(chat, forKey: key as NSString)
+        Self.chatOpened?(chat)
         if recentChatKeys.count > 12 {
             for old in Array(recentChatKeys.dropLast(12)) {
                 guard let candidate = chats[old], !candidate.isRunning else { continue }

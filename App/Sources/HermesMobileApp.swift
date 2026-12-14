@@ -4,6 +4,8 @@ private final class NotificationDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, willFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // Before launch finishes, so a tap that launched the app still reaches the delegate.
         ReplyNotifier.shared.install()
+        // Before any scene: iOS can launch the app in the background to run a Lock Screen approval.
+        AgentActivityCenter.installIntentHandlers()
         if DemoMode.isOn { return true }  // fixtures: banners and taps work, nothing registers with APNs
         ReplyNotifier.shared.registerIfAuthorized()
         ScrollHitchSubscriber.shared.start()  // iOS's daily scroll-hitch figure, for the scroll diagnostics
@@ -118,7 +120,12 @@ struct HermesMobileApp: App {
                 .onChange(of: app.gatewaySession) { _, _ in PushRegistration.shared.sync() }
                 // Anything shared from another app while this one was closed goes into its chat's outbox.
                 .task(id: app.gatewaySession) { await app.takeShares() }
-                .onAppear { ReplyNotifier.shared.appRef = app }
+                .onAppear {
+                    ReplyNotifier.shared.appRef = app
+                    AgentActivityCenter.shared.install(app: app)
+                    // Widgets, Shortcuts and Siri open `prometheus://` links the same way a tapped link does.
+                    AgentIntentHandlers.router = { url in if app.open(url) { selectedTab = 0 } }
+                }
                 .onChange(of: ReplyNotifier.shared.destination, initial: true) { _, destination in
                     guard let destination else { return }
                     let notifier = ReplyNotifier.shared
@@ -145,6 +152,7 @@ struct HermesMobileApp: App {
                 // Every open chat's draft is written now and its backup sent to the Mac before iOS suspends us.
                 app.parkDrafts()
                 app.publishShareDirectory()  // the Share extension lists the chats seen here
+                app.publishWidgetSnapshot()  // the widget lists them too
             }
             if now == .background { ScrollDiagnostics.shared.flush() }  // counts only, to your own Mac (Settings)
             if now == .inactive {
@@ -162,6 +170,7 @@ struct HermesMobileApp: App {
                 PushRegistration.shared.presence(away: true, following: following)
             }
             if now == .active {
+                AgentActivityCenter.shared.becameActive()
                 RelayRegistration.shared.drainRevocations()
                 ReplyNotifier.shared.returned()
                 ReplyNotifier.shared.registerIfAuthorized()

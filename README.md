@@ -118,6 +118,9 @@ start on the phone show up in the desktop app's Recents.
   back, without duplicates.
 - **Background tasks are visible.** "Working in the background" cards show what Hermes kicked off and how long it has
   been running; the chat says when it will resume.
+- **On the Lock Screen.** A running turn shows as a Live Activity with its current step and elapsed time; approve or
+  deny a command from there after unlocking. A widget shows your gateway and recent chats, and Siri and Shortcuts can
+  start a message or check Hermes. [Live Activity, widget and Shortcuts](docs/system-surfaces.md)
 
 <br clear="right">
 

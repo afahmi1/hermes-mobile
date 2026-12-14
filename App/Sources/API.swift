@@ -394,6 +394,15 @@ final class API: @unchecked Sendable {
         return result["enabled"] as? Bool ?? false
     }
 
+    /// A Live Activity's APNs token (bridge `live_activity_v1`), so the Mac can update it while the app is suspended.
+    func registerActivityPush(token: String, activity: String, environment: String, topic: String?, profile: String,
+                              session: String?) async throws {
+        var body: [String: Any] = ["token": token, "activity": activity, "environment": environment, "profile": profile]
+        if let topic { body["topic"] = topic }
+        if let session { body["session"] = session }
+        _ = try await json("/m/push/activity", method: "POST", body: body)
+    }
+
     /// Tell the bridge the app left or is on screen (and which chat it shows), so it knows when to push. The app
     /// repeats an "on screen" report while it stays there: the bridge forgets one after `ttl` seconds. Returns the
     /// badge (unread chats) when the bridge reports it.
