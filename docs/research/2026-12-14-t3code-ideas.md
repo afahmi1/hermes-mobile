@@ -35,3 +35,58 @@ Prometheus `Bridge/bridge_turns.py` already bounds SSE batches and replay retent
 T3's `apps/server/src/assets/AttachmentUpload.ts` checks streamed byte counts. `apps/mobile/src/lib/composerAttachmentUploadQueue.ts` checks server file limits and exposes retry. `packages/contracts/src/orchestrationV2.ts` carries schema versions and optional identity fields.
 
 Prometheus `App/Sources/BackgroundUploads.swift`, `Bridge/bridge_uploads.py` and `Bridge/bridge_digest.py` already resume by offset, verify SHA-256 and reuse digests. Keep originals and the existing outbox. No eager upload from a draft. Use existing capability flags for required features and an ignorable header for a smaller representation. Old clients continue to receive originals.
+
+## What changed and how to reproduce it
+
+The first three ideas landed, along with clearing the validator on checkpoint replacement. The app still uses the same upload, send and resume protocols. In addition, file lookups start at the newest message, using a first window of 100 rows followed by windows of 1,000. Previously the reader shaped up to 1,000 messages oldest first even when the newest message named the file. This only changes file lookup order. Titles and other single-page readers keep their chronological order.
+
+### Local measurements
+
+On frostbyte, 2026-12-14, with a temporary Hermes database containing 1,000 earlier replies and one new photo, the same request was run against both bridge trees. The JPEG is deterministic random RGB, 2400 by 1600, quality 94, with a rotation tag. The bridge output is an upright 800 by 1200 JPEG. Times measure the bridge handler writing to memory. They exclude the network and phone decode.
+
+| Measurement | Starting bridge | Updated bridge |
+|---|---:|---:|
+| First inline body | 4,197,678 bytes | 553,245 bytes |
+| Reopen with cached bytes | 4,197,678 bytes | 0 bytes, HTTP 304 |
+| First preview, one observation | 31.46 ms | 64.44 ms |
+| Repeated inline request, median of 15 | 30.89 ms | 5.38 ms |
+| Conditional reopen, median of 15 | 30.94 ms | 5.21 ms |
+| Original file request, median of 15 | 31.49 ms | 5.56 ms |
+
+The first resize cost about 33 ms extra before transfer in this run. It saved 3,644,433 bytes on the first transfer. A slow link benefits more than a fast LAN. An old attachment can need one extra database page. Results are fixture-specific.
+
+`Tests/ClientCacheTests.swift` saved a repetitive 12-message snapshot of 29,420 JSON bytes in 399 bytes using LZFSE, excluding filesystem allocation. The saved size varies by timestamp and key order. A fresh ChatModel sent the validator, received a bodyless 304 and then requested older messages at offset 83. The original client failed the fixture's required If-None-Match check. Trimming a page removes the validator so the rest can be fetched on the next connection.
+
+In a two-device local Worker simulation, the first device stalled for 100 ms. The second device's median acknowledgment across five runs went from 102.301 ms to 0.065 ms. This measures scheduling with a stubbed device, without Apple delivery. The regression test holds the first request open and checks ordering, retries and the four-device bound without a time threshold.
+
+Run from the Prometheus root in Bash with Hermes installed. The media benchmark uses the SessionDB fixture writer. The application also supports the newer store reader.
+
+```bash
+source Bridge/hermes-python.sh && hermes_python
+base=$(mktemp -d)
+git archive 6ee6687 Bridge Relay | tar -x -C "$base"
+"$PY" Benchmarks/chat_tiles.py --bridge "$base/Bridge"
+"$PY" Benchmarks/chat_tiles.py
+HM_SWIFT_SUITE=ClientCache bash Tests/run-swift.sh
+node --test Relay/tests/relay.test.mjs
+node --input-type=module - "$base" <<'JS'
+for (const root of [process.argv[2], process.cwd()]) {
+  const {default: worker} = await import(root + '/Relay/worker.mjs');
+  const times = [];
+  for (let n = 0; n < 5; n++) {
+    const env = {DEVICES: {idFromName: id => id, get: id => ({fetch: async () => {
+      if (id === 'stall') await new Promise(resolve => setTimeout(resolve, 100));
+      return new Response();
+    }})}};
+    const start = performance.now();
+    const messages = ['stall', 'fast'].map(id => ({body: {id}, attempts: 1,
+      ack() { if (id === 'fast') times.push(performance.now() - start); }}));
+    await worker.queue({messages}, env);
+  }
+  console.log(times.sort((a, b) => a - b));
+}
+JS
+rm -r "$base"
+```
+
+For the simulator check, build the Debug app, put 46 rows from `Benchmarks/chat-scroll/fixture.py` in its Documents folder and replace sample.jpeg there with the preview from `Tests/test_chat_tiles.py`. Launch with `-HMDemo 1 -HMOpenChat default/demo-thermocline -HMNoWhatsNew 1 -HMDemoDir <Documents>`. The iPhone 18 Pro simulator on iOS 27.2 displayed the portrait tile after row 46. Demo mode returns the fixture bytes locally. HTTP negotiation is covered separately by the handler and Swift localhost tests.
