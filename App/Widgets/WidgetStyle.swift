@@ -100,6 +100,17 @@ enum WidgetStyle {
         }
     }
 
+    /// "now", "5m", "3h", "2d": short enough for a widget row, refreshed with each timeline entry.
+    static func ago(_ date: Date, now: Date) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(date)))
+        switch seconds {
+        case ..<60: return "now"
+        case ..<3600: return "\(seconds / 60)m"
+        case ..<86_400: return "\(seconds / 3600)h"
+        default: return "\(seconds / 86_400)d"
+        }
+    }
+
     /// "4:07" or "1:02:33" between two dates.
     static func elapsed(from start: Date, to end: Date) -> String {
         let seconds = max(0, Int(end.timeIntervalSince(start)))

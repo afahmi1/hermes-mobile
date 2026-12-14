@@ -26,7 +26,7 @@ struct StatusProvider: TimelineProvider {
 struct StatusWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "PrometheusStatus", provider: StatusProvider()) { entry in
-            StatusWidgetView(snapshot: entry.snapshot)
+            StatusWidgetView(snapshot: entry.snapshot, now: entry.date)
         }
         .configurationDisplayName("Hermes")
         .description("Your gateway's status and your most recent chats.")
@@ -37,6 +37,7 @@ struct StatusWidget: Widget {
 
 struct StatusWidgetView: View {
     let snapshot: WidgetSnapshot
+    let now: Date
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
@@ -115,12 +116,8 @@ struct StatusWidgetView: View {
                 .foregroundStyle(Thermocline.text)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            if snapshot.sample {
-                WidgetStyle.label("Sample").foregroundStyle(Thermocline.text3)
-            } else {
-                GodfireMark(monochrome: true).frame(width: 16, height: 16).foregroundStyle(Thermocline.text3)
-                    .accessibilityHidden(true)
-            }
+            GodfireMark(monochrome: true).frame(width: 16, height: 16).foregroundStyle(Thermocline.text3)
+                .accessibilityHidden(true)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(name), \(snapshot.gateway.label)")
@@ -144,7 +141,7 @@ struct StatusWidgetView: View {
                     .lineLimit(3)
                     .privacySensitive()
                 if let at = chat.lastActive, chat.state == .idle {
-                    Text(at, style: .relative)
+                    Text(WidgetStyle.ago(at, now: now) == "now" ? "Just now" : WidgetStyle.ago(at, now: now) + " ago")
                         .font(Thermocline.Font.mono(11, relativeTo: .caption2))
                         .foregroundStyle(Thermocline.text3)
                 }
@@ -157,25 +154,36 @@ struct StatusWidgetView: View {
 
     private func list(rows: Int) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center) {
-                header
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Circle().fill(WidgetStyle.gatewayColor(snapshot.gateway)).frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
+                        Text(name)
+                            .font(.subheadline.weight(.semibold)).tracking(-0.2)
+                            .foregroundStyle(Thermocline.text)
+                            .lineLimit(1)
+                    }
+                    HStack(spacing: 6) {
+                        WidgetStyle.label(snapshot.gateway.label).foregroundStyle(WidgetStyle.gatewayColor(snapshot.gateway))
+                        if snapshot.running > 0 {
+                            WidgetStyle.label("· \(snapshot.running) active").foregroundStyle(Thermocline.text3)
+                        }
+                    }
+                    .lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 4)
                 Link(destination: AgentLinks.newChat(profile: snapshot.defaultBot)) {
                     Image(systemName: "square.and.pencil")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(accent.onFill)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 32, height: 32)
                         .background(accent.fill, in: Circle())
                 }
                 .accessibilityLabel("New chat")
             }
-            HStack(spacing: 6) {
-                WidgetStyle.label(snapshot.gateway.label).foregroundStyle(WidgetStyle.gatewayColor(snapshot.gateway))
-                if snapshot.running > 0 {
-                    WidgetStyle.label("· \(snapshot.running) active").foregroundStyle(Thermocline.text3)
-                }
-            }
-            .padding(.top, 2)
-            .padding(.bottom, 8)
+            .padding(.bottom, 6)
             if snapshot.chats.isEmpty {
                 Spacer(minLength: 0)
                 Text(emptyText).font(.footnote).foregroundStyle(Thermocline.text2)
@@ -215,14 +223,14 @@ struct StatusWidgetView: View {
             }
             Spacer(minLength: 4)
             if let at = chat.lastActive, chat.state == .idle {
-                Text(at, style: .relative)
+                Text(WidgetStyle.ago(at, now: now))
                     .font(Thermocline.Font.mono(11, relativeTo: .caption2))
                     .foregroundStyle(Thermocline.text3)
-                    .multilineTextAlignment(.trailing)
-                    .frame(maxWidth: 70, alignment: .trailing)
+                    .lineLimit(1)
+                    .fixedSize()
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
     }
 

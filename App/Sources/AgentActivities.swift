@@ -240,14 +240,7 @@ final class AgentActivityCenter {
             error: chat.error, title: title(for: chat), session: chat.sessionId)
     }
 
-    /// The chat's title, else the inbox's, else its first message (what the inbox shows for an untitled chat).
-    private func title(for chat: ChatModel) -> String? {
-        if let title = chat.title, !title.isEmpty { return title }
-        if let app, let sid = chat.sessionId,
-           let summary = app.inboxes.values.lazy.flatMap(\.sessions).first(where: { $0.id == sid && $0.profile == chat.profile }),
-           let title = summary.title ?? summary.preview, !title.isEmpty { return title }
-        return chat.items.first { $0.kind == .user && !$0.text.isEmpty }?.text
-    }
+    private func title(for chat: ChatModel) -> String? { app.flatMap { chat.surfaceTitle(app: $0) } }
 
     private func isOnScreen(_ chat: ChatModel) -> Bool {
         guard UIApplication.shared.applicationState == .active, let here = chat.notificationDestination else { return false }
@@ -336,7 +329,7 @@ extension AppModel {
                 : chat.question != nil ? .question : chat.isRunning ? .working : .idle
             live[chat.profile + "/" + sid] = state
             if state != .idle {
-                liveChats.append(.init(profile: chat.profile, session: sid, title: AgentActivityMapper.chatTitle(chat.title),
+                liveChats.append(.init(profile: chat.profile, session: sid, title: AgentActivityMapper.chatTitle(chat.surfaceTitle(app: self)),
                                        bot: botName(chat.profile), lastActive: now, state: state))
             }
         }
@@ -366,6 +359,17 @@ extension AppModel {
         return WidgetSnapshot(gateway: gateway, gatewayName: name, checkedAt: lastHealthCheck, sample: DemoMode.isOn,
                               accent: HMTheme.thermoclineAccent.rawValue, defaultBot: first?.id, defaultBotName: first?.name,
                               chats: Array(chats.prefix(WidgetSnapshot.maxChats)), savedAt: now)
+    }
+}
+
+extension ChatModel {
+    /// The chat's title, else the inbox's, else its first message (what the inbox shows for an untitled chat).
+    func surfaceTitle(app: AppModel) -> String? {
+        if let title, !title.isEmpty { return title }
+        if let sid = sessionId,
+           let summary = app.inboxes.values.lazy.flatMap(\.sessions).first(where: { $0.id == sid && $0.profile == profile }),
+           let title = summary.title ?? summary.preview, !title.isEmpty { return title }
+        return items.first { $0.kind == .user && !$0.text.isEmpty }?.text
     }
 }
 
