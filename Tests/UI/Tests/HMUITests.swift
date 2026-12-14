@@ -159,6 +159,19 @@ final class HMUITests: XCTestCase {
 
     }
 
+    /// An approval that arrives while another sheet (here Model & Effort) covers the chat must not stay hidden:
+    /// the run waits on it, and nothing else on screen says so.
+    func testApprovalArrivingUnderAnotherSheetIsShown() {
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoLive", "1", "-HMDemoApprovalAfter", "14"])
+        XCTAssertTrue(app.buttons["Hermes is working"].waitForExistence(timeout: 20))
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let picker = app.navigationBars["Model & Effort"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Approve?"].waitForExistence(timeout: 30), "the approval reaches the screen")
+        app.buttons["Allow once"].tap()
+        waitUntil("approval was answered") { !app.navigationBars["Approve?"].exists }
+    }
+
     func testTapAtBottomKeepsNewReplyInEagerTail() {
         let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoLive", "1",
                           "-HMDemoLong", "70", "-HMDemoFinishAfter", "14"])
