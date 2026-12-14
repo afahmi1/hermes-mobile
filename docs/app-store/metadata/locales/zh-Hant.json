@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: AI代理遠端控制",
+ "subtitle": "Hermes Agent助理：隨時聊天",
+ "keywords": "大型語言模型,程式設計,自動化,終端機,自架,工作流程,伺服器,機器人,開發者,deploy,git,local,offline,control,approval,notification,swarm",
+ "promotionalText": "你的 AI 代理會在電腦上持續工作。在 iPhone 上查看每個步驟、核准動作並回答問題。不需帳號、不經雲端，只連接你自己的 Hermes Agent。",
+ "whatsNew": "更清楚的「狀態」畫面，電腦、閘道和排程工作一目瞭然。\n- 排程工作現在會顯示實際執行的模型。\n- Hermes 保護儀表板時，可使用密碼登入。\n- 還沒有聊天時，重新整理會明確告訴你。\n- 回覆串流傳入時，聊天紀錄會保留你的閱讀位置。",
+ "description": "Prometheus 是 Hermes Agent 的 iPhone App，Hermes Agent 是 Nous Research 推出的開源 AI 代理。在你的 Mac、Linux 或 Windows 電腦上開始任務，把手機收進口袋，代理一需要你，就能接續同一段對話。\n\n看著你的代理工作\n- 串流回覆，每個工具步驟、技能和指令都看得到\n- 核准或拒絕動作，引導目前這一輪，或把下一個指示排入佇列\n- 回覆完成、任務失敗或代理有問題時立即通知\n- 連線恢復後，聊天會自動跟上進度\n\n所有聊天，集中一處\n- 與 Hermes 桌面 App 顯示的聊天完全相同，涵蓋桌面、Telegram、終端機和排程工作\n- 搜尋、釘選和分支對話，也能排程稍後傳送訊息\n- 為每個聊天選擇模型、供應商和推理強度\n- 用「專案」整理工作，在 Add-ons 中管理技能和工具\n\n傳送真實內容\n- 從 iPhone 或分享表單分享照片、影片和文件\n- 在聊天中直接播放 GIF，並以全螢幕開啟影片\n\n從設計就重視隱私\n沒有 Prometheus 伺服器，也不需要帳號。App 透過你的 Tailscale 私人網路，與你電腦上的小型橋接程式通訊，所有聊天都保存在你本機的 Hermes 中。\n\n狀態一目瞭然\n查看電腦、閘道、機器人和排程工作是否正常，以及你離開時有哪些變化。\n\n先試試看\n在第一個畫面點一下 Explore a Sample，就能用內建的範例聊天體驗所有畫面，不需要電腦。若要連接你自己的代理，需在支援的電腦上安裝 Hermes Agent 和免費的 Prometheus 橋接程式。代理在電腦上執行，而不是在 iPhone 上。\n\nPrometheus 是開源專案。設定指南與說明：github.com/afahmi1/hermes-mobile"
+}
