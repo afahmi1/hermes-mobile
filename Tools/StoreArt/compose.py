@@ -9,8 +9,9 @@ from pathlib import Path
 
 from PIL import Image
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+ROOT = Path(__file__).resolve().parents[2]
+# Use the tracked case for manifest keys even when macOS accepts tools/StoreArt.
+HERE = ROOT / "Tools/StoreArt"
 OUT = ROOT / "docs/store"
 SRC = HERE / "sources"
 ICON = ROOT / "App/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
