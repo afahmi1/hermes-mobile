@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: Zdalny agent AI",
+ "subtitle": "Czat z Hermes Agent wszędzie",
+ "keywords": "asystent,kodowanie,automatyzacja,terminal,bot,zadania,serwer,powiadomienia,zgoda,modele",
+ "promotionalText": "Zostaw testy Hermesowi. Gdy poprosi o wysłanie zmian, przeczytaj polecenie na telefonie i zdecyduj, czy je zatwierdzić.",
+ "whatsNew": "Czytelniejszy ekran Status pokazuje komputer, bramę i zaplanowane zadania w jednym miejscu.\n- Zaplanowane zadania pokazują teraz model, na którym naprawdę działają.\n- Logowanie hasłem, gdy Hermes chroni swój panel.\n- Odświeżanie informuje, gdy nie ma jeszcze żadnych czatów.\n- Historia czatu zachowuje Twoje miejsce, gdy napływa odpowiedź.",
+ "description": "Prometheus pozwala sterować narzędziem Hermes Agent o otwartym kodzie źródłowym, które działa na Twoim komputerze. Zacznij zadanie przy biurku i kontynuuj tę samą rozmowę na telefonie.\n\nŚledź odpowiedź na żywo i sprawdzaj, z jakich narzędzi korzysta Hermes. Gdy poprosi o zgodę na wykonanie polecenia, przeczytaj je. Możesz zezwolić na nie raz, w całej rozmowie lub odmówić.\n\nPrzeszukuj rozmowy, wybieraj model dla każdej z nich i dołączaj zdjęcia lub pliki. W sekcji Status sprawdzisz, co jest w toku i które zaplanowane zadania wymagają uwagi.\n\nPrzed wysłaniem rozmowy Prometheus pokazuje, który dostawca AI ją otrzyma, i prosi o zgodę.\n\nStuknij „Explore a Sample”, aby wypróbować aplikację offline. Aby korzystać z własnego agenta, uruchom Hermes Agent i most Prometheus na komputerze i połącz oba urządzenia z tą samą siecią Tailscale."
+}

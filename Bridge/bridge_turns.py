@@ -770,6 +770,22 @@ _SSE_ENCODER = json.JSONEncoder(separators=(",", ":"))
 # (bridge_push.TURN_EVENTS: outcomes, approvals and Hermes's questions, which wait on the person too).
 PUSH_EVENTS = ("run.completed", "run.failed", "approval.request", "clarify.request")
 EVENT_HOOK = None
+# The hook reads bot names, chat titles and the device registry from disk. Turn.push runs on the turn loop,
+# which every chat's gateway work shares: a hook that blocked there once froze the loop right after
+# `run.completed`, so the turn never finished, every stop/queue/steer timed out, and phones kept following a
+# turn whose own history said it had ended. Hooks run here instead, one at a time so a chat's alerts stay in
+# order. A stuck hook now delays later notifications; it can never hold a turn open.
+_HOOKS = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="turn-hooks")
+
+
+def _run_hook(turn, name, fields):
+    hook = EVENT_HOOK
+    if hook is None:
+        return
+    try:
+        hook(turn, name, fields)
+    except Exception:
+        pass  # a push problem must never disturb the turn
 
 
 def _sse(event):
@@ -879,9 +895,9 @@ class Turn:
             self.cond.notify_all()
         if name in PUSH_EVENTS and EVENT_HOOK:
             try:
-                EVENT_HOOK(self, name, fields)
-            except Exception:
-                pass  # a push problem must never disturb the turn
+                _HOOKS.submit(_run_hook, self, name, dict(fields))
+            except RuntimeError:
+                pass  # interpreter shutting down: no more alerts, and the turn still ends
 
     def replay(self, offset, timeout=15, *, reset=False):
         """Return immutable frames, next offset, completion and whether this is a checkpoint."""
@@ -1004,8 +1020,16 @@ def _record_runtime(turn, usage):
         turn.served["reasoning_tokens"] = usage["reasoning"]
 
 
-def _settle(turn, pl):
-    """End the turn from a completion payload. An unknown outcome never confirms completion."""
+async def _cost_after(turn):
+    """The cost ledger once the reply is in. A SQLite read, so it runs off the turn loop every chat shares."""
+    if turn.ledger0 is None or not (COST_DELTA and COST_SUMMARY):
+        return None
+    return await asyncio.to_thread(_ledger, turn)
+
+
+def _settle(turn, pl, after=None):
+    """End the turn from a completion payload. An unknown outcome never confirms completion.
+    `after` is the cost ledger read by `_cost_after`; this runs on the turn loop and never touches the disk."""
     kind = _outcome(pl)
     outcome = str(pl.get("outcome") or "").lower()
     if kind == "cancelled":
@@ -1020,10 +1044,8 @@ def _settle(turn, pl):
         # Native admission receipts report the actual route at the top level.
         if pl.get("model"):
             _record_runtime(turn, {"model": pl["model"], "provider": pl.get("provider")})
-        if turn.ledger0 is not None and COST_DELTA and COST_SUMMARY:
-            after = _ledger(turn)
-            if after is not None:
-                turn.served["cost"] = COST_SUMMARY(COST_DELTA(turn.ledger0, after))
+        if turn.ledger0 is not None and after is not None and COST_DELTA and COST_SUMMARY:
+            turn.served["cost"] = COST_SUMMARY(COST_DELTA(turn.ledger0, after))
         turn.push("run.completed", output=pl.get("content") or pl.get("text") or "",
                   runtime=dict(turn.served), requested_model=turn.choice.get("model"), outcome=outcome or "completed")
     return kind
@@ -1057,7 +1079,7 @@ async def _recover_gap(c, turn, snapshot=None):
               "status": result.get("status") or "", "outcome": outcome or "unknown",
               "admission_id": receipt.get("admission_id") or result.get("admission_id")}
     await _capture(turn, merged, _outcome(merged))
-    _settle(turn, merged)
+    _settle(turn, merged, await _cost_after(turn))
     return True
 
 
@@ -1882,7 +1904,7 @@ async def _drive_connection(turn: Turn):
                         turn.push("steer.carried", submission_id=sid)
                     turn.unread_steers.clear()
                 await _capture(turn, {**pl, "admission_id": admission}, _outcome(pl))
-                _settle(turn, pl)
+                _settle(turn, pl, await _cost_after(turn))
                 return
             elif t in ("error", "turn.failed"):
                 turn.push("run.failed", error=pl.get("message") or pl.get("error") or "The turn failed.")

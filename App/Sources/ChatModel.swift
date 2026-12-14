@@ -240,6 +240,7 @@ final class ChatModel {
     // Late work must never borrow the new gateway's account, including after A → B → A.
     private var app: AppModel? { API.shared === api ? owner : nil }
     private var recovery = StreamRecovery()
+    @ObservationIgnored private var settledRuns = SettledRuns()
     private var confirmedPrimary = false
     private var outboxRevision = UUID()
     private var returningSend = false
@@ -708,8 +709,12 @@ final class ChatModel {
             guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
             if let cached {
                 stored = cached.messages
-                historyOffset = 100
+                historyOffset = cached.nextOffset ?? 100
                 hasOlder = cached.hasOlder
+                if let validator = cached.validator {
+                    lastPage = cached.messages
+                    timelineValidator = validator
+                }
                 items = transcriptWithReceipts()
                 cachedAt = cached.savedAt
                 isLoading = false
@@ -718,13 +723,14 @@ final class ChatModel {
         do {
             let page = try await api.timeline(profile: profile, session: sid, validator: lastPage == nil ? nil : timelineValidator)
             guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
-            cachedAt = nil
             let msgs = page.rows ?? lastPage ?? []
-            if page.rows != nil, lastPage != msgs, let key {
-                let date = Date()
-                Task { await InboxDisk.shared.saveTranscript(msgs, at: date, key: key, hasOlder: msgs.count == 100) }
-            }
-            if msgs != lastPage {
+            if page.rows != nil, msgs != lastPage || page.validator != timelineValidator {
+                let paging = HistoryPaging.first(count: msgs.count, hasMore: page.hasMore, nextOffset: page.nextOffset)
+                if let key {
+                    let date = Date()
+                    Task { await InboxDisk.shared.saveTranscript(msgs, at: date, key: key, hasOlder: paging.hasOlder,
+                                                                 nextOffset: paging.offset, validator: page.validator) }
+                }
                 let fresh = try await refreshedWindow(MessagesPage(data: msgs, hasMore: page.hasMore, nextOffset: page.nextOffset), session: sid)
                 guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
                 fillsScreen = stored.isEmpty
@@ -734,6 +740,8 @@ final class ChatModel {
                 lastPage = msgs
                 items = transcriptWithReceipts()
             }
+            if cachedAt != nil { fillsScreen = true }
+            cachedAt = nil
             timelineValidator = page.validator
             if !quiet { error = nil }
         } catch {
@@ -828,7 +836,7 @@ final class ChatModel {
     private func reattach() async {
         guard !isRunning, let sid = sessionId,
               let live = try? await api.liveTurns(),
-              let t = live.first(where: { $0.sessionId == sid && $0.profile == profile && !$0.done }),
+              let t = settledRuns.resumable(live, session: sid, profile: profile),
               !isRunning, sessionId == sid else { return }
         recovery = StreamRecovery()
         liveToolGroup = nil
@@ -1062,6 +1070,28 @@ final class ChatModel {
         if text.hasPrefix("[") { return "Background work finished" }
         let line = text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? "Background work finished"
         return line.count > 180 ? String(line.prefix(180)) : line
+    }
+
+    // MARK: AI data sharing
+
+    /// Who could receive what this chat sends next, named as Hermes names them: the provider the chat uses
+    /// now (its own locked or picked choice, else its bot's), a provider a pending switch moves it to, then the
+    /// bot's fallbacks. When in doubt, more are named, never fewer.
+    var aiRecipients: [AIRecipient] {
+        let bot = app?.bot(profile)
+        let primary = choice.provider ?? bot?.provider
+        let catalog = app?.catalogScope(profile).flatMap { app?.catalogStore.state($0).catalog }
+        return AIConsent.recipients(primary: primary, also: [pendingRuntime?.provider].compactMap { $0 },
+                                    fallbacks: bot?.fallbacks?.map(\.provider) ?? [], catalog: catalog)
+    }
+
+    /// App Review 5.1.1(i) and 5.1.2(i): nothing from a chat reaches an AI provider until the person has
+    /// allowed that provider by name. On a no, nothing is sent and the words stay where they were.
+    func allowAI() async -> Bool {
+        let recipients = aiRecipients
+        if await AIConsent.shared.request(recipients, sample: DemoMode.isOn) { return true }
+        error = AIConsent.notSentText(recipients)
+        return false
     }
 
     // MARK: runtime choice
@@ -1360,6 +1390,8 @@ final class ChatModel {
             error = "Reconnecting the previous send. Your next message is saved in the composer."
             return
         }
+        // Retries of a message already allowed and on its way are not asked again.
+        if !fromQueue { guard await allowAI() else { return } }
         let account = app?.inboxAccount
         // A queued message never came from the composer as it is now: leave the message box alone.
         let authoredText: String? = fromQueue ? nil : draft
@@ -1520,7 +1552,10 @@ final class ChatModel {
                     update(send.id) { $0.problem = problem.localizedDescription }
                     await persistOutgoing()
                 } else {
-                    Task { await reattach(); await pump() }
+                    // Busy or unreachable: follow a reply that may be running, and let the pump's backoff
+                    // (2 s up to 30 s) send this again. An immediate pump re-sent it in a tight loop while the
+                    // Mac kept answering "still working".
+                    Task { await reattach() }
                 }
                 return
             }
@@ -1675,6 +1710,7 @@ final class ChatModel {
         guard date > .now else { error = "Choose a future time."; return false }
         let text = combinedDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
+        guard await allowAI() else { return false }
         let authored = draft, pastes = pastedTexts
         let account = app?.inboxAccount
         let runtime = picked ? choice : .botDefault
@@ -1789,6 +1825,7 @@ final class ChatModel {
     /// clarify answer; whatever went through is shown as your message, whatever failed stays open.
     func answer(_ answers: [String: String]) async -> Bool {
         guard !answering else { return false }
+        guard await allowAI() else { return false }
         answering = true
         defer { answering = false }
         var sent: [(ClarifyRequest, String)] = []
@@ -1821,6 +1858,7 @@ final class ChatModel {
         flushDraft()
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return false }
+        guard await allowAI() else { return false }
         // Hermes is waiting on a question: what you send is the answer, as in any conversation.
         if question != nil, attachments.isEmpty, !text.isEmpty { return await answerQuestion(text) }
         var pick = mode == "queue" && picked ? choice : RuntimeChoice.botDefault
@@ -2030,7 +2068,7 @@ final class ChatModel {
         // The Mac may already be running something for this chat (this app was away when it started).
         // Follow that first; the queued message goes after it.
         if let sid = sessionId, let live = try? await api.liveTurns(),
-           live.contains(where: { $0.sessionId == sid && $0.profile == profile && !$0.done }) {
+           settledRuns.resumable(live, session: sid, profile: profile) != nil {
             await reattach()
             return
         }
@@ -2377,6 +2415,7 @@ final class ChatModel {
         historyOffset = fresh.offset
         hasOlder = fresh.hasOlder
         lastPage = rows
+        timelineValidator = nil
         items = transcriptWithReceipts()
         recovery.restore(checkpoint: seq, epoch: ev.replayEpoch)
         if let terminal = ev.raw["terminal"] as? [String: Any], let name = terminal["event"] as? String {
@@ -2672,6 +2711,9 @@ final class ChatModel {
             } catch { self.error = "Could not clear this phone’s receipt. The same submission is safe to check again." }
         }
         confirmedPrimary = false
+        // The run reached its outcome (or the Mac no longer has it). A dropped connection settles nothing:
+        // the reply may still be running, and the next reattach must find it.
+        if !gaveUp, let runId { settledRuns.settle(runId) }
         questions = []
         promoteQueuedReceipts()
         closeStreamingBubble()

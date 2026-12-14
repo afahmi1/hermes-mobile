@@ -28,6 +28,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import bridge_transcript as transcript
+import bridge_tiles
 
 # The bridge embeds Hermes libraries. A library import must never relaunch the
 # HTTP service under a different interpreter or update the host installation.
@@ -302,11 +303,9 @@ def bots():
         if pid in hidden:
             continue
         m, pv = (gmodel, gprov) if pid == "default" else model_default(profile_home(pid) / "config.yaml")
-        if pid == "default":
-            name, blurb = front, "The front door. Does the work or hands it to the right bot."
-        else:
-            nm, blurb = meta.get(pid, ("", ""))
-            name = nm or pid.replace("-", " ").replace("_", " ").title().replace("Captains", "Captain's")
+        name = _bot_name(pid, meta, front)
+        blurb = "The front door. Does the work or hands it to the right bot." if pid == "default" \
+            else meta.get(pid, ("", ""))[1]
         out.append({"id": pid, "name": name, "blurb": blurb, "model": m or gmodel, "provider": pv or gprov,
                     "reachable": bool(key_for(pid)), "served": pid in served,
                     "front": pid == "default", "managed": False,
@@ -474,8 +473,22 @@ def devices():
 STREAMS = bridge_devices.Streams(lambda ids: devices().permitted(ids))
 
 
+def _bot_name(pid, meta, front):
+    """The name a bot is shown under: the front door's own name, its fleet-list name, or its id made readable."""
+    if pid == "default":
+        return front
+    name = meta.get(pid, ("", ""))[0]
+    return name or pid.replace("-", " ").replace("_", " ").title().replace("Captains", "Captain's")
+
+
 def _bot_title(profile):
-    return next((b["name"] for b in bots() if b["id"] == profile), profile)
+    """A notification's bot name, the same as the bot list shows. Reads only the cached fleet list: building the
+    whole bot list (every profile's config, fallbacks and skill catalog) for one label is too slow for the push
+    path."""
+    if profile not in profile_ids() or profile in archived_live_bots():
+        return profile
+    meta, front = fleet_meta()
+    return _bot_name(profile, meta, front)
 
 
 def _homes():
@@ -2320,12 +2333,14 @@ def _session_body_rows(pid, session_id, *, all_pages):
         active = resume_target(db, session_id, path)
         offset = 0
         while True:
-            rows = db.get_messages(active, limit=1000, offset=offset, latest=True,
+            # Match the phone's first page for recent files. Keep large scans efficient for old ones.
+            limit = 100 if all_pages and offset == 0 else 1000
+            rows = db.get_messages(active, limit=limit, offset=offset, latest=True,
                                    include_compacted=True, include_ancestors=True)
-            for row in rows:
+            for row in (reversed(rows) if all_pages else rows):
                 shaped = APIServerAdapter._message_response(row)
                 yield shaped.get("role") or row.get("role") or "user", transcript.content_text(shaped.get("content"))
-            if not all_pages or len(rows) < 1000:
+            if not all_pages or len(rows) < limit:
                 return
             offset += len(rows)
 
@@ -2457,7 +2472,8 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
         if validator:
             self.send_header("ETag", validator)
-        vary = (["X-Hermes-Transcript", "Authorization"] if validator else []) + (
+        variant = "X-Hermes-Preview" if ctype.startswith("image/") else "X-Hermes-Transcript"
+        vary = ([variant, "Authorization"] if validator else []) + (
             ["Accept-Encoding"] if ctype.startswith(GZIP_TYPES) else [])
         if vary:
             self.send_header("Vary", ", ".join(vary))
@@ -3605,6 +3621,13 @@ class H(BaseHTTPRequestHandler):
                         found = transcript.file_for_digest(bodies, preview.group(3), roots, reply_roots)
                 if found is None:
                     return self.send(404, {"error": "That file is not in this chat."})
+                if preview and self.headers.get("X-Hermes-Preview") == "tile-v1" and not self.headers.get("Range"):
+                    tile = bridge_tiles.preview(found)
+                    if tile is not None:
+                        data, mime, tag = tile
+                        if self.headers.get("If-None-Match") == tag:
+                            return self.send(304, ctype=mime, validator=tag)
+                        return self.send(200, data, ctype=mime, validator=tag)
                 ctype = transcript._mime(found)
                 if ctype.startswith("text/") or found.suffix.lower() in (".svg", ".xml"):
                     ctype = "text/plain; charset=utf-8"  # the phone previews files, it never renders them as pages

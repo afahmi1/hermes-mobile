@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: AI-agent besturen",
+ "subtitle": "Hermes Agent chat, overal",
+ "keywords": "assistent,programmeren,automatisering,terminal,bot,taken,server,meldingen,toestemming,modellen",
+ "promotionalText": "Laat Hermes de tests uitvoeren. Wil Hermes de wijzigingen uploaden? Lees de opdracht op je telefoon en keur die goed of wijs die af.",
+ "whatsNew": "Een overzichtelijker Status-scherm toont je computer, gateway en geplande taken in één oogopslag.\n- Geplande taken tonen nu het model waarop ze echt draaien.\n- Log in met een wachtwoord als Hermes zijn dashboard beveiligt.\n- Vernieuwen meldt het nu als er nog geen chats zijn.\n- De chatgeschiedenis houdt je plek vast terwijl een antwoord binnenkomt.",
+ "description": "Met Prometheus bedien je Hermes Agent, de opensourceagent op je computer. Begin aan je bureau en ga op je telefoon verder in hetzelfde gesprek.\n\nLees het antwoord live mee en zie welke hulpmiddelen Hermes gebruikt. Vraagt Hermes toestemming voor een opdracht? Bekijk de opdracht en geef eenmalig of voor dit gesprek toestemming, of weiger.\n\nDoorzoek je gesprekken, kies voor elk gesprek een model en voeg foto’s of bestanden toe. In Status zie je wat er draait en welke geplande taken aandacht vragen.\n\nVoordat je een gesprek verstuurt, laat Prometheus zien welke AI-aanbieder het ontvangt en vraagt de app om je toestemming.\n\nTik op ‘Explore a Sample’ om de app offline te proberen. Start voor je eigen agent Hermes Agent en de Prometheus-bridge op je computer en verbind beide apparaten met hetzelfde Tailscale-netwerk."
+}

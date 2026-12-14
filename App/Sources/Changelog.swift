@@ -42,6 +42,13 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 92, items: [
+            WhatsNewItem(symbol: "hand.raised", text: "You approve each AI provider by name before chats go to it"),
+            WhatsNewItem(symbol: "lock.doc", text: "Settings › Privacy lists allowed AI providers; withdraw any time"),
+            .fix("Reopening chats and viewing photos uses less data"),
+            .fix("An approval shows even while another sheet is open"),
+            .fix("A stalled notification no longer freezes every chat"),
+        ]),
         WhatsNewRelease(build: 91, items: [
             .fix("Notifications keep arriving after a brief network drop"),
             .fix("Context breakdowns stay with their own chat and gateway"),

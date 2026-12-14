@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: Remote Agen AI",
+ "subtitle": "Chat Hermes Agent di mana saja",
+ "keywords": "asisten,pemrograman,otomatisasi,terminal,bot,tugas,server,notifikasi,persetujuan,model,berkas",
+ "promotionalText": "Biarkan Hermes menjalankan pengujian. Saat Hermes meminta izin untuk mengirim perubahan, baca perintah di ponsel lalu setujui atau tolak.",
+ "whatsNew": "Layar Status yang lebih jelas menampilkan komputer, gateway, dan tugas terjadwal Anda dalam sekilas.\n- Tugas terjadwal kini menampilkan model yang benar-benar dipakai.\n- Masuk dengan kata sandi saat Hermes melindungi dasbornya.\n- Segarkan kini memberi tahu jika belum ada chat.\n- Riwayat chat menjaga posisi Anda saat balasan sedang mengalir.",
+ "description": "Dengan Prometheus, Anda dapat mengendalikan Hermes Agent, agen sumber terbuka yang berjalan di komputer Anda. Mulai tugas di komputer dan lanjutkan percakapan yang sama di ponsel.\n\nIkuti balasan saat muncul dan lihat alat yang digunakan Hermes. Saat Hermes meminta izin menjalankan perintah, baca perintahnya. Anda bisa mengizinkannya sekali, selama percakapan ini, atau menolaknya.\n\nCari percakapan, pilih model untuk setiap percakapan, dan lampirkan foto atau berkas. Buka Status untuk melihat tugas yang berjalan dan tugas terjadwal yang perlu diperiksa.\n\nSebelum mengirim percakapan, Prometheus menampilkan nama penyedia AI yang akan menerimanya dan meminta izin Anda.\n\nKetuk Explore a Sample untuk mencoba aplikasi secara luring. Untuk menggunakan agen sendiri, jalankan Hermes Agent dan penghubung Prometheus di komputer, lalu sambungkan kedua perangkat ke jaringan Tailscale yang sama."
+}

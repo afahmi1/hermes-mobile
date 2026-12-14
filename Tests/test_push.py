@@ -1,5 +1,6 @@
 """APNs push: token storage, the push decision, payload and collapse id, ES256 JWT, and dead-token cleanup.
 No network: the HTTP/2 sender is replaced, and the signing key is a throwaway P-256 key made by openssl."""
+import asyncio
 import base64
 import hashlib
 import json
@@ -982,10 +983,41 @@ class TurnHook(unittest.TestCase):
         turn.push("clarify.request", request_id="q", question="Which branch?")
         turn.push("steer.picked_up", submission_id="x")
         turn.push("run.completed", output="done")
+        bridge_turns._HOOKS.submit(lambda: None).result(5)  # hooks run in order on their own thread
         self.assertEqual(["approval.request", "clarify.request", "run.completed"], seen)
         self.assertEqual(set(bridge_push.TURN_EVENTS), set(bridge_turns.PUSH_EVENTS))
         bridge_turns.EVENT_HOOK = lambda *a: 1 / 0
         turn.push("run.failed", error="x")  # must not raise
+        bridge_turns._HOOKS.submit(lambda: None).result(5)
+
+    def test_a_stalled_hook_cannot_hold_a_turn_open_or_freeze_the_turn_loop(self):
+        # Build 91 phone, build 89 bridge: the push hook blocked on the turn loop right after run.completed. The
+        # turn never finished, every stop/queue/steer on the loop timed out, and the phone kept re-following a turn
+        # whose own checkpoint said it had completed (several times a second, for hours).
+        release, entered = threading.Event(), threading.Event()
+
+        def stalled(turn, name, fields):
+            entered.set()
+            release.wait(30)
+
+        old = bridge_turns.EVENT_HOOK
+        bridge_turns.EVENT_HOOK = stalled
+        self.addCleanup(setattr, bridge_turns, "EVENT_HOOK", old)
+        self.addCleanup(release.set)
+        turn = bridge_turns.Turn("p", Path("."), "s-stall", "hi", {})
+
+        async def complete():
+            bridge_turns._settle(turn, {"outcome": "completed", "text": "done"})
+            turn.finish()
+
+        bridge_turns.run(complete(), timeout=3)
+        self.assertTrue(entered.wait(3), "the hook still runs")
+        self.assertTrue(turn.done, "the turn ends while its notification is still being prepared")
+        self.assertEqual("run.completed", turn.summary()["done"] and turn._terminal["event"])
+        # The loop every chat shares still answers while the hook is stuck.
+        self.assertIsNone(bridge_turns.run(asyncio.sleep(0), timeout=2))
+        release.set()
+        bridge_turns._HOOKS.submit(lambda: None).result(5)
 
     def test_sender_is_known_before_the_turn_runs(self):
         # The phone-turn marker names the sending phone, so the sender must be known before the turn can run.

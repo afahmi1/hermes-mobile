@@ -104,6 +104,11 @@ struct ChatScreen: View {
     /// Owned by the chat, not the working row: that row comes and goes with every status change, and a sheet
     /// it owned closed each time.
     @State private var showThinking = false
+    /// A recording, scan or pick is in progress. An approval waits for it to close instead of throwing it away,
+    /// then appears: the approval sheet's binding turns true at that moment, so it is presented.
+    private var capturing: Bool {
+        showCamera || showVoice || showScanner || showPicker || showFilePicker || chooseVideo
+    }
     @State private var keyboardUp = false
     @State private var toast: String?
     /// Which pin the bar shows; tapping the bar jumps to it, then moves to the next older pin (Telegram-style).
@@ -404,9 +409,20 @@ struct ChatScreen: View {
             ScheduleDateSheet { scheduleDraft(at: $0, atReset: false) }
         }
         .onChange(of: chat.approval?.id) { _, id in
-            if id != nil { showThinking = false }
+            // The run waits on the answer, and iOS shows one sheet at a time: an approval that arrived under
+            // another sheet was never shown. Close what only shows or picks something; the draft is kept.
+            if id != nil {
+                showThinking = false
+                showRuntime = false
+                showSendAt = false
+                showPins = false
+                showCommands = false
+                showFullComposer = false
+                previewedImage = nil
+                pathPreview = nil
+            }
         }
-        .sheet(isPresented: Binding(get: { showThinking || chat.approval != nil },
+        .sheet(isPresented: Binding(get: { showThinking || (chat.approval != nil && !capturing) },
                                     set: { if !$0 { showThinking = false } })) {
             if let req = chat.approval {
                 ApprovalSheet(req: req, busy: chat.answeringApproval, error: chat.approvalError) { answer in Task { await chat.answer(req, choice: answer) } }
@@ -3249,7 +3265,7 @@ private struct TranscriptImage: View {
                 if name.lowercased().hasSuffix(".gif") {
                     data = try await API.shared.chatGIF(profile: profile, session: session, digest: digest)
                 } else {
-                    data = try await API.shared.chatMedia(profile: profile, session: session, digest: digest)
+                    data = try await API.shared.chatThumbnail(profile: profile, session: session, digest: digest)
                 }
                 // A tile is at most 240 pt: decode for that, not a 48 MP original. Full screen fetches it sharp.
                 if let animation = GIFFrames(data),

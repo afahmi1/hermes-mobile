@@ -71,9 +71,22 @@ def credentials(home):
             else:
                 value = re.split(r"\s+#", raw, maxsplit=1)[0].rstrip()
             env[key] = value
-    return {key: env.get("HERMES_DASHBOARD_BASIC_AUTH_" + key.upper()) or
-            (auth[key] if isinstance(auth.get(key), str) else "")
-            for key in ("username", "password", "password_hash")}
+
+    def setting(key):
+        # Hermes's resolve_env_or_cfg: a blank env value is unset, and a YAML scalar of any type is its text
+        # (`password: 2468` loads as an int and still signs in to the dashboard).
+        configured = auth.get(key)
+        configured = "" if isinstance(configured, (dict, list)) else str(configured or "")
+        return env.get("HERMES_DASHBOARD_BASIC_AUTH_" + key.upper(), "").strip() or configured.strip()
+
+    username, password, password_hash = setting("username"), setting("password"), setting("password_hash")
+    # The one credential Hermes's dashboard checks: a plain password from the environment, else a hash from
+    # either place, else the config's plain password. The phone must accept exactly the same password.
+    if env.get("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "").strip():
+        password_hash = ""
+    elif password_hash:
+        password = ""
+    return {"username": username, "password": password, "password_hash": password_hash}
 
 
 def hash_parameters(encoded):

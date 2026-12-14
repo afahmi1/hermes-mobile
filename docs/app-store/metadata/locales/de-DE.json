@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: KI-Agent Steuerung",
+ "subtitle": "Hermes Agent Chat, überall",
+ "keywords": "assistent,programmieren,automatisierung,terminal,bot,aufgaben,server,freigabe,modelle,werkzeuge",
+ "promotionalText": "Lass Hermes die Tests ausführen. Wenn Hermes die Änderungen hochladen will, prüfst du den Befehl auf dem Handy und gibst ihn frei oder lehnst ihn ab.",
+ "whatsNew": "Ein übersichtlicherer Status-Bildschirm zeigt Computer, Gateway und geplante Jobs auf einen Blick.\n- Geplante Jobs zeigen jetzt das Modell, mit dem sie wirklich laufen.\n- Anmeldung per Passwort, wenn Hermes sein Dashboard schützt.\n- Aktualisieren sagt Bescheid, wenn es noch keine Chats gibt.\n- Der Chatverlauf hält deine Position, während eine Antwort eintrifft.",
+ "description": "Mit Prometheus steuerst du Hermes Agent, den Open-Source-Agenten auf deinem Rechner. Starte eine Aufgabe am Schreibtisch und setze denselben Chat auf dem Handy fort.\n\nLies die Antwort live mit und sieh, welche Werkzeuge Hermes nutzt. Fragt Hermes nach deiner Zustimmung, prüfe den Befehl. Du kannst ihn einmal oder für diesen Chat erlauben oder ihn ablehnen.\n\nDurchsuche deine Chats, wähle pro Chat ein Modell und hänge Fotos oder Dateien an. Unter Status siehst du, was gerade läuft und welche geplanten Aufgaben deine Aufmerksamkeit brauchen.\n\nVor dem Senden zeigt dir Prometheus, welcher KI-Anbieter den Chat erhält, und bittet dich um Erlaubnis.\n\nTippe auf „Explore a Sample“, um die App offline auszuprobieren. Für deinen eigenen Agenten starte Hermes Agent und die Prometheus-Bridge auf deinem Rechner und verbinde beide Geräte mit demselben Tailscale-Netzwerk."
+}

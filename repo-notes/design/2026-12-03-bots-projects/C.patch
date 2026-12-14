@@ -1,0 +1,19 @@
+diff --git a/App/Sources/Views/BotsView.swift b/App/Sources/Views/BotsView.swift
+index 9bcb213..26eeaa2 100644
+--- a/App/Sources/Views/BotsView.swift
++++ b/App/Sources/Views/BotsView.swift
+@@ -55,12 +55,8 @@ struct BotRow: View {
+                     }
+                 }
+                 if !bot.blurb.isEmpty { Text(bot.blurb).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(large ? 6 : 2) }
+-                Text("\(bot.model) · \(bot.provider)").font(HMDesign.data)
+-                    .foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(large ? 4 : 2)
+-                if !bot.skills.isEmpty {
+-                    Text(bot.skills.prefix(4).joined(separator: ", ") + (bot.skills.count > 4 ? " +\(bot.skills.count - 4)" : ""))
+-                        .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(large ? 4 : 1)
+-                }
++                Text([ModelName.short(bot.model).components(separatedBy: " · ").first ?? bot.model, ProviderUsageSection.displayName(bot.provider)].joined(separator: " · ")).font(HMDesign.data)
++                    .foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(large ? 4 : 1)
+                 if !bot.reachable {
+                     Label("No API key. Not reachable.", systemImage: "exclamationmark.triangle.fill")
+                         .font(HMDesign.metadata).hmProblem(HMDesign.text2)

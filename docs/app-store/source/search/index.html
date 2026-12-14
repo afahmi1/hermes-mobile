@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=2880, height=1920" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      /* Product page header, 21:9 at 3840x1646. On iPhone portrait the App Store
+         crops ~17.6% off each side, so everything that matters lives in the
+         centre safe band x 676..3164. Art may bleed past it. */
+      :root {
+        --ground: #0d0c0c;
+        --ink: #ebe7de;
+        --ink2: #b5aea5;
+        --lead: #5fa4b9;
+        --spark: #f4b21f;
+        --ember: #db562b;
+        --font-display: "Inter", sans-serif;
+        --font-mono: "JetBrains Mono", monospace;
+      }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 2880px; height: 1920px; overflow: hidden; background: var(--ground); }
+      #root { position: absolute; inset: 0; background: var(--ground); overflow: hidden; font-family: var(--font-display); }
+
+      #bloom { position: absolute; left: 300px; top: 640px; width: 1500px; height: 1280px;
+        background: radial-gradient(closest-side, rgba(219,86,43,0.16), rgba(219,86,43,0) 70%); }
+
+      #figure-wrap { mix-blend-mode: lighten; position: absolute; left: 380px; top: 910px; width: 800px; height: 800px; -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22%), linear-gradient(to top, transparent 0%, #000 24%); -webkit-mask-composite: source-in; mask-image: linear-gradient(to right, transparent 0%, #000 22%), linear-gradient(to top, transparent 0%, #000 24%); mask-composite: intersect; }
+      #figure { position: absolute; inset: 0; width: 100%; height: 100%; }
+      /* glow behind the flame in the icon (flame centre ~ (0.835, 0.30) of the art) */
+      #flameglow { position: absolute; left: 668px; top: 240px; width: 560px; height: 560px; margin: -280px 0 0 -280px;
+        border-radius: 50%; background: radial-gradient(closest-side, rgba(244,178,31,0.42), rgba(244,178,31,0) 72%); }
+
+      #headline { position: absolute; left: 660px; width: 1100px; top: 600px; text-align: left; color: var(--ink);
+        font-size: 122px; font-weight: 700; letter-spacing: -0.035em; line-height: 1; }
+      #headline em { font-style: normal; color: var(--spark); }
+
+      #ember { position: absolute; left: 0; top: 0; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%;
+        background: radial-gradient(closest-side, #fff4d6 0%, #f4b21f 45%, rgba(244,178,31,0) 100%); }
+
+      #phone { position: absolute; left: 1760px; top: 560px; width: 500px; height: 1086px; border-radius: 78px;
+        background: #1c1c1e; padding: 12px; box-shadow: 0 0 0 4px #3a3a3c, 0 0 120px rgba(95,164,185,0.18); }
+      #screen { position: relative; width: 100%; height: 100%; border-radius: 66px; overflow: hidden; background: #000; }
+      .shot { position: absolute; left: 0; top: 0; width: 100%; height: auto; }
+      #lit { position: absolute; inset: 0; border-radius: 66px; background: radial-gradient(closest-side, rgba(244,178,31,0.55), rgba(244,178,31,0)); }
+
+      #kicker { position: absolute; left: 664px; width: 1100px; top: 880px; text-align: left; color: var(--ink2);
+        font-family: var(--font-mono); font-size: 40px; letter-spacing: 0.12em; line-height: 1.5; text-transform: uppercase; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="12" data-width="2880" data-height="1920">
+      <div id="bloom" class="clip" data-start="0" data-duration="12" data-track-index="0"></div>
+
+      <div id="figure-layer" class="clip" data-start="0" data-duration="12" data-track-index="1">
+        <div id="figure-wrap">
+          <div id="flameglow"></div>
+          <img id="figure" src="assets/icon.png" alt="Prometheus carrying fire" />
+        </div>
+      </div>
+
+      <div id="phone-layer" class="clip" data-start="0" data-duration="12" data-track-index="2">
+        <div id="phone">
+          <div id="screen">
+            <img id="s1" class="shot" src="assets/01.png" alt="Live reply with tool steps" />
+            <img id="s2" class="shot" src="assets/02.png" alt="Approve a command" />
+            <img id="s3" class="shot" src="assets/03.png" alt="Chats" />
+            <div id="lit"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="ember-layer" class="clip" data-start="0" data-duration="12" data-track-index="3">
+        <div id="ember"></div>
+      </div>
+
+      <div id="copy" class="clip" data-start="0" data-duration="12" data-track-index="4">
+        <h1 id="headline">Your agent,<br /><em>in your pocket.</em></h1>
+        <div id="kicker" >Chats · approvals · live runs</div>
+      </div>
+    </div>
+
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      const D = 12;
+
+      // Seamless loop: frame 0 and frame 12s are identical (screen 1, no ember, glow at rest).
+      gsap.set(["#s2", "#s3"], { opacity: 0 });
+      gsap.set("#lit", { opacity: 0 });
+      gsap.set("#ember", { x: 1048, y: 1150, opacity: 0, scale: 0.6 });
+
+      // Flame breathes: 4 full cycles over 12 s so it loops cleanly.
+      tl.to("#flameglow", { scale: 1.14, opacity: 0.8, duration: 1.5, ease: "sine.inOut", yoyo: true, repeat: 7 }, 0);
+
+      // Ember leaves the hand and arcs into the phone (1.0 -> 2.3 s).
+      tl.to("#ember", { opacity: 1, scale: 1, duration: 0.25, ease: "power2.out" }, 1.0);
+      tl.to("#ember", { x: 2010, duration: 1.1, ease: "power1.inOut" }, 1.1);
+      tl.to("#ember", { y: 1010, duration: 0.55, ease: "power2.out" }, 1.1);
+      tl.to("#ember", { y: 1150, duration: 0.55, ease: "power2.in" }, 1.65);
+      tl.to("#ember", { scale: 2.4, opacity: 0, duration: 0.3, ease: "power2.out" }, 2.2);
+      tl.to("#lit", { opacity: 1, duration: 0.18, ease: "power2.out" }, 2.2);
+      tl.to("#lit", { opacity: 0, duration: 0.9, ease: "power2.out" }, 2.38);
+
+      // Screen 1: the live reply drifts up as it streams (2.3 -> 4.6).
+      tl.fromTo("#s1", { y: 0 }, { y: -50, duration: 2.3, ease: "sine.inOut" }, 2.3);
+
+      // Screen 2: approval sheet (4.6 -> 7.6).
+      tl.to("#s2", { opacity: 1, duration: 0.32, ease: "power2.out" }, 4.6);
+      tl.set("#s1", { y: 0 }, 5.0);
+
+      // Screen 3: chats list (7.6 -> 10.6).
+      tl.to("#s3", { opacity: 1, duration: 0.32, ease: "power2.out" }, 7.6);
+      tl.set("#s2", { opacity: 0 }, 8.0);
+      tl.fromTo("#s3", { y: 0 }, { y: -40, duration: 2.6, ease: "sine.inOut" }, 7.9);
+
+      // Back to screen 1 for the loop (10.8 -> 11.12), then rest.
+      tl.to("#s3", { opacity: 0, duration: 0.32, ease: "power2.in" }, 10.8);
+
+      tl.set({}, {}, D);
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>

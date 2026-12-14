@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: AI ügynök távolról",
+ "subtitle": "Hermes Agent chat bárhol",
+ "keywords": "asszisztens,programozás,automatizálás,terminál,bot,feladatok,szerver,értesítés,jóváhagyás,modellek",
+ "promotionalText": "Bízd a teszteket a Hermesre. Ha engedélyt kér a módosítások feltöltésére, olvasd el a parancsot a telefonodon, és hagyd jóvá vagy utasítsd el.",
+ "whatsNew": "Áttekinthetőbb Status képernyő mutatja a számítógépet, az átjárót és az ütemezett feladatokat egy pillantással.\n- Az ütemezett feladatok most azt a modellt mutatják, amelyen valóban futnak.\n- Bejelentkezés jelszóval, ha a Hermes védi az irányítópultját.\n- A frissítés jelzi, ha még nincsenek csevegések.\n- A csevegési előzmények megtartják a helyed, amíg érkezik a válasz.",
+ "description": "A Prometheusszal a számítógépeden futó, nyílt forráskódú Hermes Agentet vezérelheted. Kezdj el egy feladatot a gépeden, és folytasd ugyanazt a beszélgetést a telefonodon.\n\nKövesd élőben a választ, és nézd meg, milyen eszközöket használ a Hermes. Ha engedélyt kér egy parancs futtatására, olvasd el. Engedélyezheted egyszer vagy az egész beszélgetésre, de el is utasíthatod.\n\nKeress a beszélgetésekben, válassz mindegyikhez modellt, és csatolj fotókat vagy fájlokat. A Status lapon láthatod, mi fut éppen, és mely ütemezett feladatokra kell figyelned.\n\nKüldés előtt a Prometheus megmutatja, melyik MI-szolgáltató kapja meg a beszélgetést, és az engedélyedet kéri.\n\nAz „Explore a Sample” lehetőséggel offline is kipróbálhatod az appot. Saját használathoz indítsd el a gépeden a Hermes Agentet és a Prometheus hidat, majd csatlakoztasd mindkét eszközt ugyanahhoz a Tailscale-hálózathoz."
+}

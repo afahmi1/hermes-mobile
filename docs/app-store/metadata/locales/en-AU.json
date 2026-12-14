@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: AI Agent Remote",
+ "subtitle": "Chat to Hermes Agent anywhere",
+ "keywords": "llm,assistant,coding,automation,terminal,selfhosted,bot,workflow,cron,tools,server,alerts,approvals",
+ "promotionalText": "Step away while Hermes runs your tests. When it asks to push the changes, review the command on your mobile and approve or deny it.",
+ "whatsNew": "A clearer Status screen shows your computer, gateway and scheduled jobs at a glance.\n- Scheduled jobs now show the model they really run on.\n- Sign in with a password when Hermes protects its dashboard.\n- Refresh says so when there are no chats yet.\n- Chat history holds your place while a reply streams in.",
+ "description": "Prometheus is a remote for Hermes Agent, the open-source agent running on your computer. Start a task at your desk and pick up the same chat on your mobile.\n\nFollow replies in real time and see which tools Hermes uses. When Hermes asks to run a command, read it and decide whether to allow it once, allow it for this chat or deny it.\n\nSearch your chats, choose a model for each one and attach photos or files. Open Status to see what’s running and which scheduled jobs need attention.\n\nBefore a new AI provider receives your chat, Prometheus shows you the provider’s name and asks your permission.\n\nTap Explore a Sample to try the app offline. To use your own agent, run Hermes Agent and the Prometheus bridge on your computer and connect both devices to the same Tailscale network."
+}

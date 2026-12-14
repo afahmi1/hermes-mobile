@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: Ejen AI Jarak Jauh",
+ "subtitle": "Sembang dengan Hermes Agent",
+ "keywords": "pembantu,pengaturcaraan,automasi,terminal,bot,tugas,pelayan,pemberitahuan,kelulusan,model,fail",
+ "promotionalText": "Biarkan Hermes menjalankan ujian. Apabila Hermes meminta izin untuk menghantar perubahan, baca arahan pada telefon dan luluskan atau tolak.",
+ "whatsNew": "Skrin Status yang lebih jelas menunjukkan komputer, gateway dan kerja berjadual anda sepintas lalu.\n- Kerja berjadual kini menunjukkan model sebenar yang digunakannya.\n- Log masuk dengan kata laluan apabila Hermes melindungi papan pemukanya.\n- Muat semula kini memberitahu apabila belum ada sembang.\n- Sejarah sembang mengekalkan kedudukan anda semasa balasan sedang masuk.",
+ "description": "Dengan Prometheus, anda boleh mengawal Hermes Agent, ejen sumber terbuka yang berjalan pada komputer anda. Mulakan tugas di komputer dan sambung perbualan yang sama pada telefon.\n\nIkuti balasan secara langsung dan lihat alat yang digunakan oleh Hermes. Apabila Hermes meminta izin untuk menjalankan arahan, baca arahan itu. Anda boleh membenarkannya sekali sahaja, sepanjang perbualan ini atau menolaknya.\n\nCari perbualan, pilih model untuk setiap perbualan dan lampirkan foto atau fail. Buka Status untuk melihat tugas yang sedang berjalan dan tugas berjadual yang perlu disemak.\n\nSebelum menghantar perbualan, Prometheus memaparkan nama penyedia AI yang akan menerimanya dan meminta izin anda.\n\nKetik Explore a Sample untuk mencuba aplikasi di luar talian. Untuk menggunakan ejen sendiri, jalankan Hermes Agent dan penghubung Prometheus pada komputer dan sambungkan kedua-dua peranti ke rangkaian Tailscale yang sama."
+}

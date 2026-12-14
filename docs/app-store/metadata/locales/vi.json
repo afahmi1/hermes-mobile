@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: AI Agent từ xa",
+ "subtitle": "Trò chuyện với Hermes Agent",
+ "keywords": "mã,lệnh,tệp,ảnh,việc,lịch,quyền,duyệt,tin,nhắn,bot,server,terminal,cron,code,workflow,model",
+ "promotionalText": "Cứ để Hermes chạy kiểm thử. Khi Hermes xin phép đẩy các thay đổi lên kho mã, hãy đọc lệnh trên điện thoại rồi chấp thuận hoặc từ chối.",
+ "whatsNew": "Màn hình Trạng thái rõ ràng hơn cho bạn thấy ngay máy tính, gateway và các tác vụ đã lên lịch.\n- Tác vụ đã lên lịch giờ hiển thị đúng mô hình mà chúng thực sự chạy.\n- Đăng nhập bằng mật khẩu khi Hermes bảo vệ bảng điều khiển.\n- Làm mới sẽ báo cho bạn biết khi chưa có cuộc trò chuyện nào.\n- Lịch sử trò chuyện giữ nguyên vị trí của bạn khi câu trả lời đang được truyền về.",
+ "description": "Với Prometheus, bạn có thể điều khiển Hermes Agent, tác nhân mã nguồn mở chạy trên máy tính của mình. Hãy bắt đầu công việc trên máy tính rồi tiếp tục cuộc trò chuyện đó trên điện thoại.\n\nTheo dõi câu trả lời theo thời gian thực và xem Hermes đang dùng công cụ nào. Khi Hermes xin phép chạy lệnh, hãy đọc lệnh rồi chọn cho phép một lần, cho phép trong cuộc trò chuyện này hoặc từ chối.\n\nTìm lại các cuộc trò chuyện, chọn mô hình cho từng cuộc trò chuyện và đính kèm ảnh hoặc tệp. Mở Status để xem tác vụ đang chạy và tác vụ đã lên lịch cần chú ý.\n\nTrước khi gửi cuộc trò chuyện, Prometheus cho bạn biết nhà cung cấp AI nào sẽ nhận nội dung và xin phép bạn.\n\nNhấn Explore a Sample để dùng thử khi ngoại tuyến. Để dùng tác nhân của riêng bạn, hãy chạy Hermes Agent và cầu nối Prometheus trên máy tính rồi kết nối cả hai thiết bị với cùng một mạng Tailscale."
+}

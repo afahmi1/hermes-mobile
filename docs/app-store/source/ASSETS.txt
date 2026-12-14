@@ -1,0 +1,1 @@
+assets/ holds 01-04.png (store screenshots) and icon.png; copy them in before rendering.

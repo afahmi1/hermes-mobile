@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: Daljinski AI agent",
+ "subtitle": "Hermes Agent chat bilo gdje",
+ "keywords": "asistent,programiranje,automatizacija,terminal,bot,zadaci,poslužitelj,obavijesti,odobrenje,modeli",
+ "promotionalText": "Pustite Hermes da pokrene testove. Kad zatraži dopuštenje za slanje izmjena, pročitajte naredbu na telefonu pa je odobrite ili odbijte.",
+ "whatsNew": "Pregledniji zaslon Status prikazuje računalo, pristupnik i zakazane poslove na prvi pogled.\n- Zakazani poslovi sada prikazuju model na kojem stvarno rade.\n- Prijava lozinkom kada Hermes štiti svoju nadzornu ploču.\n- Osvježavanje sada javlja kada još nema razgovora.\n- Povijest razgovora čuva tvoje mjesto dok stiže odgovor.",
+ "description": "Uz Prometheus upravljate alatom Hermes Agent otvorenog koda koji radi na vašem računalu. Započnite zadatak za računalom i nastavite isti razgovor na telefonu.\n\nPratite odgovor uživo i pogledajte koje alate Hermes koristi. Kad zatraži dopuštenje za izvršavanje naredbe, pročitajte je. Možete je dopustiti jednom ili za cijeli razgovor, a možete je i odbiti.\n\nPretražujte razgovore, odaberite model za svaki razgovor i priložite fotografije ili datoteke. U odjeljku Status vidite što se izvodi i koje zakazane zadatke treba provjeriti.\n\nPrije slanja Prometheus prikazuje koji će pružatelj usluge umjetne inteligencije primiti razgovor i traži vaše dopuštenje.\n\nDodirnite „Explore a Sample” i isprobajte aplikaciju izvan mreže. Za vlastitog agenta pokrenite Hermes Agent i most Prometheus na računalu te povežite oba uređaja s istom mrežom Tailscale."
+}

@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: Vzdialený AI agent",
+ "subtitle": "Chat s Hermes Agent kdekoľvek",
+ "keywords": "asistent,programovanie,automatizácia,terminál,bot,úlohy,server,upozornenia,schválenie,modely",
+ "promotionalText": "Nechajte Hermes spustiť testy. Keď požiada o odoslanie zmien, prečítajte si príkaz na telefóne a schváľte ho alebo zamietnite.",
+ "whatsNew": "Prehľadnejšia obrazovka Status ukazuje počítač, bránu a naplánované úlohy na prvý pohľad.\n- Naplánované úlohy teraz ukazujú model, na ktorom naozaj bežia.\n- Prihlásenie heslom, keď Hermes chráni svoj panel.\n- Obnovenie teraz dá vedieť, keď ešte nemáte žiadne chaty.\n- História chatu drží vaše miesto, kým prichádza odpoveď.",
+ "description": "Cez aplikáciu Prometheus ovládate Hermes Agent, nástroj s otvoreným zdrojovým kódom, ktorý beží na vašom počítači. Začnite pri počítači a pokračujte v tej istej konverzácii na telefóne.\n\nSledujte odpoveď naživo a zistite, ktoré nástroje Hermes používa. Keď požiada o spustenie príkazu, prečítajte si ho. Môžete ho povoliť raz, pre celú konverzáciu alebo ho zamietnuť.\n\nPrehľadávajte konverzácie, pre každú vyberte model a prikladajte fotky či súbory. V časti Status uvidíte, čo práve beží a ktoré naplánované úlohy si vyžadujú pozornosť.\n\nPred odoslaním vám Prometheus ukáže, ktorý poskytovateľ AI dostane konverzáciu, a požiada vás o súhlas.\n\nKlepnutím na „Explore a Sample“ si aplikáciu vyskúšate offline. Ak chcete používať vlastného agenta, spustite na počítači Hermes Agent a most Prometheus a pripojte obe zariadenia k rovnakej sieti Tailscale."
+}

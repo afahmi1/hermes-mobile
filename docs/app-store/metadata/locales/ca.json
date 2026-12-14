@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: Agent d'IA remot",
+ "subtitle": "Xat amb Hermes Agent arreu",
+ "keywords": "assistent,codi,automatització,terminal,bot,tasques,servidor,avisos,permisos,models,fitxers",
+ "promotionalText": "Deixa que Hermes executi les proves. Quan et demani enviar els canvis, llegeix l’ordre al mòbil i decideix si l’autoritzes.",
+ "whatsNew": "Una pantalla Status més clara mostra d'un cop d'ull l'ordinador, la passarel·la i les tasques programades.\n- Les tasques programades ara mostren el model amb què s'executen realment.\n- Inicia sessió amb contrasenya quan Hermes protegeix el seu tauler.\n- Actualitzar ara t'avisa quan encara no hi ha xats.\n- L'historial del xat manté la teva posició mentre arriba una resposta.",
+ "description": "Amb Prometheus controles Hermes Agent, l’agent de codi obert que s’executa al teu ordinador. Comença una tasca a l’ordinador i reprèn la mateixa conversa al mòbil.\n\nSegueix la resposta en directe i mira quines eines fa servir Hermes. Si et demana executar una ordre, llegeix-la i tria si la permets un cop, per a tota la conversa o la rebutges.\n\nCerca converses, tria un model per a cadascuna i adjunta fotos o fitxers. A Status pots veure les tasques en curs i les programades que requereixen atenció.\n\nAbans de l’enviament, Prometheus et mostra quin proveïdor d’IA rebrà la conversa i et demana permís.\n\nToca «Explore a Sample» per provar l’app sense connexió. Per fer servir el teu agent, engega Hermes Agent i el pont de Prometheus a l’ordinador i connecta tots dos dispositius a la mateixa xarxa Tailscale."
+}

@@ -140,7 +140,7 @@ struct SignInView: View {
             }
             .alert("Where your messages go", isPresented: $askingConsent) {
                 Button("Agree and Continue") { consented = true; Task { await signIn() } }
-                Button("Cancel", role: .cancel) {}
+                Button("Don't Agree", role: .cancel) {}
             } message: {
                 Text(Legal.dataFlow)
             }
@@ -206,6 +206,10 @@ enum Legal {
     static let support = URL(string: "https://github.com/afahmi1/hermes-mobile/issues")!
 
     static let dataFlow = """
-    Messages, photos, files and voice text go to the Hermes gateway you choose. Depending on its settings, your gateway sends chat content and attachments to the model provider you configured. If you allow notifications and your gateway uses the hosted relay, your iPhone shares its push identifier with the relay to receive encrypted previews. Prometheus collects no analytics. You can sign out in Settings.
+    What is sent: your messages, the chat's history, and photos, videos, files and voice recordings you attach.
+
+    Who receives it: first your Hermes Agent on your own computer, then the outside AI provider Hermes is set to use (for example Anthropic, OpenAI, Google or OpenRouter), which processes it to write replies. Before a chat's first message goes to a provider, Prometheus names that provider and asks you again.
+
+    If you allow notifications and your gateway uses the hosted relay, your device's push identifier is shared with the relay to receive encrypted previews. Prometheus has no server that stores your chats and collects no analytics. You can withdraw permission in Settings > Privacy.
     """
 }

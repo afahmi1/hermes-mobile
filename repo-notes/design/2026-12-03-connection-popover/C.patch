@@ -1,0 +1,62 @@
+diff --git a/App/Sources/HermesMobileApp.swift b/App/Sources/HermesMobileApp.swift
+index 7370f29..1fc3dcc 100644
+--- a/App/Sources/HermesMobileApp.swift
++++ b/App/Sources/HermesMobileApp.swift
+@@ -324,6 +324,15 @@ struct ConnectionBadge: View {
+         return SavedGateways.displayName(url)
+     }
+ 
++    /// One spoken sentence for the battery: level, what it is doing, then health and cycles.
++    private func batterySpoken(_ battery: GatewayBattery) -> String {
++        var parts = ["Gateway battery, \(battery.percent) percent", battery.description]
++        if battery.lowPower { parts.append("Low Power Mode") }
++        if let health = battery.health { parts.append("Battery health \(health)%") }
++        if let cycles = battery.cycles { parts.append("\(cycles) cycles") }
++        return parts.joined(separator: ", ")
++    }
++
+     private func named(_ label: String) -> String {
+         hostName.isEmpty ? label : "\(hostName) · \(label)"
+     }
+@@ -377,23 +386,28 @@ struct ConnectionBadge: View {
+         .accessibilityLabel("Hermes connection, " + state.label)
+         .popover(isPresented: $detail) {
+             VStack(alignment: .leading, spacing: 8) {
+-                Text(state.label).font(.headline)
+-                Text(API.shared.baseURL?.absoluteString ?? "Hermes gateway").textSelection(.enabled).font(.footnote).foregroundStyle(HMDesign.text2)
+-                if let battery {
+-                    VStack(alignment: .leading, spacing: 3) {
++                HStack(alignment: .firstTextBaseline, spacing: 8) {
++                    Circle().fill(state.color).frame(width: 8, height: 8).accessibilityHidden(true)
++                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
++                    Text(state.label).font(.headline)
++                    Spacer(minLength: 12)
++                    if let battery {
+                         Label("\(battery.percent)%", systemImage: battery.symbol)
+-                            .font(.headline)
+-                            .foregroundStyle(battery.warning ? HMDesign.warning : Color.primary)
+-                            .accessibilityLabel("Gateway battery, \(battery.percent) percent")
+-                        Text(battery.description)
+-                        if battery.lowPower { Text("Low Power Mode") }
+-                        if let health = battery.health { Text("Battery health \(health)%").font(.caption) }
+-                        if let cycles = battery.cycles { Text("\(cycles) cycles").font(.caption) }
++                            .font(HMType.data.weight(.medium))
++                            .foregroundStyle(battery.warning ? HMDesign.danger : HMDesign.ink)
++                            .accessibilityLabel(batterySpoken(battery))
+                     }
+-                    .accessibilityElement(children: .combine)
+                 }
++                if let battery {
++                    let facts = [battery.description, battery.lowPower ? "Low Power Mode" : nil,
++                                 battery.health.map { "health \($0)%" }].compactMap { $0 }
++                    Text(facts.joined(separator: " · ")).foregroundStyle(battery.warning ? HMDesign.warningText : HMDesign.ink)
++                        .accessibilityHidden(true)
++                }
++                Text(API.shared.baseURL?.absoluteString ?? "Hermes gateway").textSelection(.enabled).font(HMType.meta).foregroundStyle(HMDesign.text2)
++                    .lineLimit(1).truncationMode(.middle)
+                 if let at = app.lastHealthCheck {
+-                    Text("Last response \(at, style: .relative) ago").font(.caption).foregroundStyle(HMDesign.text2)
++                    Text("Last response \(at, style: .relative) ago").font(.caption).foregroundStyle(HMDesign.text3)
+                 }
+                 if !app.checkedConnection {
+                     Text("Checking the bridge and gateway.")

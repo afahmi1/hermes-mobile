@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: AI-agentti etänä",
+ "subtitle": "Hermes Agent -chat kaikkialla",
+ "keywords": "avustaja,ohjelmointi,automaatio,pääte,botti,tehtävät,palvelin,ilmoitukset,hyväksyntä,mallit",
+ "promotionalText": "Anna Hermesin ajaa testit. Kun se pyytää lupaa lähettää muutokset, tarkista komento puhelimella ja hyväksy tai hylkää se.",
+ "whatsNew": "Selkeämpi Status-näkymä näyttää tietokoneesi, yhdyskäytävän ja ajastetut tehtävät yhdellä silmäyksellä.\n- Ajastetut tehtävät näyttävät nyt mallin, jolla ne oikeasti ajetaan.\n- Kirjaudu salasanalla, kun Hermes suojaa hallintapaneelinsa.\n- Päivitys kertoo nyt, jos keskusteluja ei vielä ole.\n- Keskusteluhistoria pitää paikkasi, kun vastaus saapuu.",
+ "description": "Prometheus-sovelluksella ohjaat tietokoneellasi toimivaa avoimen lähdekoodin Hermes Agentia. Aloita tehtävä työpöydän ääressä ja jatka samaa keskustelua puhelimella.\n\nSeuraa vastausta reaaliajassa ja katso, mitä työkaluja Hermes käyttää. Kun Hermes pyytää lupaa suorittaa komennon, lue se ja salli se kerran tai koko keskustelun ajaksi tai hylkää se.\n\nHae keskusteluja, valitse malli keskustelukohtaisesti ja liitä kuvia tai tiedostoja. Status-näkymästä näet käynnissä olevat työt ja huomiota vaativat ajastetut tehtävät.\n\nEnnen lähetystä Prometheus näyttää, mikä tekoälypalvelu vastaanottaa keskustelun, ja pyytää lupaasi.\n\nKokeile sovellusta ilman verkkoyhteyttä napauttamalla Explore a Sample. Jos haluat käyttää omaa agenttiasi, käynnistä tietokoneella Hermes Agent ja Prometheus-silta. Liitä molemmat laitteet samaan Tailscale-verkkoon."
+}

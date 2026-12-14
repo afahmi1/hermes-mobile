@@ -58,6 +58,8 @@ struct HermesMobileApp: App {
 
     init() {
         HMTheme.applyChrome()
+        // Sends ask before chat content reaches a named AI provider; without this nothing can be sent.
+        MainActor.assumeIsolated { AIConsentPresenter.install() }
         // Upload copies a month old (sent long ago, or a draft abandoned) are removed in the background. Files a
         // draft or an unsent message still needs are kept however old; if either list can't be read, nothing goes.
         Task { @MainActor in

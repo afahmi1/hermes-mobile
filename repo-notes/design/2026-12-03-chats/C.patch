@@ -1,0 +1,57 @@
+diff --git a/App/Sources/Views/ChatListView.swift b/App/Sources/Views/ChatListView.swift
+index 6b403d7..9a9b028 100644
+--- a/App/Sources/Views/ChatListView.swift
++++ b/App/Sources/Views/ChatListView.swift
+@@ -846,6 +846,13 @@ struct SessionRow: View {
+     private var large: Bool { typeSize.isAccessibilitySize }
+     private var isWorking: Bool { if case .working = activity { true } else { false } }
+ 
++    private var pinSpoken: String {
++        var parts: [String] = []
++        if session.pinned == true && !pinnedBySection { parts.append("Pinned") }
++        if session.pinnedMessages > 0 { parts.append(session.pinnedMessages == 1 ? "1 pinned message" : "\(session.pinnedMessages) pinned messages") }
++        return parts.joined(separator: ", ")
++    }
++
+     private var metadata: [String] {
+         var parts: [String] = []
+         if showBot { parts.append(botName) }
+@@ -889,22 +896,25 @@ struct SessionRow: View {
+                     Text(p).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(large ? 4 : 2)
+                 }
+                 // One wrapping line, so a long bot or model name never squeezes the title or the pin state.
+-                Text(metadata.joined(separator: " · "))
+-                    .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2)
+-                    .lineLimit(large ? 4 : 2).truncationMode(.middle)
+-                    .accessibilityLabel(spokenMetadata)
+-                if session.pinned == true || session.pinnedMessages > 0 {
+-                    let pins = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
+-                    pins {
+-                        if session.pinned == true {
+-                            Label("Pinned", icon: .pinFilled, relativeTo: .footnote)
+-                        }
+-                        if session.pinnedMessages > 0 {
+-                            Label(session.pinnedMessages == 1 ? "1 pinned message" : "\(session.pinnedMessages) pinned messages", icon: .pin, relativeTo: .footnote)
++                HStack(alignment: .firstTextBaseline, spacing: HMDesign.small) {
++                    Text(metadata.joined(separator: " · "))
++                        .lineLimit(large ? 4 : 2).truncationMode(.middle)
++                        .accessibilityLabel(spokenMetadata)
++                    if (session.pinned == true && !pinnedBySection) || session.pinnedMessages > 0 {
++                        HStack(spacing: 3) {
++                            if session.pinned == true && !pinnedBySection { PIcon(.pinFilled, relativeTo: .footnote) }
++                            if session.pinnedMessages > 0 {
++                                PIcon(.pin, relativeTo: .footnote)
++                                Text("\(session.pinnedMessages)").monospacedDigit()
++                            }
+                         }
++                        .foregroundStyle(HMDesign.text2)
++                        .fixedSize()
++                        .accessibilityElement(children: .ignore)
++                        .accessibilityLabel(pinSpoken)
+                     }
+-                    .font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
+                 }
++                .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2)
+             }
+         }
+         .padding(.vertical, 2)

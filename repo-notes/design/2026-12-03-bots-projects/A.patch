@@ -1,0 +1,13 @@
+diff --git a/App/Sources/Views/BotsView.swift b/App/Sources/Views/BotsView.swift
+index 9bcb213..b7c9a3d 100644
+--- a/App/Sources/Views/BotsView.swift
++++ b/App/Sources/Views/BotsView.swift
+@@ -55,7 +55,7 @@ struct BotRow: View {
+                     }
+                 }
+                 if !bot.blurb.isEmpty { Text(bot.blurb).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(large ? 6 : 2) }
+-                Text("\(bot.model) · \(bot.provider)").font(HMDesign.data)
++                Text([ModelName.short(bot.model).components(separatedBy: " · ").first ?? bot.model, ProviderUsageSection.displayName(bot.provider)].joined(separator: " · ")).font(HMDesign.data)
+                     .foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(large ? 4 : 2)
+                 if !bot.skills.isEmpty {
+                     Text(bot.skills.prefix(4).joined(separator: ", ") + (bot.skills.count > 4 ? " +\(bot.skills.count - 4)" : ""))

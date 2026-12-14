@@ -1,0 +1,69 @@
+diff --git a/App/Sources/HermesMobileApp.swift b/App/Sources/HermesMobileApp.swift
+index 7370f29..0b46829 100644
+--- a/App/Sources/HermesMobileApp.swift
++++ b/App/Sources/HermesMobileApp.swift
+@@ -324,6 +324,15 @@ struct ConnectionBadge: View {
+         return SavedGateways.displayName(url)
+     }
+ 
++    /// One spoken sentence for the battery: level, what it is doing, then health and cycles.
++    private func batterySpoken(_ battery: GatewayBattery) -> String {
++        var parts = ["Gateway battery, \(battery.percent) percent", battery.description]
++        if battery.lowPower { parts.append("Low Power Mode") }
++        if let health = battery.health { parts.append("Battery health \(health)%") }
++        if let cycles = battery.cycles { parts.append("\(cycles) cycles") }
++        return parts.joined(separator: ", ")
++    }
++
+     private func named(_ label: String) -> String {
+         hostName.isEmpty ? label : "\(hostName) · \(label)"
+     }
+@@ -377,20 +386,36 @@ struct ConnectionBadge: View {
+         .accessibilityLabel("Hermes connection, " + state.label)
+         .popover(isPresented: $detail) {
+             VStack(alignment: .leading, spacing: 8) {
+-                Text(state.label).font(.headline)
+-                Text(API.shared.baseURL?.absoluteString ?? "Hermes gateway").textSelection(.enabled).font(.footnote).foregroundStyle(HMDesign.text2)
++                HStack(spacing: 8) {
++                    Circle().fill(state.color).frame(width: 8, height: 8).accessibilityHidden(true)
++                    Text(state.label).font(.headline)
++                }
++                Text(API.shared.baseURL?.absoluteString ?? "Hermes gateway").textSelection(.enabled).font(HMType.meta).foregroundStyle(HMDesign.text2)
++                    .lineLimit(1).truncationMode(.middle)
+                 if let battery {
+-                    VStack(alignment: .leading, spacing: 3) {
+-                        Label("\(battery.percent)%", systemImage: battery.symbol)
+-                            .font(.headline)
+-                            .foregroundStyle(battery.warning ? HMDesign.warning : Color.primary)
+-                            .accessibilityLabel("Gateway battery, \(battery.percent) percent")
+-                        Text(battery.description)
+-                        if battery.lowPower { Text("Low Power Mode") }
+-                        if let health = battery.health { Text("Battery health \(health)%").font(.caption) }
+-                        if let cycles = battery.cycles { Text("\(cycles) cycles").font(.caption) }
++                    let fill = battery.warning ? HMDesign.danger : HMDesign.accent
++                    VStack(alignment: .leading, spacing: 8) {
++                        HStack(alignment: .firstTextBaseline) {
++                            Text("\(battery.percent)%").font(HMType.mono(.title2, weight: .medium)).foregroundStyle(HMDesign.ink)
++                            Spacer(minLength: 12)
++                            Text(battery.description + (battery.lowPower ? " · Low Power" : ""))
++                                .font(.footnote).foregroundStyle(battery.warning ? HMDesign.warningText : HMDesign.text2)
++                                .multilineTextAlignment(.trailing)
++                        }
++                        GeometryReader { geo in
++                            ZStack(alignment: .leading) {
++                                Capsule().fill(HMDesign.separator)
++                                Capsule().fill(fill).frame(width: max(4, geo.size.width * CGFloat(battery.percent) / 100))
++                            }
++                        }
++                        .frame(height: 4)
++                        let facts = [battery.health.map { "Health \($0)%" }, battery.cycles.map { "\($0) cycles" }].compactMap { $0 }
++                        if !facts.isEmpty { Text(facts.joined(separator: " · ")).hmLabel() }
+                     }
+-                    .accessibilityElement(children: .combine)
++                    .padding(12)
++                    .background(HMDesign.card.opacity(0.7), in: RoundedRectangle(cornerRadius: HMDesign.panelRadius, style: .continuous))
++                    .accessibilityElement(children: .ignore)
++                    .accessibilityLabel(batterySpoken(battery))
+                 }
+                 if let at = app.lastHealthCheck {
+                     Text("Last response \(at, style: .relative) ago").font(.caption).foregroundStyle(HMDesign.text2)

@@ -44,6 +44,29 @@ struct StreamRecovery {
 }
 
 
+/// Runs a chat has watched reach their outcome (completed, failed, stopped, or gone from the Mac).
+/// The bridge's live list and a turn's own event history can disagree: a bridge whose turn worker stalls
+/// after recording `run.completed` keeps listing that turn as running. Following it again replays the same
+/// outcome, which ends the run, which reloads, which follows it again: the chat flips between replying and
+/// idle several times a second. A run this chat has settled is never followed again.
+struct SettledRuns {
+    static let limit = 64
+    private var ids: [String] = []
+
+    func contains(_ run: String) -> Bool { ids.contains(run) }
+
+    mutating func settle(_ run: String) {
+        guard !ids.contains(run) else { return }
+        ids.append(run)
+        if ids.count > Self.limit { ids.removeFirst(ids.count - Self.limit) }
+    }
+
+    /// The live turn this chat should follow, if any: running, in this chat, and not already settled here.
+    func resumable(_ turns: [LiveTurn], session: String, profile: String) -> LiveTurn? {
+        turns.first { $0.sessionId == session && $0.profile == profile && !$0.done && !contains($0.turnId) }
+    }
+}
+
 struct StreamRouteChanged: Error {}
 
 /// A path change tells an active reader when to retry. Gateway health still comes from the

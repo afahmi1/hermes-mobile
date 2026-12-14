@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: Agente IA Remoto",
+ "subtitle": "Chat Hermes Agent ovunque",
+ "keywords": "assistente,codice,automazione,terminale,bot,attività,server,avvisi,permessi,modelli,strumenti",
+ "promotionalText": "Lascia che Hermes esegua i test. Quando ti chiede di inviare le modifiche, leggi il comando sul telefono e decidi se autorizzarlo.",
+ "whatsNew": "Una schermata Status più chiara mostra computer, gateway e attività pianificate a colpo d'occhio.\n- Le attività pianificate ora mostrano il modello su cui girano davvero.\n- Accedi con una password quando Hermes protegge la sua dashboard.\n- L'aggiornamento ora lo dice quando non ci sono ancora chat.\n- La cronologia della chat mantiene la tua posizione mentre arriva una risposta.",
+ "description": "Con Prometheus controlli Hermes Agent, l’agente open source in esecuzione sul tuo computer. Inizia un’attività alla scrivania e riprendi la stessa conversazione sul telefono.\n\nSegui la risposta in tempo reale e scopri quali strumenti usa Hermes. Se ti chiede di eseguire un comando, leggilo e scegli se autorizzarlo una volta, per tutta la conversazione o rifiutarlo.\n\nCerca tra le conversazioni, scegli un modello per ciascuna e allega foto o file. In Status trovi le attività in corso e quelle programmate che richiedono attenzione.\n\nPrima dell’invio, Prometheus ti mostra quale fornitore di IA riceverà la conversazione e ti chiede il permesso.\n\nTocca «Explore a Sample» per provare l’app offline. Per usare il tuo agente, avvia Hermes Agent e il bridge di Prometheus sul computer e collega entrambi i dispositivi alla stessa rete Tailscale."
+}

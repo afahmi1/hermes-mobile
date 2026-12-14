@@ -1,0 +1,86 @@
+diff --git a/App/Sources/Views/BotsView.swift b/App/Sources/Views/BotsView.swift
+index 1fdeba9..bf53e82 100644
+--- a/App/Sources/Views/BotsView.swift
++++ b/App/Sources/Views/BotsView.swift
+@@ -35,9 +35,12 @@ struct BotsView: View {
+ 
+ struct BotRow: View {
+     let bot: Bot
++    @Environment(\.dynamicTypeSize) private var typeSize
+     var body: some View {
++        let large = typeSize.isAccessibilitySize
+         HStack(alignment: .top, spacing: HMDesign.medium) {
+-            BotAvatar(id: bot.id, name: bot.name, size: 44)
++            // Like the inbox, the picture steps aside at accessibility sizes so the words keep the width.
++            if !large { BotAvatar(id: bot.id, name: bot.name, size: 44) }
+             VStack(alignment: .leading, spacing: HMDesign.micro) {
+                 AdaptiveTitleRow {
+                     Text(bot.name).font(HMDesign.rowTitle)
+@@ -51,13 +54,10 @@ struct BotRow: View {
+                         }
+                     }
+                 }
+-                if !bot.blurb.isEmpty { Text(bot.blurb).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(2) }
+-                Text("\(bot.model) · \(bot.provider)").font(HMDesign.data)
+-                    .foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(2)
+-                if !bot.skills.isEmpty {
+-                    Text(bot.skills.prefix(4).joined(separator: ", ") + (bot.skills.count > 4 ? " +\(bot.skills.count - 4)" : ""))
+-                        .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(1)
+-                }
++                if !bot.blurb.isEmpty { Text(bot.blurb).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(large ? 6 : 2) }
++                Text(([[ModelName.short(bot.model).components(separatedBy: " · ").first ?? bot.model, ProviderUsageSection.displayName(bot.provider)].joined(separator: " · ")] + (bot.skills.isEmpty ? [] : [bot.skills.count == 1 ? "1 skill" : "\(bot.skills.count) skills"]))
++                    .joined(separator: " · ")).font(HMDesign.data)
++                    .foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(large ? 4 : 2)
+                 if !bot.reachable {
+                     Label("No API key. Not reachable.", systemImage: "exclamationmark.triangle.fill")
+                         .font(HMDesign.metadata).hmProblem(HMDesign.text2)
+diff --git a/App/Sources/Views/ProjectsView.swift b/App/Sources/Views/ProjectsView.swift
+index 284dbf0..2c3a51f 100644
+--- a/App/Sources/Views/ProjectsView.swift
++++ b/App/Sources/Views/ProjectsView.swift
+@@ -189,6 +189,7 @@ struct ProjectRow: View {
+     let bots: [Bot]
+     /// Hermes grew this project since he last opened it (Build 59).
+     var updated = false
++    @Environment(\.dynamicTypeSize) private var typeSize
+ 
+     /// One marker at most: a new suggestion first, then news, then where it came from.
+     private var badge: (text: String, symbol: String)? {
+@@ -199,19 +200,24 @@ struct ProjectRow: View {
+     }
+ 
+     var body: some View {
++        let large = typeSize.isAccessibilitySize
++        // At accessibility sizes the marker goes under the title instead of being cut to "Spot…" beside it.
++        let head = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
+         VStack(alignment: .leading, spacing: HMDesign.micro) {
+-            HStack(spacing: HMDesign.small) {
++            head {
+                 Text(project.title).font(HMDesign.rowTitle)
+                 if let badge {
+-                    Label { Text(badge.text) } icon: { HMIcon(badge.symbol, relativeTo: .footnote) }
++                    // Words only at accessibility sizes, so a wrapped marker reads as one block under the title.
++                    Label { Text(badge.text) } icon: { if !large { HMIcon(badge.symbol, relativeTo: .footnote) } }
+                         .font(HMDesign.data.weight(.semibold))
+                         .foregroundStyle(HMDesign.accent)
+-                        .lineLimit(1)
++                        .lineLimit(large ? 2 : 1)
++                        .fixedSize(horizontal: false, vertical: true)
+                         .accessibilityLabel(badge.text)
+                 }
+             }
+             if let summary = project.summary, !summary.isEmpty {
+-                Text(summary).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(2)
++                Text(summary).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(large ? 6 : 2)
+             }
+             if let hermes = project.hermes {
+                 Label(hermes.line, icon: .folder, relativeTo: .footnote)
+@@ -221,6 +227,8 @@ struct ProjectRow: View {
+                     .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(2)
+             }
+         }
++        // The List sizes rows from an estimate; at large text that estimate clipped the summary's last line.
++        .fixedSize(horizontal: false, vertical: true)
+         .padding(.vertical, HMDesign.micro)
+         .accessibilityElement(children: .combine)
+     }

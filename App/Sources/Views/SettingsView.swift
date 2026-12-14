@@ -45,9 +45,9 @@ struct SettingsView: View {
                 // Where this phone is connected, as one card. Other gateways live one tap in.
                 Section {
                     Button("What's new") { showWhatsNew = true }
-                    Link("Privacy Policy", destination: Legal.privacy)
                     Link("Help and Feedback", destination: Legal.support)
                 }.hmRows()
+                AIPrivacySection()
                 if !DemoMode.isOn {
                     Section {
                         NavigationLink {

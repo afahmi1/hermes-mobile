@@ -1,0 +1,13 @@
+diff --git a/App/Sources/Views/StatusView.swift b/App/Sources/Views/StatusView.swift
+index 369991f..a9c5d8a 100644
+--- a/App/Sources/Views/StatusView.swift
++++ b/App/Sources/Views/StatusView.swift
+@@ -254,6 +254,8 @@ struct StatusView: View {
+             }
+             }
+         }
++        .listRowBackground(HMTheme.isThermocline ? Color.clear : nil)
++        .listRowSeparatorTint(HMTheme.isThermocline ? Thermocline.line : nil)
+     }
+ 
+     @ViewBuilder private func legacySummary(_ p: JV) -> some View {

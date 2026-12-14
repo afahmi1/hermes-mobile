@@ -3,6 +3,7 @@ import UIKit
 #endif
 import SQLite3
 import CryptoKit
+import Compression
 import Foundation
 
 /// Protected first-page snapshots, isolated by server and login. Pagination and
@@ -17,6 +18,38 @@ struct TranscriptSnapshot: Codable {
     let messages: [StoredMessage]
     let savedAt: Date
     let hasOlder: Bool
+    var nextOffset: Int?
+    var validator: String?
+
+    static let limit = 1024 * 1024
+    private static let header = Data("HML1".utf8)
+
+    // Keep small and legacy JSON pages readable. Limit expansion even for a damaged cache file.
+    static func packed(_ json: Data) -> Data {
+        guard json.count >= 4096,
+              let compressed = try? (json as NSData).compressed(using: .lzfse) as Data,
+              compressed.count + header.count < json.count else { return json }
+        return header + compressed
+    }
+
+    static func unpack(_ data: Data) -> TranscriptSnapshot? {
+        guard data.count <= limit else { return nil }
+        var json = data
+        if data.starts(with: header) {
+            guard data.count > header.count else { return nil }
+            json = Data(count: limit + 1)
+            let size = json.withUnsafeMutableBytes { dst in
+                data.withUnsafeBytes { src in
+                    compression_decode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count,
+                        src.bindMemory(to: UInt8.self).baseAddress! + header.count, src.count - header.count,
+                        nil, COMPRESSION_LZFSE)
+                }
+            }
+            guard size > 0, size <= limit else { return nil }
+            json.count = size
+        }
+        return try? JSONDecoder().decode(Self.self, from: json)
+    }
 }
 
 struct ControlReceipt: Codable, Identifiable {
@@ -386,12 +419,13 @@ actor InboxDisk {
         guard !forgotten.contains(account(key)) else { return nil }
         let url = transcriptURL(key)
         guard let data = try? Data(contentsOf: url),
-              let snapshot = try? JSONDecoder().decode(TranscriptSnapshot.self, from: data) else { return nil }
+              let snapshot = TranscriptSnapshot.unpack(data) else { return nil }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
         return snapshot
     }
 
-    func saveTranscript(_ messages: [StoredMessage], at date: Date, key: String, hasOlder: Bool) {
+    func saveTranscript(_ messages: [StoredMessage], at date: Date, key: String, hasOlder: Bool,
+                        nextOffset: Int = 100, validator: String? = nil) {
         guard !forgotten.contains(account(key)) else { return }
         let url = transcriptURL(key)
         let directory = url.deletingLastPathComponent()
@@ -400,10 +434,12 @@ actor InboxDisk {
             try fs.createDirectory(at: directory, withIntermediateDirectories: true)
             var rows = messages[...]
             while true {
-                let snapshot = TranscriptSnapshot(messages: Array(rows), savedAt: date, hasOlder: hasOlder || rows.count < messages.count)
+                let trimmed = rows.count < messages.count
+                let snapshot = TranscriptSnapshot(messages: Array(rows), savedAt: date, hasOlder: hasOlder || trimmed,
+                                                  nextOffset: trimmed ? 0 : nextOffset, validator: trimmed ? nil : validator)
                 let data = try JSONEncoder().encode(snapshot)
-                if data.count <= 1024 * 1024 {
-                    try data.write(to: url, options: Self.protectedWrite)
+                if data.count <= TranscriptSnapshot.limit {
+                    try TranscriptSnapshot.packed(data).write(to: url, options: Self.protectedWrite)
                     break
                 }
                 guard rows.count > 1 else {

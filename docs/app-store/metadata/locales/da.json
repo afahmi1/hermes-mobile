@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: Fjernstyr AI-agent",
+ "subtitle": "Hermes Agent-chat overalt",
+ "keywords": "assistent,kodning,automatisering,terminal,bot,opgaver,server,beskeder,godkendelse,modeller",
+ "promotionalText": "Lad Hermes køre testene. Når Hermes vil sende ændringerne, kan du læse kommandoen på telefonen og godkende eller afvise den.",
+ "whatsNew": "En tydeligere Status-skærm viser din computer, gateway og planlagte job på et øjeblik.\n- Planlagte job viser nu den model, de faktisk kører på.\n- Log ind med adgangskode, når Hermes beskytter sit dashboard.\n- Opdater siger nu til, når der ikke er nogen chats endnu.\n- Chathistorikken holder din plads, mens et svar strømmer ind.",
+ "description": "Med Prometheus styrer du Hermes Agent, en open source-agent på din computer. Start en opgave ved skrivebordet, og fortsæt i samme chat på telefonen.\n\nFølg svaret i realtid, og se, hvilke værktøjer Hermes bruger. Når Hermes beder om lov til at køre en kommando, kan du læse den og tillade den én gang, i hele chatten eller afvise den.\n\nSøg i dine chats, vælg en model for hver chat, og vedhæft billeder eller filer. Under Status kan du se, hvad der kører, og hvilke planlagte opgaver der kræver din opmærksomhed.\n\nFør en chat sendes, viser Prometheus, hvilken AI-udbyder der modtager den, og beder om din tilladelse.\n\nTryk på “Explore a Sample” for at prøve appen offline. Vil du bruge din egen agent, skal du starte Hermes Agent og Prometheus-broen på computeren og forbinde begge enheder til samme Tailscale-netværk."
+}

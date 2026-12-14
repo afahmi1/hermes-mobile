@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: Control agent AI",
+ "subtitle": "Chat Hermes Agent oriunde",
+ "keywords": "asistent,programare,automatizare,terminal,bot,sarcini,server,alerte,aprobare,modele,fișiere",
+ "promotionalText": "Lasă Hermes să ruleze testele. Când îți cere să trimită modificările, citește comanda pe telefon și decide dacă o aprobi.",
+ "whatsNew": "Un ecran Status mai clar arată dintr-o privire computerul, gateway-ul și sarcinile programate.\n- Sarcinile programate arată acum modelul pe care rulează cu adevărat.\n- Autentificare cu parolă atunci când Hermes își protejează panoul.\n- Reîmprospătarea îți spune acum când nu există încă niciun chat.\n- Istoricul chatului îți păstrează locul în timp ce sosește un răspuns.",
+ "description": "Cu Prometheus controlezi Hermes Agent, agentul cu sursă deschisă care rulează pe calculatorul tău. Începe o sarcină la birou și continuă aceeași conversație pe telefon.\n\nUrmărește răspunsul în timp real și vezi ce instrumente folosește Hermes. Când îți cere voie să ruleze o comandă, citește-o și alege dacă o permiți o singură dată, pentru toată conversația sau o refuzi.\n\nCaută în conversații, alege un model pentru fiecare și atașează fotografii sau fișiere. În Status vezi ce rulează și ce sarcini programate necesită atenție.\n\nÎnainte de trimitere, Prometheus îți arată ce furnizor de servicii AI va primi conversația și îți cere acordul.\n\nAtinge „Explore a Sample” pentru a încerca aplicația offline. Pentru propriul agent, pornește Hermes Agent și puntea Prometheus pe calculator și conectează ambele dispozitive la aceeași rețea Tailscale."
+}

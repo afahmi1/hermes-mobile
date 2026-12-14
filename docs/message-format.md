@@ -120,14 +120,26 @@ text and attaches `{"name", "digest", "kind": "image" | "file"}`. Images show in
 that downloads the file and opens it in Quick Look (read, play, view 3D/AR, share, save to Files).
 
 Rules (`safe_file`):
-- Types: images, PDF, text and code, Office and iWork files, EPUB, ZIP, audio and video, STL, 3MF, OBJ, USDZ and
-  STEP. Up to 32 MB.
+- Regular files up to 2 GiB, including images, documents, audio, video and model files.
 - Hermes's own replies may point anywhere in the Mac user's home folder. What a phone typed is confined to the
   Hermes home. Set `HERMES_MOBILE_REPLY_FILES=hermes` to confine replies too.
 - Never served, whatever a message says: dotted folders other than `.hermes` and `.t3` (`.ssh`, `.aws`,
   `.config`…), names that look like credentials (`auth`, `token`, `secret`, `password`, `credential`,
   `cookie`, `id_rsa`…), `.env`, `.pem`, `.key`, `.p12`, databases, and any file at the top of a Hermes home or
   profile (`config.yaml`, `.env`, `auth.json`).
+
+### Inline image requests
+
+For an inline image, the phone can send `X-Hermes-Preview: tile-v1` on the existing chat media GET.
+After checking the file is still in this chat, the bridge can return a smaller JPEG or PNG with a 1200-pixel
+long edge and an ETag of the returned bytes. The phone keeps up to 32 encoded previews in memory per client
+with a 12 MiB cost target, and reuses one only on a 304. The bridge keeps up to 16 previews of at most 2 MiB
+each in memory. It checks file identity, size and timestamps before reuse. The path digest alone cannot tell
+whether a file changed.
+
+Full screen, byte ranges and older clients get originals. An older bridge ignores the hint. Missing Pillow,
+animations, unsupported formats and files over the decode budget also use the regular file response. Previews
+do not change what gets uploaded or sent to Hermes.
 
 ## 6. Pins
 

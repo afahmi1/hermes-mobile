@@ -1,0 +1,18 @@
+Hello,
+
+Thank you for the review. We have addressed both issues in build 92.
+
+Guideline 5.2.5: the subtitle no longer uses iPhone in any localization. It now reads "Hermes Agent chat, anywhere", and we also removed Apple product names from the keywords.
+
+Guidelines 5.1.1(i) and 5.1.2(i): Prometheus is a client for Hermes Agent, which runs on the user's own computer and uses an AI provider the user signs up for, such as Anthropic or OpenAI. Before any chat content is sent, the app now shows a full-screen permission sheet that:
+- lists what is sent (messages and chat history, attached photos, videos, files and voice recordings, project files, and content the agent reads to answer),
+- names who receives it (the user's own Hermes Agent, then the specific AI provider that chat uses, plus any fallback provider, by name),
+- requires Allow or Don't Allow before anything is sent. Don't Allow sends nothing.
+If a chat later switches to a provider the user has not allowed, the app asks again and names it. Settings > Privacy lists the allowed providers and lets the user withdraw permission.
+
+To see it without a computer: tap "Explore a Sample" on the first screen, open a chat, type a message and tap Send. The sheet appears before the sample reply. A screenshot is attached to the App Review Information.
+
+The privacy policy now has an "AI providers" section covering what data is shared, how it is collected, its only use, who receives it, the permission flow, and links to each common provider's privacy policy: https://github.com/afahmi1/hermes-mobile/blob/main/PRIVACY.md
+
+Thank you,
+Zayd

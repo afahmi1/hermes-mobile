@@ -1,0 +1,8 @@
+{
+ "name": "Prometheus: Yapay Zeka Ajanı",
+ "subtitle": "Her yerde Hermes Agent sohbeti",
+ "keywords": "asistan,kodlama,otomasyon,terminal,bot,görevler,sunucu,bildirimler,onay,modeller,dosyalar",
+ "promotionalText": "Hermes testleri çalıştırırken masanızdan kalkabilirsiniz. Değişiklikleri göndermek için izin istediğinde komutu telefonunuzdan okuyup onaylayın veya reddedin.",
+ "whatsNew": "Daha net bir Status ekranı bilgisayarınızı, ağ geçidinizi ve zamanlanmış görevlerinizi tek bakışta gösterir.\n- Zamanlanmış görevler artık gerçekte çalıştıkları modeli gösteriyor.\n- Hermes panelini koruduğunda parolayla giriş yapın.\n- Yenile, henüz sohbet olmadığında bunu söylüyor.\n- Bir yanıt akarken sohbet geçmişi yerinizi koruyor.",
+ "description": "Prometheus ile bilgisayarınızda çalışan açık kaynaklı Hermes Agent’ı yönetebilirsiniz. Bir işe masanızda başlayıp aynı sohbete telefonunuzdan devam edin.\n\nYanıtı anlık olarak takip edin ve Hermes’in hangi araçları kullandığını görün. Bir komut için izin istediğinde komutu okuyun. Bir kez veya bu sohbet boyunca izin verebilir ya da isteği reddedebilirsiniz.\n\nSohbetlerinizde arama yapın, her sohbet için bir model seçin ve fotoğraf veya dosya ekleyin. Status bölümünde çalışan işleri ve ilgilenmeniz gereken zamanlanmış görevleri görün.\n\nPrometheus, sohbeti göndermeden önce hangi yapay zekâ sağlayıcısının sohbeti alacağını gösterir ve izninizi ister.\n\nUygulamayı çevrimdışı denemek için Explore a Sample’a dokunun. Kendi ajanınızı kullanmak için bilgisayarınızda Hermes Agent’ı ve Prometheus köprüsünü çalıştırıp iki cihazı aynı Tailscale ağına bağlayın."
+}
