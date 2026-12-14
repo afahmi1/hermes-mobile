@@ -125,7 +125,8 @@ struct RuntimeSheet: View {
                                     Text("≈ \(CostSummary.money(api)) API").font(.caption2).monospacedDigit().foregroundStyle(HMDesign.text2)
                                 }
                             default:
-                                Text("—").foregroundStyle(.tertiary)
+                                // No price on record: leave the column empty rather than draw a placeholder glyph.
+                                EmptyView()
                             }
                         }
                     }
@@ -319,13 +320,12 @@ struct RuntimeSheet: View {
     private var reasoningKnown: Bool { reportedReasoning != nil }
 
     private var effortStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                chip(nil, "Default")
-                ForEach(Effort.allCases) { chip($0.rawValue, $0.label) }
-            }
-            .padding(.vertical, 4)
+        // Wraps instead of scrolling sideways: every level, and the one that is selected, stays in view.
+        HMFlow(spacing: HMDesign.small, lineSpacing: 0) {
+            chip(nil, "Default")
+            ForEach(Effort.allCases) { chip($0.rawValue, $0.label) }
         }
+        .padding(.vertical, HMDesign.micro)
     }
 
     private func chip(_ value: String?, _ label: String) -> some View {

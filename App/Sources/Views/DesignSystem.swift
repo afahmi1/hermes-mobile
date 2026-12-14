@@ -940,6 +940,52 @@ struct HMTintedIconLabel: LabelStyle {
     }
 }
 
+/// Lays its children out left to right and starts a new line when the next one would not fit, so a short set of
+/// choices (effort levels, tags) shows every option at once instead of hiding some off the edge of a scroller.
+struct HMFlow: Layout {
+    var spacing: CGFloat = HMDesign.small
+    var lineSpacing: CGFloat = HMDesign.small
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
+        let width = rows.map(\.width).max() ?? 0
+        let height = rows.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(rows.count - 1, 0))
+        return CGSize(width: proposal.width.map { min($0, width) } ?? width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in arrange(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for index in row.indices {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + lineSpacing
+        }
+    }
+
+    private struct Row { var indices: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = [], row = Row()
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            let needed = row.indices.isEmpty ? size.width : row.width + spacing + size.width
+            if !row.indices.isEmpty, needed > width {
+                rows.append(row)
+                row = Row()
+            }
+            row.width = row.indices.isEmpty ? size.width : row.width + spacing + size.width
+            row.height = max(row.height, size.height)
+            row.indices.append(index)
+        }
+        if !row.indices.isEmpty { rows.append(row) }
+        return rows
+    }
+}
+
 /// Title on the left, state or time on the right. Falls back to a stack when the two do not fit,
 /// so identifying text keeps its width at large text sizes.
 struct AdaptiveTitleRow<Leading: View, Trailing: View>: View {
@@ -1214,11 +1260,66 @@ struct HMUnavailable<Actions: View>: View {
                     Label { Text(title) } icon: { HMIcon(symbol, relativeTo: .largeTitle) }
                 }
             } description: {
-                if let message { Text(message) }
+                // Inside a List row the system view cut the message to one line once its action was a bordered button.
+                if let message { Text(message).fixedSize(horizontal: false, vertical: true) }
             } actions: {
                 actions
             }
         }
+    }
+}
+
+/// A first load: placeholder rows shaped like the rows that are coming (an optional disc, a title, two preview lines,
+/// a short mono meta line), so the screen keeps its layout and nothing jumps when the data lands. The bars breathe
+/// slowly on the standard curve; under Reduce Motion they hold still. VoiceOver hears one element, `label`.
+struct HMLoadingRows: View {
+    let label: String
+    var rows = 4
+    var disc = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var dim = false
+
+    /// Varied widths, so the placeholder reads as text rather than a grid of identical bars.
+    private static let titles: [CGFloat] = [0.62, 0.78, 0.48, 0.7, 0.56]
+    private static let previews: [CGFloat] = [0.9, 0.74, 0.84, 0.66, 0.8]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(0..<rows, id: \.self) { i in
+                HStack(alignment: .top, spacing: HMDesign.medium) {
+                    if disc && !typeSize.isAccessibilitySize { Circle().fill(fill).frame(width: 38, height: 38) }
+                    VStack(alignment: .leading, spacing: HMDesign.small) {
+                        bar(Self.titles[i % Self.titles.count], height: 14)
+                        bar(Self.previews[i % Self.previews.count], height: 10)
+                        bar(Self.previews[(i + 2) % Self.previews.count] * 0.7, height: 10)
+                        bar(0.32, height: 8)
+                    }
+                    .padding(.top, 3)
+                }
+                .padding(.vertical, HMDesign.medium)
+                if i < rows - 1 { Rectangle().fill(HMDesign.separator).frame(height: 0.5).padding(.leading, disc ? 50 : 0) }
+            }
+        }
+        .padding(.horizontal, HMDesign.gutter)
+        .opacity(dim ? 0.55 : 1)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(Thermocline.Motion.large.speed(0.32).repeatForever(autoreverses: true)) { dim = true }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+
+    /// Text-3 at a fifth: visible on paper, on surface-2 rows and on the OLED canvas (surface-3 vanished on paper).
+    private var fill: Color { HMTheme.isThermocline ? Thermocline.text3.opacity(0.2) : Color(uiColor: .tertiarySystemFill) }
+
+    private func bar(_ fraction: CGFloat, height: CGFloat) -> some View {
+        GeometryReader { proxy in
+            Capsule().fill(fill).frame(width: proxy.size.width * fraction, height: height)
+        }
+        .frame(height: height)
     }
 }
 

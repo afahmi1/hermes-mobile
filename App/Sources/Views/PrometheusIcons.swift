@@ -73,7 +73,10 @@ struct PIcon: View {
     }
 
     var body: some View {
+        // Decorative: it always sits beside words or inside a labeled control. Left exposed, VoiceOver reads the
+        // asset name ("Icons/pin").
         Image.prometheus(icon).resizable().scaledToFit().frame(width: side, height: side)
+            .accessibilityHidden(true)
     }
 }
 

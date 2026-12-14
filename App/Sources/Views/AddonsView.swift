@@ -110,33 +110,53 @@ struct AddonRoute: Hashable {
 private struct AddonRow: View {
     let item: AddonItem
     let kind: AddonKind
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var large: Bool { typeSize.isAccessibilitySize }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Group {
-                if let icon = PrometheusIcon(symbol: kind.symbol) {
-                    Image.prometheus(icon).resizable().scaledToFit().frame(width: 21, height: 21)
-                } else {
-                    Image(systemName: kind.symbol).font(.system(size: 15, weight: .semibold))
-                }
-            }
-            .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        HStack(alignment: large ? .top : .center, spacing: 12) {
+            if !large { tile }
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(item.name).font(.body.weight(.medium)).lineLimit(1)
-                    TrustPill(item: item)
+                // The name keeps its width; the trust mark moves under it when both do not fit on one line.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        Text(item.name).font(.body.weight(.medium)).lineLimit(1).fixedSize()
+                        TrustPill(item: item)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.name).font(.body.weight(.medium)).lineLimit(large ? 4 : 2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        TrustPill(item: item)
+                    }
                 }
                 if !item.description.isEmpty {
-                    Text(item.description).font(.footnote).foregroundStyle(HMDesign.text2).lineLimit(2)
+                    Text(item.description).font(.footnote).foregroundStyle(HMDesign.text2).lineLimit(large ? 6 : 2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                if large { state.padding(.top, HMDesign.micro) }
             }
-            Spacer(minLength: 6)
-            state
+            if !large {
+                Spacer(minLength: 6)
+                state.fixedSize()
+            }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
+    }
+
+    private var tile: some View {
+        Group {
+            if let icon = PrometheusIcon(symbol: kind.symbol) {
+                Image.prometheus(icon).resizable().scaledToFit().frame(width: 21, height: 21)
+            } else {
+                Image(systemName: kind.symbol).font(.system(size: 15, weight: .semibold))
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(width: 34, height: 34)
+        .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityHidden(true)
     }
 
     private var tint: Color {
@@ -154,7 +174,8 @@ private struct AddonRow: View {
             if item.enabled == false {
                 Text("Off").font(.caption).foregroundStyle(HMDesign.text2)
             } else if item.needsSetup {
-                Text("Set up").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                // Warning copy uses the theme's warning text color (system orange fails contrast on light rows).
+                Text("Set up").font(.caption.weight(.semibold)).foregroundStyle(HMDesign.warningText)
             } else {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(HMDesign.success)
                     .accessibilityLabel("Installed")
@@ -168,20 +189,28 @@ private struct AddonRow: View {
     }
 }
 
+/// Where an add-on comes from. The color is a mark beside the words, never the text color: small orange or green
+/// type on a tinted capsule failed contrast and did not scale with Dynamic Type.
 private struct TrustPill: View {
     let item: AddonItem
     var body: some View {
-        Text(item.trustLabel)
-            .font(.system(size: 10, weight: .semibold))
+        if HMTheme.isThermocline {
+            HMStatusChip(text: item.trustLabel, color: color)
+        } else {
+            HStack(spacing: 4) {
+                Circle().fill(color).frame(width: 6, height: 6)
+                Text(item.trustLabel).font(.caption2.weight(.semibold)).foregroundStyle(HMDesign.text2).lineLimit(1)
+            }
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(color.opacity(0.15), in: Capsule())
-            .foregroundStyle(color)
+            .background(color.opacity(0.12), in: Capsule())
+            .fixedSize()
+        }
     }
     private var color: Color {
         switch item.trust {
         case "builtin", "trusted": HMDesign.success
-        case "curated": .blue
-        default: .orange
+        case "curated": HMDesign.link
+        default: HMDesign.caution
         }
     }
 }
