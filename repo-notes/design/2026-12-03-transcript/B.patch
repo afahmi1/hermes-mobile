@@ -1,0 +1,59 @@
+diff --git a/App/Sources/Views/ChatView.swift b/App/Sources/Views/ChatView.swift
+index 416ee19..fb8c0af 100644
+--- a/App/Sources/Views/ChatView.swift
++++ b/App/Sources/Views/ChatView.swift
+@@ -2776,18 +2776,11 @@ struct ApprovalSheet: View {
+                     Section(header: HMHeader("Command")) { Text(req.command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled) }.hmRows()
+                 }
+                 if let error { Label(error, systemImage: "exclamationmark.triangle") }
+-                Section {
+-                    ForEach(req.choices, id: \.self) { c in
+-                        Button(role: c == "deny" ? .destructive : nil) { answer(c) } label: {
+-                            if HMTheme.isThermocline && c == "deny" {
+-                                Label(label(c), systemImage: "xmark.circle").hmProblem()
+-                            } else {
+-                                Text(label(c))
+-                            }
+-                        }
+-                    }
+-                }.hmRows()
+             }
++            .listSectionSpacing(.compact)
++            .contentMargins(.top, HMDesign.small, for: .scrollContent)
++            // The decision never scrolls away: the choices sit in a bar under the request.
++            .safeAreaInset(edge: .bottom, spacing: 0) { decisionBar }
+             .disabled(busy)
+             .hmCanvas()
+             .navigationTitle("Approve?")
+@@ -2798,6 +2791,31 @@ struct ApprovalSheet: View {
+         .interactiveDismissDisabled()
+     }
+ 
++    /// The narrowest grant is the one to reach for: once, then this chat, then always.
++    private var primary: String? { ["once", "session", "always"].first(where: req.choices.contains) ?? req.choices.first { $0 != "deny" } }
++
++    private var decisionBar: some View {
++        let others = req.choices.filter { $0 != "deny" && $0 != primary }
++        let pair = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: HMDesign.small)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
++        return VStack(spacing: HMDesign.small) {
++            ForEach(others, id: \.self) { c in
++                Button { answer(c) } label: { Text(label(c)).frame(maxWidth: .infinity) }.hmButton(.quiet, classic: .bordered)
++            }
++            pair {
++                if req.choices.contains("deny") {
++                    Button(role: .destructive) { answer("deny") } label: {
++                        Label("Deny", systemImage: "xmark.circle").labelStyle(HMTintedIconLabel(icon: HMDesign.danger)).frame(maxWidth: .infinity)
++                    }.hmButton(.quiet, classic: .bordered)
++                }
++                if let primary {
++                    Button { answer(primary) } label: { Text(label(primary)).frame(maxWidth: .infinity) }.hmProminent()
++                }
++            }
++        }
++        .padding(.horizontal, HMDesign.gutter).padding(.top, HMDesign.medium).padding(.bottom, HMDesign.small)
++        .disabled(busy)
++    }
++
+     private func label(_ c: String) -> String {
+         switch c {
+         case "once": "Allow once"

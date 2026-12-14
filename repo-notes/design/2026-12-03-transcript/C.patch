@@ -1,0 +1,63 @@
+diff --git a/App/Sources/Views/ChatView.swift b/App/Sources/Views/ChatView.swift
+index 416ee19..88aa5bf 100644
+--- a/App/Sources/Views/ChatView.swift
++++ b/App/Sources/Views/ChatView.swift
+@@ -2770,23 +2770,33 @@ struct ApprovalSheet: View {
+ 
+     var body: some View {
+         NavigationStack {
+-            Form {
+-                Section { Text(req.description) }.hmRows()
+-                if !req.command.isEmpty {
+-                    Section(header: HMHeader("Command")) { Text(req.command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled) }.hmRows()
+-                }
+-                if let error { Label(error, systemImage: "exclamationmark.triangle") }
+-                Section {
+-                    ForEach(req.choices, id: \.self) { c in
+-                        Button(role: c == "deny" ? .destructive : nil) { answer(c) } label: {
+-                            if HMTheme.isThermocline && c == "deny" {
+-                                Label(label(c), systemImage: "xmark.circle").hmProblem()
+-                            } else {
+-                                Text(label(c))
+-                            }
++            ScrollView {
++                VStack(alignment: .leading, spacing: HMDesign.medium) {
++                    // The request reads like the transcript: unboxed, then the exact command in a code well.
++                    Text(req.description).font(.title3.weight(.semibold)).foregroundStyle(HMDesign.ink)
++                        .frame(maxWidth: .infinity, alignment: .leading)
++                    if !req.command.isEmpty {
++                        Text(req.command).font(HMType.mono(.footnote)).textSelection(.enabled)
++                            .padding(HMDesign.medium).frame(maxWidth: .infinity, alignment: .leading)
++                            .background(HMTheme.isThermocline ? Thermocline.surface3 : Color(.tertiarySystemFill),
++                                        in: RoundedRectangle(cornerRadius: HMDesign.panelRadius, style: .continuous))
++                            .accessibilityLabel("Command: " + req.command)
++                    }
++                    if let error { Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(HMDesign.dangerText) }
++                    // Equal weight: no choice is pre-selected by emphasis.
++                    VStack(spacing: HMDesign.small) {
++                        ForEach(req.choices, id: \.self) { c in
++                            Button(role: c == "deny" ? .destructive : nil) { answer(c) } label: {
++                                Group {
++                                    if c == "deny" { Label(label(c), systemImage: "xmark.circle").labelStyle(HMTintedIconLabel(icon: HMDesign.danger)) }
++                                    else { Text(label(c)) }
++                                }.frame(maxWidth: .infinity)
++                            }.hmButton(.quiet, classic: .bordered)
+                         }
+                     }
+-                }.hmRows()
++                    .padding(.top, HMDesign.small)
++                }
++                .padding(HMDesign.gutter)
+             }
+             .disabled(busy)
+             .hmCanvas()
+@@ -2798,6 +2808,9 @@ struct ApprovalSheet: View {
+         .interactiveDismissDisabled()
+     }
+ 
++    /// The narrowest grant is the one to reach for: once, then this chat, then always.
++    private var primary: String? { ["once", "session", "always"].first(where: req.choices.contains) ?? req.choices.first { $0 != "deny" } }
++
+     private func label(_ c: String) -> String {
+         switch c {
+         case "once": "Allow once"

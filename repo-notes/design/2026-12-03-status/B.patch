@@ -1,0 +1,12 @@
+diff --git a/App/Sources/Views/StatusView.swift b/App/Sources/Views/StatusView.swift
+index 369991f..7072399 100644
+--- a/App/Sources/Views/StatusView.swift
++++ b/App/Sources/Views/StatusView.swift
+@@ -254,6 +254,7 @@ struct StatusView: View {
+             }
+             }
+         }
++        .listRowBackground(HMTheme.isThermocline ? HMGlassFill(shape: Rectangle()) : nil)
+     }
+ 
+     @ViewBuilder private func legacySummary(_ p: JV) -> some View {

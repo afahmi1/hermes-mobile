@@ -1,0 +1,30 @@
+diff --git a/App/Sources/Views/ChatView.swift b/App/Sources/Views/ChatView.swift
+index 416ee19..7e69635 100644
+--- a/App/Sources/Views/ChatView.swift
++++ b/App/Sources/Views/ChatView.swift
+@@ -2782,12 +2782,14 @@ struct ApprovalSheet: View {
+                             if HMTheme.isThermocline && c == "deny" {
+                                 Label(label(c), systemImage: "xmark.circle").hmProblem()
+                             } else {
+-                                Text(label(c))
++                                Text(label(c)).fontWeight(c == primary ? .semibold : .regular)
+                             }
+                         }
+                     }
+                 }.hmRows()
+             }
++            .listSectionSpacing(.compact)
++            .contentMargins(.top, HMDesign.small, for: .scrollContent)
+             .disabled(busy)
+             .hmCanvas()
+             .navigationTitle("Approve?")
+@@ -2798,6 +2800,9 @@ struct ApprovalSheet: View {
+         .interactiveDismissDisabled()
+     }
+ 
++    /// The narrowest grant is the one to reach for: once, then this chat, then always.
++    private var primary: String? { ["once", "session", "always"].first(where: req.choices.contains) ?? req.choices.first { $0 != "deny" } }
++
+     private func label(_ c: String) -> String {
+         switch c {
+         case "once": "Allow once"

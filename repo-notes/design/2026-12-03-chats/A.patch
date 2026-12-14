@@ -1,0 +1,27 @@
+diff --git a/App/Sources/Views/ChatListView.swift b/App/Sources/Views/ChatListView.swift
+index 6b403d7..bdb5741 100644
+--- a/App/Sources/Views/ChatListView.swift
++++ b/App/Sources/Views/ChatListView.swift
+@@ -846,6 +846,9 @@ struct SessionRow: View {
+     private var large: Bool { typeSize.isAccessibilitySize }
+     private var isWorking: Bool { if case .working = activity { true } else { false } }
+ 
++    /// Pinned is worth a word only where no Pinned label sits above the row (search results).
++    private var showsPinned: Bool { session.pinned == true && !pinnedBySection }
++
+     private var metadata: [String] {
+         var parts: [String] = []
+         if showBot { parts.append(botName) }
+@@ -893,10 +896,10 @@ struct SessionRow: View {
+                     .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2)
+                     .lineLimit(large ? 4 : 2).truncationMode(.middle)
+                     .accessibilityLabel(spokenMetadata)
+-                if session.pinned == true || session.pinnedMessages > 0 {
++                if showsPinned || session.pinnedMessages > 0 {
+                     let pins = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
+                     pins {
+-                        if session.pinned == true {
++                        if showsPinned {
+                             Label("Pinned", icon: .pinFilled, relativeTo: .footnote)
+                         }
+                         if session.pinnedMessages > 0 {

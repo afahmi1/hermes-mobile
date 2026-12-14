@@ -31,3 +31,9 @@ docs/icons/
 
 .wrangler/
 .dev.vars*
+
+# Design review captures and store video renders are large; they stay on disk, notes and sources are tracked
+repo-notes/design/**/*.png
+repo-notes/design/**/*.jpg
+repo-notes/design/**/*.mp4
+docs/app-store/*.mp4

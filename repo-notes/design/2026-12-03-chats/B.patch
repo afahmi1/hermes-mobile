@@ -1,0 +1,32 @@
+diff --git a/App/Sources/Views/ChatListView.swift b/App/Sources/Views/ChatListView.swift
+index 6b403d7..72b59e8 100644
+--- a/App/Sources/Views/ChatListView.swift
++++ b/App/Sources/Views/ChatListView.swift
+@@ -853,6 +853,8 @@ struct SessionRow: View {
+         if !session.sourceLabel.isEmpty, session.sourceLabel != "Mobile" { parts.append(session.sourceLabel) }
+         // The model's family and version is what differs between rows; the context size ("1M") doesn't.
+         if let m = session.shownModel, !m.isEmpty { parts.append(ModelName.short(m).components(separatedBy: " · ").first ?? m) }
++        if session.pinned == true && !pinnedBySection { parts.append("Pinned") }
++        if session.pinnedMessages > 0 { parts.append(session.pinnedMessages == 1 ? "1 pinned message" : "\(session.pinnedMessages) pinned messages") }
+         if let cost = session.cost?.rowLabel { parts.append(cost) }
+         return parts
+     }
+@@ -893,18 +895,6 @@ struct SessionRow: View {
+                     .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2)
+                     .lineLimit(large ? 4 : 2).truncationMode(.middle)
+                     .accessibilityLabel(spokenMetadata)
+-                if session.pinned == true || session.pinnedMessages > 0 {
+-                    let pins = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
+-                    pins {
+-                        if session.pinned == true {
+-                            Label("Pinned", icon: .pinFilled, relativeTo: .footnote)
+-                        }
+-                        if session.pinnedMessages > 0 {
+-                            Label(session.pinnedMessages == 1 ? "1 pinned message" : "\(session.pinnedMessages) pinned messages", icon: .pin, relativeTo: .footnote)
+-                        }
+-                    }
+-                    .font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
+-                }
+             }
+         }
+         .padding(.vertical, 2)

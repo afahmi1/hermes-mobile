@@ -1,0 +1,23 @@
+# Prometheus
+
+> Prometheus is the native iPhone app for Hermes Agent, the open-source AI agent from Nous Research. It connects to the agent running on your own Mac, Linux or Windows computer so you can watch every step, approve actions and reply from your phone. No account and no Prometheus server in between.
+
+## What it does
+- Streams agent replies with every tool step, skill and command visible
+- Approve or deny actions, steer the current turn, or queue the next instruction
+- Notifications when a reply is ready, a task fails or the agent has a question
+- Every chat, bot and scheduled run from your computer in one place
+- Listing available in 50 languages
+
+## Links
+- App Store: https://apps.apple.com/app/id6838232599
+- Source and setup: https://github.com/afahmi1/hermes-mobile
+- Setup guide: https://github.com/afahmi1/hermes-mobile/blob/main/docs/setup.md
+- Hermes Agent: https://github.com/NousResearch/hermes-agent
+- Support: https://github.com/afahmi1/hermes-mobile/issues
+
+## Facts
+- Platform: iPhone, iOS 17 or later
+- Price: free
+- Category: Developer Tools, Productivity
+- Bridge runs on: macOS, Linux, Windows

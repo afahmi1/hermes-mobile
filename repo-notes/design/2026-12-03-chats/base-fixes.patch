@@ -1,0 +1,42 @@
+diff --git a/App/Sources/Views/ChatListView.swift b/App/Sources/Views/ChatListView.swift
+index 11edc47..edf5a71 100644
+--- a/App/Sources/Views/ChatListView.swift
++++ b/App/Sources/Views/ChatListView.swift
+@@ -263,8 +263,8 @@ struct ChatListView: View {
+                     Label(error, icon: .macOff)
+                     if let lastSync { Text("Last synced \(lastSync, style: .relative) ago").font(.footnote) }
+                     Button("Try again") { Task { await reload() } }
+-                        .buttonStyle(.borderless)
+-                        .hmTouchTarget()
++                        .hmButton(.quiet, classic: .bordered)
++                        .padding(.top, HMDesign.micro)
+                         .disabled(loading)
+                 }.foregroundStyle(HMDesign.text2).hmRows(onCanvasInDark: colorScheme == .dark)
+             }
+@@ -274,6 +274,7 @@ struct ChatListView: View {
+                         HMUnavailable(title: "No results for “\(query.trimmingCharacters(in: .whitespaces))”", symbol: "magnifyingglass",
+                                       message: "Check the spelling or try another word.")
+                             .listRowBackground(Color.clear)
++                            .listRowSeparator(.hidden)
+                     } else {
+                         ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
+                     }
+@@ -294,7 +295,9 @@ struct ChatListView: View {
+                         .task(id: cursor) { await loadMore() }  // re-runs for every new page, even an empty one
+                         .listRowBackground(HMTheme.isThermocline && colorScheme == .dark ? Color.clear : nil)
+                 } else if sessions.isEmpty && !loading {
+-                    Group { if let error { failureState(error) } else { emptyState } }.listRowBackground(Color.clear)
++                    Group { if let error { failureState(error) } else { emptyState } }
++                        .listRowBackground(Color.clear)
++                        .listRowSeparator(.hidden)
+                 }
+             }
+         }
+@@ -857,6 +860,7 @@ struct SessionRow: View {
+                 head {
+                     // Working chats dim, like T3: it's busy, nothing to read yet.
+                     Text(session.displayTitle).font(HMDesign.rowTitle).lineLimit(large ? 4 : 2)
++                        .fixedSize(horizontal: false, vertical: true)
+                         .foregroundStyle(isWorking ? Color.secondary : Color.primary)
+                     if !large { Spacer(minLength: HMDesign.micro) }
+                     if let activity { ActivityBadge(activity: activity) } else {

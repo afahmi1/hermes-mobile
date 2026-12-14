@@ -1,0 +1,14 @@
+{
+  "@context": "https://schema.org",
+  "@type": "MobileApplication",
+  "name": "Prometheus: AI Agent Remote",
+  "alternateName": "Prometheus",
+  "description": "Prometheus is the native iPhone app for Hermes Agent. Watch your AI agent work on your own computer, approve actions and reply from iPhone.",
+  "operatingSystem": "iOS 17.0 or later",
+  "applicationCategory": "DeveloperApplication",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "downloadUrl": "https://apps.apple.com/app/id6838232599",
+  "installUrl": "https://apps.apple.com/app/id6838232599",
+  "codeRepository": "https://github.com/afahmi1/hermes-mobile",
+  "sameAs": ["https://github.com/afahmi1/hermes-mobile"]
+}
