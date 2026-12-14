@@ -1,8 +1,8 @@
 {
  "name": "Prometheus: AI智能体远程控制",
  "subtitle": "Hermes Agent助手：随时聊天",
- "keywords": "大模型,编程,自动化,终端,自托管,工作流,服务器,机器人,开发者,通知,dashboard,api,webhook,logs,uptime,status,engineer,programmer",
- "promotionalText": "你的 AI 智能体在电脑上持续工作。在 iPhone 上查看每一步、批准操作、回答它的问题。无需账号，不经云端，只连接你自己的 Hermes Agent。",
+ "keywords": "编程,自动化,终端,机器人,任务,服务器,通知,审批,模型,文件,工具,定时任务,指令,代码,自托管,开发,工作流,监控,大语言模型",
+ "promotionalText": "让 Hermes 在电脑上跑测试。等它请求推送更改时，拿出手机看清命令，再决定允许还是拒绝。",
  "whatsNew": "更清晰的“状态”页面，电脑、网关和定时任务一目了然。\n- 定时任务现在会显示其实际运行的模型。\n- 当 Hermes 为仪表板设置了保护时，可用密码登录。\n- 尚无聊天时，刷新会明确提示。\n- 回复流式传入时，聊天记录会保持你的阅读位置。",
- "description": "Prometheus 是 Hermes Agent 的 iPhone 应用，Hermes Agent 是 Nous Research 推出的开源 AI 智能体。在你的 Mac、Linux 或 Windows 电脑上启动任务，把手机放回口袋，一旦智能体需要你，就能接着同一段对话继续。\n\n看着你的智能体工作\n- 流式回复，每个工具步骤、技能和命令都清晰可见\n- 批准或拒绝操作，引导当前回合，或把下一条指令加入队列\n- 回复就绪、任务失败或智能体有问题时及时通知\n- 网络恢复后，聊天会自动同步到最新\n\n所有聊天，集中一处\n- 与 Hermes 桌面应用显示的聊天完全相同，涵盖桌面端、Telegram、终端和定时任务\n- 搜索、置顶和分支对话，还可定时发送消息\n- 为每个聊天选择模型、服务商和推理强度\n- 用“项目”整理工作，在 Add-ons 中管理技能和工具\n\n发送真实内容\n- 从 iPhone 或共享菜单分享照片、视频和文档\n- 在聊天中直接播放 GIF，全屏打开视频\n\n隐私从设计开始\n没有 Prometheus 服务器，也无需账号。应用通过你的 Tailscale 私有网络与你电脑上的一个小型桥接程序通信，所有聊天都保存在你本机的 Hermes 中。\n\n状态一目了然\n查看电脑、网关、机器人和定时任务是否运行正常，以及你离开期间发生了哪些变化。\n\n先试用\n在首屏轻点 Explore a Sample，即可使用内置示例聊天体验所有页面，无需电脑。要连接你自己的智能体，需要在受支持的电脑上安装 Hermes Agent 和免费的 Prometheus 桥接程序。智能体在电脑上运行，而不是在 iPhone 上。\n\nPrometheus 是开源项目。安装指南与帮助：github.com/afahmi1/hermes-mobile"
+ "description": "通过 Prometheus，你可以用手机操作自己电脑上运行的开源智能体 Hermes Agent。在电脑上开始任务，离开桌前也能接着聊。\n\n实时查看回复，看看 Hermes 正在用哪些工具。当它请求执行命令时，先读一遍命令，再选择仅允许一次、在本次对话中允许或拒绝。\n\n搜索聊天记录，为每个对话选择模型，添加照片或文件。打开 Status，查看正在运行的任务和需要留意的定时任务。\n\n首次将对话发给某个 AI 服务商之前，Prometheus 会显示该服务商的名称，并征求你的同意。\n\n轻点“Explore a Sample”即可离线体验。要使用自己的智能体，请在电脑上运行 Hermes Agent 和 Prometheus 桥接程序，并将手机和电脑接入同一个 Tailscale 网络。"
 }
