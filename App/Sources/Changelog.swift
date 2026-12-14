@@ -45,10 +45,11 @@ enum WhatsNew {
         WhatsNewRelease(build: 92, items: [
             WhatsNewItem(symbol: "hand.raised", text: "You approve each AI provider by name before chats go to it"),
             WhatsNewItem(symbol: "lock.doc", text: "Settings › Privacy lists allowed AI providers; withdraw any time"),
+            .fix("Reopening chats and viewing photos uses less data"),
+            .fix("An approval shows even while another sheet is open"),
             .fix("A stalled notification no longer freezes every chat"),
         ]),
         WhatsNewRelease(build: 91, items: [
-            .fix("Reopening chats and viewing photos uses less data"),
             .fix("Notifications keep arriving after a brief network drop"),
             .fix("Context breakdowns stay with their own chat and gateway"),
             .fix("The model you picked stays picked after a reconnect"),
