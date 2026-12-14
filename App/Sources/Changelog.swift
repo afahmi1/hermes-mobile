@@ -43,6 +43,7 @@ enum WhatsNew {
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
         WhatsNewRelease(build: 91, items: [
+            .fix("Reopening chats and viewing photos uses less data"),
             .fix("Notifications keep arriving after a brief network drop"),
             .fix("Context breakdowns stay with their own chat and gateway"),
             .fix("The model you picked stays picked after a reconnect"),

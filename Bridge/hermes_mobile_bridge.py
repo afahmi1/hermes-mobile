@@ -28,6 +28,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import bridge_transcript as transcript
+import bridge_tiles
 
 # The bridge embeds Hermes libraries. A library import must never relaunch the
 # HTTP service under a different interpreter or update the host installation.
@@ -2469,7 +2470,8 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
         if validator:
             self.send_header("ETag", validator)
-        vary = (["X-Hermes-Transcript", "Authorization"] if validator else []) + (
+        variant = "X-Hermes-Preview" if ctype.startswith("image/") else "X-Hermes-Transcript"
+        vary = ([variant, "Authorization"] if validator else []) + (
             ["Accept-Encoding"] if ctype.startswith(GZIP_TYPES) else [])
         if vary:
             self.send_header("Vary", ", ".join(vary))
@@ -3617,6 +3619,13 @@ class H(BaseHTTPRequestHandler):
                         found = transcript.file_for_digest(bodies, preview.group(3), roots, reply_roots)
                 if found is None:
                     return self.send(404, {"error": "That file is not in this chat."})
+                if preview and self.headers.get("X-Hermes-Preview") == "tile-v1" and not self.headers.get("Range"):
+                    tile = bridge_tiles.preview(found)
+                    if tile is not None:
+                        data, mime, tag = tile
+                        if self.headers.get("If-None-Match") == tag:
+                            return self.send(304, ctype=mime, validator=tag)
+                        return self.send(200, data, ctype=mime, validator=tag)
                 ctype = transcript._mime(found)
                 if ctype.startswith("text/") or found.suffix.lower() in (".svg", ".xml"):
                     ctype = "text/plain; charset=utf-8"  # the phone previews files, it never renders them as pages

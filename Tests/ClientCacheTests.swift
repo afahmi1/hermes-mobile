@@ -13,6 +13,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path)
         tag = self.headers.get('If-None-Match')
+        if '/media/' in path.path:
+            if '/old/' in path.path or self.headers.get('X-Hermes-Preview') != 'tile-v1':
+                return self.reply("original")
+            if '/other/' in path.path and tag: return self.send_error(412)
+            if '/denied/' in path.path: return self.send_error(403)
+            if tag == '"tile"':
+                self.server.hits += 1
+                if self.server.hits == 1:
+                    self.send_response(304)
+                    self.end_headers()
+                    return
+                return self.reply("changed", '"new"')
+            return self.reply("tile", '"tile"')
         if path.path.endswith('/fixture/messages'):
             offset = int(parse_qs(path.query)['offset'][0])
             if offset == 83:
@@ -36,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 server = HTTPServer(('127.0.0.1',0), Handler)
-server.reads = 0
+server.reads = server.hits = 0
 threading.Thread(target=server.serve_forever, daemon=True).start()
 print(server.server_port)
 sys.stdin.read()
@@ -52,6 +65,23 @@ sys.stdin.read()
         let port = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         API.activate(GatewayLogin(server: URL(string: "http://127.0.0.1:\(port)")!, token: UUID().uuidString))
+        func tile(_ chat: String) async throws -> String {
+            let data = try await API.shared.chatThumbnail(profile: "default", session: chat, digest: "same")
+            return try JSONDecoder().decode(String.self, from: data)
+        }
+        let initial = try await tile("fixture")
+        precondition(initial == "tile", "A chat tile fetched the full original")
+        let unchanged = try await tile("fixture")
+        let replaced = try await tile("fixture")
+        let other = try await tile("other")
+        let legacyImage = try await tile("old")
+        precondition(unchanged == "tile" && replaced == "changed" && other == "tile" && legacyImage == "original")
+        do {
+            _ = try await tile("denied")
+            preconditionFailure("A refused image must not appear")
+        } catch APIError.http(403, _) {}
+        let original = try await API.shared.chatMedia(profile: "default", session: "fixture", digest: "same")
+        precondition(String(decoding: original, as: UTF8.self) == #""original""#)
         let app = AppModel()
         let key = app.inboxKey(profile: "default", filter: "transcript/fixture")!
         let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]

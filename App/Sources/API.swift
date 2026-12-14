@@ -835,6 +835,41 @@ final class API: @unchecked Sendable {
         try await send(try request("/m/chat/\(Self.esc(profile))/\(Self.esc(session))/media/\(Self.esc(digest))"))
     }
 
+    private final class Thumbnail {
+        let data: Data
+        let validator: String
+        init(_ data: Data, validator: String) { self.data = data; self.validator = validator }
+    }
+
+    // One cache per signed-in client. A path can change in place, so reuse always requires a 304.
+    private let thumbnails: NSCache<NSURL, Thumbnail> = {
+        let cache = NSCache<NSURL, Thumbnail>()
+        cache.countLimit = 32
+        cache.totalCostLimit = 12 * 1024 * 1024
+        return cache
+    }()
+
+    func chatThumbnail(profile: String, session: String, digest: String) async throws -> Data {
+        var r = try mediaRequest(profile: profile, session: session, digest: digest)
+        guard let key = r.url as NSURL? else { throw APIError.badResponse }
+        let cached = thumbnails.object(forKey: key)
+        r.cachePolicy = .reloadIgnoringLocalCacheData
+        r.setValue("tile-v1", forHTTPHeaderField: "X-Hermes-Preview")
+        r.setValue(cached?.validator, forHTTPHeaderField: "If-None-Match")
+        let (data, response) = try await load(r)
+        try Task.checkCancellation()
+        guard API.shared === self else { throw APIError.notSignedIn }
+        guard let http = response as? HTTPURLResponse else { throw APIError.badResponse }
+        if http.statusCode == 304, let cached { return cached.data }
+        guard http.statusCode == 200 else { throw APIError.http(http.statusCode, Self.errorText(data)) }
+        if let tag = http.value(forHTTPHeaderField: "ETag"), data.count <= 2 * 1024 * 1024 {
+            thumbnails.setObject(Thumbnail(data, validator: tag), forKey: key, cost: data.count)
+        } else {
+            thumbnails.removeObject(forKey: key)
+        }
+        return data
+    }
+
     /// Map large GIFs from a temporary file so the transcript need not buffer the whole response in RAM.
     func chatGIF(profile: String, session chat: String, digest: String) async throws -> Data {
         let request = try mediaRequest(profile: profile, session: chat, digest: digest)
