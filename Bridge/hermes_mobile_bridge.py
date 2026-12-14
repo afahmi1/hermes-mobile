@@ -2333,12 +2333,14 @@ def _session_body_rows(pid, session_id, *, all_pages):
         active = resume_target(db, session_id, path)
         offset = 0
         while True:
-            rows = db.get_messages(active, limit=1000, offset=offset, latest=True,
+            # Match the phone's first page for recent files. Keep large scans efficient for old ones.
+            limit = 100 if all_pages and offset == 0 else 1000
+            rows = db.get_messages(active, limit=limit, offset=offset, latest=True,
                                    include_compacted=True, include_ancestors=True)
-            for row in rows:
+            for row in (reversed(rows) if all_pages else rows):
                 shaped = APIServerAdapter._message_response(row)
                 yield shaped.get("role") or row.get("role") or "user", transcript.content_text(shaped.get("content"))
-            if not all_pages or len(rows) < 1000:
+            if not all_pages or len(rows) < limit:
                 return
             offset += len(rows)
 

@@ -91,6 +91,31 @@ class StoreReaderTest(unittest.TestCase):
         self.assertEqual(self.both(lambda: find("chat")), (saved.resolve(), saved.resolve()))
         self.assertEqual(self.both(lambda: find("other")), (None, None))
 
+    def test_recent_media_starts_with_the_newest_row_and_a_small_page(self):
+        media = self.home.resolve() / "latest.png"
+        media.write_bytes(b"image")
+        with closing(self.SessionDB(self.home / "state.db")) as db:
+            for n in range(123):
+                db.append_message("chat", "assistant", f"prior {n}")
+            db.append_message("chat", "assistant", f"MEDIA:{media}")
+        reads = []
+        original = bridge.StoreReader.get_messages
+
+        def count(reader, *args, **kwargs):
+            rows = original(reader, *args, **kwargs)
+            reads.append(len(rows))
+            return rows
+
+        with patch.object(bridge, "profile_home", return_value=self.home), patch.object(bridge, "SessionDB", None), \
+                patch.object(bridge.StoreReader, "get_messages", count):
+            with closing(bridge._session_body_rows("default", "chat", all_pages=True)) as rows:
+                self.assertEqual(next(rows), ("assistant", f"MEDIA:{media}"))
+                self.assertEqual(reads, [100])
+                remaining = list(rows)
+            self.assertEqual([text for _, text in remaining if text.startswith("prior ")],
+                             [f"prior {n}" for n in reversed(range(123))])
+            self.assertEqual(bridge.session_bodies("default", "chat")[-1][1], f"MEDIA:{media}")
+
     def test_reader_is_closed_after_each_read(self):
         closed = []
         real = bridge.StoreReader.close
