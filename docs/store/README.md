@@ -40,3 +40,9 @@ python3 Tools/StoreArt/compose.py
 Use `--html-only` for local layouts or `--size 1320x2868` for just the larger set. The smaller render also produces the panorama and contact sheet. The script checks SHA-256 before rendering, checks the fonts and headline bounds, and checks exported sizes and RGB mode. New captures have different timestamps. Review them before replacing pins.
 
 Chromium renders both sizes directly. Only the attachment menu crop is enlarged, approximately 1.41× and 1.54× respectively in the smaller and larger sets. The icon reaches 1.09× in the larger set. Captures are cropped, scaled and framed only. Compare with the release build if the interface changes. These are local English assets.
+
+## Listing compatibility
+
+The [English listing](../app-store/metadata/en-US.json) and [translations](../app-store/metadata/locales) describe the provider permission sheet. Use them only with a build that includes the named-provider permission check before sending chat content. The pictured build’s general sign-in consent alone does not support that claim. In a release candidate, check that a new provider is identified, denying permission prevents sending, and an approved provider is remembered. Sample Mode has separate consent and sends nothing.
+
+Run `python3 docs/app-store/scripts/check_listing.py` to check the local fields and keyword formatting. Review translated wording and any product names separately. The historical keyword spread script rewrites localized terms, so rerun checks if those fields change.
