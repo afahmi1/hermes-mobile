@@ -38,8 +38,15 @@ class RuntimeWarningTests(unittest.TestCase):
             warning = _context_cache_guard(target, "venice", None, None, None, SelectionContext(180000, current))
         slot = {"payload": {"model": target, "provider": "venice"}, "application_id": "fixture"}
         store = Mock()
-        store.runtime.deferred_pick.return_value = SimpleNamespace(pick=slot, stored="slot")
-        store.sessions.get.return_value = SimpleNamespace(model=current, model_config={"provider": "venice"})
+        stored = SimpleNamespace(pick=slot, stored="slot")
+        session = SimpleNamespace(model=current, model_config={"provider": "venice"})
+        # Older Hermes reads the store directly; newer Hermes awaits it through `store.aio`.
+        store.runtime.deferred_pick.return_value = stored
+        store.sessions.get.return_value = session
+        store.aio.runtime.deferred_pick = AsyncMock(return_value=stored)
+        store.aio.runtime.mark_deferred_pick_asked = AsyncMock()
+        store.aio.runtime.forget_deferred_pick = AsyncMock()
+        store.aio.sessions.get = AsyncMock(return_value=session)
         live = SimpleNamespace(event_stream=Mock(), reask_pick=False)
         result = {"status": "confirmation_required", "confirm": "fixture", "warnings": [
             {"kind": warning.kind, "message": warning.message, "title": warning.title}]}
@@ -50,8 +57,10 @@ class RuntimeWarningTests(unittest.TestCase):
         self.assertEqual(kwargs["event_type"], "session.updated")
         self.assertEqual(args[1]["committed_model"], current)
         self.assertEqual(args[1]["payload"]["model"], target)
-        store.runtime.mark_deferred_pick_asked.assert_called_once()
+        asked = store.runtime.mark_deferred_pick_asked.call_count + store.aio.runtime.mark_deferred_pick_asked.await_count
+        self.assertEqual(asked, 1)
         store.runtime.forget_deferred_pick.assert_not_called()
+        store.aio.runtime.forget_deferred_pick.assert_not_awaited()
 
 
 class SmartTests(unittest.TestCase):

@@ -298,11 +298,36 @@ class RequestTests(unittest.TestCase):
             (home / ".env").write_text("OTHER=1\nHERMES_DASHBOARD_BASIC_AUTH_PASSWORD=\n"
                                        "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH='%s'\n" % self.hashed("from env"))
             bridge._MTIME_CACHE.clear()
-            # A blank value in .env is unset, so the config's plain text still wins over a hash.
-            self.assertEqual(200, self.login(home, "admin", "old"))
+            # A blank value in .env is unset, and Hermes checks a hash before a plain password from config.yaml:
+            # the dashboard accepts "from env" here, so the phone must too.
+            self.assertEqual(200, self.login(home, "admin", "from env"))
+            self.assertEqual(401, self.login(home, "admin", "old"))
             (home / "config.yaml").write_text("dashboard:\n  basic_auth:\n    password: ''\n    username: admin\n")
             self.assertEqual(200, self.login(home, "admin", "from env"))
             self.assertEqual(401, self.login(home, "admin", "old"))
+
+    def test_password_precedence_matches_the_hermes_dashboard(self):
+        """Hermes's basic auth checks one credential: a plain password from .env, else a password_hash from
+        either place, else the plain password in config.yaml. The phone used to prefer any plain password, so
+        a stale one left next to a newer hash signed in from the phone but not on the dashboard."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "config.yaml").write_text("dashboard:\n  basic_auth:\n    username: admin\n    password: stale\n"
+                                              "    password_hash: '%s'\n" % self.hashed("current"))
+            self.assertEqual(200, self.login(home, "admin", "current"))
+            self.assertEqual(401, self.login(home, "admin", "stale"))
+            (home / ".env").write_text("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=rotated\n")
+            self.assertEqual(200, self.login(home, "admin", "rotated"))
+            self.assertEqual(401, self.login(home, "admin", "current"))
+
+    def test_yaml_scalars_that_are_not_strings_are_their_text(self):
+        """`password: 2468` loads as an int. Hermes uses its text and the dashboard accepts it; the phone used to
+        drop any value that was not a string, so a numeric password could never sign in from the phone."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "config.yaml").write_text("dashboard:\n  basic_auth:\n    username: 1001\n    password: 2468\n")
+            self.assertEqual(200, self.login(home, "1001", "2468"))
+            self.assertEqual(401, self.login(home, "1001", "2469"))
 
     def test_dotenv_passwords_are_literal_strings(self):
         with tempfile.TemporaryDirectory() as tmp:
