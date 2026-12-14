@@ -353,7 +353,7 @@ struct ChatListView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(Filter.allCases) { f in
-                    Button { withAnimation(.snappy(duration: 0.2)) { filter = f } } label: {
+                    Button { withAnimation(HMMotion.micro) { filter = f } } label: {
                         Text(f.chip).font(.subheadline.weight(filter == f ? .semibold : .regular))
                             .foregroundStyle(filter == f ? (HMTheme.isThermocline ? HMDesign.bubbleText : HMDesign.canvas) : HMDesign.ink)
                             .padding(.horizontal, 12).frame(minHeight: 32)
@@ -363,7 +363,11 @@ struct ChatListView: View {
                             }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(f.rawValue)
+                    // The chip is 32 pt tall to keep the strip compact; its tap area reaches the 44 pt minimum.
+                    .contentShape(Capsule().inset(by: -6))
+                    // VoiceOver and Voice Control use the word on the chip ("Inbox"), with what it holds as the hint.
+                    .accessibilityLabel(f.chip)
+                    .accessibilityHint(f.explanation)
                     .accessibilityAddTraits(filter == f ? .isSelected : [])
                 }
                 if fixedProfile == nil, app.bots.count > 1 {
@@ -907,8 +911,13 @@ struct SessionRow: View {
                         }
                     }
                     .font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
+                    // List's default label spacing left a wide gap after the pin; keep the mark next to its words.
+                    .labelStyle(HMTintedIconLabel(icon: HMDesign.text2))
                 }
             }
+            // Every row's separator starts under the title. Without this, List lines it up with whatever text comes
+            // first: the avatar's initial on most rows, the pin label on pinned ones.
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
