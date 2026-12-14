@@ -92,22 +92,37 @@ export default {
     });
   },
   async queue(batch, env) {
+    // Keep a device's jobs ordered in this batch while other phones make progress.
+    const devices = new Map();
     for (const message of batch.messages) {
-      const job = message.body;
-      const device = env.DEVICES.get(env.DEVICES.idFromName(job.id));
-      let response;
-      try {
-        response = await device.fetch('https://device/deliver', {method: 'POST', body: JSON.stringify(job)});
-      } catch { /* Transport errors take the same backoff as transient APNs failures. */ }
-      if ((!response || response.status >= 500) && message.attempts <= 8 &&
-          !await budget(env, 1, job.urgent, job.id).catch(() => 'unavailable')) {
-        message.retry({delaySeconds: Math.min(300, 2 ** message.attempts)});
-      } else {
-        message.ack();
+      const id = message.body.id;
+      if (!devices.has(id)) devices.set(id, []);
+      devices.get(id).push(message);
+    }
+    const pending = devices.values();
+    async function drain() {
+      for (const messages of pending) {
+        for (const message of messages) await deliverMessage(message, env);
       }
     }
+    await Promise.all(Array.from({length: Math.min(4, devices.size)}, drain));
   }
 };
+
+async function deliverMessage(message, env) {
+  const job = message.body;
+  const device = env.DEVICES.get(env.DEVICES.idFromName(job.id));
+  let response;
+  try {
+    response = await device.fetch('https://device/deliver', {method: 'POST', body: JSON.stringify(job)});
+  } catch { /* Transport errors take the same backoff as transient APNs failures. */ }
+  if ((!response || response.status >= 500) && message.attempts <= 8 &&
+      !await budget(env, 1, job.urgent, job.id).catch(() => 'unavailable')) {
+    message.retry({delaySeconds: Math.min(300, 2 ** message.attempts)});
+  } else {
+    message.ack();
+  }
+}
 
 export class Device {
   constructor(state, env) { this.storage = state.storage; this.env = env; this.delivering = new Map(); }
