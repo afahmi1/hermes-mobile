@@ -709,8 +709,12 @@ final class ChatModel {
             guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
             if let cached {
                 stored = cached.messages
-                historyOffset = 100
+                historyOffset = cached.nextOffset ?? 100
                 hasOlder = cached.hasOlder
+                if let validator = cached.validator {
+                    lastPage = cached.messages
+                    timelineValidator = validator
+                }
                 items = transcriptWithReceipts()
                 cachedAt = cached.savedAt
                 isLoading = false
@@ -719,13 +723,14 @@ final class ChatModel {
         do {
             let page = try await api.timeline(profile: profile, session: sid, validator: lastPage == nil ? nil : timelineValidator)
             guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
-            cachedAt = nil
             let msgs = page.rows ?? lastPage ?? []
-            if page.rows != nil, lastPage != msgs, let key {
-                let date = Date()
-                Task { await InboxDisk.shared.saveTranscript(msgs, at: date, key: key, hasOlder: msgs.count == 100) }
-            }
-            if msgs != lastPage {
+            if page.rows != nil, msgs != lastPage || page.validator != timelineValidator {
+                let paging = HistoryPaging.first(count: msgs.count, hasMore: page.hasMore, nextOffset: page.nextOffset)
+                if let key {
+                    let date = Date()
+                    Task { await InboxDisk.shared.saveTranscript(msgs, at: date, key: key, hasOlder: paging.hasOlder,
+                                                                 nextOffset: paging.offset, validator: page.validator) }
+                }
                 let fresh = try await refreshedWindow(MessagesPage(data: msgs, hasMore: page.hasMore, nextOffset: page.nextOffset), session: sid)
                 guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
                 fillsScreen = stored.isEmpty
@@ -735,6 +740,8 @@ final class ChatModel {
                 lastPage = msgs
                 items = transcriptWithReceipts()
             }
+            if cachedAt != nil { fillsScreen = true }
+            cachedAt = nil
             timelineValidator = page.validator
             if !quiet { error = nil }
         } catch {
@@ -2408,6 +2415,7 @@ final class ChatModel {
         historyOffset = fresh.offset
         hasOlder = fresh.hasOlder
         lastPage = rows
+        timelineValidator = nil
         items = transcriptWithReceipts()
         recovery.restore(checkpoint: seq, epoch: ev.replayEpoch)
         if let terminal = ev.raw["terminal"] as? [String: Any], let name = terminal["event"] as? String {

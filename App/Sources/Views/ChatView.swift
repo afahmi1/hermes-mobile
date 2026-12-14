@@ -3265,7 +3265,7 @@ private struct TranscriptImage: View {
                 if name.lowercased().hasSuffix(".gif") {
                     data = try await API.shared.chatGIF(profile: profile, session: session, digest: digest)
                 } else {
-                    data = try await API.shared.chatMedia(profile: profile, session: session, digest: digest)
+                    data = try await API.shared.chatThumbnail(profile: profile, session: session, digest: digest)
                 }
                 // A tile is at most 240 pt: decode for that, not a 48 MP original. Full screen fetches it sharp.
                 if let animation = GIFFrames(data),

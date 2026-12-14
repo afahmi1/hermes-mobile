@@ -48,6 +48,7 @@ enum WhatsNew {
             .fix("A stalled notification no longer freezes every chat"),
         ]),
         WhatsNewRelease(build: 91, items: [
+            .fix("Reopening chats and viewing photos uses less data"),
             .fix("Notifications keep arriving after a brief network drop"),
             .fix("Context breakdowns stay with their own chat and gateway"),
             .fix("The model you picked stays picked after a reconnect"),

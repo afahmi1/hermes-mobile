@@ -188,3 +188,38 @@ test('queue acknowledges success and delays transient failures', async () => {
   await worker.queue({messages:[message]},env);
   assert.deepEqual(outcomes,[{delaySeconds:4},'ack']);
 });
+
+test('a stalled phone does not block other phones or reorder its own batch', async () => {
+  let release;
+  const stalled = new Promise(resolve => { release = resolve; });
+  const started = [], outcomes = [];
+  let active = 0, peak = 0;
+  const env = {DEVICES:{idFromName:id => id, get:id => ({
+    async fetch(path, options) {
+      if (path.endsWith('/budget')) return new Response();
+      const job = JSON.parse(options.body);
+      started.push(job.index);
+      peak = Math.max(peak, ++active);
+      if (id === 'slow') await stalled;
+      active--;
+      if (id === 'lost') throw Error('unavailable');
+      return new Response();
+    }
+  })}};
+  const messages = ['slow','slow','fast','lost','a','b','c','d','e','f'].map((id, index) => ({
+    body:{id,index}, attempts:1,
+    ack:() => outcomes.push(index),
+    retry:({delaySeconds}) => outcomes.push([index,delaySeconds])
+  }));
+  const work = worker.queue({messages}, env);
+  await new Promise(resolve => setImmediate(resolve));
+  const beforeRelease = started.slice();
+  release();
+  await work;
+  assert.ok(beforeRelease.includes(2), 'fast device waited for slow device');
+  assert.ok(!beforeRelease.includes(1), 'same device raced its first job');
+  assert.ok(peak <= 4);
+  assert.equal(outcomes.length, messages.length);
+  assert.ok(outcomes.indexOf(0) < outcomes.indexOf(1));
+  assert.deepEqual(outcomes.filter(Array.isArray), [[3,2]]);
+});
