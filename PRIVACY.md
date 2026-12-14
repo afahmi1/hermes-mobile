@@ -1,6 +1,6 @@
 # Prometheus privacy policy
 
-Last updated: December 3, 2026
+Last updated: December 14, 2026
 
 Prometheus is an iPhone app for talking to Hermes Agent, software you run on your own computer. This policy explains what the app does with your information.
 
@@ -8,7 +8,7 @@ Prometheus is an iPhone app for talking to Hermes Agent, software you run on you
 
 - Prometheus uses a notification relay for gateways that enable it. It collects no analytics, advertising data or tracking data. Optional scroll diagnostics go to your own gateway.
 - Your chats go to the Hermes gateway you sign in to, usually your own Mac or PC. The optional notification relay delivers encrypted previews.
-- Your Hermes sends your messages to the model provider you chose in Hermes (for example a hosted or local model). That provider's own privacy policy covers what it does with them.
+- Your Hermes Agent sends your chats to the AI provider you chose in Hermes (for example Anthropic, OpenAI, Google or OpenRouter) so it can write replies. Before the first message goes to a provider, the app names that provider and asks your permission. See [AI providers](#ai-providers).
 
 ## What the app sends, and where
 
@@ -21,7 +21,21 @@ When you sign in to your gateway, Prometheus sends it:
 
 Everything goes over an encrypted HTTPS connection to the address you enter. Prometheus asks you to agree to this before you first sign in.
 
-Your Hermes gateway then decides what to send to model providers. That is set up in Hermes, on your computer, not in this app.
+## AI providers
+
+Hermes Agent writes its replies with an outside AI service, called a model provider, that you choose and sign up for in Hermes on your computer. Prometheus never contacts a provider itself, but what you send in a chat reaches one through your Hermes, so the app treats it as sharing with that provider.
+
+**What is shared:** the messages you write or dictate, the chat's earlier messages and replies, photos, videos, files and voice recordings you attach, project instructions and reference files you add, and anything your agent reads on your computer to answer, such as file contents or command output.
+
+**How it is collected:** only from what you type, dictate, attach or share into a chat. Prometheus does not read anything else on your phone for this.
+
+**Who receives it:** first your own Hermes Agent, then the provider that chat uses (and, if you set fallbacks in Hermes, a fallback provider when the first cannot answer). The app shows each provider's name.
+
+**What it is used for:** only to write the reply to your chat, and to run the tools you ask your agent to use. Prometheus does not use it for advertising, analytics, training or anything else, and has no server that stores it.
+
+**Your permission:** before anything from a chat is sent to a provider for the first time, Prometheus shows what is sent and who receives it, by name, and asks you to allow it. If a chat switches to a provider you have not allowed, it asks again. If you say no, nothing is sent and your message stays in the message box. You can withdraw permission in **Settings › Privacy**, and you will be asked again before the next message is sent.
+
+**How providers protect it:** Prometheus has no agreement with any provider. You use a provider under your own account and its terms, which must protect your data at least as well as this policy; choose and allow only providers whose terms do. Policies for common providers: [Anthropic](https://www.anthropic.com/legal/privacy), [OpenAI](https://openai.com/policies/privacy-policy/), [Google](https://policies.google.com/privacy), [OpenRouter](https://openrouter.ai/privacy), [DeepSeek](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html), [Nous Research](https://portal.nousresearch.com/privacy). A model that runs on your own computer, such as one served by Ollama or LM Studio, keeps your chats there.
 
 ## Notification delivery
 
@@ -49,7 +63,7 @@ Prometheus keeps a cached copy of recent chats, your drafts and messages waiting
 
 ## Sample mode
 
-"Explore a Sample" shows built-in example chats. In sample mode nothing you type leaves your iPhone, and the app supplies the sample replies.
+"Explore a Sample" shows built-in example chats. In sample mode nothing you type leaves your iPhone, and the app supplies the sample replies. Sample mode still shows the AI permission question so you can see it, and an answer there never applies to a real gateway.
 
 ## Permissions
 

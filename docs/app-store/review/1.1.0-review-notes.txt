@@ -1,0 +1,23 @@
+Thank you for reviewing Prometheus (App Store name: Prometheus: AI Agent Remote).
+
+WHAT CHANGED SINCE THE DECEMBER 4 REVIEW
+1. Guideline 5.2.5: the subtitle no longer mentions iPhone in any locale (now "Hermes Agent chat, anywhere"), and Apple product names were removed from the keywords.
+2. Guidelines 5.1.1(i) and 5.1.2(i): the app now asks permission, naming the AI provider, before any chat content is sent to a third-party AI service. Details and where to see it are below.
+
+HOW TO REVIEW WITHOUT A COMPUTER: on the first screen, tap "Explore a Sample". The full app opens on built-in sample chats that live only on this device. Open any chat and send a message.
+
+WHERE TO SEE THE AI PERMISSION (5.1.1(i), 5.1.2(i)): in Sample Mode, open a chat, type a message and tap Send. Before anything is sent, a full-screen sheet titled "Allow Prometheus to send your chats to Anthropic?" appears (the provider is the one that chat uses). It lists:
+- What is sent: messages and chat history, attached photos, videos, files and voice recordings, project instructions and reference files, and content the agent reads on the user's computer to answer.
+- Who receives it: the user's own Hermes Agent on their computer, then the named AI provider (for example Anthropic, OpenAI, Google, OpenRouter or DeepSeek), plus any fallback provider, by name.
+- That Prometheus has no server storing chats and collects no analytics.
+The user must tap Allow or Don't Allow; the sheet cannot be swiped away. Don't Allow sends nothing and keeps the message in the message box. Permission is remembered per provider: if a chat switches to a provider the user has not allowed, the app asks again, naming it. Settings > Privacy lists allowed providers and can withdraw permission. In Sample Mode the sheet says nothing is sent, and a Sample Mode answer never applies to a real connection. With a real connection, the same sheet appears before the first message, in addition to the "Where your messages go" notice shown before the first sign-in.
+
+PRIVACY POLICY: https://github.com/afahmi1/hermes-mobile/blob/main/PRIVACY.md has an "AI providers" section covering what is shared, how it is collected, its only use (writing the reply), who receives it, the permission flow, and links to each common provider's privacy policy. It is linked on the sign-in screen, in the permission sheet and in Settings > Privacy.
+
+WHAT THE APP IS: a client for Hermes Agent (open source, MIT, github.com/NousResearch/hermes-agent), an AI agent each user installs on their own computer. Prometheus connects only to the user's own Hermes gateway at an address they enter, usually over their private Tailscale network. Hermes then uses the AI provider the user signed up for and configured.
+
+ADD-ONS: the Add-ons screen asks the user's own computer to install skills or plugins for their agent there. No code is downloaded into or executed by the iOS app (2.5.2).
+
+PERMISSIONS: camera (only to attach a photo the user takes), microphone (voice messages), local network (to reach a gateway on the home network), notifications (reply ready or approval needed). Notifications are optional; for a paired gateway, the relay delivers encrypted previews to the registered device. Encryption: standard HTTPS only, ITSAppUsesNonExemptEncryption is false.
+
+A screenshot of the permission sheet is attached to this submission.
