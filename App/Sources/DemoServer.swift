@@ -79,6 +79,11 @@ final class DemoURLProtocol: URLProtocol {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func q(_ name: String) -> String? { query.first { $0.name == name }?.value }
         let method = request.httpMethod ?? "GET"
+        #if DEBUG
+        // `-HMDemoLatency <ms>`: every request waits, like a slow Mac, so first-load placeholders can be seen.
+        let latency = UserDefaults.standard.integer(forKey: "HMDemoLatency")
+        if latency > 0 { Thread.sleep(forTimeInterval: Double(latency) / 1000) }
+        #endif
 
         if method == "GET", path.hasPrefix("/m/turns/"), path.hasSuffix("/events") {
             let id = path.split(separator: "/").dropLast().last.map(String.init) ?? ""

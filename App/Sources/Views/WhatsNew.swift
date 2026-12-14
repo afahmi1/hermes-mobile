@@ -38,6 +38,9 @@ struct WhatsNewSheet: View {
                                     Spacer()
                                     Text("\(r.items.count)").font(.caption).foregroundStyle(HMDesign.text2)
                                 }
+                                // The bare count read as "Build 90, 1"; say what it counts.
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel("Build \(r.build), \(r.items.count) change\(r.items.count == 1 ? "" : "s")")
                             }
                         }
                     }

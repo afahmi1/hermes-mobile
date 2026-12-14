@@ -116,7 +116,10 @@ struct ProjectsView: View {
     @ViewBuilder private var content: some View {
         switch model.state {
         case .idle, .loading:
-            ProgressView("Loading projects…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            ScrollView {
+                HMLoadingRows(label: "Loading projects", rows: 4, disc: false).padding(.top, HMDesign.small)
+            }
+            .scrollDisabled(true)
         case .notConfigured:
             panel("Projects aren't set up", "folder.badge.questionmark",
                   "Your Mac's bridge doesn't list projects yet. Update it (Bridge/install.sh), then make projects in the Hermes desktop app's Projects view.") {
@@ -432,11 +435,11 @@ struct SpottedProjectCard: View {
                 Button(action: keep) {
                     Label("Keep", systemImage: "checkmark.circle.fill")
                         .frame(maxWidth: .infinity).frame(minHeight: HMDesign.touch)
-                }.hmButton(.primary).disabled(busy)
+                }.hmButton(.primary, classic: .prominent).disabled(busy)
                 Button(action: dismiss) {
                     Label("Dismiss", systemImage: "xmark.circle")
                         .frame(maxWidth: .infinity).frame(minHeight: HMDesign.touch)
-                }.hmButton(.quiet).disabled(busy)
+                }.hmButton(.quiet, classic: .bordered).disabled(busy)
             }
         }
     }

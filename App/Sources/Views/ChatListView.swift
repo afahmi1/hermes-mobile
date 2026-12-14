@@ -256,7 +256,8 @@ struct ChatListView: View {
                 .disabled(selecting)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
+                // The chips carry 6 pt of tap padding above and below, so the row's own insets shrink to match.
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
             if let error, !(sessions.isEmpty && results == nil) {
                 // Cached or partial rows stay visible; say what failed and offer the existing refresh.
                 VStack(alignment: .leading, spacing: HMDesign.micro) {
@@ -294,6 +295,11 @@ struct ChatListView: View {
                     HStack { Spacer(); ProgressView().accessibilityLabel("Loading more chats"); Spacer() }
                         .task(id: cursor) { await loadMore() }  // re-runs for every new page, even an empty one
                         .listRowBackground(HMTheme.isThermocline && colorScheme == .dark ? Color.clear : nil)
+                } else if sessions.isEmpty && loading {
+                    HMLoadingRows(label: "Loading chats")
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 } else if sessions.isEmpty && !loading {
                     Group { if let error { failureState(error) } else { emptyState } }
                         .listRowBackground(Color.clear)
@@ -306,7 +312,8 @@ struct ChatListView: View {
         .listSectionSpacing(.compact)
         .safeAreaInset(edge: .bottom, spacing: 0) { if selecting { selectionActions } }
         .overlay {
-            if loading && sessions.isEmpty {
+            // Search has no rows to sketch yet; the list itself shows placeholder rows on a first load.
+            if loading && sessions.isEmpty && results != nil {
                 if HMTheme.isThermocline {
                     ProgressView("Loading chats…").padding().hmGlass(RoundedRectangle(cornerRadius: HMDesign.panelRadius, style: .continuous))
                 } else {
@@ -336,13 +343,13 @@ struct ChatListView: View {
         }
         // The first-run inbox carries the Horizon-eye mark; filtered views keep a quiet symbol.
         return HMUnavailable(title: title, symbol: symbol, message: detail, mark: filter == .chats) {
-            if filter != .archived { Button("New chat") { startNew() }.hmButton(.primary) }
+            if filter != .archived { Button("New chat") { startNew() }.hmButton(.primary, classic: .prominent) }
         }
     }
 
     private func failureState(_ message: String) -> some View {
         HMUnavailable(title: "Can't load chats", symbol: PrometheusIcon.macOff.symbol, message: message) {
-            Button("Try again") { Task { await reload() } }.disabled(loading).hmButton(.quiet)
+            Button("Try again") { Task { await reload() } }.disabled(loading).hmButton(.quiet, classic: .bordered)
         }
     }
 
@@ -353,7 +360,7 @@ struct ChatListView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(Filter.allCases) { f in
-                    Button { withAnimation(.snappy(duration: 0.2)) { filter = f } } label: {
+                    Button { withAnimation(HMMotion.micro) { filter = f } } label: {
                         Text(f.chip).font(.subheadline.weight(filter == f ? .semibold : .regular))
                             .foregroundStyle(filter == f ? (HMTheme.isThermocline ? HMDesign.bubbleText : HMDesign.canvas) : HMDesign.ink)
                             .padding(.horizontal, 12).frame(minHeight: 32)
@@ -361,9 +368,14 @@ struct ChatListView: View {
                                 Capsule().fill(filter == f ? HMDesign.accentFill : HMDesign.panel)
                                     .hmHalo(HMTheme.thermoclineAccent.tint, active: chipGlows && filter == f)
                             }
+                            // The chip is drawn 32 pt tall; the padding makes its tap area the 44 pt minimum.
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(f.rawValue)
+                    // VoiceOver and Voice Control use the word on the chip ("Inbox"), with what it holds as the hint.
+                    .accessibilityLabel(f.chip)
+                    .accessibilityHint(f.explanation)
                     .accessibilityAddTraits(filter == f ? .isSelected : [])
                 }
                 if fixedProfile == nil, app.bots.count > 1 {
@@ -384,6 +396,8 @@ struct ChatListView: View {
                             Capsule().fill(selectedBot == nil ? HMDesign.panel : HMDesign.accentFill)
                                 .hmHalo(HMTheme.thermoclineAccent.tint, active: chipGlows && selectedBot != nil)
                         }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Bot, " + (selectedBot.map { app.botName($0) } ?? "All bots"))
                 }
@@ -907,8 +921,13 @@ struct SessionRow: View {
                         }
                     }
                     .font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
+                    // List's default label spacing left a wide gap after the pin; keep the mark next to its words.
+                    .labelStyle(HMTintedIconLabel(icon: HMDesign.text2))
                 }
             }
+            // Every row's separator starts under the title. Without this, List lines it up with whatever text comes
+            // first: the avatar's initial on most rows, the pin label on pinned ones.
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)

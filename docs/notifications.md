@@ -25,3 +25,9 @@ When background work reports completion, the watcher looks for the assistant’s
 ## Inspect delivery
 
 Run `python3 Bridge/hermes_mobile_bridge.py --push-log` on the gateway to inspect its push journal. The journal records bridge delivery decisions. Whether iOS displayed a banner also depends on the chat in view, notification permissions, Focus and the phone’s notification settings.
+
+## Live Activity
+
+A turn started from the phone also shows as a Live Activity on the Lock Screen and in the Dynamic Island, with Deny
+and Allow once for a pending approval. A bridge with its own APNs key keeps it current while the app is suspended;
+the push relay does not carry these updates. [Live Activity, widget and Shortcuts](system-surfaces.md)
