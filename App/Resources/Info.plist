@@ -53,6 +53,8 @@
 	<string>Send the video half of a Live Photo along with the photo.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record a voice note or video to send to Hermes.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Hermes connects to the Hermes bridge running on your Mac.</string>
 	<key>UIApplicationSceneManifest</key>
