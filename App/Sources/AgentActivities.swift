@@ -35,6 +35,9 @@ final class AgentActivityCenter {
         var lastPushed = Date.distantPast
         var flush: Task<Void, Never>?
         var tokenTask: Task<Void, Never>?
+        /// The activity's APNs token and the session it was registered under (nil for a chat not yet on the Mac).
+        var token: String?
+        var tokenSession: String?
     }
 
     private weak var app: AppModel?
@@ -143,12 +146,23 @@ final class AgentActivityCenter {
             watch.completedBase = chat.completedTick
             watch.failedBase = chat.failedTick
             watch.last = nil
+            watch.token = nil
+            watch.tokenSession = nil
             watch.activity = start(chat, watch: watch)
             if let activity = watch.activity { watch.tokenTask = followToken(activity, chat: chat) }
             app?.publishWidgetSnapshot()
             return
         }
         guard let activity = watch.activity else { return }
+        // A new chat gets its session id after the first send: tell the bridge which chat the activity follows.
+        if let token = watch.token, let sid = chat.sessionId, sid != watch.tokenSession {
+            watch.tokenSession = sid
+            let attributes = activity.attributes
+            Task {
+                await AgentActivityPush.shared.register(token: token, activity: activity.id, account: attributes.account,
+                                                         profile: attributes.profile, session: sid)
+            }
+        }
         let state = AgentActivityMapper.state(snapshot(chat, watch: watch), startedAt: watch.startedAt)
         guard state != watch.last else { return }
         let phaseChanged = state.phase != watch.last?.phase
@@ -216,10 +230,13 @@ final class AgentActivityCenter {
         guard !activity.attributes.sample else { return nil }
         let account = activity.attributes.account
         let profile = activity.attributes.profile
-        return Task { [weak chat] in
+        return Task { [weak self, weak chat] in
             for await data in activity.pushTokenUpdates {
                 let token = data.map { String(format: "%02x", $0) }.joined()
                 guard let chat else { return }
+                let key = ObjectIdentifier(chat)
+                self?.watches[key]?.token = token
+                self?.watches[key]?.tokenSession = chat.sessionId
                 await AgentActivityPush.shared.register(token: token, activity: activity.id, account: account,
                                                          profile: profile, session: chat.sessionId)
             }

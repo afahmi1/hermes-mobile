@@ -71,6 +71,7 @@ import bridge_hermes_projects as hermes_projects
 import bridge_restart
 import bridge_devices
 import bridge_push
+import bridge_live_activity
 import bridge_push_watch
 import bridge_receipts
 import bridge_dashboard_auth
@@ -535,6 +536,11 @@ def pusher():
     return _pusher(STATE_DIR)
 
 
+def live_activities():
+    """Live Activity updates for running turns, over the direct APNs key only (bridge_live_activity)."""
+    return bridge_live_activity.shared(pusher())
+
+
 def _turn_event(turn, name, fields):
     try:
         pusher().notify(turn, name, fields)
@@ -552,6 +558,7 @@ if turns:
 
     turns.RUNTIME_NOTIFY = _notify_switch
     turns.EVENT_HOOK = _turn_event
+    turns.ACTIVITY_HOOK = lambda turn, name, fields: live_activities().on_event(turn, name, fields)
     # The phone-turn marker names the phone that sent the turn (bridge_phone_context).
     turns.phone_context.DEVICE_NAME = lambda did: next((d["name"] for d in devices().active() if d["id"] == did), None)
 
@@ -2618,8 +2625,11 @@ class H(BaseHTTPRequestHandler):
             return self.send(401, {"error": "Sign in again."})
         if path == "/m/capabilities" and self.command == "GET":
             features = ["device_grants", "pair_code", "push_v1", "push_v2", "gateway_battery_v1"]
-            if isinstance(bridge_push.Config.from_env(), bridge_push.relay.RelayConfig):
+            push_config = bridge_push.Config.from_env()
+            if isinstance(push_config, bridge_push.relay.RelayConfig):
                 features.append("push_relay_v1")
+            elif isinstance(push_config, bridge_push.Config) and turns:
+                features.append(bridge_live_activity.FEATURE)  # POST /m/push/activity: Live Activity tokens
             if turns:
                 features.append("replay_checkpoint")
                 features.append(bridge_context.FEATURE)  # GET /m/chat/<bot>/<chat>/context, POST .../context/compact
@@ -2802,6 +2812,7 @@ class H(BaseHTTPRequestHandler):
             target = match.group(1)
         devices().revoke(target)
         STREAMS.revoked(target)
+        live_activities().forget_device(target)
         return self.send(200, {"ok": True})
 
     def push_route(self, path):
@@ -2831,7 +2842,13 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True, "enabled": bool(relay) if relay_mode else config is not None})
         if path == "/m/push/token" and self.command == "DELETE":
             devices().clear_push_token(did)
+            live_activities().forget_device(did)
             return self.send(200, {"ok": True})
+        if path == "/m/push/activity" and self.command == "POST":
+            fields = bridge_live_activity.valid_registration(d)
+            if fields is None:
+                return self.send(400, {"error": "Bad Live Activity registration."})
+            return self.send(200, {"ok": True, "enabled": live_activities().register(did, *fields)})
         if path == "/m/push/presence" and self.command == "POST":
             following, visible = d.get("following", True), d.get("visible")
             if not isinstance(d.get("away"), bool) or not isinstance(following, bool):

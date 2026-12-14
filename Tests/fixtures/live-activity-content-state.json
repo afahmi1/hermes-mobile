@@ -1,0 +1,18 @@
+{
+  "phase": "approval",
+  "title": "Plate B",
+  "session": "20261214_1",
+  "step": {
+    "kind": "waiting",
+    "title": "Needs your approval",
+    "detail": "Push four commits."
+  },
+  "startedAt": 821692705,
+  "approval": {
+    "requestId": "req-1",
+    "runId": "turn_abc",
+    "generation": 3,
+    "summary": "Push four commits.",
+    "canApproveOnce": true
+  }
+}

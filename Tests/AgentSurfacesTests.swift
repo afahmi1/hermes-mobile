@@ -121,6 +121,17 @@ struct AgentSurfacesTests {
         check(decoded == s, "content state round trip")
         check(encoded.count < 4096, "content state fits an APNs payload")
 
+        // The bridge's Live Activity push (Bridge/bridge_live_activity.py) writes this exact state. ActivityKit decodes
+        // it with Foundation's default date strategy: seconds since 2001, not the Unix epoch.
+        let fixture = try Data(contentsOf: URL(fileURLWithPath: "Tests/fixtures/live-activity-content-state.json"))
+        let pushed = try JSONDecoder().decode(AgentActivityAttributes.ContentState.self, from: fixture)
+        check(pushed.phase == .approval && pushed.title == "Plate B" && pushed.session == "20261214_1", "bridge state")
+        check(pushed.startedAt == Date(timeIntervalSince1970: 1_800_000_000 - 95), "bridge start time: \(pushed.startedAt)")
+        check(pushed.endedAt == nil, "a waiting turn has no end")
+        check(pushed.approval == .init(requestId: "req-1", runId: "turn_abc", generation: 3, summary: "Push four commits.",
+                                       canApproveOnce: true), "bridge approval ids")
+        check(pushed.step == .init(kind: .waiting, title: "Needs your approval", detail: "Push four commits."), "bridge step")
+
         // Gateway reading: the connection badge's rules.
         typealias G = WidgetSnapshot.Gateway
         func read(signedIn: Bool = true, checked: Bool = true, needsLogin: Bool = false, failed: Bool = false,

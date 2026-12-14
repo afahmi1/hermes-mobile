@@ -788,6 +788,24 @@ def _run_hook(turn, name, fields):
         pass  # a push problem must never disturb the turn
 
 
+# Live Activity updates (bridge_live_activity): the step a turn is on, sent while the phone's app is suspended. Same
+# hook thread as the alerts, so a slow APNs answer never touches the turn loop.
+ACTIVITY_EVENTS = frozenset(("run.started", "status", "reasoning.delta", "tool.started", "tool.completed", "subagent",
+                             "approval.request", "approval.resolved", "clarify.request", "clarify.resolved",
+                             "run.completed", "run.failed", "run.cancelled"))
+ACTIVITY_HOOK = None
+
+
+def _run_activity_hook(turn, name, fields):
+    hook = ACTIVITY_HOOK
+    if hook is None:
+        return
+    try:
+        hook(turn, name, fields)
+    except Exception:
+        pass  # a Live Activity problem must never disturb the turn
+
+
 def _sse(event):
     payload = _SSE_ENCODER.encode(event).encode()
     return b"id: %d\ndata: " % event["seq"] + payload + b"\n\n"
@@ -898,6 +916,11 @@ class Turn:
                 _HOOKS.submit(_run_hook, self, name, dict(fields))
             except RuntimeError:
                 pass  # interpreter shutting down: no more alerts, and the turn still ends
+        if ACTIVITY_HOOK and name in ACTIVITY_EVENTS:
+            try:
+                _HOOKS.submit(_run_activity_hook, self, name, dict(fields))
+            except RuntimeError:
+                pass
 
     def replay(self, offset, timeout=15, *, reset=False):
         """Return immutable frames, next offset, completion and whether this is a checkpoint."""
