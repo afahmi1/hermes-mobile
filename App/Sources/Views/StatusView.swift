@@ -180,10 +180,11 @@ struct StatusView: View {
         let running = p["agents"].array.count
         let heard = g["heartbeat_age_s"].double.map { max(0, Int($0.rounded())) }
         let (headline, tone): (String, Color) = {
-            if health == "down" || phase == "stopped" { return ("\(name) is down", .red) }
-            if phase == "draining" { return ("Finishing current replies, then restarting", .orange) }
-            if ["starting", "restarting"].contains(phase) { return ("\(name) is restarting", .orange) }
-            if failing > 0 || incidents > 0 || health == "degraded" { return ("\(name) needs a look", .orange) }
+            // Theme state colors: warm for "needs a look", beak red when down (system orange and red were off palette).
+            if health == "down" || phase == "stopped" { return ("\(name) is down", HMDesign.danger) }
+            if phase == "draining" { return ("Finishing current replies, then restarting", HMDesign.caution) }
+            if ["starting", "restarting"].contains(phase) { return ("\(name) is restarting", HMDesign.caution) }
+            if failing > 0 || incidents > 0 || health == "degraded" { return ("\(name) needs a look", HMDesign.caution) }
             return (running > 0 ? "\(name) is working" : "All good on \(name)", HMDesign.success)
         }()
         // What needs a look comes first: the headline promises it, so the line opens with it.
@@ -195,9 +196,12 @@ struct StatusView: View {
             "\(p["bots"].array.count) bots",
         ].compactMap { $0 }
         Section {
-            HStack(alignment: .center, spacing: 14) {
+            // At accessibility sizes the 44 pt disc took a third of the width beside a wrapping headline; the mark
+            // shrinks to a dot on the headline's first line so the words get the full row.
+            let large = typeSize.isAccessibilitySize
+            HStack(alignment: large ? .firstTextBaseline : .center, spacing: large ? HMDesign.small : 14) {
                 ZStack {
-                    Circle().fill(tone.opacity(0.16)).frame(width: 44, height: 44)
+                    if !large { Circle().fill(tone.opacity(0.16)).frame(width: 44, height: 44) }
                     Circle().fill(tone).frame(width: 12, height: 12)
                 }
                 .accessibilityHidden(true)
