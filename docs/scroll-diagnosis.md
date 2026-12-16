@@ -67,12 +67,15 @@ loading. UIKit cell self-sizing is disabled, so the cells cannot change the scro
 Cell frames alone were not enough. The probe caught SwiftUI content moving inside fixed cell frames, as the
 navigation bar or home indicator changed each cell's safe area. Each row now uses a hosting controller with no
 safe-area regions. The content also stays top-aligned when its measured height differs from the reserved frame.
+The long-flick test also caught an async SwiftUI comparison calling `MainActor.assumeIsolated`. Message row
+equality now compares an immutable snapshot without touching bindings or the chat model.
 
 A geometry transaction publishes new row frames, the content size and the coordinate rebase before UIKit lays out
 the cells. While reading it holds the top of the first visible message. If that row disappears, it holds a surviving
 neighbor instead. Height changes for existing rows and changes to the set of rows wait until a gesture or flick ends.
-While following, the same transaction uses the bottom edge as its anchor. No reload, foreground event or timer
-requests a scroll.
+While following, the same transaction uses the bottom edge as its anchor. The working status is a transcript row,
+not part of the composer inset, so thinking updates don't repeatedly resize the viewport. The toolbar keeps the
+Thinking sheet reachable while reading older messages. No reload, foreground event or timer requests a scroll.
 
 | Move that remains | Trigger | Why |
 | --- | --- | --- |

@@ -44,15 +44,20 @@ flick past a real edge, which is allowed.
 
 Baseline `origin/main` (e074f14, build 92), the gate's probe applied on top, Dec 15 2026:
 
-| Invariant | Baseline | After (fix/scroll-stable-transcript) | Limit |
+| Invariant | Baseline | After (all 3 runs at `43dbe6b`) | Limit |
 | --- | --- | --- | --- |
-| i1_app_moves_touching | 1 | | 0 |
-| i2_parked_drift_pt | 1557.0 (e) | | 1 |
-| i3_reversal_frames | 31 | | 0 |
-| i3_max_unexplained_pt | 21060.0 (b) | | 1 |
-| i4_pin_error_frames | 13 (d) | | 0 |
-| i4_oscillations | 13 (d) | | 0 |
-| i5_size_bounces | 14 | | 0 |
+| i1_app_moves_touching | 1 | 0 | 0 |
+| i2_parked_drift_pt | 1557.0 (e) | 0.00 | 1 |
+| i3_reversal_frames | 31 | 0 | 0 |
+| i3_max_unexplained_pt | 21059.99 (b) | 0.01 | 1 |
+| i4_pin_error_frames | 13 (d) | 0 | 0 |
+| i4_oscillations | 13 (d) | 0 | 0 |
+| i5_size_bounces | 14 | 0 | 0 |
+
+All five XCTest scenarios and the frame analysis passed three times in a row (exits 0, 0, 0).
+Each run recorded two allowed bounces at a real edge and zero frames where a parked row was lost.
+Scenario d recorded a transient peak pin error of 22.33 pt, with no error beyond the gate's two-frame
+allowance and no oscillation.
 
 Baseline details, per scenario: a: 35 jump frames, 176 pt max; b: 21060 pt single-frame jump at rest (the lazy
 stack's estimate collapsed under the offset and UIKit clamped it), 227 pt pin error; c: 94 pt parked drift, 12734
@@ -66,3 +71,16 @@ history (rows 20,000+, where photos are still arriving) before the drift showed.
 idle wait (a runtime swizzle in `Tests/UI/Tests/ScrollGateTests.swift`), because that wait includes the whole
 deceleration and makes two gestures overlapping a moving list impossible. The simulator has no 120 Hz ProMotion,
 so the limits lean on geometry (per-frame positions), not frame timing.
+
+## Regression tests in the full UI suite
+
+The same two tests ran against the instrumented build 92 (`e074f14`) and the replacement transcript.
+The baseline XCTest run returned 65, and the full UI suite on the new transcript returned 0.
+
+- I2, parked reading across a streamed reply and foreground return: the baseline was already back at the newest
+  edge when the reply started (0.01 pt from the end, with following on). It failed the parked comparisons check
+  with four comparisons. An independent baseline trace that started parked drifted 1600 pt in window coordinates
+  and lost the reading row for 498 samples. The replacement held the parked row with 0.00 pt drift and no lost rows
+  across 1322 comparisons.
+- I3, repeated flicks through history: the baseline logged two reversal frames and ten unexplained steps from
+  595 comparisons. The replacement logged zero for both from 637 comparisons.
