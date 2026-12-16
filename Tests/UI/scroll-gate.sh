@@ -46,6 +46,12 @@ if ! xcodebuild -project "$src/App/HermesMobile.xcodeproj" -scheme HermesMobile 
 fi
 xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" >/dev/null
+# Installing kills a copy of the app that another run is driving on this simulator: the SIGKILL that once ended
+# scenario a mid-flick was another run's install, not memory (installcoordinationd in the simulator log).
+if ! bash Tests/UI/sim-free.sh "$udid"; then
+  echo '{"pass": false, "broken": ["simulator busy"]}'
+  exit 4
+fi
 xcrun simctl install "$udid" "$work/app-$tag/Build/Products/Debug-iphonesimulator/Hermes.app"
 (cd Tests/UI && xcodegen generate >/dev/null)
 probe="$work/probe-$tag-$(date +%Y%m%d-%H%M%S)"
