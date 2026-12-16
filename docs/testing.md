@@ -21,6 +21,9 @@ For share-extension changes, run `bash Tests/ShareSheetUI/run.sh`. It shares a g
 fixture app into a test chat, adds a message, and checks the destination, text and image file in the
 saved share. It uses a separate simulator app group and prints the path to the XCTest results.
 
+Scroll changes are checked by `bash Tests/UI/scroll-gate.sh "$udid"`: one JSON object with a number per
+invariant, non-zero exit when one breaks. The numbers and the baseline live in [scroll-gate.md](scroll-gate.md).
+
 ## One simulator, shared
 
 - The project has one simulator, named **Prometheus QA**. `Tests/qa-sim.sh` prints its UDID and creates it the

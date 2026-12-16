@@ -35,13 +35,10 @@ struct ChatScreen: View {
     var projectScope: WorkspaceScope?
     /// Off for every send; switched back off after each one.
     @State private var includeProjectContext = false
-    @State private var follow: TimelineFollow = .following
-    private var followLatest: Bool { follow == .following }
-    /// Latest, sends and notification taps follow the newest message again.
+    /// Sends and notification taps explicitly reopen the newest end of the transcript.
     private func followNow() {
-        follow = follow.applying(.follow)
+        transcript.scrollToEnd(animated: false)
     }
-    /// Points above the newest message (from `TranscriptController`), and how many rows arrived while you were up there.
     /// Scrolled far enough above the newest message to show the Latest button. A Bool on purpose: a distance that
     /// changes every scroll frame would rebuild this whole (possibly thousand-message) screen 60 times a second.
     @State private var awayFromLatest = false
@@ -70,7 +67,6 @@ struct ChatScreen: View {
     @State private var showSendAt = false
     @State private var previewedImage: UIImage?
     @State private var pickerItems: [PhotosPickerItem] = []
-    @State private var landTick = 0
     /// The transcript's collection view and the reader's place in it (`TranscriptList`).
     @State private var transcript = TranscriptController()
     /// The list stays invisible until a landing proves it rests on the newest message with rows drawn (or 1.5 s pass),
@@ -141,7 +137,6 @@ struct ChatScreen: View {
             // One dot. Tap it for the gateway's state, Reload chat and Check again.
             ConnectionBadge(compact: true, reloadDisabled: chat.isLoading || chat.isRunning) {
                 await chat.load(quiet: true)
-                landTick &+= 1
             }
         }
     }
@@ -196,7 +191,7 @@ struct ChatScreen: View {
             if chat.hasOlder {
                 // The rows already on screen hold still while the page lands above them (TranscriptController).
                 Button(chat.loadingOlder ? "Loading earlier messages…" : "Load earlier messages") {
-                    follow = follow.applying(.read)
+                    transcript.readHistory()
                     Task { await chat.loadOlder() }
                 }
                 .font(HMDesign.metadata).frame(minHeight: HMDesign.touch).disabled(chat.loadingOlder)
@@ -247,30 +242,22 @@ struct ChatScreen: View {
             }
             .ignoresSafeArea()
         }
-        .onChange(of: follow, initial: true) { _, new in transcript.following = new == .following }
         .opacity(listShown || chat.displayedItems.isEmpty ? 1 : 0)
         .task(id: chat.sessionId) {
             if chat.sessionId != nil { ScrollDiagnostics.shared.visit() }
-            transcript.onNavigate = { event in follow = follow.applying(event) }
             transcript.onAway = { far in if far != awayFromLatest { awayFromLatest = far } }
             transcript.onSideways = { left in withAnimation(HMMotion.standard) { revealTimes = left } }
             transcript.onLanded = {
                 if !listShown { withAnimation(.easeOut(duration: 0.12)) { listShown = true } }
             }
-            #if DEBUG
-            ScrollProbe.shared.following = { follow == .following }
-            #endif
             try? await Task.sleep(for: .milliseconds(1500))
             if !Task.isCancelled, !listShown { listShown = true }
         }
         .modifier(LatestControl(away: awayFromLatest, count: chat.displayedItems.count,
                                 unseen: $unseenSinceAway) {
-            followNow()
-            // Works mid-flick: the animated move stops the momentum.
+            // An explicit jump can interrupt momentum.
             transcript.scrollToEnd(animated: !reduceMotion)
         })
-        // Back from a reload or the background while following: rest on the newest message.
-        .onChange(of: landTick) { _, _ in if followLatest { transcript.scrollToEnd(animated: false) } }
         .task(id: chat.cachedAt) {
             staleNote = false
             guard chat.cachedAt != nil else { return }
@@ -421,16 +408,14 @@ struct ChatScreen: View {
             // Anything waiting to go tries again right away, then backs off quietly.
             chat.outboxWake()
             Task { await chat.refreshScheduled() }
-            // Back from the background: show what happened while away, then land on it.
+            // Reload the data without changing the reader's position.
             guard !chat.isRunning else { return }
-            // Only land on the newest message if that's where you were. Reading higher up stays put.
-            let wasAtBottom = followLatest
-            Task { await chat.load(quiet: true); if wasAtBottom { landTick &+= 1 } }
+            Task { await chat.load(quiet: true) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .hermesNotificationOpened)) { note in
             guard let tapped = note.object as? ReplyDestination, tapped == chat.notificationDestination else { return }
             followNow()
-            Task { await chat.load(quiet: true); landTick &+= 1 }
+            Task { await chat.load(quiet: true) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .hermesCopied)) { note in
             let text = note.object as? String ?? "Copied"
@@ -1268,7 +1253,7 @@ struct ChatScreen: View {
     /// Load earlier pages until a stored message is here, put it in the middle and flash it. False when it's gone.
     @discardableResult
     private func reveal(_ itemID: String) async -> Bool {
-        follow = follow.applying(.read)
+        transcript.readHistory()
         guard await chat.reveal(itemID: itemID) else { return false }
         // A page that brought the row in reaches the list on the next update of the screen.
         for _ in 0..<20 where !transcript.ids.contains(itemID) { try? await Task.sleep(for: .milliseconds(50)) }

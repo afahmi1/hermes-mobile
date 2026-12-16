@@ -147,7 +147,7 @@ final class ScrollGateTests: XCTestCase {
     /// d. At the bottom, following a streaming reply for 20 s.
     func testGateD_FollowStream() {
         let app = launch("d", Self.live)
-        settle("d", quiet: 0.5)
+        Thread.sleep(forTimeInterval: 3)   // open, land, and the stream picks up; the list moves while it grows
         Thread.sleep(forTimeInterval: 20)
         finish(app, "d")
     }

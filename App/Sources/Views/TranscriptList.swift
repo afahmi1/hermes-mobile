@@ -34,9 +34,10 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
     private var environment: EnvironmentValues?
 
     /// The chat's follow state (`TimelineFollow`): only `.following` holds the end on the bottom edge.
-    var following = true { didSet { layout.pinsEnd = following } }
-    /// Gesture began, gesture ended (at the end or not).
-    var onNavigate: ((TimelineFollow.Event) -> Void)?
+    private var follow: TimelineFollow = .following { didSet { layout.pinsEnd = following } }
+    var following: Bool { follow == .following }
+
+    func readHistory() { follow = follow.applying(.read) }
     /// Further than `awayThreshold` above the end (drives the Latest button). Called only when it flips.
     var onAway: ((Bool) -> Void)?
     var onLanded: (() -> Void)?
@@ -195,8 +196,8 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
     /// Latest: an animated move to the end (it also stops a flick), then following holds it there.
     func scrollToEnd(animated: Bool) {
         let cv = collectionView
-        following = true
-        ScrollDiagnostics.shared.moved(.jump, touching: false)
+        follow = follow.applying(.follow)
+        ScrollDiagnostics.shared.moved(.jump, touching: touching)
         cv.layoutIfNeeded()
         let end = layout.endOffset(in: cv)
         if animated, abs(end - cv.contentOffset.y) > 1 {
@@ -214,8 +215,8 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         let cv = collectionView
         guard layout.frame(of: id) != nil else { return }
         if cv.isDecelerating || cv.isDragging, #available(iOS 17.4, *) { cv.stopScrollingAndZooming() }
-        following = false
-        ScrollDiagnostics.shared.moved(.reveal, touching: false)
+        readHistory()
+        ScrollDiagnostics.shared.moved(.reveal, touching: touching)
         for _ in 0..<3 {
             guard let frame = layout.frame(of: id) else { return }
             let inset = cv.adjustedContentInset
@@ -234,8 +235,7 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         if navigationStart == nil { navigationStart = scrollView.contentOffset.y }
         animating = false
-        following = false
-        onNavigate?(.navigate)
+        follow = follow.applying(.navigate)
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -259,7 +259,7 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         if let start = navigationStart, abs(cv.contentOffset.y - start) > 8 { ScrollDiagnostics.shared.gesture() }
         navigationStart = nil
         let gap = layout.endOffset(in: cv) - cv.contentOffset.y
-        onNavigate?(.finishNavigation(atEnd: gap < ChatLanding.followZone))
+        follow = follow.applying(.finishNavigation(atEnd: gap <= 1))
         reportAway()
     }
 
@@ -297,6 +297,7 @@ final class TranscriptCollectionView: UICollectionView {
         super.didMoveToWindow()
         guard window != nil, ScrollProbe.on else { return }
         ScrollProbe.shared.finger = { [weak self] in self?.isTracking ?? false }
+        ScrollProbe.shared.following = { [weak self] in self?.owner?.following ?? false }
         ScrollProbe.shared.attach(self)
     }
     #endif
