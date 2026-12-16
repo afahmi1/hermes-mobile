@@ -2271,41 +2271,53 @@ struct LazyMenu<Content: View>: View {
     var body: some View { make() }
 }
 
-/// What a row shows. The closures are left out on purpose: they're rebuilt on every pass of the chat screen but
-/// always do the same thing for the same item, so comparing them would make every row look changed every time.
-extension MessageRow: Equatable {
-    nonisolated static func == (a: MessageRow, b: MessageRow) -> Bool {
-        MainActor.assumeIsolated {
-            a.item == b.item && a.profile == b.profile && a.session == b.session && a.pinned == b.pinned
-                && a.highlighted == b.highlighted && a.showActions == b.showActions && a.showTime == b.showTime
-                && (a.onPin == nil) == (b.onPin == nil) && a.chat === b.chat
-        }
+/// SwiftUI can compare rows on its async rendering queue. Compare only an immutable display snapshot, never
+/// a binding or actor-isolated model. Recreated action closures don't change what the row renders.
+struct MessageRow: View, Equatable {
+    private struct Inputs: Equatable {
+        let item: ChatItem
+        let profile: String
+        let session: String?
+        let pinned: Bool
+        let highlighted: Bool
+        let canPin: Bool
+        let canCompose: Bool
+        let showActions: Bool
+        let chatID: ObjectIdentifier?
+        let showTime: Bool
     }
-}
 
-struct MessageRow: View {
+    private nonisolated let inputs: Inputs
+    nonisolated static func == (a: MessageRow, b: MessageRow) -> Bool { a.inputs == b.inputs }
+
     @State private var toolsExpanded = false
     @State private var activityExpanded = false
     @AppStorage(KawaiiFilter.key) private var kawaiiFaces = true
-    let item: ChatItem
-    var profile: String = ""
-    var session: String?
-    var pinned = false
-    var highlighted = false
-    /// Present only for stored user/assistant messages on a bridge that supports pins.
-    var onPin: (() -> Void)?
     @State private var selecting = false
-
-    /// Puts text in the composer: (text, replace). Quote prepends; Edit replaces the draft.
-    var onCompose: ((String, Bool) -> Void)?
-    /// The last reply of a finished turn shows a small row of actions under it, like T3.
-    var showActions = false
-    /// Set by the chat screen: lets a failed reply offer Try again / Try at reset.
-    var chat: ChatModel? = nil
-    /// Times show where the conversation pauses (or everywhere while the transcript is swiped left).
-    var showTime = true
     @State private var showFull = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var item: ChatItem { inputs.item }
+    private var profile: String { inputs.profile }
+    private var session: String? { inputs.session }
+    private var pinned: Bool { inputs.pinned }
+    private var highlighted: Bool { inputs.highlighted }
+    private var showActions: Bool { inputs.showActions }
+    private var showTime: Bool { inputs.showTime }
+    private let onPin: (() -> Void)?
+    private let onCompose: ((String, Bool) -> Void)?
+    private let chat: ChatModel?
+
+    init(item: ChatItem, profile: String = "", session: String? = nil, pinned: Bool = false,
+         highlighted: Bool = false, onPin: (() -> Void)? = nil, onCompose: ((String, Bool) -> Void)? = nil,
+         showActions: Bool = false, chat: ChatModel? = nil, showTime: Bool = true) {
+        inputs = Inputs(item: item, profile: profile, session: session, pinned: pinned, highlighted: highlighted,
+                        canPin: onPin != nil, canCompose: onCompose != nil, showActions: showActions,
+                        chatID: chat.map(ObjectIdentifier.init), showTime: showTime)
+        self.onPin = onPin
+        self.onCompose = onCompose
+        self.chat = chat
+    }
 
     private static func toolLabel(_ item: ChatItem) -> String {
         let base = item.activities.isEmpty
