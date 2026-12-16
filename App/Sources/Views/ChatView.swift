@@ -133,6 +133,11 @@ struct ChatScreen: View {
     /// Split out of `body` so the type checker can finish (one expression that size times out).
     @ViewBuilder private var trailingActions: some View {
         HStack(spacing: HMDesign.small) {
+            if awayFromLatest && chat.status != nil {
+                Button { showThinking = true } label: { Image(systemName: "brain").hmTouchTarget() }
+                    .accessibilityLabel("Hermes is working")
+                    .accessibilityHint("Shows Hermes's thinking")
+            }
             makeProjectMenu
             // One dot. Tap it for the gateway's state, Reload chat and Check again.
             ConnectionBadge(compact: true, reloadDisabled: chat.isLoading || chat.isRunning) {
@@ -169,6 +174,7 @@ struct ChatScreen: View {
     /// tasks below them.
     static let headerID = "transcript-header"
     static let footerID = "transcript-footer"
+    static let thinkingID = "transcript-thinking"
 
     private var transcriptIDs: [String] {
         var ids: [String] = []
@@ -177,6 +183,7 @@ struct ChatScreen: View {
         }
         ids += chat.displayedItems.map(\.id)
         if !backgroundTasks.isEmpty { ids.append(Self.footerID) }
+        if chat.status != nil { ids.append(Self.thinkingID) }
         return ids
     }
 
@@ -220,6 +227,12 @@ struct ChatScreen: View {
         switch id {
         case Self.headerID: transcriptHeader
         case Self.footerID: transcriptFooter
+        case Self.thinkingID:
+            if let status = chat.status {
+                ThinkingStatus(chat: chat, status: status, showThinking: $showThinking)
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         default:
             if let item = items[id] {
                 VStack(spacing: HMDesign.medium) { messageRow(item) }
@@ -229,15 +242,18 @@ struct ChatScreen: View {
         }
     }
 
-    /// The transcript: a collection view hosting the SwiftUI rows (see `TranscriptLayout` for why). The working row
-    /// (fish and status line) is not in the list: it sits above the message box, and the box's inset makes room.
+    /// The transcript hosts the working row too. Streaming status must change the content, not the viewport.
     private var transcriptView: some View {
         let items = chat.displayedItems
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let newest = Set(items.suffix(Self.eagerTail).map(\.id))
         return GeometryReader { geo in
-            TranscriptList(controller: transcript, ids: transcriptIDs, unanchored: [Self.headerID, Self.footerID],
-                           insets: geo.safeAreaInsets) { id in
+            TranscriptList(controller: transcript, ids: transcriptIDs,
+                           unanchored: [Self.headerID, Self.footerID, Self.thinkingID],
+                           insets: geo.safeAreaInsets,
+                           onAway: { far in if far != awayFromLatest { awayFromLatest = far } },
+                           onSideways: { left in withAnimation(HMMotion.standard) { revealTimes = left } },
+                           onLanded: { if !listShown { withAnimation(.easeOut(duration: 0.12)) { listShown = true } } }) { id in
                 AnyView(transcriptRow(id, items: byID, newest: newest))
             }
             .ignoresSafeArea()
@@ -245,11 +261,6 @@ struct ChatScreen: View {
         .opacity(listShown || chat.displayedItems.isEmpty ? 1 : 0)
         .task(id: chat.sessionId) {
             if chat.sessionId != nil { ScrollDiagnostics.shared.visit() }
-            transcript.onAway = { far in if far != awayFromLatest { awayFromLatest = far } }
-            transcript.onSideways = { left in withAnimation(HMMotion.standard) { revealTimes = left } }
-            transcript.onLanded = {
-                if !listShown { withAnimation(.easeOut(duration: 0.12)) { listShown = true } }
-            }
             try? await Task.sleep(for: .milliseconds(1500))
             if !Task.isCancelled, !listShown { listShown = true }
         }
@@ -804,22 +815,8 @@ struct ChatScreen: View {
                     }.frame(maxHeight: 140)
                 }.font(.caption).padding(.horizontal)
             }
-            if let s = chat.status {
-                // The working row reads as part of the chat, not the message box: it sits on the transcript's own
-                // background, pinned to the bottom of the chat, just above the box's top line. It is still part of
-                // the bottom inset, so the last message is never hidden under it.
-                ThinkingStatus(chat: chat, status: s, showThinking: $showThinking)
-                    .padding(.horizontal, 16).padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        LinearGradient(colors: [HMDesign.canvas.opacity(0), HMDesign.canvas.opacity(0.92), HMDesign.canvas],
-                                       startPoint: .top, endPoint: .bottom)
-                    )
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            }
             composerBox
         }
-        .animation(reduceMotion ? nil : HMMotion.standard, value: chat.status != nil)
     }
 
     private var composerBox: some View {

@@ -134,11 +134,6 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         return max(1, (h * scale).rounded(.up) / scale)
     }
 
-    /// The same-pass rebase write, named so the scroll probe counts it as layout compensation, not a scroll.
-    private func holdAnchor(_ cv: UICollectionView, to y: CGFloat) {
-        cv.contentOffset = CGPoint(x: cv.contentOffset.x, y: y)
-    }
-
     /// Measure past the visible band before those rows can enter it. No hosted row outside the reuse window
     /// is retained. Fill the margin again only if a shorter measurement exposed another estimated row.
     private func measure(around target: () -> CGFloat) -> Bool {
@@ -220,10 +215,7 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
                 reportedSizes.removeAll(keepingCapacity: true)
                 if !widthChanged { changed = layout.applyHeights(updates) || changed }
             }
-            // Nothing about row geometry changes while a finger is down or a flick runs: the rebase that would
-            // move the offset also changes the fling's remaining distance, which reads as motion he did not make.
-            // Those changes wait for the gesture to end (finishNavigation asks for another pass).
-            if !active { changed = measure { jump.flatMap(destination) ?? restingOffset() } || changed }
+            changed = measure { jump.flatMap(destination) ?? restingOffset() } || changed
         }
 
         geometry()
@@ -234,16 +226,8 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         if newIDs != nil { cv.reloadData() }
         if changed || viewportChanged || (pin && abs(target - oldY) > 0.25) {
             remap = target - cv.contentOffset.y
-            if active {
-                // Only a rotation can change geometry mid-gesture; the context path is fine for that rare case.
-                layout.holdAnchor(offsetAdjustment: remap, sizeAdjustment: layout.contentHeight - cv.contentSize.height)
-                if let start = navigationStart { navigationStart = start + remap }
-            } else if abs(remap) > 0.25 {
-                // Written before the cells are laid out, so the change and the correction are one pass. The
-                // context's own offsetAdjustment is unreliable at the content's top edge (the gate logged it
-                // dropped while the size adjustment went through), so the rest path writes it directly.
-                holdAnchor(cv, to: target)
-            }
+            layout.holdAnchor(offsetAdjustment: remap, sizeAdjustment: layout.contentHeight - cv.contentSize.height)
+            if active, let start = navigationStart { navigationStart = start + remap }
         }
         if let jump, let y = destination(jump) {
             pendingJump = nil
@@ -446,23 +430,41 @@ struct TranscriptList: UIViewControllerRepresentable {
     let ids: [String]
     var unanchored: Set<String> = []
     let insets: EdgeInsets
+    let onAway: (Bool) -> Void
+    let onSideways: (Bool) -> Void
+    let onLanded: () -> Void
     let row: (String) -> AnyView
 
     func makeUIViewController(context: Context) -> UIViewController {
         let host = UIViewController()
-        host.view = controller.collectionView
+        host.view.backgroundColor = .clear
+        let cv = controller.collectionView
+        // SwiftUI can replace this host while retaining the chat's state. The reused collection is a subview,
+        // not a controller's root view, so UIKit can move it to the new host without a hierarchy collision.
+        host.view.addSubview(cv)
+        cv.frame = host.view.bounds
+        cv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         controller.host = host
+        for case let cell as TranscriptCell in cv.visibleCells { cell.attach(to: host) }
         return host
     }
 
     static func dismantleUIViewController(_ host: UIViewController, coordinator: ()) {
-        guard let cv = host.view as? TranscriptCollectionView else { return }
+        guard let cv = host.view.subviews.first(where: { $0 is TranscriptCollectionView }) as? TranscriptCollectionView,
+              let controller = cv.owner, controller.host === host else { return }
         for case let cell as TranscriptCell in cv.visibleCells { cell.detach() }
-        cv.owner?.disconnect()
+        cv.removeFromSuperview()
+        controller.host = nil
+        DispatchQueue.main.async { [weak controller] in
+            if let controller, controller.host == nil { controller.disconnect() }
+        }
     }
 
     func updateUIViewController(_ host: UIViewController, context: Context) {
         let cv = controller.collectionView
+        controller.onAway = onAway
+        controller.onSideways = onSideways
+        controller.onLanded = onLanded
         let inset = UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0)
         if cv.contentInset != inset {
             cv.contentInset = inset
