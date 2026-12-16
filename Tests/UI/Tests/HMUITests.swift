@@ -68,7 +68,10 @@ final class HMUITests: XCTestCase {
     func testPendingModelAndConfirmThenSend() {
         let permission = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"]
         if permission.exists { permission.tap() }
-        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoDraft", "1", "-HMDemoSwitch", "1"])
+        // Sample Mode remembers an Allow across launches. Start from no answer, or a second run on the same simulator
+        // never sees the question this test is about.
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoDraft", "1", "-HMDemoSwitch", "1",
+                          "-hm.aiConsent.sampleProviders", "()"])
         if permission.exists { permission.tap() }
         let chip = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@",
                                                     "Opus", "after this reply")).firstMatch
@@ -193,6 +196,16 @@ final class HMUITests: XCTestCase {
         let reply = app.descendants(matching: .any).matching(identifier: "timeline-eager-112").firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 30), "stored reply belongs to the eager stack")
         XCTAssertTrue(reply.isHittable, "the new message landed on screen")
+    }
+
+    /// Find in a long chat must load its hits and put the match on screen (Find moved to the transcript controller).
+    func testFindInChatRevealsMatch() {
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoLong", "600", "-HMDemoMixed", "YES",
+                          "-HMDemoFind", "green-gray"])
+        let count = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+ of [0-9]+$")).firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout: 20), "the Find bar reported its hit count")
+        let row = app.descendants(matching: .any).matching(identifier: "timeline-eager-101").firstMatch
+        waitUntil("the matching message is revealed on screen", timeout: 15) { row.isHittable }
     }
 
     func testSearchKeyboardDismiss() {

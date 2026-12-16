@@ -1,7 +1,7 @@
 import Foundation
 
 /// Scroll diagnostics count what a real phone did: gestures, app-made scrolls by reason, scrolls that fought a
-/// finger, unexplained jumps while reading, and how far the reader's row drifted before it was put back.
+/// finger, unexplained jumps while reading, and the size of coordinate changes that held a row still.
 @MainActor
 func runScrollDiagnostics() throws {
     func check(_ ok: Bool, _ what: String) { precondition(ok, what) }
@@ -14,9 +14,9 @@ func runScrollDiagnostics() throws {
 
     d.visit()
     d.gesture()
-    d.moved(.settle, touching: false)
-    d.moved(.restore, touching: true)  // a fight: the app moved the list under a finger
-    check(d.pending.fights == 1 && d.pending.moves[.restore] == 1, "fights are counted with their move")
+    d.moved(.land, touching: false)
+    d.moved(.reveal, touching: true)  // a fight: the app moved the list under a finger
+    check(d.pending.fights == 1 && d.pending.moves[.reveal] == 1, "fights are counted with their move")
 
     // A big step right after an app-made scroll is explained by it.
     now += 0.2
@@ -32,8 +32,9 @@ func runScrollDiagnostics() throws {
     d.step(offsetChange: ScrollDiagnostics.jumpPoints - 1, reading: true, touching: false)
     check(d.pending.jumps == 1, "only unexplained big steps while reading count")
 
-    for drift in [0.5, -1.9, 5, -40, 250] { d.restored(drift: drift) }
-    check(d.pending.restore == [2, 1, 1, 1], "drift buckets: \(d.pending.restore)")
+    for drift in [0.5, -1.9, 5, -40, 250] { d.rebased(by: drift) }
+    check(d.pending.restore == [2, 1, 1, 1], "rebase buckets: \(d.pending.restore)")
+    check(d.pending.fights == 1 && d.pending.moves.count == 2, "a rebase is not an application scroll")
     d.hitches(9, measuredSince: now.addingTimeInterval(-60))
     check(d.pending.hitchRatio == nil, "discard aggregate metrics that include a previous gateway or demo")
     d.hitches(4.567, measuredSince: now)
@@ -43,7 +44,7 @@ func runScrollDiagnostics() throws {
     check(d.take() == nil, "taking a report clears it")
     let body = report.body(id: "r1", version: "1.0.3", build: "81", os: "27.2", model: "iPhone17,1")
     check(body["hitch_ratio"] as? Double == 4.57, "hitch ratio rounded to 2 places")
-    check((body["moves"] as? [String: Int]) == ["settle": 1, "restore": 1], "moves keyed by reason")
+    check((body["moves"] as? [String: Int]) == ["land": 1, "reveal": 1], "moves keyed by reason")
     check(body["v"] as? Int == 1 && body["gestures"] as? Int == 1 && body["jumps"] as? Int == 1, "counts in the body")
     // The body must be valid JSON with only the keys the bridge accepts (Bridge/bridge_diagnostics.py).
     let keys = Set(body.keys)
@@ -70,7 +71,7 @@ func runScrollDiagnostics() throws {
     d.gesture()
     d.sharing = false
     check(d.pending.isEmpty && d.nextToSend() == nil, "turning sharing off drops what was counted")
-    d.visit(); d.gesture(); d.moved(.land, touching: true); d.restored(drift: 50); d.anchorLost(); d.hitches(9, measuredSince: now)
+    d.visit(); d.gesture(); d.moved(.land, touching: true); d.rebased(by: 50); d.anchorLost(); d.hitches(9, measuredSince: now)
     d.step(offsetChange: 500, reading: true, touching: false)
     check(d.pending.isEmpty, "nothing is counted while sharing is off")
     d.sharing = true
@@ -80,7 +81,7 @@ func runScrollDiagnostics() throws {
     d.reset()
     check(d.pending.isEmpty && d.unconfirmed == nil && d.lastMove == .distantPast, "gateway transition drops reports and gesture state")
     eligible = false
-    d.visit(); d.gesture(); d.anchorLost(); d.moved(.jump, touching: true); d.restored(drift: 30)
+    d.visit(); d.gesture(); d.anchorLost(); d.moved(.jump, touching: true); d.rebased(by: 30)
     d.hitches(5, measuredSince: now)
     d.step(offsetChange: 500, reading: true, touching: false)
     check(d.pending.isEmpty && d.nextToSend() == nil, "sample and signed-out sessions cannot collect")

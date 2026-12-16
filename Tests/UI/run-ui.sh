@@ -11,6 +11,8 @@ xcodebuild -project App/HermesMobile.xcodeproj -scheme HermesMobile -configurati
   -destination 'generic/platform=iOS Simulator' -derivedDataPath "$work/app" build CODE_SIGNING_ALLOWED=NO HERMES_BUNDLE_ID=com.example.hermesmobile
 xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" >/dev/null
+# Installing kills a copy of the app that another run is driving on this simulator.
+bash Tests/UI/sim-free.sh "$udid" || exit 4
 xcrun simctl install "$udid" "$work/app/Build/Products/Debug-iphonesimulator/Hermes.app"
 (cd Tests/UI && xcodegen generate >/dev/null)
 xcodebuild test -project Tests/UI/HMUITests.xcodeproj -scheme HMUITests -destination "id=$udid" \

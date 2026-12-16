@@ -21,6 +21,9 @@ For share-extension changes, run `bash Tests/ShareSheetUI/run.sh`. It shares a g
 fixture app into a test chat, adds a message, and checks the destination, text and image file in the
 saved share. It uses a separate simulator app group and prints the path to the XCTest results.
 
+Scroll changes are checked by `bash Tests/UI/scroll-gate.sh "$udid"`: one JSON object with a number per
+invariant, non-zero exit when one breaks. The numbers and the baseline live in [scroll-gate.md](scroll-gate.md).
+
 ## One simulator, shared
 
 - The project has one simulator, named **Prometheus QA**. `Tests/qa-sim.sh` prints its UDID and creates it the
@@ -58,6 +61,13 @@ the most with the fewest runs.
 - **zsh: never name a loop variable `path`.** It is tied to `PATH`, and every command after it is "not found".
 - **Someone else may push to your branch or merge to `main` while you work.** Fetch before you push, and compare
   trees (`git rev-parse <a>^{tree}`) instead of assuming.
+- **Two runs on one simulator kill each other's app.** Installing the app terminates a running copy of it, so a
+  run that installs while another drives the simulator ends that run's app mid-gesture: "Test crashed with signal
+  kill", and the simulator log shows CoreSimulatorBridge installing, then installcoordinationd terminating the app.
+  `run-ui.sh` and `scroll-gate.sh` call `Tests/UI/sim-free.sh` before installing and stop with exit 4 when another
+  `xcodebuild test` or `simctl install` holds the simulator. Kill orphans from a killed run before retrying.
+- **RSS is not the app's memory.** A simulator app's RSS counts the shared runtime pages: the 600-turn demo sits
+  near 500 MB RSS with a `phys_footprint` under 90 MB (`footprint <pid>`), which is the number iOS limits.
 - The demo fixtures are the only data a simulator run may use: `-HMDemo 1`, never a signed-in chat.
 
 ## What the simulator cannot tell you
@@ -70,6 +80,6 @@ python3 Bridge/bridge_diagnostics.py
 ```
 
 It reports, per build: scroll gestures, unexplained jumps per 100 gestures, app scrolls during a gesture (should be
-0), how far the reader's row had drifted when it was put back, how often the reader's row was replaced under them,
+0), the size of geometry changes that held the reader's row still, how often that row was replaced,
 and iOS's own scroll-hitch ratio. The phone sends it only while Settings > Diagnostics > "Share scroll diagnostics
 with your Mac" is on (off by default in TestFlight and App Store builds). See PRIVACY.md.
