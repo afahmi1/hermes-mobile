@@ -26,7 +26,7 @@ local_checks() {
   if [ -f "$HMTF_CONFIG" ]; then
     mode=$(file_mode "$HMTF_CONFIG")
     if [ "$mode" = 600 ]; then line OK "config file" "$HMTF_CONFIG"; else line MISS "config file" "mode $mode: chmod 600 $HMTF_CONFIG"; fi
-  else line MISS "config file" "missing: cp Tools/testflight/config.example.env $HMTF_CONFIG; chmod 600 it"; fi
+  else line MISS "config file" "missing: cp Tools/testflight/config.env.example $HMTF_CONFIG; chmod 600 it"; fi
   if [ -n "$P_TEAM_ID" ]; then line OK "team ID" "$P_TEAM_ID"; else line MISS "team ID" "set ${P_PREFIX}_TEAM_ID"; fi
   if [ -n "$P_BUNDLE_ID" ]; then line OK "bundle ID" "$P_BUNDLE_ID (+ .share .notification .widgets)"
   else line MISS "bundle ID" "set ${P_PREFIX}_BUNDLE_ID"; fi

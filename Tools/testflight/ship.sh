@@ -1,7 +1,7 @@
 #!/bin/bash
 # Ship Prometheus to TestFlight from this Mac: one command from a git ref to a build in TestFlight.
 # Usage: Tools/testflight/ship.sh [--profile zayd|own] check|bootstrap|ship|status [options] [ref]
-# Docs: docs/testflight-direct.md. Config: ~/.config/hm-testflight/config.env (see config.example.env).
+# Docs: docs/testflight-direct.md. Config: ~/.config/hm-testflight/config.env (see config.env.example).
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
 
