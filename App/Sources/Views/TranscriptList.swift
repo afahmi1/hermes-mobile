@@ -92,17 +92,20 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         cell.rowID = id
         let view = hostedRow(id)
         cell.host.rootView = AnyView(
-            view.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self, weak cell] height in
-                guard let self, cell?.rowID == id else { return }
-                let measured = self.rounded(height)
-                if let current = self.layout.frame(of: id), abs(current.height - measured) > 0.5 {
-                    self.reportedSizes[id] = measured
-                    self.collectionView.setNeedsLayout()
-                } else {
-                    self.reportedSizes[id] = nil
+            // Keep the origin at the top even when content is temporarily taller than the reserved frame.
+            // A flexible frame alone grows to fit its child, and the hosting view centers that overflow.
+            Color.clear.overlay(alignment: .top) {
+                view.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self, weak cell] height in
+                    guard let self, cell?.rowID == id else { return }
+                    let measured = self.rounded(height)
+                    if let current = self.layout.frame(of: id), abs(current.height - measured) > 0.5 {
+                        self.reportedSizes[id] = measured
+                        self.collectionView.setNeedsLayout()
+                    } else {
+                        self.reportedSizes[id] = nil
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         )
     }
 
