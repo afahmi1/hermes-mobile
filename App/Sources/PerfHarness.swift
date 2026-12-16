@@ -9,7 +9,7 @@ import QuartzCore
 enum PerfHarness {
     static var enabled: Bool { UserDefaults.standard.bool(forKey: "HMPerfScroll") }
 
-    static func run(_ proxy: ScrollViewProxy, ids: @escaping () -> [String]) async {
+    static func run(scrollTo: @escaping (String) -> Void, ids: @escaping () -> [String]) async {
         let kb = UserDefaults.standard.integer(forKey: "HMDraftCost")
         if kb > 0 {
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("draftcost.json")
@@ -25,7 +25,7 @@ enum PerfHarness {
         for pass in 0..<2 {
             let order = pass == 0 ? Array(all.reversed()) : all
             for id in order {
-                proxy.scrollTo(id, anchor: .center)
+                scrollTo(id)
                 try? await Task.sleep(for: .milliseconds(16))
             }
         }

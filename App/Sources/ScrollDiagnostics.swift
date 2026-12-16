@@ -132,6 +132,16 @@ final class ScrollDiagnostics {
         if collecting { pending.restore[Self.bucket(drift)] += 1 }
     }
 
+    /// A row changed height where the reader could see it, and the same-pass hold moved the offset by `points` to
+    /// keep the screen still (TranscriptController.hold). On the old lazy stack that distance was a visible jump for
+    /// a frame, and the old counters missed it because no app code made the move. Counting the catch keeps the
+    /// phone's numbers meaningful: any build where rows still re-measure under the reader shows up here.
+    func caughtShift(points: Double) {
+        guard collecting else { return }
+        restored(drift: points)
+        if points > Self.jumpPoints { pending.jumps += 1 }
+    }
+
     /// One geometry step while reading. Counts a jump when nothing explains a big offset change.
     func step(offsetChange: Double, reading: Bool, touching: Bool) {
         guard reading, !touching, abs(offsetChange) > Self.jumpPoints,

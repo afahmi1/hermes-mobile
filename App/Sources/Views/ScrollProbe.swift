@@ -208,7 +208,7 @@ final class ScrollProbe {
         if has("_updatePanGesture") || has("handlePan") { kind = "f" }
         else if has("_smoothScroll") || has("Decelerat") || has("_stopScrollingNotify") || has("_endPanNormal") { kind = "d" }
         else if has("contentOffsetAdjustment") || has("_adjustContentOffsetIfNecessary")
-                    || has("_updateForChangedContentSize") { kind = "l" }
+                    || has("_updateForChangedContentSize") || has("holdAnchor") { kind = "l" }
         else { kind = "a" }
         // Who asked for this move: the first three frames above the setter.
         let caller = callers.prefix(3).map { String($0.prefix(70)) }.joined(separator: " < ")

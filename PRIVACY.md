@@ -50,7 +50,7 @@ Scroll diagnostics are off by default in TestFlight and App Store builds. You ca
 A report holds:
 
 - how many chats you opened and how many times you scrolled one
-- how often the app moved the list itself and why, how often the list jumped or lost your place, and by how many points
+- how often the app moved the list itself and why, how often the list jumped or lost your place, and by how many points (a jump the app caught in the same frame still counts, so builds where rows re-measure under you show up)
 - the app version and build, the iPhone model family (for example iPhone17,1) and the iOS version
 - iOS's own scroll-smoothness figure, when available
 - a random id for the report itself, so one that is sent twice is counted once
