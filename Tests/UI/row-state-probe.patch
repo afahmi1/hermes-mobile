@@ -45,10 +45,10 @@ index e20c590..93ca0d1 100644
 +        }
          #endif
 diff --git a/App/Sources/PerfHarness.swift b/App/Sources/PerfHarness.swift
-index f9f5a47..c54b717 100644
+index f9f5a47..f3536ec 100644
 --- a/App/Sources/PerfHarness.swift
 +++ b/App/Sources/PerfHarness.swift
-@@ -167,2 +167,56 @@ enum PerfHarness {
+@@ -167,2 +167,53 @@ enum PerfHarness {
  }
 +
 +/// Row-state census for HMUIRowStateTests (`-HMRowCensus <file>`): how many times each transcript row's SwiftUI
@@ -82,18 +82,15 @@ index f9f5a47..c54b717 100644
 +        }
 +    }
 +
-+    /// Created once per row state: SwiftUI evaluates a `@StateObject`'s initial value when the storage is made and
-+    /// first read, so `Counter` reads it in `body`.
-+    final class Mark: ObservableObject {
-+        init(_ id: String) { RowCensus.rowBorn(id) }
-+    }
-+
++    /// Counts a row once per state lifetime: `counted` lives and dies with the row's SwiftUI state, so a row built
++    /// again appears with it false and counts again. Moving a live host between cells does not.
 +    struct Counter: ViewModifier {
-+        @StateObject private var mark: Mark
-+        init(id: String) { _mark = StateObject(wrappedValue: Mark(id)) }
++        let id: String
++        @State private var counted = false
 +        func body(content: Content) -> some View {
-+            let _ = mark
-+            content
++            content.onAppear {
++                if !counted { counted = true; RowCensus.rowBorn(id) }
++            }
 +        }
 +    }
 +}

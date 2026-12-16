@@ -197,18 +197,15 @@ enum RowCensus {
         }
     }
 
-    /// Created once per row state: SwiftUI evaluates a `@StateObject`'s initial value when the storage is made and
-    /// first read, so `Counter` reads it in `body`.
-    final class Mark: ObservableObject {
-        init(_ id: String) { RowCensus.rowBorn(id) }
-    }
-
+    /// Counts a row once per state lifetime: `counted` lives and dies with the row's SwiftUI state, so a row built
+    /// again appears with it false and counts again. Moving a live host between cells does not.
     struct Counter: ViewModifier {
-        @StateObject private var mark: Mark
-        init(id: String) { _mark = StateObject(wrappedValue: Mark(id)) }
+        let id: String
+        @State private var counted = false
         func body(content: Content) -> some View {
-            let _ = mark
-            content
+            content.onAppear {
+                if !counted { counted = true; RowCensus.rowBorn(id) }
+            }
         }
     }
 }

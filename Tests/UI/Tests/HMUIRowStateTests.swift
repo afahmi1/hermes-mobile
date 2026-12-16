@@ -148,7 +148,7 @@ final class HMUIRowStateTests: XCTestCase {
         let screen = Double(app.frame.height)
         for _ in 0..<16 {
             if let s = probe(), s.max - s.o > 5 * screen { break }
-            flick(app, from: 0.18, to: 0.42)
+            flick(app, from: 0.32, to: 0.62)
         }
         settle()
         let away = probe().map { $0.max - $0.o } ?? 0
@@ -157,7 +157,7 @@ final class HMUIRowStateTests: XCTestCase {
         XCTAssertFalse(element(app, tools).exists, "the tool list left the screen")
         for _ in 0..<24 {
             if let s = probe(), s.max - s.o < 2 { break }
-            flick(app, from: 0.42, to: 0.18)
+            flick(app, from: 0.62, to: 0.32)
         }
         settle()
     }
