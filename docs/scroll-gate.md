@@ -116,3 +116,10 @@ per row ID, kept within one screen of the visible band and for up to 24 rows the
 `RowStateStore`; a stale mark makes a released row measure again before it re-enters the band. The gate's invariants
 must not move because of it. `Tests/UI/footprint.sh <udid> <out.tsv>` samples the app's phys_footprint every 3 s
 beside a gate run. `Tests/UI/row-state.sh [udid] [--rev <rev> | --app <Hermes.app>]` runs HMUIRowStateTests.
+
+Measured Dec 16 2026 with the row-state fix in (`04dde8f` and `f4bcda7`): four gate runs passed, each with every
+invariant at the same value as the table above (i1 0, i2 0.00 pt and 0 lost rows, i3 0 reversals and 0.01 pt, i4 0,
+i5 0). The footprint through three of those runs peaked at 90.1, 90.0 and 95.4 MB sampled (process peaks 101.4,
+121.8 and 102.5 MB), against 86 to 89 MB before the fix. `row-state.sh` exits 0 on this tree and 65 at `f0d6553`,
+where all four row-state tests fail. The full UI suite ran 28 tests: 23 passed, and the 5 gate scenarios are skipped
+there because the gate runs them.
