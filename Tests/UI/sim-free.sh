@@ -5,7 +5,16 @@
 # simulator kills that run's app mid-gesture ("Test crashed with signal kill", installcoordinationd in the log).
 set -uo pipefail
 udid="$1"
-others=$(pgrep -fl "xcodebuild test .*id=$udid|simctl install $udid" || true)
+# The shells that started this check may carry the same words in their command lines. They are not another run.
+mine=" $$ "
+p=$$
+while [ "${p:-1}" -gt 1 ]; do
+  p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  mine="$mine${p:-1} "
+done
+others=$(pgrep -fl "xcodebuild test .*id=$udid|simctl install $udid" | while read -r pid rest; do
+  [[ "$mine" == *" $pid "* ]] || echo "$pid $rest"
+done)
 if [ -n "$others" ]; then
   echo "another run is driving simulator $udid; wait for it or stop it:" >&2
   echo "$others" | cut -c1-200 >&2
