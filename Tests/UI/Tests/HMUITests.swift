@@ -68,7 +68,10 @@ final class HMUITests: XCTestCase {
     func testPendingModelAndConfirmThenSend() {
         let permission = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"]
         if permission.exists { permission.tap() }
-        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoDraft", "1", "-HMDemoSwitch", "1"])
+        // Sample Mode remembers an Allow across launches. Start from no answer, or a second run on the same simulator
+        // never sees the question this test is about.
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoDraft", "1", "-HMDemoSwitch", "1",
+                          "-hm.aiConsent.sampleProviders", "()"])
         if permission.exists { permission.tap() }
         let chip = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@",
                                                     "Opus", "after this reply")).firstMatch
