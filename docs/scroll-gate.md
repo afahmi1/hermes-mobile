@@ -30,6 +30,7 @@ estimate errors.
 | --- | --- | --- |
 | i1_app_moves_touching | app-made offset writes while a finger is down or a flick runs, that actually moved the content | 0 |
 | i2_parked_drift_pt | largest drift of the top visible rows while parked with no touch | 1 pt |
+| i2_parked_row_lost_frames | frames where a parked row left the probe's window (500 pt past the band): a jump too big to read as drift | 0 |
 | i3_reversal_frames | frames where content moved against the gesture | 0 |
 | i3_max_unexplained_pt | largest per-frame motion not explained by the finger or iOS's deceleration | 1 pt |
 | i4_pin_error_frames | frames while following where the end of the content was off the bottom edge for more than 2 frames | 0 |
@@ -38,32 +39,47 @@ estimate errors.
 
 `i1_layout_writes_touching` and `i5_edge_bounces_allowed` are reported raw and do not fail the gate: the first is
 UIKit's own layout compensation (it cancels in the same pass, so it moves nothing), the second is a finger or
-flick past a real edge, which is allowed.
+flick past a real edge, which is allowed. `long_frames` (frames over 50 ms) and `p99_frame_ms` are reported raw
+too: they compare runs on one Mac, but the simulator's timing depends on the Mac's load, so they never fail it.
+
+The gate and `run-ui.sh` call `Tests/UI/sim-free.sh` before installing and stop with exit 4 when another run
+drives the simulator. Installing the app kills a running copy: that, not memory, was the SIGKILL that once ended
+scenario a mid-flick.
 
 ## Numbers
 
-Baseline `origin/main` (e074f14, build 92), the gate's probe applied on top, Dec 15 2026:
+Baseline `origin/main` (0d075bd: the app of build 92, e074f14, plus TestFlight tooling), the gate's probe
+applied on top, against the branch's transcript, Dec 16 2026, same simulator, back to back:
 
-| Invariant | Baseline | After (all 3 runs at `43dbe6b`) | Limit |
+| Invariant | Baseline | After (3 runs at `e8fa253`) | Limit |
 | --- | --- | --- | --- |
-| i1_app_moves_touching | 1 | 0 | 0 |
-| i2_parked_drift_pt | 1557.0 (e) | 0.00 | 1 |
-| i3_reversal_frames | 31 | 0 | 0 |
-| i3_max_unexplained_pt | 21059.99 (b) | 0.01 | 1 |
-| i4_pin_error_frames | 13 (d) | 0 | 0 |
-| i4_oscillations | 13 (d) | 0 | 0 |
-| i5_size_bounces | 14 | 0 | 0 |
+| i1_app_moves_touching | 3 (c) | 0, 0, 0 | 0 |
+| i2_parked_drift_pt | 867.33 (e) | 0.0, 0.0, 0.0 | 1 |
+| i2_parked_row_lost_frames | 1659 | 0, 0, 0 | 0 |
+| i3_reversal_frames | 35 | 0, 0, 0 | 0 |
+| i3_max_unexplained_pt | 3107.0 (b) | 0.01, 0.01, 0.01 | 1 |
+| i4_pin_error_frames | 12 (d) | 0, 0, 0 | 0 |
+| i4_oscillations | 0 | 0, 0, 0 | 0 |
+| i5_size_bounces | 13 | 0, 0, 0 | 0 |
+| long_frames (raw) | 1765 | 419, 366, 385 | none |
+| p99_frame_ms (raw) | 396.1 | 60.9, 61.9, 64.5 | none |
 
-All five XCTest scenarios and the frame analysis passed three times in a row (exits 0, 0, 0).
-Each run recorded two allowed bounces at a real edge and zero frames where a parked row was lost.
-Scenario d recorded a transient peak pin error of 22.33 pt, with no error beyond the gate's two-frame
-allowance and no oscillation.
+The baseline gate exits 1; the three branch runs exit 0, 0, 0, with two allowed bounces at a real edge each.
+Scenario d's peak pin error was 0.01, 22.33 and 0.01 pt: the Session activity disclosure growing the composer,
+compensated within the gate's two-frame allowance, with no oscillation. Flicking to the top and back (scenario a)
+took 216 to 223 s against 427 s on the baseline. The app's `phys_footprint` stayed at 86 to 89 MB (peak 94 to 113 MB)
+through scenario a and near 70 MB elsewhere, against 157 MB (peak 181 MB) on the baseline. RSS sat near 500 MB in
+both, most of it the simulator runtime's shared pages.
 
-Baseline details, per scenario: a: 35 jump frames, 176 pt max; b: 21060 pt single-frame jump at rest (the lazy
-stack's estimate collapsed under the offset and UIKit clamped it), 227 pt pin error; c: 94 pt parked drift, 12734
-pt jump, 25 jump frames; d: 13 pin errors, 13 oscillations, 11926 pt max pin error while the estimate swung from
-307,908 to 257,093 pt of a 146,000 pt chat; e: 1557 pt parked drift with 250 frames where the parked row was gone
-after the background round.
+Baseline per scenario: a: 11 reversal frames, 31 jump frames, 312 pt max; b: 3107 pt single-frame jump at rest,
+868 frames with the parked row gone; c: 3 app moves under a finger, 2917 pt jump, 55 jump frames; d: 12 pin
+errors up to 1398 pt, 119 of 252 frames over 50 ms; e: 867 pt parked drift after the background round.
+
+The first baseline, Dec 15 on `e074f14` with the analyzer of that day, was red the same way: i1 1, parked drift
+1557 pt (e), a 21060 pt single-frame jump at rest in b (the lazy stack's estimate collapsed under the offset and
+UIKit clamped it), 31 reversal frames, and in d 13 pin errors and 13 oscillations with an 11926 pt pin error
+while the estimate swung from 307,908 to 257,093 pt of a 146,000 pt chat. The oscillation counter has since
+required the reversal within half a second of the previous pinned move, which is why today's baseline counts 0.
 
 What the baseline was NOT red on, and what it took: parked drift in the first b/c/e runs was 0 while the flicks
 parked near the bottom (rows 101-110), where nothing left re-measures. The park had to move deep into the mixed
@@ -74,13 +90,21 @@ so the limits lean on geometry (per-frame positions), not frame timing.
 
 ## Regression tests in the full UI suite
 
-The same two tests ran against the instrumented build 92 (`e074f14`) and the replacement transcript.
-The baseline XCTest run returned 65, and the full UI suite on the new transcript returned 0.
+`HMUIScrollPlaceTests` holds three tests that read the probe's frames. Red on the baseline: the gate's
+`--rev origin/main` build (0d075bd with the probe) left installed, then `xcodebuild test
+-only-testing:HMUITests/HMUIScrollPlaceTests` against it, exit 65. Green on the branch: the full `run-ui.sh` at
+`e8fa253`, exit 0 (24 tests, the 5 gate scenarios skipped as always).
 
-- I2, parked reading across a streamed reply and foreground return: the baseline was already back at the newest
-  edge when the reply started (0.01 pt from the end, with following on). It failed the parked comparisons check
-  with four comparisons. An independent baseline trace that started parked drifted 1600 pt in window coordinates
-  and lost the reading row for 498 samples. The replacement held the parked row with 0.00 pt drift and no lost rows
-  across 1322 comparisons.
-- I3, repeated flicks through history: the baseline logged two reversal frames and ten unexplained steps from
-  595 comparisons. The replacement logged zero for both from 637 comparisons.
+| Test | Baseline (0d075bd) | Branch (`e8fa253`) |
+| --- | --- | --- |
+| I2, parked while a reply streams below, then a background round | drift 474.34 pt, lost 530, 22 comparisons | drift 0.0 pt, lost 0, 1252 comparisons |
+| I2, parked while the keyboard opens and closes | drift 0.0 pt, lost 6, 966 comparisons | drift 0.0 pt, lost 0, 1088 comparisons |
+| I3, repeated flicks through never-drawn history | 0 reversals, 2 unexplained steps, 632 comparisons | 0 reversals, 0 unexplained, 659 comparisons |
+
+The keyboard test also guards the clamp regression on this branch: at `f0a76f0`, before the fix, the parked row
+left the probe window 1066 times (16 comparisons) when the Session activity disclosure grew the composer.
+
+The Dec 15 run of the first two tests against `e074f14` failed the same way: the I2 baseline was already back at
+the newest edge when the reply started and failed the comparisons floor with four comparisons, an independent
+trace that started parked drifted 1600 pt and lost the reading row for 498 samples, and I3 logged two reversal
+frames and ten unexplained steps from 595 comparisons.

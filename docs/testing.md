@@ -61,6 +61,13 @@ the most with the fewest runs.
 - **zsh: never name a loop variable `path`.** It is tied to `PATH`, and every command after it is "not found".
 - **Someone else may push to your branch or merge to `main` while you work.** Fetch before you push, and compare
   trees (`git rev-parse <a>^{tree}`) instead of assuming.
+- **Two runs on one simulator kill each other's app.** Installing the app terminates a running copy of it, so a
+  run that installs while another drives the simulator ends that run's app mid-gesture: "Test crashed with signal
+  kill", and the simulator log shows CoreSimulatorBridge installing, then installcoordinationd terminating the app.
+  `run-ui.sh` and `scroll-gate.sh` call `Tests/UI/sim-free.sh` before installing and stop with exit 4 when another
+  `xcodebuild test` or `simctl install` holds the simulator. Kill orphans from a killed run before retrying.
+- **RSS is not the app's memory.** A simulator app's RSS counts the shared runtime pages: the 600-turn demo sits
+  near 500 MB RSS with a `phys_footprint` under 90 MB (`footprint <pid>`), which is the number iOS limits.
 - The demo fixtures are the only data a simulator run may use: `-HMDemo 1`, never a signed-in chat.
 
 ## What the simulator cannot tell you

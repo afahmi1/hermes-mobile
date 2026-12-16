@@ -72,19 +72,40 @@ equality now compares an immutable snapshot without touching bindings or the cha
 
 A geometry transaction publishes new row frames, the content size and the coordinate rebase before UIKit lays out
 the cells. While reading it holds the top of the first visible message. If that row disappears, it holds a surviving
-neighbor instead. Height changes for existing rows and changes to the set of rows wait until a gesture or flick ends.
+neighbor instead. A row's first measurement replaces its estimate before it can enter the band, in any pass,
+compensated in that same pass (during a flick too, through the context's offset adjustment). A drawn row that
+reports a new height, and any change to the set of rows, wait until the gesture or flick ends. A change to the set
+of rows reloads the cells: without it every visible cell kept the row it showed at its old index path, so a row
+added before the working row left two working rows on screen and a new reply never got a cell.
 While following, the same transaction uses the bottom edge as its anchor. The working status is a transcript row,
 not part of the composer inset, so thinking updates don't repeatedly resize the viewport. The toolbar keeps the
-Thinking sheet reachable while reading older messages. When the keyboard or a bar resizes the viewport, the
-reading row's anchor keeps it fully on screen: a Find result never ends up under the keyboard. No reload,
-foreground event or timer requests a scroll.
+Thinking sheet reachable while reading older messages ("Show thinking"; the row keeps the name "Hermes is working").
+When the keyboard or a bar resizes the viewport, the reading row holds its place like any other change: the composer
+growing by 22 pt for the Session activity disclosure moves nothing. Only a row that a pin or Find jump revealed is
+then kept inside the band, so a match never ends up under the keyboard that opens right after it. Scrolling or a
+jump to the end releases it. No chat reload, foreground event or timer requests a scroll.
 
 | Move that remains | Trigger | Why |
 | --- | --- | --- |
 | Initial landing | Open a chat | Measure the visible tail and start at the newest message. |
 | Jump to end | Send, Latest or tap a chat notification | The person explicitly chose the newest end. |
 | Reveal one row | Tap a pin or Find result | Measure and place the requested row. |
+| Keep the revealed row in view | The keyboard or a bar resizes the band after a pin or Find reveal, before any scroll | The row he asked for stays visible. Plain reading never does this. |
 | Geometry rebase | Row measurement or replacement, stream, Load Earlier, viewport resize | Hold the reading row or the following edge in the same layout pass. This is not a separate scroll. |
 
 The old `settle`, `snap`, `restore` and `rescue` scroll calls are gone. The opt-in `restore` diagnostics bucket
 now records the size of a coordinate rebase, not distance jumped on screen.
+
+## Regressions found after the swap, and their causes
+
+- Two "Hermes is working" cells, a reply that never appeared, a working row XCUITest could not hit with the keyboard
+  up (six UI tests): the reload after a change to the set of rows had been dropped. Restored.
+- The parked row jumping 183 to 876 pt (past 500 pt it leaves the probe's window: "vanished 1312 times"): a viewport
+  clamp that ran on every resize for the reading anchor, whose top branch moved the row the wrong way. Each time it
+  fired when the Session activity disclosure grew the composer by 22.33 pt about 8.6 s after launch, just after the
+  park. The clamp now applies only to a revealed row, with both edges computed from the band.
+- testGateA killed with SIGKILL 67 s after its launch: another run installed the app on the same simulator
+  (CoreSimulatorBridge install, then installcoordinationd terminating the running app). Not memory: the app's
+  phys_footprint stayed under 90 MB (peak 113 MB) through scenario a in three gate runs, against 157 MB (peak
+  181 MB) on origin/main, and its RSS plateaued near 500 MB of mostly shared simulator pages.
+  `Tests/UI/sim-free.sh` now stops a run that would install over another.
