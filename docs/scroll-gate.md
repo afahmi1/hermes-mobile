@@ -108,3 +108,11 @@ The Dec 15 run of the first two tests against `e074f14` failed the same way: the
 the newest edge when the reply started and failed the comparisons floor with four comparisons, an independent
 trace that started parked drifted 1600 pt and lost the reading row for 498 samples, and I3 logged two reversal
 frames and ten unexplained steps from 595 comparisons.
+
+## Row state
+
+Rows keep their own state since the row-state fix (`docs/scroll-diagnosis.md`, Row state): one hosting controller
+per row ID, kept within one screen of the visible band and for up to 24 rows the person touched; disclosure flags in
+`RowStateStore`; a stale mark makes a released row measure again before it re-enters the band. The gate's invariants
+must not move because of it. `Tests/UI/footprint.sh <udid> <out.tsv>` samples the app's phys_footprint every 3 s
+beside a gate run. `Tests/UI/row-state.sh [udid] [--rev <rev> | --app <Hermes.app>]` runs HMUIRowStateTests.
