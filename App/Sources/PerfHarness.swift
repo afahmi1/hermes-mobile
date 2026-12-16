@@ -197,7 +197,8 @@ enum RowCensus {
         }
     }
 
-    /// Created once per row state: SwiftUI evaluates a `@StateObject`'s initial value only when it makes the storage.
+    /// Created once per row state: SwiftUI evaluates a `@StateObject`'s initial value when the storage is made and
+    /// first read, so `Counter` reads it in `body`.
     final class Mark: ObservableObject {
         init(_ id: String) { RowCensus.rowBorn(id) }
     }
@@ -205,7 +206,10 @@ enum RowCensus {
     struct Counter: ViewModifier {
         @StateObject private var mark: Mark
         init(id: String) { _mark = StateObject(wrappedValue: Mark(id)) }
-        func body(content: Content) -> some View { content }
+        func body(content: Content) -> some View {
+            let _ = mark
+            content
+        }
     }
 }
 

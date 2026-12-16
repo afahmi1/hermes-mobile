@@ -167,11 +167,12 @@ final class HMUIRowStateTests: XCTestCase {
              ["event": "clarify.request", "request_id": "rq2", "question": "Anything else?", "choices": [String]()]])
     }
 
+    /// The second question's written answer: found by its placeholder while empty, by its text once typed.
     private func answerField(_ app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(
-            format: "(elementType == %d OR elementType == %d) AND (placeholderValue == %@ OR label == %@)",
+            format: "(elementType == %d OR elementType == %d) AND (placeholderValue == %@ OR label == %@ OR value CONTAINS %@)",
             XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue,
-            "Your answer", "Your answer")).firstMatch
+            "Your answer", "Your answer", "my own words")).firstMatch
     }
 
     /// Picks an option in the first question and types an answer in the second.
@@ -284,8 +285,15 @@ final class HMUIRowStateTests: XCTestCase {
         settle()
         askQuestions()
         answer(app)
-        if app.buttons["Hide keyboard"].exists { app.buttons["Hide keyboard"].tap() }
+        // Folding the card drops the field and its keyboard, so the transcript has room to scroll.
+        let header = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@",
+                                                      "INPUT NEEDED", "Fill in")).firstMatch
+        XCTAssertTrue(header.exists, "the question card's header")
+        header.tap()
+        waitUntil("the card folded and the keyboard closed") { !app.keyboards.firstMatch.exists }
         scrollAwayAndBack(app)
+        XCTAssertFalse(answerField(app).exists, "the card is still folded")
+        header.tap()
         checkAnswers(app)
     }
 }

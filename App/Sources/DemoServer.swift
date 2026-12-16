@@ -791,9 +791,10 @@ enum DemoFixtures {
                 + "guy is doing all this multicolor printing. Scroll through his posts; we must learn from him and the "
                 + "niche 3D printing community."]]
         }
-        // `-HMDemoRowState YES`: a tool list and a photo just above the live turn, for HMUIRowStateTests. The photo
-        // comes from the probe image route, so it loads about a second after its row draws.
+        // `-HMDemoRowState YES`: a turn with a tool list and a photo just above the live turn, for HMUIRowStateTests.
+        // The photo comes from the probe image route, so it loads about a second after its row draws.
         if UserDefaults.standard.bool(forKey: "HMDemoRowState") {
+            rows.append(["id": 120, "role": "user", "content": "Show me the transcript now.", "timestamp": now - 10 * 60])
             rows.append(["id": 121, "role": "assistant", "content": "", "timestamp": now - 9 * 60, "tool_calls": [
                 call("c5", "read_file", "App/Sources/Views/TranscriptList.swift"),
                 call("c6", "search_files", "prepareForReuse"),

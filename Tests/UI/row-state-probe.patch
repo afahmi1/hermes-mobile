@@ -1,5 +1,5 @@
 diff --git a/App/Sources/DemoServer.swift b/App/Sources/DemoServer.swift
-index e20c590..f56468a 100644
+index e20c590..93ca0d1 100644
 --- a/App/Sources/DemoServer.swift
 +++ b/App/Sources/DemoServer.swift
 @@ -442,2 +442,3 @@ final class DemoURLProtocol: URLProtocol {
@@ -30,11 +30,12 @@ index e20c590..f56468a 100644
 +        sampleTimers.append(poll)
 +    }
      #endif
-@@ -771,2 +793,12 @@ enum DemoFixtures {
+@@ -771,2 +793,13 @@ enum DemoFixtures {
          }
-+        // `-HMDemoRowState YES`: a tool list and a photo just above the live turn, for HMUIRowStateTests. The photo
-+        // comes from the probe image route, so it loads about a second after its row draws.
++        // `-HMDemoRowState YES`: a turn with a tool list and a photo just above the live turn, for HMUIRowStateTests.
++        // The photo comes from the probe image route, so it loads about a second after its row draws.
 +        if UserDefaults.standard.bool(forKey: "HMDemoRowState") {
++            rows.append(["id": 120, "role": "user", "content": "Show me the transcript now.", "timestamp": now - 10 * 60])
 +            rows.append(["id": 121, "role": "assistant", "content": "", "timestamp": now - 9 * 60, "tool_calls": [
 +                call("c5", "read_file", "App/Sources/Views/TranscriptList.swift"),
 +                call("c6", "search_files", "prepareForReuse"),
@@ -44,10 +45,10 @@ index e20c590..f56468a 100644
 +        }
          #endif
 diff --git a/App/Sources/PerfHarness.swift b/App/Sources/PerfHarness.swift
-index f9f5a47..2dd1a1e 100644
+index f9f5a47..c54b717 100644
 --- a/App/Sources/PerfHarness.swift
 +++ b/App/Sources/PerfHarness.swift
-@@ -167,2 +167,52 @@ enum PerfHarness {
+@@ -167,2 +167,56 @@ enum PerfHarness {
  }
 +
 +/// Row-state census for HMUIRowStateTests (`-HMRowCensus <file>`): how many times each transcript row's SwiftUI
@@ -81,7 +82,8 @@ index f9f5a47..2dd1a1e 100644
 +        }
 +    }
 +
-+    /// Created once per row state: SwiftUI evaluates a `@StateObject`'s initial value only when it makes the storage.
++    /// Created once per row state: SwiftUI evaluates a `@StateObject`'s initial value when the storage is made and
++    /// first read, so `Counter` reads it in `body`.
 +    final class Mark: ObservableObject {
 +        init(_ id: String) { RowCensus.rowBorn(id) }
 +    }
@@ -89,7 +91,10 @@ index f9f5a47..2dd1a1e 100644
 +    struct Counter: ViewModifier {
 +        @StateObject private var mark: Mark
 +        init(id: String) { _mark = StateObject(wrappedValue: Mark(id)) }
-+        func body(content: Content) -> some View { content }
++        func body(content: Content) -> some View {
++            let _ = mark
++            content
++        }
 +    }
 +}
 +
