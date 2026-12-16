@@ -103,5 +103,66 @@ enum PerfHarness {
         }
         return rows
     }
+
+    /// The scroll gate's long chat (`-HMDemoLong N -HMDemoMixed YES`): N turns that mix what real chats hold, so lazy
+    /// row estimates are wrong in both directions. Short lines, long Markdown, code, wide tables, photos that load
+    /// late (served by `DemoURLProtocol` after a delay, a 44 pt spinner until then) and tool cards. Deterministic.
+    nonisolated static func mixedRows(_ n: Int, from t0: Double) -> [[String: Any]] {
+        let para = "The bridge keeps the phone's copy until Hermes confirms it, then the transcript takes over. **Receipts** settle only on a row from after they were sent, so an earlier `ok` can't hide a new one. "
+        let shorts = ["ok", "Thanks, go on.", "Why?", "Ship it.", "Looks right. What about the keyboard case?", "👍", "And the widget?"]
+        var rows: [[String: Any]] = []
+        var id = 20_000
+        func add(_ row: [String: Any]) { var r = row; r["id"] = id; id += 1; rows.append(r) }
+        for i in 0..<n {
+            let t = t0 + Double(i) * 60
+            let h = (i &* 2_654_435_761) % 1000
+            add(["role": "user", "content": i % 3 == 0 ? shorts[h % shorts.count] : "Question \(i): what changed in the queue, and does it hold after a restart?", "timestamp": t])
+            switch h % 9 {
+            case 0:
+                add(["role": "assistant", "content": "Done.", "timestamp": t + 20])
+            case 1:
+                var body = "## Step \(i)\n\n" + String(repeating: para, count: 2 + h % 6)
+                body += "\n\n- first point about [the queue](https://example.com)\n- second point with *emphasis*\n  - nested detail\n\n"
+                body += String(repeating: para, count: 1 + h % 3)
+                add(["role": "assistant", "content": body, "timestamp": t + 30])
+            case 2:
+                let code = (0..<(6 + h % 30)).map { "let value\($0) = queue.item(\($0)).map { $0.id }" }.joined(separator: "\n")
+                add(["role": "assistant", "content": "The fix, in `Queue.swift`:\n\n```swift\n" + code + "\n```\n\nThat keeps the order.", "timestamp": t + 30])
+            case 3:
+                let table = (0..<(4 + h % 10)).map { "| row \($0) | \($0 * 7) ms | passed after the second retry on the slow path |" }.joined(separator: "\n")
+                add(["role": "assistant", "content": "Timings:\n\n| Case | Time | Notes |\n| --- | --- | --- |\n" + table + "\n\nAll within budget.", "timestamp": t + 30])
+            case 4:
+                let w = [1200, 800, 600, 1600][h % 4], ht = [900, 1200, 600, 700][(h / 4) % 4]
+                add(["role": "assistant", "content": "Here is what the screen shows now.", "timestamp": t + 30,
+                     "media": [["name": "shot-\(i).jpg", "digest": "probe-\(i)-\(w)-\(ht)", "kind": "image"]]])
+            case 5:
+                add(["role": "assistant", "content": "", "timestamp": t + 10, "tool_calls": [
+                    ["id": "p\(i)a", "function": ["name": "read_file", "arguments": "{}"], "preview": "App/Sources/Queue.swift"],
+                    ["id": "p\(i)b", "function": ["name": "terminal", "arguments": "{}"], "preview": "swift test --filter Queue"]]])
+                add(["role": "tool", "tool_name": "read_file", "preview": "\(120 + h) lines", "ok": true, "timestamp": t + 12])
+                add(["role": "tool", "tool_name": "terminal", "preview": "Executed \(h % 40) tests, with 0 failures", "ok": true, "timestamp": t + 18])
+                add(["role": "assistant", "content": "Tests pass. " + String(repeating: para, count: 1 + h % 2), "timestamp": t + 30])
+            case 6:
+                add(["role": "assistant", "content": "# Long answer \(i)\n\n" + String(repeating: para + "\n\n", count: i % 50 == 6 ? 40 : 8 + h % 8), "timestamp": t + 30])
+            default:
+                add(["role": "assistant", "content": "Yes. " + String(repeating: para, count: 1 + h % 2), "timestamp": t + 30])
+            }
+        }
+        return rows
+    }
+
+    /// A JPEG of the given size for the gate's late photos.
+    nonisolated static func probeImage(width: Int, height: Int, seed: Int) -> Data? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: width, height: height)
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor(hue: CGFloat(seed % 360) / 360, saturation: 0.5, brightness: 0.8, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor.white.withAlphaComponent(0.6).setFill()
+            ctx.fill(CGRect(x: size.width * 0.1, y: size.height * 0.4, width: size.width * 0.8, height: size.height * 0.2))
+        }
+        return image.jpegData(compressionQuality: 0.7)
+    }
 }
 #endif

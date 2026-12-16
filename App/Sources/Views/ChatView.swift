@@ -274,6 +274,9 @@ struct ChatScreen: View {
                 scroller.onLanded = {
                     if !listShown { withAnimation(.easeOut(duration: 0.12)) { listShown = true } }
                 }
+                #if DEBUG
+                ScrollProbe.shared.following = { follow == .following }
+                #endif
                 try? await Task.sleep(for: .milliseconds(1500))
                 if !Task.isCancelled, !listShown { listShown = true }
             }
@@ -1319,6 +1322,9 @@ struct ChatScreen: View {
                 scroller.observeRow(item.id, top: edges?.top, bottom: edges?.bottom, holding: follow == .reading)
             }
             .onDisappear { scroller.rowDisappeared(item.id) }
+            #if DEBUG
+            .scrollProbeRow(item.id)
+            #endif
             .id(item.id)
 
     }

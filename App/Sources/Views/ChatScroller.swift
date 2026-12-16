@@ -193,6 +193,10 @@ final class ChatScroller {
             }
             #if DEBUG
             if scrollView !== oldValue, let s = scrollView, UserDefaults.standard.bool(forKey: "HMLogGeo") { DebugShot.later(s) }
+            if ScrollProbe.on, let s = scrollView {
+                ScrollProbe.shared.finger = { [weak self] in self?.fingerDown ?? false }
+                ScrollProbe.shared.attach(s)
+            }
             #endif
             guard scrollView !== oldValue, scrollView != nil, let pending else { return }
             self.pending = nil
@@ -363,6 +367,7 @@ final class ChatScroller {
         if UserDefaults.standard.bool(forKey: "HMLogGeo"), let s = scrollView {
             NSLog("HMGEO landed offset=%.0f content=%.0f drawn=%d", s.contentOffset.y, s.contentSize.height, drawnRows(s))
         }
+        ScrollProbe.shared.note("landed")
         #endif
         onLanded?()
     }

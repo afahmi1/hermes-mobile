@@ -98,6 +98,25 @@ final class DemoURLProtocol: URLProtocol {
                                  "rows": rows.filter { ($0["seq"] as? Int ?? 0) > after }])
         }
         #if DEBUG
+        // The scroll gate's late photos (`PerfHarness.mixedRows`): `probe-<n>-<w>-<h>` arrives after
+        // `-HMDemoImageDelay` ms (default 700), on this thread's run loop so the event stream keeps flowing.
+        if method == "GET", path.hasPrefix("/m/chat/default/\(DemoMode.chatID)/media/probe-") {
+            let bits = (path.split(separator: "/").last ?? "").split(separator: "-").compactMap { Int($0) }
+            guard bits.count == 3, let data = PerfHarness.probeImage(width: bits[1], height: bits[2], seed: bits[0]),
+                  let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                                 headerFields: ["Content-Type": "image/jpeg"]) else { return fail() }
+            let set = UserDefaults.standard.integer(forKey: "HMDemoImageDelay")
+            let delay = Double(set > 0 ? set : 700) / 1000 + Double(bits[0] % 5) * 0.15
+            let later = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                self.client?.urlProtocol(self, didLoad: data)
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
+            RunLoop.current.add(later, forMode: .common)
+            sampleTimers.append(later)
+            return
+        }
         if method == "GET", path == "/m/chat/default/\(DemoMode.chatID)/media/scroll-sample",
            let directory = UserDefaults.standard.string(forKey: "HMDemoDir"),
            let data = FileManager.default.contents(atPath: directory + "/sample.jpeg"),
@@ -133,7 +152,11 @@ final class DemoURLProtocol: URLProtocol {
             var rows = DemoFixtures.transcript(session: p[4])
             #if DEBUG
             let long = UserDefaults.standard.integer(forKey: "HMDemoLong")
-            if long > 0, p[4] == DemoMode.chatID { rows = PerfHarness.longRows(long, from: Date().timeIntervalSince1970 - Double(long) * 60 - 7200) + rows }
+            if long > 0, p[4] == DemoMode.chatID {
+                let t0 = Date().timeIntervalSince1970 - Double(long) * 60 - 7200
+                rows = (UserDefaults.standard.bool(forKey: "HMDemoMixed") ? PerfHarness.mixedRows(long, from: t0)
+                        : PerfHarness.longRows(long, from: t0)) + rows
+            }
             // Like the real Mac: the saved copy shows first, the fresh page lands a beat later and replaces it.
             let delay = UserDefaults.standard.integer(forKey: "HMDemoDelay")
             if delay > 0 { Thread.sleep(forTimeInterval: Double(delay) / 1000) }
@@ -401,19 +424,22 @@ final class DemoURLProtocol: URLProtocol {
             send(event)
         }
         #if DEBUG
+        liveSeq = events.count
         if UserDefaults.standard.bool(forKey: "HMDemoThinkingStream") {
-            var sequence = events.count
             // `-HMDemoThinkingEvery 0.15` streams at a real model's pace, in words rather than whole lines.
             let every = UserDefaults.standard.double(forKey: "HMDemoThinkingEvery")
             let stream = Timer(timeInterval: every > 0 ? every : 4, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                let sequence = self.liveSeq
                 let delta = every > 0 ? (sequence % 9 == 0 ? "\n" : " ") + "thinking about step " + String(sequence)
                                       : "\nStreaming update " + String(sequence)
-                self?.send(["event": "reasoning.delta", "seq": sequence, "delta": delta])
-                sequence += 1
+                self.send(["event": "reasoning.delta", "seq": sequence, "delta": delta])
+                self.liveSeq += 1
             }
             RunLoop.current.add(stream, forMode: .common)
             sampleTimers.append(stream)
         }
+        if UserDefaults.standard.bool(forKey: "HMDemoReplyStream") { replyStream() }
         let approvalDelay = UserDefaults.standard.double(forKey: "HMDemoApprovalAfter")
         if approvalDelay > 0 {
             let delayed = Timer(timeInterval: approvalDelay, repeats: false) { [weak self] _ in
@@ -460,6 +486,38 @@ final class DemoURLProtocol: URLProtocol {
             RunLoop.current.add(finish, forMode: .common)
         }
     }
+
+    #if DEBUG
+    /// Shared by every live event this stream sends: the app drops a stream whose sequence skips.
+    private var liveSeq = 0
+
+    /// `-HMDemoReplyStream YES` (with Live): the reply itself streams into the transcript, Markdown with a code block and
+    /// a table, every `-HMDemoReplyEvery` s (default 0.15), with a tool step every 40 pieces that starts a new bubble.
+    /// `-HMDemoReplyWait <file>` holds it until that file exists, so a test can park the list first.
+    private func replyStream() {
+        let words = DemoFixtures.streamedReply.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        let every = UserDefaults.standard.double(forKey: "HMDemoReplyEvery")
+        let wait = UserDefaults.standard.string(forKey: "HMDemoReplyWait")
+        var piece = 0
+        let timer = Timer(timeInterval: every > 0 ? every : 0.15, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            if let wait, !wait.isEmpty, !FileManager.default.fileExists(atPath: wait) { return }
+            if piece > 0, piece % 40 == 0 {
+                self.send(["event": "tool.started", "seq": self.liveSeq, "tool_name": "terminal", "preview": "step \(piece / 40)"])
+                self.liveSeq += 1
+                self.send(["event": "tool.completed", "seq": self.liveSeq, "tool_name": "terminal"])
+                self.liveSeq += 1
+            }
+            let start = (piece * 3) % words.count
+            let text = words[start..<min(words.count, start + 3)].joined(separator: " ")
+            self.send(["event": "message.delta", "seq": self.liveSeq, "delta": (piece == 0 ? "" : " ") + text])
+            self.liveSeq += 1
+            piece += 1
+        }
+        RunLoop.current.add(timer, forMode: .common)
+        sampleTimers.append(timer)
+    }
+    #endif
 
     /// A sample reply: started, a short think, the answer typed out in pieces, then done.
     static func sentRowsFor(_ session: String) -> [[String: Any]] { stateLock.withLock { sentRows[session] ?? [] } }
@@ -724,6 +782,26 @@ enum DemoFixtures {
 
     /// What the live reply says when `-HMDemoFinishAfter` ends it.
     static let finalReply = "All 19 Swift suites pass on the iPhone 18 Pro simulator. Pushed four commits to feat/thermocline."
+
+    #if DEBUG
+    /// The scroll gate's streamed reply (`-HMDemoReplyStream`): prose, a list, code and a table, so the growing row
+    /// changes height by a line, a block and a whole table at a time.
+    static let streamedReply = """
+    The suite run is done. Here is what changed and why it matters for the queue.
+    - The receipt now settles on the newest row only.
+    - A restart keeps the pending send.
+    ```swift
+    let pending = queue.items.filter { $0.state == .pending }
+    for item in pending { try await bridge.resend(item) }
+    ```
+    | Suite | Result | Time |
+    | --- | --- | --- |
+    | Queue | passed | 4.1 s |
+    | Bridge | passed | 9.8 s |
+    That keeps every send in order, even after the phone sleeps through a reply. \
+    The next step is the widget, which reads the same store.
+    """
+    #endif
 
     static var pins: [[String: Any]] {
         [
