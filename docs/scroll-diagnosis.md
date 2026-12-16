@@ -76,7 +76,8 @@ neighbor instead. A row's first measurement replaces its estimate before it can 
 compensated in that same pass (during a flick too, through the context's offset adjustment). A drawn row that
 reports a new height, and any change to the set of rows, wait until the gesture or flick ends. A change to the set
 of rows reloads the cells: without it every visible cell kept the row it showed at its old index path, so a row
-added before the working row left two working rows on screen and a new reply never got a cell.
+added before the working row left two working rows on screen and a new reply never got a cell. The reload re-binds
+cells to each row's own host, so rows keep their state through it (see Row state below).
 While following, the same transaction uses the bottom edge as its anchor. The working status is a transcript row,
 not part of the composer inset, so thinking updates don't repeatedly resize the viewport. The toolbar keeps the
 Thinking sheet reachable while reading older messages ("Show thinking"; the row keeps the name "Hermes is working").
@@ -109,3 +110,56 @@ now records the size of a coordinate rebase, not distance jumped on screen.
   phys_footprint stayed under 90 MB (peak 113 MB) through scenario a in three gate runs, against 157 MB (peak
   181 MB) on origin/main, and its RSS plateaued near 500 MB of mostly shared simulator pages.
   `Tests/UI/sim-free.sh` now stops a run that would install over another.
+
+## Row state
+
+The swap cost rows their own state. Each row is SwiftUI inside a hosting controller, and its `@State` lives in that
+host. At f0d6553 each cell owned one host: `prepareForReuse` put `EmptyView` in it and `cellForItemAt` built the row
+again. A change to the set of rows calls `reloadData()`, and the working row comes and goes with every status change,
+so every visible row was rebuilt again and again.
+
+Measured with `HMUIRowStateTests` (`Tests/UI/row-state.sh`, demo mode, Dec 16 2026, same simulator).
+`-HMDemoRowState` puts a turn with a tool list (`121t`) and a photo (`122`) above the live turn. `-HMDemoCueDir` sends
+the test's events into the live stream: a notice row arrives and the working row leaves. `-HMRowCensus` counts row
+state births and photo loads. `--app` ran each revision's prebuilt app; `Tests/UI/row-state-probe.patch` gave f0d6553
+and origin/main the same DEBUG hooks.
+
+| Case | f0d6553 | origin/main (lazy stack) | After the fix |
+| --- | --- | --- | --- |
+| a. Expanded tool list, the set of rows changes | red: collapsed (100.7 to 25.7 pt), six rows moved 29 to 46 pt | not measured: three taps along the label never expanded it | expanded, 0 rows moved |
+| b. Question card, a picked option and typed text, the set of rows changes | green | green | dropped |
+| c. Photo row, the set of rows changes | red: photo loads 4 to 6, photo row built 4 to 6, tool row 3 to 5 | green: 1 to 1, built 1 to 1 | green: 1 to 1, built 1 to 1 |
+| d. Tool list, 6.5 screens away and back | red: collapsed; photo loads 4 to 5 | tool list not measured; photo loads 1 to 1 | expanded, 0 rows moved, photo loads 1 to 1 |
+| d. Question card, 6.4 screens away and back | green | green | dropped |
+| d. Tool list whose host was let go (`-HMRowKeptLimit 0`) | red: collapsed | not measured | expanded, built again (1 to 3), 0 rows moved |
+
+What was real: the tool list and every other row-local state reset on each change to the set of rows, and every
+photo on screen loaded again (twice per change in c). The rows below the collapsed list moved while he read. A row
+that scrolled out of the cells came back reset. The question card claim was wrong: `QuestionPanel` is part of the
+composer (`composerBox`), not a transcript row, so a reload never touched it. Cases b and d-b were green at f0d6553
+and are dropped. On origin/main the test driver could not open the tool list (the row is one accessibility button
+there), so the disclosure was not measured on main. Main did keep the loaded photo 6.5 screens away, which is the
+same `@State` mechanism, so the fix keeps state at least that far.
+
+### The fix
+
+- One hosting controller per row ID (`TranscriptController.hosts`). Cells only borrow it: `show` binds it in
+  `cellForItemAt`, `mount` adds the view and the child controller in `willDisplay`, and `unmount` removes them in
+  `didEndDisplaying` unless another cell already took the host over. A reload re-binds cells, not rows.
+- The hosts are bounded (`trimHosts`, after each layout pass). Rows within one screen above or below the visible band
+  keep theirs: a reload or a short scroll back finds them as they were. Up to 24 rows the person tapped, swiped
+  sideways or resized keep theirs at any distance, nearest first. Every other host is let go and its controller
+  reused. About three screens of rows plus those hold a host at once, whatever the chat's length.
+- `RowStateStore` keeps the disclosure flags (tool list, activity card, Show full message) by row ID, for the life of
+  the chat screen. A rebuilt row starts from it, and so does the sizing host that measures it.
+- A kept row whose host is let go is marked stale (`TranscriptLayout.remeasure`). It keeps its cached height until
+  `measure` builds it again, before it can enter the band, so a state it lost (a folded code block) changes its
+  height off screen, compensated in that pass, never on arrival.
+- Photo tiles are cached by digest (`NSCache`, 32 MB of decoded pixels), so a row built again shows its photo at once.
+
+### Still lost
+
+- A row more than a screen away that the person never touched is built again on return: a GIF restarts and a wide
+  table's sideways scroll starts at the left, unless he scrolled it (that keeps the host). Photos come back from the
+  cache while it holds them; past it they load again into their reserved box, which moves nothing.
+- Text selection inside a row ends when the row leaves the screen. Not measured on main.

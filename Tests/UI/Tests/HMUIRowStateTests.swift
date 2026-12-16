@@ -1,7 +1,8 @@
 import XCTest
 
 /// Rows keep their own state while the set of rows changes and after they scroll away and back: an expanded tool list
-/// stays expanded, a loaded photo does not load again, and nothing on screen moves. Demo mode only.
+/// stays expanded, a loaded photo does not load again, and nothing on screen moves. Demo mode only. The question card
+/// is not covered here: it is part of the composer, and a reload never touched it (green at f0d6553 and on main).
 /// `-HMDemoRowState` puts a tool list (`121t`) and a photo (`122`) above the live turn, `-HMDemoCueDir` sends this
 /// test's events into the live stream, and `-HMRowCensus` counts row state births and photo loads.
 /// `Tests/UI/row-state.sh <udid> [--rev <rev>]` runs these against this tree or another revision.
@@ -121,15 +122,19 @@ final class HMUIRowStateTests: XCTestCase {
                    withVelocity: XCUIGestureVelocity(rawValue: 9000), thenHoldForDuration: 0)
     }
 
-    /// Expands the tool list and returns its expanded height.
+    /// Expands the tool list and returns its expanded height. Tries a few points along its label: on origin/main the
+    /// row is one accessibility button, and a tap can land while the lazy stack still settles.
     private func expandTools(_ app: XCUIApplication) -> CGFloat {
         let row = element(app, tools)
         XCTAssertTrue(row.waitForExistence(timeout: 25), "the tool list is on screen")
         settle()
         let collapsed = row.frame.height
-        let label = row.buttons.firstMatch
-        if label.exists { label.tap() } else { row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap() }
-        waitUntil("the tool list expanded") { row.frame.height > collapsed + 30 }
+        for x in [0.3, 0.12, 0.6] where row.frame.height <= collapsed + 30 {
+            row.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)).tap()
+            let open = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in row.frame.height > collapsed + 30 }, object: nil)
+            _ = XCTWaiter.wait(for: [open], timeout: 3)
+        }
+        XCTAssertGreaterThan(row.frame.height, collapsed + 30, "the tool list expanded")
         settle()
         print("HMRowState tool list: \(collapsed) pt collapsed, \(row.frame.height) pt expanded")
         return row.frame.height
@@ -154,45 +159,13 @@ final class HMUIRowStateTests: XCTestCase {
         let away = probe().map { $0.max - $0.o } ?? 0
         print("HMRowState scrolled \(Int(away)) pt away (\(String(format: "%.1f", away / screen)) screens)")
         XCTAssertGreaterThan(away, 4 * screen, "scrolled several screens away")
-        XCTAssertFalse(element(app, tools).exists, "the tool list left the screen")
+        let far = element(app, tools)
+        XCTAssertFalse(far.exists && app.frame.intersects(far.frame), "the tool list left the screen")
         for _ in 0..<24 {
             if let s = probe(), s.max - s.o < 2 { break }
             flick(app, from: 0.62, to: 0.32)
         }
         settle()
-    }
-
-    private func askQuestions() {
-        cue([["event": "clarify.request", "request_id": "rq1", "question": "Which build?", "choices": ["Debug", "Release"]],
-             ["event": "clarify.request", "request_id": "rq2", "question": "Anything else?", "choices": [String]()]])
-    }
-
-    /// The second question's written answer: found by its placeholder while empty, by its text once typed.
-    private func answerField(_ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(
-            format: "(elementType == %d OR elementType == %d) AND (placeholderValue == %@ OR label == %@ OR value CONTAINS %@)",
-            XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue,
-            "Your answer", "Your answer", "my own words")).firstMatch
-    }
-
-    /// Picks an option in the first question and types an answer in the second.
-    private func answer(_ app: XCUIApplication) {
-        let pick = app.buttons["Debug"]
-        XCTAssertTrue(pick.waitForExistence(timeout: 10), "the question card arrived")
-        pick.tap()
-        let field = answerField(app)
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "the second question takes a written answer")
-        field.tap()
-        field.typeText("my own words")
-        XCTAssertTrue(app.buttons["Submit"].waitForExistence(timeout: 5), "both answers count before the change")
-    }
-
-    private func checkAnswers(_ app: XCUIApplication) {
-        let field = answerField(app)
-        XCTAssertTrue(field.waitForExistence(timeout: 5), "the answer field is still there")
-        let value = field.value as? String ?? ""
-        XCTAssertTrue(value.contains("my own words"), "the typed answer survived (the field reads \"\(value)\")")
-        XCTAssertTrue(app.buttons["Submit"].exists, "the picked option survived (Submit counts both answers)")
     }
 
     // MARK: a. Tool list across a change to the set of rows
@@ -209,18 +182,6 @@ final class HMUIRowStateTests: XCTestCase {
         print("HMRowState a: tool list \(expanded) -> \(height) pt, moved: \(moved(before, after))")
         XCTAssertEqual(height, expanded, accuracy: 2, "the tool list is still expanded")
         XCTAssertEqual(moved(before, after), [], "no row on screen moved")
-    }
-
-    // MARK: b. Question card across a change to the set of rows
-
-    func testQuestionAnswersSurviveRowChange() {
-        let app = launch()
-        XCTAssertTrue(app.buttons["Hermes is working"].waitForExistence(timeout: 25))
-        settle()
-        askQuestions()
-        answer(app)
-        changeRows(app)
-        checkAnswers(app)
     }
 
     // MARK: c. Photo across a change to the set of rows
@@ -258,6 +219,7 @@ final class HMUIRowStateTests: XCTestCase {
               + "photo loads \(loads) -> \(census().loads[digest] ?? 0)")
         XCTAssertEqual(height, expanded, accuracy: 2, "the tool list came back expanded")
         XCTAssertEqual(moved(first, second), [], "no row moved after the list came back")
+        XCTAssertEqual(census().loads[digest] ?? 0, loads, "the photo did not load again")
     }
 
     /// d again, with no host kept for touched rows (`-HMRowKeptLimit 0`, DEBUG): the tool list's host is let go far
@@ -277,23 +239,5 @@ final class HMUIRowStateTests: XCTestCase {
               + "moved after arrival: \(moved(first, second))")
         XCTAssertEqual(height, expanded, accuracy: 2, "the rebuilt tool list came back expanded")
         XCTAssertEqual(moved(first, second), [], "no row moved after the list came back")
-    }
-
-    func testQuestionAnswersSurviveScrollingAway() {
-        let app = launch(["-HMDemoLong", "20"])
-        XCTAssertTrue(app.buttons["Hermes is working"].waitForExistence(timeout: 25))
-        settle()
-        askQuestions()
-        answer(app)
-        // Folding the card drops the field and its keyboard, so the transcript has room to scroll.
-        let header = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@",
-                                                      "INPUT NEEDED", "Fill in")).firstMatch
-        XCTAssertTrue(header.exists, "the question card's header")
-        header.tap()
-        waitUntil("the card folded and the keyboard closed") { !app.keyboards.firstMatch.exists }
-        scrollAwayAndBack(app)
-        XCTAssertFalse(answerField(app).exists, "the card is still folded")
-        header.tap()
-        checkAnswers(app)
     }
 }

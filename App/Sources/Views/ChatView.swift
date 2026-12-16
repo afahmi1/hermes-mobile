@@ -3067,6 +3067,31 @@ private struct TranscriptImage: View {
     @State private var local: UIImage?
     @State private var failed = false
 
+    init(profile: String, session: String, digest: String, name: String, tileHeight: CGFloat? = nil,
+         fallback: URL? = nil, open: @escaping (UIImage) -> Void) {
+        self.profile = profile
+        self.session = session
+        self.digest = digest
+        self.name = name
+        self.tileHeight = tileHeight
+        self.fallback = fallback
+        self.open = open
+        _image = State(initialValue: Self.tiles.object(forKey: Self.tileKey(profile, session, digest)))
+    }
+
+    /// Decoded tiles of photos shown lately. A row built again (its host was let go far off screen) shows its photo
+    /// at once instead of loading it again, as the lazy stack's kept rows did. Bounded by cost, and iOS empties it
+    /// under memory pressure. Animated images are not kept: their frames load with the tile.
+    private static let tiles: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 32 << 20
+        return cache
+    }()
+
+    private static func tileKey(_ profile: String, _ session: String, _ digest: String) -> NSString {
+        "\(profile)|\(session)|\(digest)" as NSString
+    }
+
     @State private var frames: GIFFrames?
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -3175,6 +3200,10 @@ private struct TranscriptImage: View {
                 } else {
                     image = await Task.detached(priority: .userInitiated) { FullImagePreview.decode(data, maxPixels: 1200) }.value
                     failed = image == nil
+                    if let image {
+                        let pixels = image.size.width * image.size.height * image.scale * image.scale
+                        Self.tiles.setObject(image, forKey: Self.tileKey(profile, session, digest), cost: Int(pixels) * 4)
+                    }
                 }
             } catch where Task.isCancelled { return
             } catch {
