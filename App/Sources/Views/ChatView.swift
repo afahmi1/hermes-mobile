@@ -134,9 +134,11 @@ struct ChatScreen: View {
     @ViewBuilder private var trailingActions: some View {
         HStack(spacing: HMDesign.small) {
             if awayFromLatest && chat.status != nil {
+                // Keeps the Thinking sheet reachable while the working row is scrolled out of view. Its own name:
+                // "Hermes is working" belongs to the working row, and two buttons with one name confuse VoiceOver.
                 Button { showThinking = true } label: { Image(systemName: "brain").hmTouchTarget() }
-                    .accessibilityLabel("Hermes is working")
-                    .accessibilityHint("Shows Hermes's thinking")
+                    .accessibilityLabel("Show thinking")
+                    .accessibilityHint("Hermes is working. Shows what it is thinking.")
             }
             makeProjectMenu
             // One dot. Tap it for the gateway's state, Reload chat and Check again.
