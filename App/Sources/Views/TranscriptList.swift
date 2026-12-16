@@ -23,10 +23,18 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         pan.delegate = self
         pan.cancelsTouchesInView = false
         cv.addGestureRecognizer(pan)
+        // Notes which row a tap lands in, never consuming it: that row keeps its host (`trimHosts`).
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        tap.delegate = self
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesEnded = false
+        cv.addGestureRecognizer(tap)
         return cv
     }()
 
     var ids: [String] { layout.ids }
+    /// Disclosure state of every row, by ID, for rows whose host was let go (`MessageRow` reads and writes it).
+    let rowState = RowStateStore()
     private var row: (String) -> AnyView = { _ in AnyView(EmptyView()) }
     private var environment: EnvironmentValues?
     private var unanchored: Set<String> = []
@@ -106,11 +114,13 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         return host
     }
 
-    /// Lets a row's host go: out of its cell and its parent, its view tree dropped.
+    /// Lets a row's host go: out of its cell and its parent, its view tree dropped. A row the person changed is
+    /// measured again before it can come back on screen, so a rebuild without that change cannot jump.
     private func evict(_ id: String) {
         guard let host = hosts.removeValue(forKey: id) else { return }
         host.cell?.unmount()
         host.controller.rootView = AnyView(EmptyView())
+        if host.kept { layout.remeasure(id) }
         if spare.count < 8 { spare.append(host.controller) }
     }
 
@@ -124,6 +134,9 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
                 view.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self, weak host] height in
                     guard let self, let host, self.hosts[id] === host else { return }
                     let measured = self.rounded(height)
+                    // A host that changes its own height after its first report holds state a rebuild would lose.
+                    if let last = host.height, abs(last - measured) > 0.5 { host.kept = true }
+                    host.height = measured
                     if let current = self.layout.frame(of: id), abs(current.height - measured) > 0.5 {
                         self.reportedSizes[id] = measured
                         self.collectionView.setNeedsLayout()
@@ -335,18 +348,27 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
     }
 
     /// Rows within a screen of the visible band keep their hosts, so a reload or a short scroll back finds them as
-    /// they were. Farther rows let theirs go: about three screens of rows hold a host at any time, whatever the
-    /// chat's length, which keeps memory flat in a long chat.
+    /// they were. Farther rows let theirs go, except up to `keptLimit` rows the person tapped, swiped sideways or
+    /// resized (nearest first): about three screens of rows plus those hold a host at any time, whatever the chat's
+    /// length, which keeps memory flat in a long chat.
     func trimHosts() {
         let cv = collectionView
         guard hosts.count > cv.visibleCells.count + 4, cv.bounds.height > 0 else { return }
         let low = cv.contentOffset.y - cv.bounds.height
         let high = cv.contentOffset.y + 2 * cv.bounds.height
+        var kept: [(distance: CGFloat, id: String)] = []
         for (id, host) in hosts where host.controller.parent == nil {
-            if let frame = layout.frame(of: id), frame.maxY >= low, frame.minY <= high { continue }
-            evict(id)
+            guard let frame = layout.frame(of: id) else { evict(id); continue }
+            let distance = max(low - frame.maxY, frame.minY - high, 0)
+            if distance == 0 { continue }
+            if host.kept { kept.append((distance, id)) } else { evict(id) }
         }
+        guard kept.count > Self.keptLimit else { return }
+        for far in kept.sorted(by: { $0.distance < $1.distance }).dropFirst(Self.keptLimit) { evict(far.id) }
     }
+
+    /// Rows the person changed keep their hosts this far: each holds one row's view tree, a photo at most.
+    static let keptLimit = 24
 
     // MARK: Explicit navigation
 
@@ -427,7 +449,18 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         let t = pan.translation(in: collectionView)
         let left = pan.state == .changed && t.x < -40 && abs(t.x) > abs(t.y) * 1.5 && !SidewaysScroll.active
         if left != sideways { sideways = left; onSideways?(left) }
+        // A row's own sideways scroll (a wide table, photos) moved: that row keeps its host and its scroll position.
+        if pan.state == .changed, SidewaysScroll.active { keepRow(at: pan.location(in: collectionView)) }
         if pan.state == .ended || pan.state == .cancelled { collectionView.setNeedsLayout() }
+    }
+
+    @objc private func tapped(_ tap: UITapGestureRecognizer) {
+        keepRow(at: tap.location(in: collectionView))
+    }
+
+    private func keepRow(at point: CGPoint) {
+        guard let path = collectionView.indexPathForItem(at: point), ids.indices.contains(path.item) else { return }
+        hosts[ids[path.item]]?.kept = true
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
@@ -529,6 +562,10 @@ final class RowHost {
     let controller: UIHostingController<AnyView>
     /// The cell whose content view holds this host's view, if any.
     weak var cell: TranscriptCell?
+    /// The person tapped, swiped or resized this row: it keeps its host farther from the screen (`trimHosts`).
+    var kept = false
+    /// The last height this host reported.
+    var height: CGFloat?
 
     init(id: String, controller: UIHostingController<AnyView>) {
         self.id = id
@@ -543,6 +580,21 @@ final class RowHost {
         host.view.backgroundColor = .clear
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         return host
+    }
+}
+
+/// What a person opened in a transcript row (a tool list, an activity card, a long message), by row ID. It lives
+/// with the chat screen, like the rows' own state did in a lazy stack. A row built again (its host was let go far off
+/// screen, or the sizing host measures it) starts from here, so it returns as it was and at the height it had.
+@MainActor
+final class RowStateStore {
+    enum Flag { case tools, activity, full }
+    private var open: [String: Set<Flag>] = [:]
+
+    func isOn(_ flag: Flag, _ id: String) -> Bool { open[id]?.contains(flag) == true }
+
+    func set(_ flag: Flag, _ id: String, _ on: Bool) {
+        if on { open[id, default: []].insert(flag) } else { open[id]?.remove(flag) }
     }
 }
 

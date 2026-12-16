@@ -1217,7 +1217,8 @@ struct ChatScreen: View {
                    // up as empty bands between tool steps.
                    showActions: item.kind == .assistant && !item.streaming && marks.turnEnds.contains(item.id),
                    chat: chat,
-                   showTime: timeMarks.contains(item.id))
+                   showTime: timeMarks.contains(item.id),
+                   rowState: transcript.rowState)
             // Rows compare by what they show, not by their (always new) closures: without this,
             // any change to this screen re-rendered every visible message, markdown and all.
             .equatable()
@@ -2293,11 +2294,11 @@ struct MessageRow: View, Equatable {
     private nonisolated let inputs: Inputs
     nonisolated static func == (a: MessageRow, b: MessageRow) -> Bool { a.inputs == b.inputs }
 
-    @State private var toolsExpanded = false
-    @State private var activityExpanded = false
+    @State private var toolsExpanded: Bool
+    @State private var activityExpanded: Bool
     @AppStorage(KawaiiFilter.key) private var kawaiiFaces = true
     @State private var selecting = false
-    @State private var showFull = false
+    @State private var showFull: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var item: ChatItem { inputs.item }
@@ -2310,16 +2311,22 @@ struct MessageRow: View, Equatable {
     private let onPin: (() -> Void)?
     private let onCompose: ((String, Bool) -> Void)?
     private let chat: ChatModel?
+    /// What was opened in this row, kept by the transcript. A rebuilt row starts from it (`RowStateStore`).
+    private let rowState: RowStateStore?
 
     init(item: ChatItem, profile: String = "", session: String? = nil, pinned: Bool = false,
          highlighted: Bool = false, onPin: (() -> Void)? = nil, onCompose: ((String, Bool) -> Void)? = nil,
-         showActions: Bool = false, chat: ChatModel? = nil, showTime: Bool = true) {
+         showActions: Bool = false, chat: ChatModel? = nil, showTime: Bool = true, rowState: RowStateStore? = nil) {
         inputs = Inputs(item: item, profile: profile, session: session, pinned: pinned, highlighted: highlighted,
                         canPin: onPin != nil, canCompose: onCompose != nil, showActions: showActions,
                         chatID: chat.map(ObjectIdentifier.init), showTime: showTime)
         self.onPin = onPin
         self.onCompose = onCompose
         self.chat = chat
+        self.rowState = rowState
+        _toolsExpanded = State(initialValue: rowState?.isOn(.tools, item.id) ?? false)
+        _activityExpanded = State(initialValue: rowState?.isOn(.activity, item.id) ?? false)
+        _showFull = State(initialValue: rowState?.isOn(.full, item.id) ?? false)
     }
 
     private static func toolLabel(_ item: ChatItem) -> String {
@@ -2446,6 +2453,13 @@ struct MessageRow: View, Equatable {
     }
 
     var body: some View {
+        rowContent
+            .onChange(of: toolsExpanded) { _, on in rowState?.set(.tools, item.id, on) }
+            .onChange(of: activityExpanded) { _, on in rowState?.set(.activity, item.id, on) }
+            .onChange(of: showFull) { _, on in rowState?.set(.full, item.id, on) }
+    }
+
+    @ViewBuilder private var rowContent: some View {
         switch item.kind {
         case .user:
             HStack {

@@ -39,14 +39,20 @@ final class TranscriptLayout: UICollectionViewLayout {
     }
 
     func frame(of id: String) -> CGRect? { indices[id].map { frames[$0] } }
-    func measured(_ id: String) -> Bool { heights[id] != nil }
+    func measured(_ id: String) -> Bool { heights[id] != nil && !stale.contains(id) }
+
+    /// Rows whose cached height may no longer match a fresh build (their host, holding what was done to the row, was
+    /// let go). They keep that height until `measure` builds them again, before they can enter the visible band.
+    private var stale: Set<String> = []
+    func remeasure(_ id: String) { if heights[id] != nil { stale.insert(id) } }
 
     func setRows(_ newIDs: [String], width newWidth: CGFloat) {
-        if abs(newWidth - width) > 0.25 { heights.removeAll(); width = newWidth }
+        if abs(newWidth - width) > 0.25 { heights.removeAll(); stale.removeAll(); width = newWidth }
         if newIDs != ids {
             ids = newIDs
             indices = Dictionary(uniqueKeysWithValues: newIDs.enumerated().map { ($1, $0) })
             heights = heights.filter { indices[$0.key] != nil }
+            stale = stale.filter { indices[$0] != nil }
         }
         arrange()
     }
@@ -55,6 +61,7 @@ final class TranscriptLayout: UICollectionViewLayout {
     func applyHeights(_ updates: [String: CGFloat]) -> Bool {
         var changed = false
         for (id, height) in updates where indices[id] != nil {
+            stale.remove(id)
             if abs((heights.updateValue(height, forKey: id) ?? Self.estimate) - height) > 0.01 {
                 changed = true
             }
