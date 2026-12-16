@@ -60,10 +60,22 @@ late or not at all.
 
 ## The fix
 
-Replace the container, keep the rows. `TranscriptLayout` (a `UICollectionViewLayout`) places the existing SwiftUI
-rows, hosted in cells, at heights measured once and cached by row id. Every height change passes through the
-layout, and `TranscriptCollectionView.layoutSubviews` holds the reader's row (or the end, while following) in the
-same pass, before the frame is drawn. The content size is the sum of measured heights plus a fixed estimate for rows
-never drawn, so it cannot swing under the offset.
+The collection view owns the transcript's size and row frames. SwiftUI still renders each message. The layout
+measures rows before they enter the viewport and caches heights by row ID and width. Photos reserve a box before
+loading. UIKit cell self-sizing is disabled, so the cells cannot change the scroll geometry individually.
 
-Photos reserve their box before they load, so a photo arriving in a row on screen no longer pushes the rows below it.
+A geometry transaction publishes new row frames, the content size and the coordinate rebase before UIKit lays out
+the cells. While reading it holds the top of the first visible message. If that row disappears, it holds a surviving
+neighbor instead. Height changes for existing rows and changes to the set of rows wait until a gesture or flick ends.
+While following, the same transaction uses the bottom edge as its anchor. No reload, foreground event or timer
+requests a scroll.
+
+| Move that remains | Trigger | Why |
+| --- | --- | --- |
+| Initial landing | Open a chat | Measure the visible tail and start at the newest message. |
+| Jump to end | Send, Latest or tap a chat notification | The person explicitly chose the newest end. |
+| Reveal one row | Tap a pin or Find result | Measure and place the requested row. |
+| Geometry rebase | Row measurement or replacement, stream, Load Earlier, viewport resize | Hold the reading row or the following edge in the same layout pass. This is not a separate scroll. |
+
+The old `settle`, `snap`, `restore` and `rescue` scroll calls are gone. The opt-in `restore` diagnostics bucket
+now records the size of a coordinate rebase, not distance jumped on screen.

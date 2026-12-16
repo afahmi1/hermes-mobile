@@ -12,13 +12,13 @@ import Observation
 ///
 /// What the counts mean:
 /// - `gestures`: touches that moved the chat list more than a few points (taps don't count).
-/// - `moves`: scrolls the app made itself, by reason (land on the newest message, settle while rows measure,
-///   snap to a streaming reply, the Latest button, restore the reader's row, reveal a row, rescue from past the end).
+/// - `moves`: initial landing, explicit jumps to latest, and reveals for a pin or Find result.
+///   Layout changes and rebases are not programmatic scrolls.
 /// - `fights`: an app-made scroll while a finger was down or a flick was still moving. Should be 0; any is a jerk.
 /// - `jumps`: the list moved more than `jumpPoints` in one step while you were reading, with no finger, no flick
 ///   and no app-made scroll in the previous half second. The "it jumped to the last block" symptom.
-/// - `restore`: how far the reader's row had drifted when the app put it back (0-2, 2-20, 20-100, 100+ pt).
-///   Large drifts are rows re-measuring above the reader; each one was a visible shift for a frame.
+/// - `restore`: absolute magnitude of the geometry rebase that held a reading row in place
+///   (0-2, 2-20, 20-100, 100+ pt). This does not measure motion on screen.
 /// - `lost`: the row holding the reader's place stopped existing (a live reply replaced by its stored copy), so
 ///   the place had to be taken again from whatever was on screen.
 /// Nothing is counted while sharing is off.
@@ -28,7 +28,7 @@ final class ScrollDiagnostics {
     static let shared = ScrollDiagnostics()
 
     enum Move: String, CaseIterable, Sendable {
-        case land, settle, snap, jump, restore, reveal, rescue
+        case land, jump, reveal
     }
 
     struct Report: Equatable, Sendable {
@@ -127,19 +127,9 @@ final class ScrollDiagnostics {
         if touching { pending.fights += 1 }
     }
 
-    /// The reader's row had drifted `drift` points when it was put back.
-    func restored(drift: Double) {
-        if collecting { pending.restore[Self.bucket(drift)] += 1 }
-    }
-
-    /// A row changed height where the reader could see it, and the same-pass hold moved the offset by `points` to
-    /// keep the screen still (TranscriptController.hold). On the old lazy stack that distance was a visible jump for
-    /// a frame, and the old counters missed it because no app code made the move. Counting the catch keeps the
-    /// phone's numbers meaningful: any build where rows still re-measure under the reader shows up here.
-    func caughtShift(points: Double) {
-        guard collecting else { return }
-        restored(drift: points)
-        if points > Self.jumpPoints { pending.jumps += 1 }
+    /// The reading row stayed put while its content coordinate changed. The bridge calls this histogram `restore`.
+    func rebased(by adjustment: Double) {
+        if collecting { pending.restore[Self.bucket(adjustment)] += 1 }
     }
 
     /// One geometry step while reading. Counts a jump when nothing explains a big offset change.

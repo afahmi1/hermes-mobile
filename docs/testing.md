@@ -73,6 +73,6 @@ python3 Bridge/bridge_diagnostics.py
 ```
 
 It reports, per build: scroll gestures, unexplained jumps per 100 gestures, app scrolls during a gesture (should be
-0), how far the reader's row had drifted when it was put back, how often the reader's row was replaced under them,
+0), the size of geometry changes that held the reader's row still, how often that row was replaced,
 and iOS's own scroll-hitch ratio. The phone sends it only while Settings > Diagnostics > "Share scroll diagnostics
 with your Mac" is on (off by default in TestFlight and App Store builds). See PRIVACY.md.

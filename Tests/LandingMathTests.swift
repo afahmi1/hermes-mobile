@@ -43,30 +43,16 @@ struct LandingMathTests {
         check(TranscriptMath.firstIndex(rows, atOrBelow: 1030) == 2, "a gap between rows belongs to the next row")
         check(TranscriptMath.firstIndex(rows, atOrBelow: 5000) == 4, "past the end")
 
-        // A sliver (24 pt) of row 1 shows at the top: it is held by its bottom edge, 24 pt below the band's top.
-        let sliver = TranscriptMath.anchor(rows, top: 1000, band: 616)
-        check(sliver?.index == 1 && sliver?.bottomEdge == true && sliver?.y == 24, "a sliver is held by its bottom")
-        // A row that starts on screen is held by its top edge.
-        let starting = TranscriptMath.anchor(rows, top: 1100, band: 616)
-        check(starting?.index == 3 && starting?.bottomEdge == false && starting?.y == 58, "a row starting on screen: top edge")
-        // A tall row filling the band from above its top is held by its top edge too.
-        let tall = TranscriptMath.anchor(rows, top: 1200, band: 616)
-        check(tall?.index == 3 && tall?.bottomEdge == false && tall?.y == -42, "a tall row filling the band: top edge")
-        // Rows the reader never holds (the Load earlier button) are skipped.
-        let skipped = TranscriptMath.anchor(rows, top: 0, band: 616, skip: { $0 == 0 })
-        check(skipped?.index == 1 && skipped?.y == 424, "the button row is never the anchor")
-        check(TranscriptMath.anchor([], top: 0, band: 616) == nil, "nothing to hold in an empty chat")
-
-        // A photo arriving in a row wholly above the band: everything visible would move by the change, so the offset
-        // moves with it (logged on origin/main: 110 -> 286 pt moved every visible row 176 pt).
-        check(TranscriptMath.adjustment(row: rows[0], delta: 176, top: 1000, band: 616) == 176, "above the band: follow it")
-        // The sliver row held by its bottom edge changes height: the offset moves with it (a catch-up 21 pt shorter).
-        check(TranscriptMath.adjustment(row: rows[1], delta: -21, top: 1000, band: 616) == -21, "the held bottom edge stays")
-        // A row that starts on screen grows downward: the rows above it and the reader's place stay; no move.
-        check(TranscriptMath.adjustment(row: rows[2], delta: 90, top: 1000, band: 616) == 0, "on screen: grows downward")
-        check(TranscriptMath.adjustment(row: rows[3], delta: -300, top: 1000, band: 616) == 0, "below the band: no move")
-        // A row filling the screen from above the band's top is held by its top: no move.
-        check(TranscriptMath.adjustment(row: rows[3], delta: 50, top: 1200, band: 616) == 0, "a filling row keeps its top")
+        check(TranscriptMath.retainedIndex(count: 4, first: 1, eligible: { _ in true }) == 1,
+              "the row crossing the top holds its top edge even if only a sliver is visible")
+        check(TranscriptMath.retainedIndex(count: 4, first: 1, eligible: { $0 != 1 }) == 2,
+              "if a live row is replaced, hold its next surviving neighbor")
+        check(TranscriptMath.retainedIndex(count: 4, first: 3, eligible: { $0 != 3 }) == 2,
+              "when the last row vanishes, hold the preceding row")
+        check(TranscriptMath.retainedIndex(count: 4, first: 0, eligible: { $0 != 0 }) == 1,
+              "Load Earlier is not a reading anchor")
+        check(TranscriptMath.retainedIndex(count: 0, first: 0, eligible: { _ in true }) == nil,
+              "nothing to hold in an empty chat")
         print("LandingMath: all checks passed")
     }
 }

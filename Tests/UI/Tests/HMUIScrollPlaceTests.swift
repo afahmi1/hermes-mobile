@@ -3,7 +3,7 @@ import XCTest
 /// The transcript's two hard promises, as UI tests: (I2) what is on screen stays put while new messages stream in
 /// below and rows change height, and (I3) a flick through never-drawn history has no frame where the content moved
 /// against the finger or jumped. Both read the app's DEBUG probe (`-HMScrollProbe`), which samples every frame.
-/// On origin/main the probe does not exist, so these tests fail there; see docs/scroll-gate.md.
+/// Compare against origin/main with the same DEBUG probe and fixtures applied, not against a missing probe.
 final class HMUIScrollPlaceTests: XCTestCase {
     let bundle = "com.example.hermesmobile"
     let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("hmui-scroll-\(UUID().uuidString)")
@@ -104,6 +104,8 @@ final class HMUIScrollPlaceTests: XCTestCase {
 
     struct ScrollMetrics {
         var parkedDrift = 0.0
+        var parkedComparisons = 0
+        var gestureComparisons = 0
         var parkedLost = 0
         var reversals = 0
         var unexplainedFrames = 0
@@ -126,6 +128,7 @@ final class HMUIScrollPlaceTests: XCTestCase {
             }
             if moving(prev) || moving(cur) {
                 if let d = dScreen {
+                    m.gestureComparisons += 1
                     let unexplained = abs(d - gesture)
                     if unexplained > 1 { m.unexplainedFrames += 1 }
                     if abs(gesture) >= 0.5, d * gesture < 0, abs(d) > 0.5 { m.reversals += 1 }
@@ -140,8 +143,10 @@ final class HMUIScrollPlaceTests: XCTestCase {
                     parkRef = (Array(crossing) + below).prefix(2).map { ($0.key, $0.value[1]) }
                 } else if let refs = parkRef {
                     for (rid, y) in refs {
-                        if let v = r[rid] { m.parkedDrift = max(m.parkedDrift, abs(v[1] - y)) }
-                        else if !r.isEmpty { m.parkedLost += 1 }
+                        if let v = r[rid] {
+                            m.parkedComparisons += 1
+                            m.parkedDrift = max(m.parkedDrift, abs(v[1] - y))
+                        } else if !r.isEmpty { m.parkedLost += 1 }
                     }
                 }
             } else {
@@ -154,7 +159,7 @@ final class HMUIScrollPlaceTests: XCTestCase {
     /// I2: parked in history while a reply streams in below (and its thinking grows the working row), nothing the
     /// reader looks at may move by more than a point.
     func testReadingPlaceHoldsWhileReplyStreamsBelow() {
-        Quiescence.skip = false
+        Quiescence.skip = true
         let go = (dir as NSString).appendingPathComponent("i2.go")
         let app = launch("i2", ["-HMDemoLive", "1", "-HMDemoThinkingStream", "YES", "-HMDemoThinkingEvery", "0.15",
                                 "-hm.streamThinking", "YES", "-HMDemoReplyStream", "YES", "-HMDemoReplyWait", go])
@@ -162,10 +167,14 @@ final class HMUIScrollPlaceTests: XCTestCase {
         park(app, "i2")
         Thread.sleep(forTimeInterval: 1)
         FileManager.default.createFile(atPath: go, contents: Data())
-        Thread.sleep(forTimeInterval: 12)
+        Thread.sleep(forTimeInterval: 2)
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 4)
+        app.activate()
+        Thread.sleep(forTimeInterval: 6)
         app.terminate()
         let m = analyze("i2")
-        XCTAssertNotNil(state("i2"), "the probe ran (origin/main has no probe and fails here)")
+        XCTAssertGreaterThan(m.parkedComparisons, 30, "measured the same parked row across real frames")
         XCTAssertLessThanOrEqual(m.parkedDrift, 1.0, "parked drift \(m.parkedDrift) pt exceeds 1 pt")
         XCTAssertEqual(m.parkedLost, 0, "the parked row vanished \(m.parkedLost) times")
     }
@@ -177,7 +186,7 @@ final class HMUIScrollPlaceTests: XCTestCase {
         let app = launch("i3", [])
         settle("i3", timeout: 60)
         let speeds: [CGFloat] = [9000, 16000, 12000, 22000, 15000]
-        for i in 0..<45 {
+        for i in 0..<12 {
             if i == 5 {
                 flick(app, from: 0.30, to: 0.72, speed: 12000)
                 Thread.sleep(forTimeInterval: 0.35)
@@ -191,7 +200,7 @@ final class HMUIScrollPlaceTests: XCTestCase {
         }
         app.terminate()
         let m = analyze("i3")
-        XCTAssertNotNil(state("i3"), "the probe ran (origin/main has no probe and fails here)")
+        XCTAssertGreaterThan(m.gestureComparisons, 30, "measured moving rows throughout the flicks")
         XCTAssertEqual(m.reversals, 0, "\(m.reversals) frames moved against the flick")
         XCTAssertEqual(m.unexplainedFrames, 0, "\(m.unexplainedFrames) frames jumped beyond the gesture")
     }

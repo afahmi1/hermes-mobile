@@ -205,10 +205,12 @@ final class ScrollProbe {
         let callers = Array(stack.dropFirst(own + 1))
         func has(_ needle: String) -> Bool { callers.contains { $0.contains(needle) } }
         let kind: String
-        if has("_updatePanGesture") || has("handlePan") { kind = "f" }
-        else if has("_smoothScroll") || has("Decelerat") || has("_stopScrollingNotify") || has("_endPanNormal") { kind = "d" }
+        // A collection view's fling ticks through _smoothScroll with the pan's frames below: deceleration first.
+        if has("_smoothScroll") || has("Decelerat") || has("_stopScrollingNotify") || has("_endPanNormal") { kind = "d" }
+        else if has("_updatePanGesture") || has("handlePan") { kind = "f" }
         else if has("contentOffsetAdjustment") || has("_adjustContentOffsetIfNecessary")
-                    || has("_updateForChangedContentSize") || has("holdAnchor") { kind = "l" }
+                    || has("_updateForChangedContentSize") || has("_invalidateLayoutWithContext")
+                    || has("holdAnchor") { kind = "l" }
         else { kind = "a" }
         // Who asked for this move: the first three frames above the setter.
         let caller = callers.prefix(3).map { String($0.prefix(70)) }.joined(separator: " < ")

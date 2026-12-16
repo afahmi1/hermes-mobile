@@ -1255,8 +1255,6 @@ struct ChatScreen: View {
     private func reveal(_ itemID: String) async -> Bool {
         transcript.readHistory()
         guard await chat.reveal(itemID: itemID) else { return false }
-        // A page that brought the row in reaches the list on the next update of the screen.
-        for _ in 0..<20 where !transcript.ids.contains(itemID) { try? await Task.sleep(for: .milliseconds(50)) }
         transcript.reveal(itemID, center: true)
         highlighted = itemID
         Task {

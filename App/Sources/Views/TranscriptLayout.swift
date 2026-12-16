@@ -82,10 +82,9 @@ final class TranscriptLayout: UICollectionViewLayout {
         let top = offset + cv.adjustedContentInset.top
         let first = TranscriptMath.firstIndex(frames, atOrBelow: top + 0.01)
         guard !ids.isEmpty else { return nil }
-        let eligible: (Int) -> Bool = { [ids] i in
+        let i = TranscriptMath.retainedIndex(count: ids.count, first: first) { i in
             !skip.contains(ids[i]) && (keep?.contains(ids[i]) ?? true)
         }
-        let i = (first..<ids.count).first(where: eligible) ?? (0..<first).last(where: eligible)
         guard let i else { return nil }
         return TranscriptAnchor(id: ids[i], screenY: frames[i].minY - offset)
     }
