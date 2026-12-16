@@ -233,6 +233,11 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
             else if bottom > bandBottom { adjusted += bottom - bandBottom }
             target = layout.clamp(adjusted, in: cv)
         }
+        // Reload identity changes only. Without it the cells keep the rows they showed at their old index paths:
+        // a row appended before the working row left two working rows on screen, and a new reply never got a cell.
+        // A collection batch takes its own count snapshots and cannot contain a separate geometry invalidation.
+        // Content updates to the same rows keep their hosts (`reconfigureVisible`).
+        if newIDs != nil { cv.reloadData() }
         if changed || viewportChanged || (pin && abs(target - oldY) > 0.25) {
             remap = target - cv.contentOffset.y
             layout.holdAnchor(offsetAdjustment: remap, sizeAdjustment: layout.contentHeight - cv.contentSize.height)
