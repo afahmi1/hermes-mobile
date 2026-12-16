@@ -20,6 +20,8 @@ App/HermesMobile.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
 *.p12
 *.mobileprovision
 AuthKey_*.p8
+# asc (Tools/testflight) can write a local .asc/ config with key paths or keys; it stays out of git
+.asc/
 
 # Python / OS noise
 __pycache__/
