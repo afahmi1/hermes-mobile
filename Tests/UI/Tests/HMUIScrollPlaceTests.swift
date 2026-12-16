@@ -77,15 +77,21 @@ final class HMUIScrollPlaceTests: XCTestCase {
         }
     }
 
-    private func rows(_ f: [String: Any]) -> [String: [Double]] {
-        guard let r = f["r"] as? [[Any]] else { return [:] }
-        var out: [String: [Double]] = [:]
-        for x in r where x.count >= 3 {
-            guard let id = x[0] as? String else { continue }
-            let v = x.dropFirst().compactMap { $0 as? Double }
-            if v.count == 3 { out[id] = v }
+    private struct RowFrame {
+        let screenY: Double
+        let height: Double
+    }
+
+    private func rows(_ f: [String: Any]) -> [String: RowFrame] {
+        guard let rows = f["r"] as? [[Any]] else { return [:] }
+        var result: [String: RowFrame] = [:]
+        for row in rows {
+            // Wire format: id, window Y, content Y, height. The assertions measure screen motion.
+            guard row.count == 4, let id = row[0] as? String, let screenY = row[1] as? Double,
+                  let height = row[3] as? Double else { continue }
+            result[id] = RowFrame(screenY: screenY, height: height)
         }
-        return out
+        return result
     }
 
     private func writeSum(_ f: [String: Any], _ kinds: Set<String>) -> Double {
@@ -123,8 +129,11 @@ final class HMUIScrollPlaceTests: XCTestCase {
             var dScreen: Double?
             let a = rows(prev), b = rows(cur)
             let top = num(cur, "vt")
-            if let ref = Set(a.keys).intersection(b.keys).min(by: { abs(a[$0]![1] - top) < abs(a[$1]![1] - top) }) {
-                dScreen = b[ref]![1] - a[ref]![1]
+            let previousTop = num(prev, "vt")
+            let common = a.filter { b[$0.key] != nil }
+            if let ref = common.min(by: { abs($0.value.screenY - previousTop) < abs($1.value.screenY - previousTop) }),
+               let current = b[ref.key] {
+                dScreen = current.screenY - ref.value.screenY
             }
             if moving(prev) || moving(cur) {
                 if let d = dScreen {
@@ -138,14 +147,14 @@ final class HMUIScrollPlaceTests: XCTestCase {
             if parked {
                 let r = rows(cur)
                 if parkRef == nil {
-                    let crossing = r.filter { $0.value[1] <= top && top < $0.value[1] + $0.value[2] }
-                    let below = r.filter { $0.value[1] > top }.sorted { $0.value[1] < $1.value[1] }
-                    parkRef = (Array(crossing) + below).prefix(2).map { ($0.key, $0.value[1]) }
+                    let crossing = r.filter { $0.value.screenY <= top && top < $0.value.screenY + $0.value.height }
+                    let below = r.filter { $0.value.screenY > top }.sorted { $0.value.screenY < $1.value.screenY }
+                    parkRef = (Array(crossing.prefix(1)) + below.prefix(1)).map { ($0.key, $0.value.screenY) }
                 } else if let refs = parkRef {
                     for (rid, y) in refs {
                         if let v = r[rid] {
                             m.parkedComparisons += 1
-                            m.parkedDrift = max(m.parkedDrift, abs(v[1] - y))
+                            m.parkedDrift = max(m.parkedDrift, abs(v.screenY - y))
                         } else if !r.isEmpty { m.parkedLost += 1 }
                     }
                 }
