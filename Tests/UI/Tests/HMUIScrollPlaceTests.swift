@@ -189,6 +189,30 @@ final class HMUIScrollPlaceTests: XCTestCase {
         XCTAssertEqual(m.parkedLost, 0, "the parked row vanished \(m.parkedLost) times")
     }
 
+    /// I2 when the viewport resizes: parked in history, the keyboard opens and closes (the composer grows and shrinks
+    /// with it). The reading row holds its place on screen. Before the fix a resize moved the row crossing the top
+    /// edge by however far it stuck out above the band (183 pt in one gate run), in the wrong direction.
+    func testReadingPlaceHoldsWhileKeyboardResizesViewport() {
+        Quiescence.skip = true
+        let app = launch("i2k", [])
+        settle("i2k", timeout: 60)
+        park(app, "i2k")
+        Thread.sleep(forTimeInterval: 1)
+        let box = app.textViews.firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 5))
+        box.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the keyboard opened")
+        Thread.sleep(forTimeInterval: 2)
+        app.buttons["Hide keyboard"].tap()
+        Thread.sleep(forTimeInterval: 2)
+        app.terminate()
+        let m = analyze("i2k")
+        print("HMScroll I2k: drift=\(m.parkedDrift) pt, lost=\(m.parkedLost), comparisons=\(m.parkedComparisons)")
+        XCTAssertGreaterThan(m.parkedComparisons, 30, "measured the same parked row across real frames")
+        XCTAssertLessThanOrEqual(m.parkedDrift, 1.0, "parked drift \(m.parkedDrift) pt exceeds 1 pt")
+        XCTAssertEqual(m.parkedLost, 0, "the parked row vanished \(m.parkedLost) times")
+    }
+
     /// I3: flick up through never-drawn history, with new flicks landing while the list still decelerates. No frame
     /// may move content against the gesture or jump more than a point beyond it.
     func testFlickThroughHistoryHasNoReversals() {

@@ -47,6 +47,9 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
     private var previousHeight: CGFloat = 0
     private var pendingRows: (ids: [String], view: (String) -> AnyView)?
     private var pendingJump: Jump?
+    /// The row a pin or Find jump put on screen. A viewport resize right after it (the Find field's keyboard) keeps
+    /// that row inside the band. The person scrolling, or a jump to the end, lets it go.
+    private var revealed: String?
     private var lastOffset: CGFloat?
 
     private enum Jump {
@@ -221,17 +224,18 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         geometry()
         let resting = restingOffset()
         var target = active ? resting : layout.clamp(resting, in: cv)
-        if !active, let anchor, viewportChanged, let frame = layout.frame(of: anchor.id) {
-            // The keyboard or a bar resized the viewport. Hold the reading row, but keep it fully on screen:
-            // a reveal that finished right before the keyboard opened must not end up under it.
+        if revealed.map({ layout.frame(of: $0) == nil }) == true { revealed = nil }
+        if !active, !pin, viewportChanged, let id = revealed, let frame = layout.frame(of: id) {
+            // The keyboard or a bar resized the viewport right after a pin or Find reveal. The top row holds as
+            // always, then the revealed row is kept inside the band: its bottom above the keyboard, its top below the
+            // bars (the top wins for a row taller than the band). Plain reading never clamps: the top row crosses the
+            // band's edge by definition, and a composer that grows must not move it.
             let inset = cv.adjustedContentInset
             let bandBottom = cv.bounds.height - inset.bottom
-            var adjusted = resting
-            let top = frame.minY - adjusted
-            let bottom = top + frame.height
-            if top < inset.top { adjusted += inset.top - top }
-            else if bottom > bandBottom { adjusted += bottom - bandBottom }
-            target = layout.clamp(adjusted, in: cv)
+            var y = target
+            if frame.maxY - y > bandBottom { y = frame.maxY - bandBottom }
+            if frame.minY - y < inset.top { y = frame.minY - inset.top }
+            target = layout.clamp(y, in: cv)
         }
         // Reload identity changes only. Without it the cells keep the rows they showed at their old index paths:
         // a row appended before the working row left two working rows on screen, and a new reply never got a cell.
@@ -250,10 +254,12 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
             switch jump {
             case .end(let animate):
                 follow = follow.applying(.follow)
+                revealed = nil
                 move = .jump
                 // Don't animate across unmeasured history. Reduce Motion disables the short jump too.
                 animated = animate && abs(y - cv.contentOffset.y) <= cv.bounds.height
-            case .row:
+            case .row(let id, _):
+                revealed = id
                 move = .reveal
                 animated = false
             }
@@ -318,6 +324,7 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         if navigationStart == nil { navigationStart = scrollView.contentOffset.y }
         animating = false
+        revealed = nil
         follow = follow.applying(.navigate)
     }
 
