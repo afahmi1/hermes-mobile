@@ -34,7 +34,7 @@ Options:
   --unsigned           ship: unsigned archive (CODE_SIGNING_ALLOWED=NO), no key needed; implies --no-upload
   --work DIR           ship: use DIR for the source tree, derived data and logs (reused when it holds ref)
   --marketing-version X.Y.Z   ship: override MARKETING_VERSION (TestFlight-only builds after a version closes)
-  --yes                bootstrap: allow changes on the zayd profile (Zayd's team)
+  --yes                bootstrap and ship: allow identifier changes on the zayd profile (Zayd's team)
 EOF
 }
 
@@ -97,6 +97,11 @@ cmd_ship() {
   else
     app_resolve || die "no App Store Connect app for $P_BUNDLE_ID (see check)"
     train_check "$VERSION" || exit 1
+    # The first signed archive registers missing App IDs, capabilities and App Groups. On Zayd's team that
+    # waits for --yes (his OK), like bootstrap does.
+    if [ "$P_FOREIGN" = 1 ] && [ "$YES" != 1 ] && ! ids_report; then
+      die "Xcode would register the missing identifiers above on Zayd's team. With his OK: bootstrap --yes, or ship --yes"
+    fi
   fi
 
   say "3. Build number ($P_NUMBERING numbering)"

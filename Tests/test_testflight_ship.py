@@ -23,6 +23,14 @@ case "$1 $2" in
   "apps list") echo '{"data":[{"id":"6700000001","attributes":{"bundleId":"local.test.app"}}]}' ;;
   "versions list") echo '{"data":[{"attributes":{"versionString":"1.0.0","appVersionState":"READY_FOR_DISTRIBUTION"}},{"attributes":{"versionString":"1.1.0","appVersionState":"WAITING_FOR_REVIEW"}}]}' ;;
   "builds next-build-number") echo '{"latestObservedBuildNumber":"92005","nextBuildNumber":"92006"}' ;;
+  "bundle-ids list") cat <<'EOF'
+{"data":[{"id":"B1","attributes":{"identifier":"local.test.app","seedId":"TEAM987654"},"relationships":{"bundleIdCapabilities":{"data":[{"id":"C1"},{"id":"C2"}]}}},
+{"id":"B2","attributes":{"identifier":"local.test.app.share","seedId":"TEAM987654"},"relationships":{"bundleIdCapabilities":{"data":[{"id":"C3"}]}}},
+{"id":"B3","attributes":{"identifier":"local.test.app.notification","seedId":"TEAM987654"},"relationships":{"bundleIdCapabilities":{"data":[]}}}],
+"included":[{"type":"bundleIdCapabilities","id":"C1","attributes":{"capabilityType":"PUSH_NOTIFICATIONS"}},
+{"type":"bundleIdCapabilities","id":"C2","attributes":{"capabilityType":"APP_GROUPS"}},{"type":"bundleIdCapabilities","id":"C3","attributes":{"capabilityType":"APP_GROUPS"}}]}
+EOF
+  ;;
   "version "*) echo "7.18.3" ;;
   *) echo '{"data":[]}' ;;
 esac
@@ -164,9 +172,10 @@ class KeyPathTests(Scratch):
         (bin_dir / "asc").chmod(0o755)
         self.log = self.tmp / "asc.log"
         self.env.update(PATH="%s:%s" % (bin_dir, os.environ["PATH"]), FAKE_ASC_LOG=str(self.log))
-        self.write_config("OWN_TEAM_ID=TEAM987654\nOWN_BUNDLE_ID=local.test.app\nOWN_KEY_ID=TESTKEY123\n"
-                          "OWN_ISSUER_ID=00000000-1111-2222-3333-444444444444\nOWN_KEY_PATH=%s\n"
-                          "OWN_TESTER_EMAIL=t@example.com\n" % self.key)
+        self.config_text = ("OWN_TEAM_ID=TEAM987654\nOWN_BUNDLE_ID=local.test.app\nOWN_KEY_ID=TESTKEY123\n"
+                            "OWN_ISSUER_ID=00000000-1111-2222-3333-444444444444\nOWN_KEY_PATH=%s\n"
+                            "OWN_TESTER_EMAIL=t@example.com\n" % self.key)
+        self.write_config(self.config_text)
 
     def test_dry_run_uses_the_key_by_path_only(self):
         out = subprocess.run([str(TOOL / "ship.sh"), "ship", "--dry-run", "--profile", "own", "origin/main"],
@@ -183,6 +192,35 @@ class KeyPathTests(Scratch):
         self.assertIn("env TESTKEY123|%s|1" % self.key, self.log.read_text())
         self.assertFalse((self.cfg / "state.json").exists())
         self.assertFalse((self.tmp / "work").exists())
+
+    def ship_zayd(self, *extra):
+        self.write_config(self.config_text.replace("OWN_", "ZAYD_"))
+        return subprocess.run([str(TOOL / "ship.sh"), "ship", "--dry-run", "--profile", "zayd", *extra, "origin/main"],
+                              env=dict(os.environ, **self.env), capture_output=True, text=True, timeout=120)
+
+    def test_zayd_identifier_changes_wait_for_yes(self):
+        out = self.ship_zayd()
+        self.assertEqual(out.returncode, 1)
+        self.assertRegex(out.stdout, r"MISS\s+id local.test.app.widgets\s+not registered")
+        self.assertRegex(out.stdout, r"OK\s+id local.test.app.share\s+APP_GROUPS")
+        self.assertIn("on Zayd's team", out.stderr)
+        self.assertNotIn("xcodebuild", out.stdout)
+        out = self.ship_zayd("--yes")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("-> build 92006", out.stdout)
+
+    def test_check_runs_the_remote_checks_read_only(self):
+        self.write_config(self.config_text.replace("OWN_", "ZAYD_") + "ZAYD_GROUP=Core\n")
+        out = subprocess.run([str(TOOL / "ship.sh"), "check", "--profile", "zayd"], env=dict(os.environ, **self.env),
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 1)
+        for pattern in (r"OK\s+app record\s+local.test.app is app 6700000001", r"OK\s+key team\s+TEAM987654",
+                        r"MISS\s+tester group\s+no internal group 'Core'", r"OK\s+version train\s+1.1.0 is WAITING",
+                        r"INFO\s+App Store Connect\s+highest build: 92005"):
+            self.assertRegex(out.stdout, pattern)
+        self.assertNotIn("BLOCK", out.stdout)
+        calls = [c for c in self.log.read_text().splitlines() if not c.startswith("env ")]
+        self.assertFalse([c for c in calls if re.search(r"\b(create|add|update|upload|delete)\b", c)], calls)
 
     def test_check_flags_a_readable_key(self):
         self.key.chmod(0o644)

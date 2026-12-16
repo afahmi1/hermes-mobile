@@ -49,35 +49,43 @@ local_checks() {
   else line MISS "ref" "$ref is not here: git -C $REPO fetch origin"; fi
 }
 
+# ids_report: one line per signed bundle's App ID and its capabilities. Read-only. Fails when one is missing,
+# because the first signed archive would then register it (on the zayd profile, on Zayd's team).
+ids_report() {
+  local json caps id suffix found missing=0
+  json=$(asc_env bundle-ids list --identifier "$P_BUNDLE_ID,$P_BUNDLE_ID.share,$P_BUNDLE_ID.notification,$P_BUNDLE_ID.widgets" \
+    --include bundleIdCapabilities --limit 50 --output json 2>/dev/null) || json=""
+  if [ -z "$json" ]; then line MISS "identifiers" "this key cannot read identifiers: it needs the Admin role"; return 1; fi
+  found=$(printf '%s' "$json" | jqr --arg id "$P_BUNDLE_ID" '.data[]? | select(.attributes.identifier == $id) | .attributes.seedId')
+  if [ "$found" = "$P_TEAM_ID" ]; then line OK "key team" "$P_TEAM_ID (App ID prefix of $P_BUNDLE_ID)"
+  else line MISS "key team" "App ID prefix is '${found:-?}', profile says $P_TEAM_ID"; missing=1; fi
+  for suffix in "" .share .notification .widgets; do
+    id=$P_BUNDLE_ID$suffix
+    if ! printf '%s' "$json" | jqr '.data[]?.attributes.identifier' | grep -qx "$id"; then
+      line MISS "id $id" "not registered: bootstrap (or the first signed archive) registers it"; missing=1; continue
+    fi
+    caps=$(printf '%s' "$json" | jqr --arg id "$id" '(.included // []) as $inc | .data[]? | select(.attributes.identifier == $id)
+      | [.relationships.bundleIdCapabilities.data[]?.id] as $ids | [$inc[] | select(.id as $i | $ids | index($i)) | .attributes.capabilityType] | join(",")')
+    case "$suffix:,$caps," in
+      :*,PUSH_NOTIFICATIONS,*) case ",$caps," in *,APP_GROUPS,*) line OK "id $id" "$caps" ;;
+        *) line MISS "id $id" "has '$caps'; needs APP_GROUPS too"; missing=1 ;; esac ;;
+      :*) line MISS "id $id" "has '$caps'; needs PUSH_NOTIFICATIONS and APP_GROUPS"; missing=1 ;;
+      .notification:*) line OK "id $id" "${caps:-no capabilities needed}" ;;
+      *,APP_GROUPS,*) line OK "id $id" "$caps" ;;
+      *) line MISS "id $id" "has '$caps'; needs APP_GROUPS"; missing=1 ;;
+    esac
+  done
+  line INFO "app group" "group.$P_BUNDLE_ID: not in Apple's public API; Xcode registers it and the IPA check proves it"
+  [ "$missing" = 0 ]
+}
+
 # remote_checks REF: everything that needs App Store Connect. Read-only (ASC_READ_ONLY makes asc refuse writes).
 remote_checks() {
-  local ref=$1 json caps id suffix found gi tid sha
+  local ref=$1 gi tid sha
   export ASC_READ_ONLY=1
   if ! app_resolve; then line MISS "app record" "no app for $P_BUNDLE_ID that this key can see (wrong team, or create it)"; return; fi
   line OK "app record" "$P_BUNDLE_ID is app $P_APP_ID"
-  json=$(asc_env bundle-ids list --identifier "$P_BUNDLE_ID,$P_BUNDLE_ID.share,$P_BUNDLE_ID.notification,$P_BUNDLE_ID.widgets" \
-    --include bundleIdCapabilities --limit 50 --output json 2>/dev/null) || json=""
-  if [ -z "$json" ]; then line MISS "identifiers" "this key cannot read identifiers: it needs the Admin role"
-  else
-    found=$(printf '%s' "$json" | jqr --arg id "$P_BUNDLE_ID" '.data[]? | select(.attributes.identifier == $id) | .attributes.seedId')
-    if [ "$found" = "$P_TEAM_ID" ]; then line OK "key team" "$P_TEAM_ID (App ID prefix of $P_BUNDLE_ID)"
-    else line MISS "key team" "App ID prefix is '${found:-?}', profile says $P_TEAM_ID"; fi
-    for suffix in "" .share .notification .widgets; do
-      id=$P_BUNDLE_ID$suffix
-      caps=$(printf '%s' "$json" | jqr --arg id "$id" '(.included // []) as $inc | .data[]? | select(.attributes.identifier == $id)
-        | [.relationships.bundleIdCapabilities.data[]?.id] as $ids | [$inc[] | select(.id as $i | $ids | index($i)) | .attributes.capabilityType] | join(",")')
-      if ! printf '%s' "$json" | jqr --arg id "$id" '.data[]?.attributes.identifier' | grep -qx "$id"; then
-        line MISS "id $id" "not registered: bootstrap (or the first signed archive) registers it"; continue
-      fi
-      case "$suffix" in
-        '') case ",$caps," in *,PUSH_NOTIFICATIONS,*APP_GROUPS,*|*,APP_GROUPS,*PUSH_NOTIFICATIONS,*) line OK "id $id" "$caps" ;;
-              *) line MISS "id $id" "has '$caps'; needs PUSH_NOTIFICATIONS and APP_GROUPS" ;; esac ;;
-        .notification) line OK "id $id" "${caps:-no capabilities needed}" ;;
-        *) case ",$caps," in *,APP_GROUPS,*) line OK "id $id" "$caps" ;; *) line MISS "id $id" "has '$caps'; needs APP_GROUPS" ;; esac ;;
-      esac
-    done
-    line INFO "app group" "group.$P_BUNDLE_ID: not in Apple's public API; Xcode registers it and the IPA check proves it"
-  fi
+  ids_report || true
   gi=$(group_info "$P_GROUP" 2>/dev/null || true)
   if [ -z "$gi" ]; then
     line MISS "tester group" "no internal group '${P_GROUP:-unset}'. Internal groups: $(asc_env testflight groups list \

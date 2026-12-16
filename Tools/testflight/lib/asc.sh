@@ -67,8 +67,8 @@ publish_steps() {
   local app=${P_APP_ID:-<app-id>} ipa=${IPA:-$WORK_DIR/export/Hermes.ipa} sel ginfo tab=$'\t'
   sel=(--app "$app" --build-number "$BUILD" --platform IOS --version "$VERSION")
   say "9. Upload (TestFlight only: no App Review, no store version)"
-  run asc_env builds upload --app "$app" --ipa "$ipa" --if-exists skip --verify-timeout 2m --output json || return 1
-  say "10. Wait until App Store Connect has processed it"
+  run asc_env builds upload --app "$app" --ipa "$ipa" --if-exists skip --wait --poll-interval 30s --output json || return 1
+  say "10. Confirm App Store Connect processed it (a rerun after --if-exists skip waits here)"
   run asc_env builds wait "${sel[@]}" --timeout 60m --poll-interval 30s --fail-on-invalid --output json || return 1
   say "11. Internal group '${P_GROUP:-unset}'"
   if [ -z "$P_GROUP" ]; then say "  no ${P_PREFIX}_GROUP in config: skipped"
