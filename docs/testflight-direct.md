@@ -14,6 +14,7 @@ build to a store version.
 
 Other commands: `hm-testflight check` (read-only preflight), `bootstrap` (one-time setup), `status`.
 `ship --dry-run` prints every command and changes nothing. `ship --no-upload` stops after the archive checks.
+`ship --unsigned` needs no key: it builds an unsigned archive and checks the four bundles' IDs and build number.
 
 Two profiles, same script:
 

@@ -120,7 +120,7 @@ cmd_ship() {
 
   WORK_DIR=${WORK_OVERRIDE:-$HMTF_SCRATCH/$PROFILE-$BUILD-$(date +%Y%m%d-%H%M%S)}
   SRC_DIR=$WORK_DIR/src
-  archive=$WORK_DIR/$PROFILE-$BUILD.xcarchive
+  archive=$WORK_DIR/$PROFILE-$BUILD-$(date +%H%M%S).xcarchive
   say "4. Source tree: exactly ${sha:0:10}, in $SRC_DIR"
   show_cmd git -C "$REPO" archive --format=tar "$sha" "|" tar -x -C "$SRC_DIR"
   say "  App/Config/Signing.xcconfig for this build:"
