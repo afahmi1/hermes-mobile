@@ -118,6 +118,14 @@ final class ScrollProbe {
                 rows.append("[\"" + Self.esc(m.rowID) + "\"," + Self.f(w.minY) + "," + Self.f(c.minY) + "," + Self.f(w.height) + "]")
             }
             line += ",\"r\":[" + rows.joined(separator: ",") + "]"
+            if let list = s as? TranscriptCollectionView {
+                let cells = list.visibleCells.compactMap { cell -> String? in
+                    guard let c = cell as? TranscriptCell, let id = c.rowID else { return nil }
+                    return "[\"" + Self.esc(id) + "\"," + Self.f(c.frame.minY) + "," + Self.f(c.safeAreaInsets.top)
+                        + "," + Self.f(c.safeAreaInsets.bottom) + "]"
+                }
+                line += ",\"cell\":[" + cells.joined(separator: ",") + "]"
+            }
         }
         if !writes.isEmpty { line += ",\"w\":[" + writes.joined(separator: ",") + "]" }
         if !notes.isEmpty { line += ",\"n\":[" + notes.map { "\"" + Self.esc($0) + "\"" }.joined(separator: ",") + "]" }

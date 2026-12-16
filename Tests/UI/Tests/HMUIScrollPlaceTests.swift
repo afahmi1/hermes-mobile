@@ -174,6 +174,7 @@ final class HMUIScrollPlaceTests: XCTestCase {
         Thread.sleep(forTimeInterval: 6)
         app.terminate()
         let m = analyze("i2")
+        print("HMScroll I2: drift=\(m.parkedDrift) pt, lost=\(m.parkedLost), comparisons=\(m.parkedComparisons)")
         XCTAssertGreaterThan(m.parkedComparisons, 30, "measured the same parked row across real frames")
         XCTAssertLessThanOrEqual(m.parkedDrift, 1.0, "parked drift \(m.parkedDrift) pt exceeds 1 pt")
         XCTAssertEqual(m.parkedLost, 0, "the parked row vanished \(m.parkedLost) times")
@@ -200,6 +201,7 @@ final class HMUIScrollPlaceTests: XCTestCase {
         }
         app.terminate()
         let m = analyze("i3")
+        print("HMScroll I3: reversals=\(m.reversals), unexplained=\(m.unexplainedFrames), comparisons=\(m.gestureComparisons)")
         XCTAssertGreaterThan(m.gestureComparisons, 30, "measured moving rows throughout the flicks")
         XCTAssertEqual(m.reversals, 0, "\(m.reversals) frames moved against the flick")
         XCTAssertEqual(m.unexplainedFrames, 0, "\(m.unexplainedFrames) frames jumped beyond the gesture")

@@ -61,10 +61,12 @@ for s in ${only//,/ }; do
     *) echo "unknown scenario $s" >&2; exit 2 ;;
   esac
 done
+runner=()
 if ! TEST_RUNNER_HM_SCROLL_GATE=1 TEST_RUNNER_HM_PROBE_DIR="$probe" TEST_RUNNER_HM_GATE_LONG="${HM_GATE_LONG:-600}" \
     xcodebuild test -project Tests/UI/HMUITests.xcodeproj -scheme HMUITests -destination "id=$udid" \
     -parallel-testing-enabled NO -derivedDataPath "$work/tests" "${tests[@]}" >"$probe/xcodebuild-test.log" 2>&1; then
   echo "scroll-gate: a scenario reported a failure, see $probe/xcodebuild-test.log" >&2
+  runner=(--xctest-failed)
 fi
 echo "scroll-gate: frame logs in $probe" >&2
-python3 Tests/UI/scroll_gate.py "$probe" --scenarios "$only"
+python3 Tests/UI/scroll_gate.py "$probe" --scenarios "$only" ${runner[@]+"${runner[@]}"}

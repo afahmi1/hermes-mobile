@@ -90,9 +90,8 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
 
     private func configure(_ cell: TranscriptCell, id: String) {
         cell.rowID = id
-        cell.contentView.clipsToBounds = true
         let view = hostedRow(id)
-        cell.contentConfiguration = UIHostingConfiguration {
+        cell.host.rootView = AnyView(
             view.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self, weak cell] height in
                 guard let self, cell?.rowID == id else { return }
                 let measured = self.rounded(height)
@@ -103,9 +102,18 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
                     self.reportedSizes[id] = nil
                 }
             }
-        }
-        .margins(.all, 0)
-        .minSize(width: 0, height: 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        )
+    }
+
+    weak var host: UIViewController?
+
+    func collectionView(_ cv: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt path: IndexPath) {
+        if let cell = cell as? TranscriptCell, let host { cell.attach(to: host) }
+    }
+
+    func collectionView(_ cv: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt path: IndexPath) {
+        (cell as? TranscriptCell)?.detach()
     }
 
     func collectionView(_ cv: UICollectionView, numberOfItemsInSection section: Int) -> Int { ids.count }
@@ -158,7 +166,6 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
 
         let active = touching
         let oldY = cv.contentOffset.y
-        let oldHeight = layout.contentHeight
         let oldIDs = ids
         let newRows = active ? nil : pendingRows
         let newIDs = newRows?.ids
@@ -206,34 +213,18 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
                 if !widthChanged { changed = layout.applyHeights(updates) || changed }
             }
             changed = measure { jump.flatMap(destination) ?? restingOffset() } || changed
-            let resting = restingOffset()
-            let target = active ? resting : layout.clamp(resting, in: cv)
-            if changed || viewportChanged || (pin && abs(target - oldY) > 0.25) {
-                remap = target - oldY
-                layout.holdAnchor(offsetAdjustment: remap, sizeAdjustment: layout.contentHeight - oldHeight)
-            }
         }
 
-        if let newIDs, !oldIDs.isEmpty, cv.window != nil {
-            let difference = newIDs.difference(from: oldIDs)
-            UIView.performWithoutAnimation {
-                cv.performBatchUpdates {
-                    geometry()
-                    var inserted: [IndexPath] = [], removed: [IndexPath] = []
-                    for change in difference {
-                        switch change {
-                        case .insert(let at, _, _): inserted.append(IndexPath(item: at, section: 0))
-                        case .remove(let at, _, _): removed.append(IndexPath(item: at, section: 0))
-                        }
-                    }
-                    cv.deleteItems(at: removed)
-                    cv.insertItems(at: inserted)
-                }
-            }
-            reconfigureVisible()
-        } else {
-            geometry()
-            if newIDs != nil { cv.reloadData() }
+        geometry()
+        let resting = restingOffset()
+        let target = active ? resting : layout.clamp(resting, in: cv)
+        // Reload identity changes only. A collection batch takes its own count snapshots and cannot contain
+        // a separate geometry invalidation. Content updates to the same rows keep their hosts.
+        if newIDs != nil { cv.reloadData() }
+        if changed || viewportChanged || (pin && abs(target - oldY) > 0.25) {
+            remap = target - cv.contentOffset.y
+            layout.holdAnchor(offsetAdjustment: remap, sizeAdjustment: layout.contentHeight - cv.contentSize.height)
+            if active, let start = navigationStart { navigationStart = start + remap }
         }
         if let jump, let y = destination(jump) {
             pendingJump = nil
@@ -392,26 +383,67 @@ final class TranscriptCollectionView: UICollectionView {
 final class TranscriptCell: UICollectionViewCell {
     static let reuse = "row"
     var rowID: String?
+    let host = UIHostingController(rootView: AnyView(EmptyView()))
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // The list insets describe the viewport. A row's safe area must not change as it crosses a bar.
+        // UIHostingConfiguration takes the cell's moving safe area and shifts its content within the cell.
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        host.view.frame = contentView.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use programmatic transcript cells") }
+
+    func attach(to parent: UIViewController) {
+        if host.parent === parent { return }
+        detach()
+        parent.addChild(host)
+        contentView.addSubview(host.view)
+        host.view.frame = contentView.bounds
+        host.didMove(toParent: parent)
+    }
+
+    func detach() {
+        if host.parent == nil { return }
+        host.willMove(toParent: nil)
+        host.view.removeFromSuperview()
+        host.removeFromParent()
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         rowID = nil
+        host.rootView = AnyView(EmptyView())
     }
 }
 
 /// The transcript sits below the bars in z-order and uses their safe area insets as its visible band.
-struct TranscriptList: UIViewRepresentable {
+struct TranscriptList: UIViewControllerRepresentable {
     let controller: TranscriptController
     let ids: [String]
     var unanchored: Set<String> = []
     let insets: EdgeInsets
     let row: (String) -> AnyView
 
-    func makeUIView(context: Context) -> TranscriptCollectionView { controller.collectionView }
+    func makeUIViewController(context: Context) -> UIViewController {
+        let host = UIViewController()
+        host.view = controller.collectionView
+        controller.host = host
+        return host
+    }
 
-    static func dismantleUIView(_ cv: TranscriptCollectionView, coordinator: ()) { cv.owner?.disconnect() }
+    static func dismantleUIViewController(_ host: UIViewController, coordinator: ()) {
+        guard let cv = host.view as? TranscriptCollectionView else { return }
+        for case let cell as TranscriptCell in cv.visibleCells { cell.detach() }
+        cv.owner?.disconnect()
+    }
 
-    func updateUIView(_ cv: TranscriptCollectionView, context: Context) {
+    func updateUIViewController(_ host: UIViewController, context: Context) {
+        let cv = controller.collectionView
         let inset = UIEdgeInsets(top: insets.top, left: 0, bottom: insets.bottom, right: 0)
         if cv.contentInset != inset {
             cv.contentInset = inset

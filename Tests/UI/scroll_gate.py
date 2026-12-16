@@ -3,7 +3,7 @@
 
 Usage: scroll_gate.py <probe dir> [--json-only]
 Reads <dir>/{a,b,c,d,e}.jsonl written by the app's DEBUG ScrollProbe. Prints one JSON object and exits 1 when any
-limit is broken, 2 when a scenario log is missing.
+limit is broken, 2 when a scenario log is missing or there are no usable frame pairs.
 
 Per frame pair the probe gives the row positions on screen (window y) and every contentOffset write in between,
 with its source: f finger, d iOS deceleration or bounce, l UIKit layout compensation, a app or SwiftUI code,
@@ -177,12 +177,16 @@ def main():
         wanted = sys.argv[sys.argv.index("--scenarios") + 1].replace(",", "")
     per = {}
     missing = []
+    insufficient = []
     for s in wanted:
         p = os.path.join(folder, s + ".jsonl")
         if not os.path.exists(p):
             missing.append(s)
             continue
-        per[s] = analyze(load(p), s)
+        frames = load(p)
+        if sum("o" in f and bool(f.get("r")) for f in frames) < 2:
+            insufficient.append(s)
+        per[s] = analyze(frames, s)
     total = {
         "i1_app_moves_touching": sum(v["app_moves_touching"] for v in per.values()),
         "i1_app_writes_touching_raw": sum(v["app_writes_touching"] for v in per.values()),
@@ -201,11 +205,15 @@ def main():
     broken = [k for k, limit in LIMITS.items() if total.get(k, 0) > limit]
     if missing:
         broken.append("missing:" + ",".join(missing))
+    if insufficient:
+        broken.append("insufficient:" + ",".join(insufficient))
+    if "--xctest-failed" in sys.argv:
+        broken.append("xctest")
     report = {"pass": not broken, "broken": broken, "limits": LIMITS, **total,
               "scenarios": {k: {x: y for x, y in v.items() if x != "examples" or "--json-only" not in sys.argv}
                             for k, v in per.items()}}
     print(json.dumps(report, indent=1, sort_keys=False))
-    if missing:
+    if missing or insufficient:
         return 2
     return 0 if not broken else 1
 
