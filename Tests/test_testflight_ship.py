@@ -258,5 +258,56 @@ class KeyPathTests(Scratch):
         self.assertIn("usable", out.stdout)
 
 
+class SigningCheckTests(Scratch):
+    """verify_bundles in IPA mode on real code signatures: ad-hoc signed copies of /usr/bin/true with crafted
+    entitlements, and a fake App Store profile wrapped in CMS by a throwaway certificate."""
+    TEAM, ID = "TEAM987654", "local.test.app"
+    PARTS = (("Hermes.app/PlugIns/PrometheusShare.appex", ".share"), ("Hermes.app/PlugIns/PrometheusNotification.appex",
+             ".notification"), ("Hermes.app/PlugIns/PrometheusWidgets.appex", ".widgets"), ("Hermes.app", ""))
+
+    def sign(self, rel, suffix, aps="production", devices=False):
+        import datetime, plistlib
+        bundle, t, b = self.tmp / "Payload" / rel, self.TEAM, self.ID
+        bundle.mkdir(parents=True, exist_ok=True)
+        plistlib.dump({"CFBundleIdentifier": b + suffix, "CFBundleVersion": "92001", "CFBundleShortVersionString": "1.1.0",
+                       "CFBundleExecutable": "bin"}, (bundle / "Info.plist").open("wb"))
+        shutil.copy("/usr/bin/true", bundle / "bin")
+        ents = {"com.apple.developer.team-identifier": t}
+        if suffix in ("", ".share", ".widgets"):
+            ents["com.apple.security.application-groups"] = ["group." + b]
+        if suffix in ("", ".notification"):
+            ents["keychain-access-groups"] = ["%s.%s.push" % (t, b)]
+        if suffix == "":
+            ents.update({"aps-environment": aps, "com.apple.developer.usernotifications.time-sensitive": True})
+        prof = {"TeamIdentifier": [t], "ExpirationDate": datetime.datetime(2099, 1, 1), "Entitlements": {"get-task-allow": devices}}
+        if devices:
+            prof["ProvisionedDevices"] = ["00008110-000000000000001E"]
+        plistlib.dump(ents, (self.tmp / "e.plist").open("wb"))
+        plistlib.dump(prof, (self.tmp / "p.plist").open("wb"))
+        run = lambda cmd: subprocess.run(cmd, shell=True, check=True, capture_output=True, cwd=self.tmp)
+        run("openssl cms -sign -binary -nodetach -outform DER -in p.plist -signer s.pem -inkey s.key -out '%s'"
+            % (bundle / "embedded.mobileprovision"))
+        run("codesign --force -s - --entitlements e.plist '%s'" % bundle)
+
+    def verify(self):
+        script = LIBS + ("; cfg_load /dev/null; profile_load own; P_TEAM_ID=%s; P_BUNDLE_ID=%s; BUILD=92001; VERSION=1.1.0;"
+                         " WORK_DIR=%s; verify_bundles %s ipa") % (self.TEAM, self.ID, self.tmp / "w", self.tmp / "Payload")
+        return bash(script, self.env)
+
+    def test_ipa_check_passes_app_store_signing_and_names_each_fault(self):
+        # RSA: macOS `security cms` rejects LibreSSL's explicit-parameter EC certificates ("invalid key").
+        subprocess.run("openssl req -x509 -newkey rsa:2048 -nodes -keyout s.key -out s.pem -days 1 -subj /CN=throwaway",
+                       shell=True, check=True, capture_output=True, cwd=self.tmp)
+        for rel, suffix in self.PARTS:
+            self.sign(rel, suffix)
+        out = self.verify()
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(out.stdout.count("OK  "), 4)
+        self.sign("Hermes.app", "", aps="development", devices=True)
+        out = self.verify()
+        self.assertNotEqual(out.returncode, 0)
+        self.assertRegex(out.stdout, r"MISS\s+Hermes.app\s+wrong: aps-environment profile-has-devices profile-get-task-allow")
+
+
 if __name__ == "__main__":
     unittest.main()
