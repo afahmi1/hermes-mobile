@@ -139,17 +139,19 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
     private func measure(around target: () -> CGFloat) -> Bool {
         let cv = collectionView
         var changed = false
-        while !ids.isEmpty {
+        var budget = Self.measureBudgetPerPass
+        while !ids.isEmpty, budget > 0 {
             let y = target()
             let low = y - cv.bounds.height * 2
             let high = y + cv.bounds.height * 2
             var i = TranscriptMath.firstIndex(layout.frames, atOrBelow: low)
             var sizes: [String: CGFloat] = [:]
-            while ids.indices.contains(i), layout.frames[i].minY < high {
+            while ids.indices.contains(i), layout.frames[i].minY < high, budget > 0 {
                 let id = ids[i]
                 if !layout.measured(id) {
                     sizing.rootView = hostedRow(id)
                     sizes[id] = rounded(sizing.sizeThatFits(in: CGSize(width: layoutWidth, height: .greatestFiniteMagnitude)).height)
+                    budget -= 1
                 }
                 i += 1
             }
@@ -158,6 +160,10 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         }
         return changed
     }
+
+    /// Rows measured per layout pass while scrolling through unmeasured history. High enough to stay ahead
+    /// of the viewport at reading speed, low enough that a single pass cannot hang the main thread.
+    private static let measureBudgetPerPass = 24
 
     /// Publishes new frames, the content size and any coordinate rebase before laying out cells.
     /// Existing rows do not reflow under a finger. Those height changes wait for the gesture to finish.
