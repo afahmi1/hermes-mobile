@@ -80,8 +80,8 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
 
     private func reconfigureVisible() {
         for case let cell as TranscriptCell in collectionView.visibleCells {
-            guard let id = cell.rowID, layout.frame(of: id) != nil else { continue }
-            configure(cell, id: id)
+            guard let host = cell.row, hosts[host.id] === host, layout.frame(of: host.id) != nil else { continue }
+            configure(host)
         }
     }
 
@@ -91,15 +91,38 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         return AnyView(view.environment(\.self, environment))
     }
 
-    private func configure(_ cell: TranscriptCell, id: String) {
-        cell.rowID = id
+    // MARK: Row hosts
+
+    /// One hosting controller per row ID. A reload or a reused cell gets the same host back, so a row keeps its state
+    /// (an expanded tool list, a loaded photo, a scroll position) while rows around it come and go.
+    private var hosts: [String: RowHost] = [:]
+    /// Emptied hosts of evicted rows, reused for new rows like a cell's host used to be.
+    private var spare: [UIHostingController<AnyView>] = []
+
+    private func host(for id: String) -> RowHost {
+        if let host = hosts[id] { return host }
+        let host = RowHost(id: id, controller: spare.popLast() ?? RowHost.makeController())
+        hosts[id] = host
+        return host
+    }
+
+    /// Lets a row's host go: out of its cell and its parent, its view tree dropped.
+    private func evict(_ id: String) {
+        guard let host = hosts.removeValue(forKey: id) else { return }
+        host.cell?.unmount()
+        host.controller.rootView = AnyView(EmptyView())
+        if spare.count < 8 { spare.append(host.controller) }
+    }
+
+    private func configure(_ host: RowHost) {
+        let id = host.id
         let view = hostedRow(id)
-        cell.host.rootView = AnyView(
+        host.controller.rootView = AnyView(
             // Keep the origin at the top even when content is temporarily taller than the reserved frame.
             // A flexible frame alone grows to fit its child, and the hosting view centers that overflow.
             Color.clear.overlay(alignment: .top) {
-                view.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self, weak cell] height in
-                    guard let self, cell?.rowID == id else { return }
+                view.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self, weak host] height in
+                    guard let self, let host, self.hosts[id] === host else { return }
                     let measured = self.rounded(height)
                     if let current = self.layout.frame(of: id), abs(current.height - measured) > 0.5 {
                         self.reportedSizes[id] = measured
@@ -115,18 +138,23 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
     weak var host: UIViewController?
 
     func collectionView(_ cv: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt path: IndexPath) {
-        if let cell = cell as? TranscriptCell, let host { cell.attach(to: host) }
+        if let cell = cell as? TranscriptCell, let host { cell.mount(in: host) }
     }
 
     func collectionView(_ cv: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt path: IndexPath) {
-        (cell as? TranscriptCell)?.detach()
+        // A reload can hand this cell's host to a new cell first. Then the host stays where it is.
+        (cell as? TranscriptCell)?.unmount()
     }
 
     func collectionView(_ cv: UICollectionView, numberOfItemsInSection section: Int) -> Int { ids.count }
 
     func collectionView(_ cv: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
         let cell = cv.dequeueReusableCell(withReuseIdentifier: TranscriptCell.reuse, for: path) as! TranscriptCell
-        if ids.indices.contains(path.item) { configure(cell, id: ids[path.item]) }
+        if ids.indices.contains(path.item) {
+            let host = host(for: ids[path.item])
+            configure(host)
+            cell.show(host)
+        }
         return cell
     }
 
@@ -137,8 +165,8 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         return max(1, (h * scale).rounded(.up) / scale)
     }
 
-    /// Measure past the visible band before those rows can enter it. No hosted row outside the reuse window
-    /// is retained. Fill the margin again only if a shorter measurement exposed another estimated row.
+    /// Measure past the visible band before those rows can enter it, with one offscreen sizing host. Fill the margin
+    /// again only if a shorter measurement exposed another estimated row.
     private func measure(around target: () -> CGFloat) -> Bool {
         let cv = collectionView
         var changed = false
@@ -240,8 +268,13 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         // Reload identity changes only. Without it the cells keep the rows they showed at their old index paths:
         // a row appended before the working row left two working rows on screen, and a new reply never got a cell.
         // A collection batch takes its own count snapshots and cannot contain a separate geometry invalidation.
-        // Content updates to the same rows keep their hosts (`reconfigureVisible`).
-        if newIDs != nil { cv.reloadData() }
+        // The reload re-binds cells, not rows: every row still in the list keeps its host (`hosts`), so its state,
+        // loaded photos and inner scroll positions survive it. Content updates to the same rows keep their hosts too.
+        if let newIDs {
+            let alive = Set(newIDs)
+            for id in Array(hosts.keys) where !alive.contains(id) { evict(id) }
+            cv.reloadData()
+        }
         if changed || viewportChanged || (pin && abs(target - oldY) > 0.25) {
             remap = target - cv.contentOffset.y
             layout.holdAnchor(offsetAdjustment: remap, sizeAdjustment: layout.contentHeight - cv.contentSize.height)
@@ -294,9 +327,25 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         pendingRows = nil
         environment = nil
         sizing.rootView = AnyView(EmptyView())
+        for id in Array(hosts.keys) { evict(id) }
+        spare.removeAll()
         onAway = nil
         onLanded = nil
         onSideways = nil
+    }
+
+    /// Rows within a screen of the visible band keep their hosts, so a reload or a short scroll back finds them as
+    /// they were. Farther rows let theirs go: about three screens of rows hold a host at any time, whatever the
+    /// chat's length, which keeps memory flat in a long chat.
+    func trimHosts() {
+        let cv = collectionView
+        guard hosts.count > cv.visibleCells.count + 4, cv.bounds.height > 0 else { return }
+        let low = cv.contentOffset.y - cv.bounds.height
+        let high = cv.contentOffset.y + 2 * cv.bounds.height
+        for (id, host) in hosts where host.controller.parent == nil {
+            if let frame = layout.frame(of: id), frame.maxY >= low, frame.minY <= high { continue }
+            evict(id)
+        }
     }
 
     // MARK: Explicit navigation
@@ -391,6 +440,7 @@ final class TranscriptCollectionView: UICollectionView {
         owner?.prepareFrame()
         super.layoutSubviews()
         owner?.didLayout()
+        owner?.trimHosts()
     }
 
     #if DEBUG
@@ -406,42 +456,93 @@ final class TranscriptCollectionView: UICollectionView {
 
 final class TranscriptCell: UICollectionViewCell {
     static let reuse = "row"
-    var rowID: String?
-    let host = UIHostingController(rootView: AnyView(EmptyView()))
+    /// The row this cell shows. During a reload another cell can take the host over; `RowHost.cell` names the owner.
+    private(set) var row: RowHost?
+    /// The row whose host is in this cell right now.
+    var rowID: String? { row.flatMap { $0.cell === self ? $0.id : nil } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        // The list insets describe the viewport. A row's safe area must not change as it crosses a bar.
-        // UIHostingConfiguration takes the cell's moving safe area and shifts its content within the cell.
-        host.safeAreaRegions = []
-        host.view.backgroundColor = .clear
-        host.view.frame = contentView.bounds
-        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.clipsToBounds = true
     }
 
     required init?(coder: NSCoder) { fatalError("Use programmatic transcript cells") }
 
-    func attach(to parent: UIViewController) {
-        if host.parent === parent { return }
-        detach()
-        parent.addChild(host)
-        contentView.addSubview(host.view)
-        host.view.frame = contentView.bounds
-        host.didMove(toParent: parent)
+    /// Binds a row to this cell. Its view and containment follow in `mount`, when the cell is displayed.
+    func show(_ host: RowHost) {
+        if row === host { return }
+        unmount()
+        row = host
     }
 
-    func detach() {
-        if host.parent == nil { return }
-        host.willMove(toParent: nil)
-        host.view.removeFromSuperview()
-        host.removeFromParent()
+    /// Puts this cell's row on screen: the host leaves any cell that still holds it and joins `parent`.
+    func mount(in parent: UIViewController) {
+        guard let host = row else { return }
+        if let other = host.cell, other !== self { other.row = nil }
+        host.cell = self
+        let controller = host.controller
+        if controller.parent !== parent {
+            if controller.parent != nil {
+                controller.willMove(toParent: nil)
+                controller.removeFromParent()
+            }
+            parent.addChild(controller)
+            place(controller.view)
+            controller.didMove(toParent: parent)
+        } else {
+            place(controller.view)
+        }
     }
 
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        rowID = nil
-        host.rootView = AnyView(EmptyView())
+    private func place(_ view: UIView) {
+        if view.superview !== contentView { contentView.addSubview(view) }
+        view.frame = contentView.bounds
+    }
+
+    /// Takes the row off screen, unless another cell has taken its host over. The host itself lives on.
+    func unmount() {
+        guard let host = row else { return }
+        row = nil
+        guard host.cell === self else { return }
+        host.cell = nil
+        unparent(host)
+    }
+
+    /// Leaves the row bound to this cell but out of its parent: the list is moving to a new parent controller.
+    func unparent() {
+        if let host = row, host.cell === self { unparent(host) }
+    }
+
+    private func unparent(_ host: RowHost) {
+        let controller = host.controller
+        guard controller.parent != nil || controller.view.superview != nil else { return }
+        controller.willMove(toParent: nil)
+        controller.view.removeFromSuperview()
+        controller.removeFromParent()
+    }
+}
+
+/// A row's SwiftUI host. It belongs to the row ID, not to a cell, so the row's state outlives cell reuse.
+@MainActor
+final class RowHost {
+    let id: String
+    let controller: UIHostingController<AnyView>
+    /// The cell whose content view holds this host's view, if any.
+    weak var cell: TranscriptCell?
+
+    init(id: String, controller: UIHostingController<AnyView>) {
+        self.id = id
+        self.controller = controller
+    }
+
+    static func makeController() -> UIHostingController<AnyView> {
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        // The list insets describe the viewport. A row's safe area must not change as it crosses a bar.
+        // UIHostingConfiguration takes the cell's moving safe area and shifts its content within the cell.
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        return host
     }
 }
 
@@ -466,14 +567,14 @@ struct TranscriptList: UIViewControllerRepresentable {
         cv.frame = host.view.bounds
         cv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         controller.host = host
-        for case let cell as TranscriptCell in cv.visibleCells { cell.attach(to: host) }
+        for case let cell as TranscriptCell in cv.visibleCells { cell.mount(in: host) }
         return host
     }
 
     static func dismantleUIViewController(_ host: UIViewController, coordinator: ()) {
         guard let cv = host.view.subviews.first(where: { $0 is TranscriptCollectionView }) as? TranscriptCollectionView,
               let controller = cv.owner, controller.host === host else { return }
-        for case let cell as TranscriptCell in cv.visibleCells { cell.detach() }
+        for case let cell as TranscriptCell in cv.visibleCells { cell.unparent() }
         cv.removeFromSuperview()
         controller.host = nil
         DispatchQueue.main.async { [weak controller] in
