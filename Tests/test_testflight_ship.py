@@ -34,6 +34,9 @@ case "$1 $2" in
       B2) echo '{"data":[{"type":"bundleIdCapabilities","id":"B2_G","attributes":{"capabilityType":"APP_GROUPS"}}]}' ;;
       *) echo '{"data":[]}' ;;
     esac ;;
+  "builds wait") n=$(( $(cat "$FAKE_ASC_LOG.waits" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_ASC_LOG.waits"
+    if [ "$n" -le "${FAKE_WAIT_FAILS:-0}" ]; then echo "build not found" >&2; exit 1; fi
+    echo '{"data":{"type":"builds","id":"BLD1","attributes":{"processingState":"VALID"}}}' ;;
   "version "*) echo "7.18.3" ;;
   *) echo '{"data":[]}' ;;
 esac
@@ -267,6 +270,14 @@ class KeyPathTests(Scratch):
         self.assertEqual(config.count("OWN_KEY_ID="), 1)
         self.assertEqual((self.cfg / "config.env").stat().st_mode & 0o777, 0o600)
         self.assertNotIn(self.secret_line, out.stdout + out.stderr)
+
+    def test_wait_retries_while_a_fresh_upload_is_not_visible(self):
+        script = LIBS + "; cfg_load; profile_load own; wait_processed --app 1 --build-number 92001 --platform IOS"
+        out = bash(script, dict(self.env, FAKE_WAIT_FAILS="2", HMTF_RETRY_SLEEP="0"))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(out.stdout.count("not visible yet"), 2)
+        out = bash(script, dict(self.env, FAKE_WAIT_FAILS="9", HMTF_RETRY_SLEEP="0"))
+        self.assertNotEqual(out.returncode, 0)  # gives up after six tries
 
     def test_check_flags_a_readable_key(self):
         self.key.chmod(0o644)
