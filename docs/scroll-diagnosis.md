@@ -64,6 +64,10 @@ The collection view owns the transcript's size and row frames. SwiftUI still ren
 measures rows before they enter the viewport and caches heights by row ID and width. Photos reserve a box before
 loading. UIKit cell self-sizing is disabled, so the cells cannot change the scroll geometry individually.
 
+Cell frames alone were not enough. The probe caught SwiftUI content moving inside fixed cell frames, as the
+navigation bar or home indicator changed each cell's safe area. Each row now uses a hosting controller with no
+safe-area regions. The content also stays top-aligned when its measured height differs from the reserved frame.
+
 A geometry transaction publishes new row frames, the content size and the coordinate rebase before UIKit lays out
 the cells. While reading it holds the top of the first visible message. If that row disappears, it holds a surviving
 neighbor instead. Height changes for existing rows and changes to the set of rows wait until a gesture or flick ends.

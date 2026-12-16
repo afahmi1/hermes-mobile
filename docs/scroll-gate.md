@@ -3,12 +3,13 @@
 `Tests/UI/scroll-gate.sh [udid]` runs the Debug app in demo mode on the one shared simulator and drives the
 transcript with real touches: flicks that land mid-deceleration (XCUITest's idle wait is skipped), slow drags
 during a stream, and a background/foreground round. It prints one JSON object from `Tests/UI/scroll_gate.py` and
-exits non-zero when any limit breaks.
+exits non-zero when any limit breaks, a scenario fails, or a scenario has no usable row frame pairs.
 
 The measurements come from a DEBUG display-link probe inside the app (`-HMScrollProbe`, `App/Sources/Views/ScrollProbe.swift`)
 that samples every frame: the UIKit offset, content size, insets, touch and deceleration state, the window
 position of every row near the visible band, and every `contentOffset` write with who made it (finger, iOS
-deceleration, UIKit layout, app code). It runs only with the launch argument set; nothing ships in Release.
+deceleration, UIKit layout, app code). It also records cell origins so a jump inside a hosted row can be
+distinguished from movement of the whole cell. It runs only with the launch argument set; nothing ships in Release.
 
 The long chat is `-HMDemoLong 600 -HMDemoMixed YES`: 600 turns mixing short lines, long Markdown, code blocks,
 wide tables, photos that arrive 0.7 to 1.4 s after their row draws, and tool cards. Uniform rows would hide
@@ -28,7 +29,7 @@ estimate errors.
 | Key | What it counts | Limit |
 | --- | --- | --- |
 | i1_app_moves_touching | app-made offset writes while a finger is down or a flick runs, that actually moved the content | 0 |
-| i2_parked_drift_pt | largest drift of the top visible row while parked with no touch (b, c, e) | 1 pt |
+| i2_parked_drift_pt | largest drift of the top visible rows while parked with no touch | 1 pt |
 | i3_reversal_frames | frames where content moved against the gesture | 0 |
 | i3_max_unexplained_pt | largest per-frame motion not explained by the finger or iOS's deceleration | 1 pt |
 | i4_pin_error_frames | frames while following where the end of the content was off the bottom edge for more than 2 frames | 0 |

@@ -134,6 +134,11 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         return max(1, (h * scale).rounded(.up) / scale)
     }
 
+    /// The same-pass rebase write, named so the scroll probe counts it as layout compensation, not a scroll.
+    private func holdAnchor(_ cv: UICollectionView, to y: CGFloat) {
+        cv.contentOffset = CGPoint(x: cv.contentOffset.x, y: y)
+    }
+
     /// Measure past the visible band before those rows can enter it. No hosted row outside the reuse window
     /// is retained. Fill the margin again only if a shorter measurement exposed another estimated row.
     private func measure(around target: () -> CGFloat) -> Bool {
@@ -215,7 +220,10 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
                 reportedSizes.removeAll(keepingCapacity: true)
                 if !widthChanged { changed = layout.applyHeights(updates) || changed }
             }
-            changed = measure { jump.flatMap(destination) ?? restingOffset() } || changed
+            // Nothing about row geometry changes while a finger is down or a flick runs: the rebase that would
+            // move the offset also changes the fling's remaining distance, which reads as motion he did not make.
+            // Those changes wait for the gesture to end (finishNavigation asks for another pass).
+            if !active { changed = measure { jump.flatMap(destination) ?? restingOffset() } || changed }
         }
 
         geometry()
@@ -226,8 +234,16 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
         if newIDs != nil { cv.reloadData() }
         if changed || viewportChanged || (pin && abs(target - oldY) > 0.25) {
             remap = target - cv.contentOffset.y
-            layout.holdAnchor(offsetAdjustment: remap, sizeAdjustment: layout.contentHeight - cv.contentSize.height)
-            if active, let start = navigationStart { navigationStart = start + remap }
+            if active {
+                // Only a rotation can change geometry mid-gesture; the context path is fine for that rare case.
+                layout.holdAnchor(offsetAdjustment: remap, sizeAdjustment: layout.contentHeight - cv.contentSize.height)
+                if let start = navigationStart { navigationStart = start + remap }
+            } else if abs(remap) > 0.25 {
+                // Written before the cells are laid out, so the change and the correction are one pass. The
+                // context's own offsetAdjustment is unreliable at the content's top edge (the gate logged it
+                // dropped while the size adjustment went through), so the rest path writes it directly.
+                holdAnchor(cv, to: target)
+            }
         }
         if let jump, let y = destination(jump) {
             pendingJump = nil
