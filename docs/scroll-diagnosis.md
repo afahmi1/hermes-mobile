@@ -75,7 +75,9 @@ the cells. While reading it holds the top of the first visible message. If that 
 neighbor instead. Height changes for existing rows and changes to the set of rows wait until a gesture or flick ends.
 While following, the same transaction uses the bottom edge as its anchor. The working status is a transcript row,
 not part of the composer inset, so thinking updates don't repeatedly resize the viewport. The toolbar keeps the
-Thinking sheet reachable while reading older messages. No reload, foreground event or timer requests a scroll.
+Thinking sheet reachable while reading older messages. When the keyboard or a bar resizes the viewport, the
+reading row's anchor keeps it fully on screen: a Find result never ends up under the keyboard. No reload,
+foreground event or timer requests a scroll.
 
 | Move that remains | Trigger | Why |
 | --- | --- | --- |
