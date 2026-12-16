@@ -128,8 +128,11 @@ cmd_ship() {
   say "5. Archive (Release, any iPhone)"
   if [ "$DRY_RUN" = 1 ]; then
     archive_build "$archive" "$UNSIGNED"
-    say "  then: check the four bundles, export, check the IPA, upload, wait, group, notes, record:"
+    say "6. Check the archive: four bundle IDs, build $BUILD, version $VERSION, team, entitlements"
+    [ "$NO_UPLOAD" = 1 ] && { say "Dry run: stops here with --no-upload. Nothing changed."; return 0; }
+    say "7. Export for App Store Connect (cloud-managed distribution certificate)"
     ipa_export "$archive"
+    say "8. Check the IPA: the same, plus aps-environment production, app group, App Store profile and expiry"
     publish_steps
     say "Dry run: stopped before the archive. Nothing changed."
     return 0

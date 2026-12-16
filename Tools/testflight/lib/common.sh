@@ -35,6 +35,7 @@ show_cmd() {
     elif [ -n "${P_KEY_ID:-}" ] && [ "$arg" = "$P_KEY_ID" ]; then arg='<key-id>'
     elif [ -n "${P_ISSUER_ID:-}" ] && [ "$arg" = "$P_ISSUER_ID" ]; then arg='<issuer-id>'
     elif [ -n "${P_KEY_PATH:-}" ] && [ "$arg" = "$P_KEY_PATH" ]; then arg='<key-path>'
+    elif [ "$arg" = "|" ] || [[ "$arg" =~ ^\<[a-z\ -]+\>$ ]]; then : # a pipe or a <placeholder>, printed as is
     else arg=$(printf '%q' "$arg")
     fi
     out="$out $arg"; first=0

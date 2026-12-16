@@ -1,0 +1,198 @@
+"""Tools/testflight/ship.sh: config parsing, build numbers, the version train and the API-key path.
+
+Offline: a fake `asc` on PATH answers with canned JSON, and the only key is a throwaway EC key made here.
+Run: python3 -m unittest Tests.test_testflight_ship (or discover with -p 'test_*.py').
+"""
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / "Tools" / "testflight"
+LIBS = ". lib/common.sh; . lib/buildnum.sh; . lib/build.sh; . lib/asc.sh; . lib/check.sh"
+
+FAKE_ASC = r"""#!/bin/bash
+# Records argv and the key settings it was given, then answers like asc would.
+printf '%s\n' "$*" >> "$FAKE_ASC_LOG"
+printf 'env %s|%s|%s\n' "${ASC_KEY_ID:-}" "${ASC_PRIVATE_KEY_PATH:-}" "${ASC_BYPASS_KEYCHAIN:-}" >> "$FAKE_ASC_LOG"
+case "$1 $2" in
+  "apps list") echo '{"data":[{"id":"6700000001","attributes":{"bundleId":"local.test.app"}}]}' ;;
+  "versions list") echo '{"data":[{"attributes":{"versionString":"1.0.0","appVersionState":"READY_FOR_DISTRIBUTION"}},{"attributes":{"versionString":"1.1.0","appVersionState":"WAITING_FOR_REVIEW"}}]}' ;;
+  "builds next-build-number") echo '{"latestObservedBuildNumber":"92005","nextBuildNumber":"92006"}' ;;
+  "version "*) echo "7.18.3" ;;
+  *) echo '{"data":[]}' ;;
+esac
+"""
+
+
+def bash(script, env=None, cwd=TOOL):
+    full = dict(os.environ, **(env or {}))
+    return subprocess.run(["/bin/bash", "-c", "set -euo pipefail; " + script], cwd=cwd, env=full,
+                          capture_output=True, text=True, timeout=120)
+
+
+class Scratch(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="hmtf-test-"))
+        self.cfg = self.tmp / "config"
+        self.cfg.mkdir(mode=0o700)
+        self.env = {"HM_TESTFLIGHT_CONFIG_DIR": str(self.cfg), "HM_TESTFLIGHT_SCRATCH": str(self.tmp / "work"),
+                    "HM_TESTFLIGHT_REPO": str(ROOT), "REPO": str(ROOT)}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_config(self, text):
+        path = self.cfg / "config.env"
+        path.write_text(text)
+        path.chmod(0o600)
+        return path
+
+
+class ConfigTests(Scratch):
+    def test_values_are_read_literally(self):
+        self.write_config("# comment\n\nDEFAULT_PROFILE=own\n  ZAYD_KEY_ID = ABC123DEFG \nZAYD_GROUP=\"Core team\"\n"
+                          "ZAYD_KEY_PATH=~/keys/AuthKey_X.p8\nZAYD_ISSUER_ID='$(touch pwned)'\nNOT_A_SETTING=1\n"
+                          "bad-key=1\nOWN_RELAY_HOST=\nOWN_TEAM_ID=TEAM987654\nOWN_BUNDLE_ID=local.test.app\n")
+        out = bash(LIBS + "; cfg_load; profile_load zayd; printf '%s\\n' \"$P_KEY_ID\" \"$P_GROUP\" \"$P_KEY_PATH\" "
+                   "\"$P_ISSUER_ID\" \"$P_RELAY_HOST\" \"$P_TEAM_ID\"; profile_load own; printf '[%s]\\n' \"$P_RELAY_HOST\"; "
+                   "cfg DEFAULT_PROFILE zayd", self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stdout.splitlines()
+        self.assertEqual(lines[:6], ["ABC123DEFG", "Core team", os.path.expanduser("~/keys/AuthKey_X.p8"),
+                                     "$(touch pwned)", "keep", "9H224CYHBX"])
+        self.assertEqual(lines[6:], ["[]", "own"])
+        self.assertFalse((TOOL / "pwned").exists())
+        self.assertIn("unknown setting NOT_A_SETTING", out.stderr)
+        self.assertIn("ignored setting 'bad-key'", out.stderr)
+
+    def test_key_path_defaults_to_the_key_folder(self):
+        self.write_config("OWN_KEY_ID=KEYID12345\nOWN_TEAM_ID=TEAM987654\nOWN_BUNDLE_ID=local.test.app\n")
+        out = bash(LIBS + "; cfg_load; profile_load own; echo \"$P_KEY_PATH\"", self.env)
+        self.assertEqual(out.stdout.strip(), os.path.expanduser("~/.appstoreconnect/private_keys/AuthKey_KEYID12345.p8"))
+
+    def test_zayd_team_matches_the_relay(self):
+        relay = (ROOT / "Relay" / "wrangler.jsonc").read_text()
+        match = re.search(r'"APPLE_TEAM":\s*"([A-Z0-9]{10})"', relay)
+        assert match is not None, "Relay/wrangler.jsonc has no APPLE_TEAM"
+        team = match.group(1)
+        out = bash(LIBS + "; echo $HMTF_ZAYD_TEAM", self.env)
+        self.assertEqual(out.stdout.strip(), team)
+
+
+class BuildNumberTests(Scratch):
+    def choose(self, *args):
+        out = bash(LIBS + "; bn_choose " + " ".join("'%s'" % a for a in args), self.env)
+        return out.stdout if out.returncode == 0 else None
+
+    def test_shared_goes_above_everything_used(self):
+        self.assertEqual(self.choose("shared", "92", "92", "", ""), "93")
+        self.assertEqual(self.choose("shared", "92", "92", "95", ""), "96")
+        self.assertEqual(self.choose("shared", "92", "94", "93", "97"), "98")
+        self.assertIsNone(self.choose("shared", "92", "", "", ""))
+
+    def test_independent_needs_no_commit_and_keeps_rising(self):
+        self.assertEqual(self.choose("independent", "92", "", "", ""), "92001")
+        self.assertEqual(self.choose("independent", "92", "", "92001", ""), "92002")
+        self.assertEqual(self.choose("independent", "93", "", "92007", "92008"), "93001")
+        self.assertEqual(self.choose("independent", "92", "", "", "93004"), "93005")
+        self.assertIsNone(self.choose("independent", "", "", "", ""))
+
+    def test_numbers_suit_the_app_and_app_store_connect(self):
+        """Changelog.currentBuild is Int(CFBundleVersion): a plain integer. What's New must still find the newest list."""
+        source = (ROOT / "App" / "Sources" / "Changelog.swift").read_text()
+        self.assertIn('Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion")', source)
+        builds = [int(b) for b in re.findall(r"WhatsNewRelease\(build: (\d+)", source)]
+        newest = max(builds)
+        for number in (self.choose("shared", "92", str(newest), "", ""), self.choose("independent", str(newest), "", "", "")):
+            assert number is not None
+            self.assertRegex(number, r"^[1-9][0-9]{0,17}$")  # Int() parses it; one CFBundleVersion integer
+            shown = max(b for b in builds if b <= int(number))  # Changelog.release(forBuild:)
+            self.assertEqual(shown, newest)
+
+    def test_repo_floor_counts_tips_and_tags(self):
+        repo = self.tmp / "repo"
+        (repo / "App" / "Config").mkdir(parents=True)
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout
+        git("init", "-q")
+        git("config", "user.email", "t@example.com"); git("config", "user.name", "t")
+        for n, ref in ((92, "refs/remotes/origin/main"), (95, "refs/remotes/origin/zayd/build-95"),
+                       (99, "refs/remotes/origin/feature")):
+            (repo / "App" / "Config" / "Base.xcconfig").write_text("MARKETING_VERSION = 1.1.0\nCURRENT_PROJECT_VERSION = %d\n" % n)
+            git("add", "-A"); git("commit", "-qm", str(n))
+            git("update-ref", ref, "HEAD")
+        git("tag", "build-96", "refs/remotes/origin/main")
+        git("tag", "build-x", "refs/remotes/origin/main")
+        env = dict(self.env, REPO=str(repo))
+        out = bash(LIBS + "; bn_repo_max refs/remotes/origin/main; echo; xcconfig_at refs/remotes/origin/main MARKETING_VERSION", env)
+        self.assertEqual(out.stdout.split(), ["96", "1.1.0"])  # origin/feature (99) is not a zayd/* tip
+
+
+class TrainTests(Scratch):
+    def verdict(self, version, rows):
+        out = bash(LIBS + "; printf '%s' \"$ROWS\" | train_verdict " + version, dict(self.env, ROWS=rows))
+        return out.stdout.strip()
+
+    def test_train_closes_after_approval(self):
+        rows = "1.0.4\tREADY_FOR_DISTRIBUTION\n1.1.0\tWAITING_FOR_REVIEW\n"
+        self.assertEqual(self.verdict("1.1.0", rows), "open WAITING_FOR_REVIEW")
+        self.assertEqual(self.verdict("1.0.4", rows), "closed 1.0.4")
+        self.assertEqual(self.verdict("1.1.1", rows), "new")
+        self.assertEqual(self.verdict("1.1.0", rows.replace("WAITING_FOR_REVIEW", "PENDING_DEVELOPER_RELEASE")), "closed 1.1.0")
+        self.assertEqual(self.verdict("1.0.10", "1.0.9\tREADY_FOR_SALE\n"), "new")
+
+
+class KeyPathTests(Scratch):
+    """The API-key path with a throwaway EC key: never on a command line, never printed, file mode enforced."""
+
+    def setUp(self):
+        super().setUp()
+        self.key = self.tmp / "keys" / "AuthKey_TESTKEY123.p8"
+        self.key.parent.mkdir(mode=0o700)
+        pem = subprocess.run("openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt",
+                             shell=True, check=True, capture_output=True, text=True).stdout
+        self.key.write_text(pem)
+        self.key.chmod(0o600)
+        self.secret_line = pem.splitlines()[1]
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "asc").write_text(FAKE_ASC)
+        (bin_dir / "asc").chmod(0o755)
+        self.log = self.tmp / "asc.log"
+        self.env.update(PATH="%s:%s" % (bin_dir, os.environ["PATH"]), FAKE_ASC_LOG=str(self.log))
+        self.write_config("OWN_TEAM_ID=TEAM987654\nOWN_BUNDLE_ID=local.test.app\nOWN_KEY_ID=TESTKEY123\n"
+                          "OWN_ISSUER_ID=00000000-1111-2222-3333-444444444444\nOWN_KEY_PATH=%s\n"
+                          "OWN_TESTER_EMAIL=t@example.com\n" % self.key)
+
+    def test_dry_run_uses_the_key_by_path_only(self):
+        out = subprocess.run([str(TOOL / "ship.sh"), "ship", "--dry-run", "--profile", "own", "origin/main"],
+                             env=dict(os.environ, **self.env), capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("-> build 92006", out.stdout)  # one above App Store Connect's 92005
+        self.assertIn("1.1.0 is WAITING_FOR_REVIEW", out.stdout)
+        self.assertIn("-authenticationKeyID <key-id> -authenticationKeyIssuerID <issuer-id>", out.stdout)
+        for text in (out.stdout + out.stderr, self.log.read_text()):
+            self.assertNotIn(self.secret_line, text)
+            self.assertNotIn("BEGIN PRIVATE KEY", text)
+        self.assertNotIn("TESTKEY123", out.stdout)
+        self.assertNotIn("00000000-1111", out.stdout)
+        self.assertIn("env TESTKEY123|%s|1" % self.key, self.log.read_text())
+        self.assertFalse((self.cfg / "state.json").exists())
+        self.assertFalse((self.tmp / "work").exists())
+
+    def test_check_flags_a_readable_key(self):
+        self.key.chmod(0o644)
+        out = bash(LIBS + "; cfg_load; profile_load own; key_file_check", self.env)
+        self.assertRegex(out.stdout, r"MISS\s+API key file\s+mode 644: chmod 600")
+        self.key.chmod(0o600)
+        out = bash(LIBS + "; cfg_load; profile_load own; key_file_check; have_key && echo usable", self.env)
+        self.assertRegex(out.stdout, r"OK\s+API key file")
+        self.assertIn("usable", out.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

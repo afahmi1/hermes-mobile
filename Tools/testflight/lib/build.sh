@@ -29,8 +29,8 @@ signing_xcconfig() {
 
 # key_flags: the xcodebuild flags that let it talk to the developer portal with the profile's API key.
 key_flags() {
-  KEY_FLAGS=(-allowProvisioningUpdates -authenticationKeyPath "$P_KEY_PATH"
-    -authenticationKeyID "$P_KEY_ID" -authenticationKeyIssuerID "$P_ISSUER_ID")
+  KEY_FLAGS=(-allowProvisioningUpdates -authenticationKeyPath "${P_KEY_PATH:-<key-path>}"
+    -authenticationKeyID "${P_KEY_ID:-<key-id>}" -authenticationKeyIssuerID "${P_ISSUER_ID:-<issuer-id>}")
 }
 
 # xcb LOG CMD...: runs xcodebuild with its real exit status; shows the errors and the log path on failure.
