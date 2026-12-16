@@ -220,10 +220,19 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
 
         geometry()
         let resting = restingOffset()
-        let target = active ? resting : layout.clamp(resting, in: cv)
-        // Reload identity changes only. A collection batch takes its own count snapshots and cannot contain
-        // a separate geometry invalidation. Content updates to the same rows keep their hosts.
-        if newIDs != nil { cv.reloadData() }
+        var target = active ? resting : layout.clamp(resting, in: cv)
+        if !active, let anchor, viewportChanged, let frame = layout.frame(of: anchor.id) {
+            // The keyboard or a bar resized the viewport. Hold the reading row, but keep it fully on screen:
+            // a reveal that finished right before the keyboard opened must not end up under it.
+            let inset = cv.adjustedContentInset
+            let bandBottom = cv.bounds.height - inset.bottom
+            var adjusted = resting
+            let top = frame.minY - adjusted
+            let bottom = top + frame.height
+            if top < inset.top { adjusted += inset.top - top }
+            else if bottom > bandBottom { adjusted += bottom - bandBottom }
+            target = layout.clamp(adjusted, in: cv)
+        }
         if changed || viewportChanged || (pin && abs(target - oldY) > 0.25) {
             remap = target - cv.contentOffset.y
             layout.holdAnchor(offsetAdjustment: remap, sizeAdjustment: layout.contentHeight - cv.contentSize.height)

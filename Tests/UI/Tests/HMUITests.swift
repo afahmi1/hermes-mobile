@@ -195,6 +195,16 @@ final class HMUITests: XCTestCase {
         XCTAssertTrue(reply.isHittable, "the new message landed on screen")
     }
 
+    /// Find in a long chat must load its hits and put the match on screen (Find moved to the transcript controller).
+    func testFindInChatRevealsMatch() {
+        let app = launch(["-HMOpenChat", "default/demo-thermocline", "-HMDemoLong", "600", "-HMDemoMixed", "YES",
+                          "-HMDemoFind", "green-gray"])
+        let count = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "^[0-9]+ of [0-9]+$")).firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout: 20), "the Find bar reported its hit count")
+        let row = app.descendants(matching: .any).matching(identifier: "timeline-eager-101").firstMatch
+        waitUntil("the matching message is revealed on screen", timeout: 15) { row.isHittable }
+    }
+
     func testSearchKeyboardDismiss() {
         let app = launch(["-HMTab", "2"])
         let field = app.textFields["Search projects"]
