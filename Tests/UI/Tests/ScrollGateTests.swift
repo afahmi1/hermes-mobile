@@ -13,7 +13,10 @@ final class ScrollGateTests: XCTestCase {
         continueAfterFailure = true
         try XCTSkipUnless(env["HM_SCROLL_GATE"] != nil, "run by Tests/UI/scroll-gate.sh")
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        Quiescence.skip = true
     }
+
+    override func tearDown() { Quiescence.skip = false }
 
     static let live = ["-HMDemoLive", "1", "-HMDemoThinkingStream", "YES", "-HMDemoThinkingEvery", "0.15",
                        "-hm.streamThinking", "YES", "-HMDemoReplyStream", "YES"]
@@ -69,33 +72,45 @@ final class ScrollGateTests: XCTestCase {
     private func flickOlder(_ app: XCUIApplication, _ speed: CGFloat) { drag(app, from: 0.30, to: 0.72, speed: speed) }
     private func flickNewer(_ app: XCUIApplication, _ speed: CGFloat) { drag(app, from: 0.72, to: 0.30, speed: speed) }
 
+    /// Parks well inside the mixed history, where photos are still arriving when the list comes to rest.
     private func park(_ app: XCUIApplication, _ name: String) {
-        for speed: CGFloat in [3000, 3500, 3000] { flickOlder(app, speed) }
+        for speed: CGFloat in [9000, 12000, 9000] {
+            flickOlder(app, speed)
+            Thread.sleep(forTimeInterval: 0.4)
+        }
         settle(name)
     }
 
     private func go(_ name: String) { FileManager.default.createFile(atPath: path(name + ".go"), contents: Data()) }
-
     private func finish(_ app: XCUIApplication, _ name: String) {
         Thread.sleep(forTimeInterval: 0.6)   // the probe writes every 12 frames
         app.terminate()
         XCTAssertNotNil(FileManager.default.contents(atPath: path(name + ".jsonl")), "\(name): no probe output")
     }
 
-    /// a. Open at the bottom, flick to the very top through history never drawn, then back down. Speeds vary, some
-    /// flicks land mid-deceleration, and one reverses direction while the list is still moving.
+    /// a. Open at the bottom, flick to the very top through history never drawn, then back down. Flicks come every
+    /// half second, so most land while the list is still decelerating (iOS adds their speeds), speeds vary, and one
+    /// reverses direction mid-deceleration.
     func testGateA_FlickThroughHistory() {
         let app = launch("a")
         settle("a", quiet: 2)
-        let speeds: [CGFloat] = [2500, 5000, 3500, 7000, 4000]
-        for i in 0..<70 {
-            if i == 4 { flickOlder(app, 5000); flickNewer(app, 4000); continue }
+        let speeds: [CGFloat] = [12000, 25000, 18000, 30000, 20000]
+        for i in 0..<120 {
+            if i == 6 {
+                flickOlder(app, 5000)
+                Thread.sleep(forTimeInterval: 0.35)
+                flickNewer(app, 4000)
+                Thread.sleep(forTimeInterval: 1.5)
+                continue
+            }
             flickOlder(app, speeds[i % speeds.count])
+            Thread.sleep(forTimeInterval: 0.45)
             if let s = state("a"), s.o <= s.min + 1 { break }
         }
         settle("a")
-        for i in 0..<70 {
+        for i in 0..<120 {
             flickNewer(app, speeds[(i + 2) % speeds.count])
+            Thread.sleep(forTimeInterval: 0.45)
             if let s = state("a"), s.o >= s.max - 1 { break }
         }
         settle("a")
@@ -151,4 +166,25 @@ final class ScrollGateTests: XCTestCase {
         Thread.sleep(forTimeInterval: 6)
         finish(app, "e")
     }
+}
+
+/// XCUITest waits for the app to go idle before and after every touch, which includes the whole deceleration of a
+/// flick: two gestures can then never overlap a moving list, the case the person feels most. While `skip` is set,
+/// `XCUIApplicationProcess` reports that both waits are to be skipped (its own option, read through the runtime).
+enum Quiescence {
+    static var skip = false {
+        didSet { _ = installed }
+    }
+
+    private static let installed: Void = {
+        guard let cls = NSClassFromString("XCUIApplicationProcess") else { return }
+        for name in ["shouldSkipPreEventQuiescence", "shouldSkipPostEventQuiescence"] {
+            let sel = NSSelectorFromString(name)
+            guard let m = class_getInstanceMethod(cls, sel) else { continue }
+            typealias Getter = @convention(c) (AnyObject, Selector) -> Bool
+            let original = unsafeBitCast(method_getImplementation(m), to: Getter.self)
+            let block: @convention(block) (AnyObject) -> Bool = { obj in Quiescence.skip || original(obj, sel) }
+            method_setImplementation(m, imp_implementationWithBlock(block))
+        }
+    }()
 }
