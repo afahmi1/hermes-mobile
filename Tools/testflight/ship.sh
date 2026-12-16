@@ -17,6 +17,8 @@ REPO=${HM_TESTFLIGHT_REPO:-$(git -C "$HERE" rev-parse --show-toplevel)}
 . "$HERE/lib/asc.sh"
 # shellcheck source=lib/check.sh
 . "$HERE/lib/check.sh"
+# shellcheck source=lib/key.sh
+. "$HERE/lib/key.sh"
 
 usage() {
   cat <<'EOF'
@@ -26,6 +28,8 @@ hm-testflight: ship Prometheus to TestFlight from this Mac.
   bootstrap [--yes]    one-time App Store Connect setup the key allows; prints what is left for a person
   ship [ref]           fetch, archive ref (default origin/main), check, export, upload, wait, group, notes
   status               latest builds and their processing and TestFlight state
+  key-add FILE         move a downloaded AuthKey_<KEYID>.p8 into ~/.appstoreconnect/private_keys (mode 600)
+                       and record its IDs in config (add --issuer <issuer-id>)
 
 Options:
   --profile zayd|own   which app (default: DEFAULT_PROFILE in config, else zayd)
@@ -38,7 +42,7 @@ Options:
 EOF
 }
 
-PROFILE_ARG="" CMD="" REF="" NO_UPLOAD=0 UNSIGNED=0 YES=0 WORK_OVERRIDE="" MARKETING_OVERRIDE=""
+PROFILE_ARG="" CMD="" REF="" NO_UPLOAD=0 UNSIGNED=0 YES=0 WORK_OVERRIDE="" MARKETING_OVERRIDE="" ISSUER_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile) PROFILE_ARG=${2:?--profile needs zayd or own}; shift ;;
@@ -49,6 +53,7 @@ while [ $# -gt 0 ]; do
     --yes) YES=1 ;;
     --work) WORK_OVERRIDE=${2:?--work needs a folder}; shift ;;
     --marketing-version) MARKETING_OVERRIDE=${2:?--marketing-version needs X.Y.Z}; shift ;;
+    --issuer) ISSUER_ARG=${2:?--issuer needs the issuer ID}; shift ;;
     -h|--help|help) usage; exit 0 ;;
     -*) die "unknown option $1 (see --help)" ;;
     *) if [ -z "$CMD" ]; then CMD=$1; elif [ -z "$REF" ]; then REF=$1; else die "unexpected argument $1"; fi ;;
@@ -181,5 +186,6 @@ case "$CMD" in
   bootstrap) cmd_bootstrap ;;
   ship) cmd_ship "${REF:-origin/main}" ;;
   status) cmd_status ;;
-  *) die "unknown command $CMD (check, bootstrap, ship, status)" ;;
+  key-add) cmd_key_add "$REF" ;;
+  *) die "unknown command $CMD (check, bootstrap, ship, status, key-add)" ;;
 esac

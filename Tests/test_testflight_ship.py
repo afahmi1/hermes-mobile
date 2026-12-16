@@ -248,6 +248,26 @@ class KeyPathTests(Scratch):
         calls = [c for c in self.log.read_text().splitlines() if not c.startswith("env ")]
         self.assertFalse([c for c in calls if re.search(r"\b(create|add|update|upload|delete)\b", c)], calls)
 
+    def test_key_add_moves_the_download_and_records_it(self):
+        home, downloads = self.tmp / "home", self.tmp / "home" / "Downloads"
+        downloads.mkdir(parents=True)
+        src = downloads / "AuthKey_NEWKEY4567.p8"
+        shutil.copy(self.key, src)
+        out = subprocess.run([str(TOOL / "ship.sh"), "key-add", str(src), "--issuer", "11111111-2222-3333-4444-555555555555",
+                              "--profile", "own"], env=dict(os.environ, **self.env, HOME=str(home)),
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        dest = home / ".appstoreconnect" / "private_keys" / "AuthKey_NEWKEY4567.p8"
+        self.assertFalse(src.exists())
+        self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(dest.read_text(), self.key.read_text())
+        config = (self.cfg / "config.env").read_text()
+        self.assertIn("OWN_KEY_ID=NEWKEY4567\n", config)
+        self.assertIn("OWN_ISSUER_ID=11111111-2222-3333-4444-555555555555\n", config)
+        self.assertEqual(config.count("OWN_KEY_ID="), 1)
+        self.assertEqual((self.cfg / "config.env").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(self.secret_line, out.stdout + out.stderr)
+
     def test_check_flags_a_readable_key(self):
         self.key.chmod(0o644)
         out = bash(LIBS + "; cfg_load; profile_load own; key_file_check", self.env)

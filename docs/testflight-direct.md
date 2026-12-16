@@ -12,7 +12,8 @@ for App Store Connect, checks the IPA, uploads, waits for processing, adds the b
 sets What to Test from the commit subjects. It never submits anything for App Review and never attaches a
 build to a store version.
 
-Other commands: `hm-testflight check` (read-only preflight), `bootstrap` (one-time setup), `status`.
+Other commands: `hm-testflight check` (read-only preflight), `bootstrap` (one-time setup), `status`,
+`key-add` (files a downloaded key).
 `ship --dry-run` prints every command and changes nothing. `ship --no-upload` stops after the archive checks.
 `ship --unsigned` needs no key: it builds an unsigned archive and checks the four bundles' IDs and build number.
 
@@ -33,14 +34,11 @@ Two profiles, same script:
 
    He sends the file by AirDrop or a password manager, not chat. Apple lets him download it once. He can
    revoke it any time on the same page.
-3. Save the key:
-   ```
-   mkdir -p ~/.appstoreconnect/private_keys && chmod 700 ~/.appstoreconnect/private_keys
-   mv ~/Downloads/AuthKey_<KEYID>.p8 ~/.appstoreconnect/private_keys/
-   chmod 600 ~/.appstoreconnect/private_keys/AuthKey_<KEYID>.p8
-   ```
-4. In `~/.config/hm-testflight/config.env` set `ZAYD_KEY_ID`, `ZAYD_ISSUER_ID` and `ZAYD_GROUP` (an
-   internal TestFlight group you are in; `check` lists the names once the key works).
+3. Save the key: `hm-testflight key-add ~/Downloads/AuthKey_<KEYID>.p8 --issuer <issuer-id>`. It moves the
+   file into `~/.appstoreconnect/private_keys` (mode 600) and writes the key ID, path and issuer ID into
+   `~/.config/hm-testflight/config.env`. It never copies or prints the key.
+4. In that config set `ZAYD_GROUP`: an internal TestFlight group you are in. `check` lists the names once the
+   key works.
 5. `hm-testflight check`, then `hm-testflight bootstrap`, then `hm-testflight ship`.
 
 `bootstrap` on this profile only prints what it would change on Zayd's team (the `.widgets` App ID, its App
@@ -81,7 +79,7 @@ One-time steps only you can do, in the order that needs the fewest trips:
    Identifiers > + > App IDs). SKU: anything unique, for example `hermesmobile-abduel`. Full Access.
 4. Once API access is approved: Integrations > App Store Connect API > Team Keys > Generate API Key, Access
    Admin (cloud signing needs it, as above). Download it once; note the Key ID and the Issuer ID.
-5. Save the key as in the recommended path, set `OWN_KEY_ID` and `OWN_ISSUER_ID`, then
+5. `hm-testflight key-add ~/Downloads/AuthKey_<KEYID>.p8 --issuer <issuer-id> --profile own`, then
    `hm-testflight check --profile own`, `bootstrap --profile own` and `ship --profile own`.
 
 Build numbers here are `<repo build> * 1000 + n` (92001, 92002, then 93001 when main reaches 93): unique,
