@@ -440,6 +440,7 @@ final class DemoURLProtocol: URLProtocol {
             sampleTimers.append(stream)
         }
         if UserDefaults.standard.bool(forKey: "HMDemoReplyStream") { replyStream() }
+        if let cues = UserDefaults.standard.string(forKey: "HMDemoCueDir"), !cues.isEmpty { cueStream(cues) }
         let approvalDelay = UserDefaults.standard.double(forKey: "HMDemoApprovalAfter")
         if approvalDelay > 0 {
             let delayed = Timer(timeInterval: approvalDelay, repeats: false) { [weak self] _ in
@@ -516,6 +517,27 @@ final class DemoURLProtocol: URLProtocol {
         }
         RunLoop.current.add(timer, forMode: .common)
         sampleTimers.append(timer)
+    }
+
+    /// The next cue file to send. Shared by every stream, so a reconnect never sends a cue twice.
+    nonisolated(unsafe) private static var nextCue = 1
+
+    /// `-HMDemoCueDir <dir>` (with Live): each file `<n>.json` there (n = 1, 2, ...) holds a JSON array of events. They
+    /// go out on this stream, in order, once the file appears. HMUIRowStateTests change the set of rows with it.
+    private func cueStream(_ dir: String) {
+        let poll = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let file = (dir as NSString).appendingPathComponent("\(Self.nextCue).json")
+            guard let data = FileManager.default.contents(atPath: file),
+                  let events = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return }
+            Self.nextCue += 1
+            for event in events {
+                self.send(event.merging(["seq": self.liveSeq]) { _, seq in seq })
+                self.liveSeq += 1
+            }
+        }
+        RunLoop.current.add(poll, forMode: .common)
+        sampleTimers.append(poll)
     }
     #endif
 
@@ -768,6 +790,16 @@ enum DemoFixtures {
                 "https://x.com/mithril_mex/status/2126933381762138568\n\nNew 3D printing research: figure out how this "
                 + "guy is doing all this multicolor printing. Scroll through his posts; we must learn from him and the "
                 + "niche 3D printing community."]]
+        }
+        // `-HMDemoRowState YES`: a tool list and a photo just above the live turn, for HMUIRowStateTests. The photo
+        // comes from the probe image route, so it loads about a second after its row draws.
+        if UserDefaults.standard.bool(forKey: "HMDemoRowState") {
+            rows.append(["id": 121, "role": "assistant", "content": "", "timestamp": now - 9 * 60, "tool_calls": [
+                call("c5", "read_file", "App/Sources/Views/TranscriptList.swift"),
+                call("c6", "search_files", "prepareForReuse"),
+                call("c7", "terminal", "bash Tests/UI/run-ui.sh")]])
+            rows.append(["id": 122, "role": "assistant", "content": "The transcript on the simulator:", "timestamp": now - 8 * 60,
+                         "media": [["name": "transcript.jpg", "digest": "probe-7-1200-900", "kind": "image"]]])
         }
         #endif
         if DemoMode.live {

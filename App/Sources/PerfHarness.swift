@@ -165,4 +165,54 @@ enum PerfHarness {
         return image.jpegData(compressionQuality: 0.7)
     }
 }
+
+/// Row-state census for HMUIRowStateTests (`-HMRowCensus <file>`): how many times each transcript row's SwiftUI
+/// state was created, and how many times each photo started to load. A rebuilt row or a photo that loads again shows
+/// up as a higher count. Written as JSON a moment after each change.
+enum RowCensus {
+    static let path = UserDefaults.standard.string(forKey: "HMRowCensus")
+    static var on: Bool { path != nil }
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var born: [String: Int] = [:]
+    nonisolated(unsafe) private static var loads: [String: Int] = [:]
+    nonisolated(unsafe) private static var pending = false
+
+    static func rowBorn(_ id: String) { bump { born[id, default: 0] += 1 } }
+    static func imageLoad(_ digest: String) { bump { loads[digest, default: 0] += 1 } }
+
+    private static func bump(_ change: () -> Void) {
+        guard on else { return }
+        let schedule: Bool = lock.withLock {
+            change()
+            defer { pending = true }
+            return !pending
+        }
+        guard schedule else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+            let data: Data? = lock.withLock {
+                pending = false
+                return try? JSONSerialization.data(withJSONObject: ["born": born, "loads": loads])
+            }
+            if let path, let data { try? data.write(to: URL(fileURLWithPath: path), options: .atomic) }
+        }
+    }
+
+    /// Created once per row state: SwiftUI evaluates a `@StateObject`'s initial value only when it makes the storage.
+    final class Mark: ObservableObject {
+        init(_ id: String) { RowCensus.rowBorn(id) }
+    }
+
+    struct Counter: ViewModifier {
+        @StateObject private var mark: Mark
+        init(id: String) { _mark = StateObject(wrappedValue: Mark(id)) }
+        func body(content: Content) -> some View { content }
+    }
+}
+
+extension View {
+    /// Counts this row's state births for `-HMRowCensus`. Nothing is added without it.
+    @ViewBuilder func rowCensus(_ id: String) -> some View {
+        if RowCensus.on { modifier(RowCensus.Counter(id: id)) } else { self }
+    }
+}
 #endif

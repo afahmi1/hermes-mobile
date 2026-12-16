@@ -1,0 +1,116 @@
+diff --git a/App/Sources/DemoServer.swift b/App/Sources/DemoServer.swift
+index e20c590..f56468a 100644
+--- a/App/Sources/DemoServer.swift
++++ b/App/Sources/DemoServer.swift
+@@ -442,2 +442,3 @@ final class DemoURLProtocol: URLProtocol {
+         if UserDefaults.standard.bool(forKey: "HMDemoReplyStream") { replyStream() }
++        if let cues = UserDefaults.standard.string(forKey: "HMDemoCueDir"), !cues.isEmpty { cueStream(cues) }
+         let approvalDelay = UserDefaults.standard.double(forKey: "HMDemoApprovalAfter")
+@@ -519,2 +520,23 @@ final class DemoURLProtocol: URLProtocol {
+     }
++
++    /// The next cue file to send. Shared by every stream, so a reconnect never sends a cue twice.
++    nonisolated(unsafe) private static var nextCue = 1
++
++    /// `-HMDemoCueDir <dir>` (with Live): each file `<n>.json` there (n = 1, 2, ...) holds a JSON array of events. They
++    /// go out on this stream, in order, once the file appears. HMUIRowStateTests change the set of rows with it.
++    private func cueStream(_ dir: String) {
++        let poll = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
++            guard let self else { return }
++            let file = (dir as NSString).appendingPathComponent("\(Self.nextCue).json")
++            guard let data = FileManager.default.contents(atPath: file),
++                  let events = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return }
++            Self.nextCue += 1
++            for event in events {
++                self.send(event.merging(["seq": self.liveSeq]) { _, seq in seq })
++                self.liveSeq += 1
++            }
++        }
++        RunLoop.current.add(poll, forMode: .common)
++        sampleTimers.append(poll)
++    }
+     #endif
+@@ -771,2 +793,12 @@ enum DemoFixtures {
+         }
++        // `-HMDemoRowState YES`: a tool list and a photo just above the live turn, for HMUIRowStateTests. The photo
++        // comes from the probe image route, so it loads about a second after its row draws.
++        if UserDefaults.standard.bool(forKey: "HMDemoRowState") {
++            rows.append(["id": 121, "role": "assistant", "content": "", "timestamp": now - 9 * 60, "tool_calls": [
++                call("c5", "read_file", "App/Sources/Views/TranscriptList.swift"),
++                call("c6", "search_files", "prepareForReuse"),
++                call("c7", "terminal", "bash Tests/UI/run-ui.sh")]])
++            rows.append(["id": 122, "role": "assistant", "content": "The transcript on the simulator:", "timestamp": now - 8 * 60,
++                         "media": [["name": "transcript.jpg", "digest": "probe-7-1200-900", "kind": "image"]]])
++        }
+         #endif
+diff --git a/App/Sources/PerfHarness.swift b/App/Sources/PerfHarness.swift
+index f9f5a47..2dd1a1e 100644
+--- a/App/Sources/PerfHarness.swift
++++ b/App/Sources/PerfHarness.swift
+@@ -167,2 +167,52 @@ enum PerfHarness {
+ }
++
++/// Row-state census for HMUIRowStateTests (`-HMRowCensus <file>`): how many times each transcript row's SwiftUI
++/// state was created, and how many times each photo started to load. A rebuilt row or a photo that loads again shows
++/// up as a higher count. Written as JSON a moment after each change.
++enum RowCensus {
++    static let path = UserDefaults.standard.string(forKey: "HMRowCensus")
++    static var on: Bool { path != nil }
++    private static let lock = NSLock()
++    nonisolated(unsafe) private static var born: [String: Int] = [:]
++    nonisolated(unsafe) private static var loads: [String: Int] = [:]
++    nonisolated(unsafe) private static var pending = false
++
++    static func rowBorn(_ id: String) { bump { born[id, default: 0] += 1 } }
++    static func imageLoad(_ digest: String) { bump { loads[digest, default: 0] += 1 } }
++
++    private static func bump(_ change: () -> Void) {
++        guard on else { return }
++        let schedule: Bool = lock.withLock {
++            change()
++            defer { pending = true }
++            return !pending
++        }
++        guard schedule else { return }
++        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
++            let data: Data? = lock.withLock {
++                pending = false
++                return try? JSONSerialization.data(withJSONObject: ["born": born, "loads": loads])
++            }
++            if let path, let data { try? data.write(to: URL(fileURLWithPath: path), options: .atomic) }
++        }
++    }
++
++    /// Created once per row state: SwiftUI evaluates a `@StateObject`'s initial value only when it makes the storage.
++    final class Mark: ObservableObject {
++        init(_ id: String) { RowCensus.rowBorn(id) }
++    }
++
++    struct Counter: ViewModifier {
++        @StateObject private var mark: Mark
++        init(id: String) { _mark = StateObject(wrappedValue: Mark(id)) }
++        func body(content: Content) -> some View { content }
++    }
++}
++
++extension View {
++    /// Counts this row's state births for `-HMRowCensus`. Nothing is added without it.
++    @ViewBuilder func rowCensus(_ id: String) -> some View {
++        if RowCensus.on { modifier(RowCensus.Counter(id: id)) } else { self }
++    }
++}
+ #endif
+diff --git a/App/Sources/Views/ChatView.swift b/App/Sources/Views/ChatView.swift
+index bef1e2c..255245c 100644
+--- a/App/Sources/Views/ChatView.swift
++++ b/App/Sources/Views/ChatView.swift
+@@ -1237,2 +1237,3 @@ struct ChatScreen: View {
+             .scrollProbeRow(item.id)
++            .rowCensus(item.id)
+             #endif
+@@ -3144,2 +3145,5 @@ private struct TranscriptImage: View {
+             guard image == nil, !failed else { return }
++            #if DEBUG
++            RowCensus.imageLoad(digest)
++            #endif
+             do {

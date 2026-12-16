@@ -1235,6 +1235,7 @@ struct ChatScreen: View {
             .offset(x: revealTimes ? -Self.timePeek : 0)
             #if DEBUG
             .scrollProbeRow(item.id)
+            .rowCensus(item.id)
             #endif
             .id(item.id)
 
@@ -3142,6 +3143,9 @@ private struct TranscriptImage: View {
                 local = await Task.detached(priority: .userInitiated) { UIImage(contentsOfFile: fallback.path) }.value
             }
             guard image == nil, !failed else { return }
+            #if DEBUG
+            RowCensus.imageLoad(digest)
+            #endif
             do {
                 let data: Data
                 if name.lowercased().hasSuffix(".gif") {
