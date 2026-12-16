@@ -33,7 +33,7 @@ estimate errors.
 | i3_reversal_frames | frames where content moved against the gesture | 0 |
 | i3_max_unexplained_pt | largest per-frame motion not explained by the finger or iOS's deceleration | 1 pt |
 | i4_pin_error_frames | frames while following where the end of the content was off the bottom edge for more than 2 frames | 0 |
-| i4_oscillations | direction changes of the offset while following with no touch and no content change | 0 |
+| i4_oscillations | direction changes of the offset while following with no touch and no content change, within half a second of the previous pinned move | 0 |
 | i5_size_bounces | the offset left the content's range while no finger or flick was pushing it past an edge | 0 |
 
 `i1_layout_writes_touching` and `i5_edge_bounces_allowed` are reported raw and do not fail the gate: the first is

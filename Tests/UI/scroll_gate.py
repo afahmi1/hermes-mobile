@@ -24,6 +24,8 @@ LIMITS = {
     "i5_size_bounces": 0,
 }
 SCENARIOS = "abcde"
+# Seconds between two pinned moves that still read as one back-and-forth.
+OSCILLATION_WINDOW = 0.5
 
 
 def load(path):
@@ -74,6 +76,7 @@ def analyze(frames, name):
     park_ref = None          # (row id, window y) pairs held while parked
     pin_dir = 0
     lag = 0
+    last_pin_move = -float("inf")
     for prev, cur in zip(view, view[1:]):
         writes = cur.get("w", [])
         if any(w[0] == "A" for w in writes):
@@ -142,12 +145,16 @@ def analyze(frames, name):
             step = cur["o"] - prev["o"]
             if abs(step) > 0.5:
                 direction = 1 if step > 0 else -1
-                if pin_dir and direction != pin_dir and abs(cur["c"] - prev["c"]) < 0.5:
+                # An oscillation is a back-and-forth while pinned. Two correct compensations a second apart,
+                # one from a row reflow and one from the composer growing, are not one.
+                if (pin_dir and direction != pin_dir and abs(cur["c"] - prev["c"]) < 0.5
+                        and cur["t"] - last_pin_move < OSCILLATION_WINDOW):
                     out["oscillations"] += 1
                 pin_dir = direction
-        else:
-            lag = 0
-            pin_dir = 0
+                last_pin_move = cur["t"]
+            else:
+                lag = 0
+                pin_dir = 0
         # I5: the offset left the content's range. Only a finger past an edge or a flick into one may do that.
         lo = -cur["it"]
         hi = max(lo, cur["c"] + cur["ib"] - cur["b"])
