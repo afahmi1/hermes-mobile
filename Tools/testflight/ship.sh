@@ -172,6 +172,8 @@ cmd_ship() {
   say "State:    $summary_state"
   say "Testers:  group '${P_GROUP:-none}' (${P_TESTER_EMAIL:-no tester email set}); open TestFlight on the phone"
   say "Next:     $(next_step_line)"
+  # The archive, IPA and logs stay for symbols and debugging; the big parts go unless --work named the folder.
+  if [ -z "$WORK_OVERRIDE" ]; then rm -rf "$WORK_DIR/DerivedData" "$WORK_DIR/src" "$WORK_DIR/ipa"; fi
 }
 
 case "$CMD" in

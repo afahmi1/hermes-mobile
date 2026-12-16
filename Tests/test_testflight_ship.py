@@ -121,6 +121,17 @@ class BuildNumberTests(Scratch):
             self.assertRegex(number, r"^[1-9][0-9]{0,17}$")  # Int() parses it; one CFBundleVersion integer
             shown = max(b for b in builds if b <= int(number))  # Changelog.release(forBuild:)
             self.assertEqual(shown, newest)
+            self.assertTrue(self.bridge_diagnostics()._TEXT.fullmatch(number))  # scroll reports carry the build
+
+    @staticmethod
+    def bridge_diagnostics():
+        """Bridge/bridge_diagnostics.py validates the "build" a scroll report sends; load it by path."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("hmtf_bridge_diagnostics", ROOT / "Bridge" / "bridge_diagnostics.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
 
     def test_repo_floor_counts_tips_and_tags(self):
         repo = self.tmp / "repo"

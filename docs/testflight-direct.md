@@ -43,8 +43,10 @@ Two profiles, same script:
 5. `hm-testflight check`, then `hm-testflight bootstrap`, then `hm-testflight ship`.
 
 `bootstrap` on this profile only prints what it would change on Zayd's team (the `.widgets` App ID, its App
-Groups capability, a tester group). Add `--yes` once he agrees. The first signed archive registers and assigns
-the App Group `group.wtf.zayd.hermesmobile`.
+Groups capability, a tester group). Add `--yes` once he agrees. `ship` on this profile also stops before the
+archive while an App ID or capability is missing, because Xcode would register it on Zayd's team; it goes ahead
+with `--yes`. The first signed archive assigns the App Group `group.wtf.zayd.hermesmobile` and creates
+profiles and an Apple Development certificate through the key. Nothing is deleted or revoked.
 
 **Why that role and that key.** Account Holder, Admin, App Manager and Developer can all upload builds [1].
 Signing on a headless Mac is the hard part. Xcode 27's command line cannot use the account signed in to Xcode
