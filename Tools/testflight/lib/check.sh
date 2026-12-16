@@ -52,31 +52,33 @@ local_checks() {
 # ids_report: one line per signed bundle's App ID and its capabilities. Read-only. Fails when one is missing,
 # because the first signed archive would then register it (on the zayd profile, on Zayd's team).
 ids_report() {
-  local json caps id suffix found missing=0
-  json=$(asc_env bundle-ids list --identifier "$P_BUNDLE_ID,$P_BUNDLE_ID.share,$P_BUNDLE_ID.notification,$P_BUNDLE_ID.widgets" \
-    --include bundleIdCapabilities --limit 50 --output json 2>/dev/null) || json=""
-  if [ -z "$json" ]; then line MISS "identifiers" "this key cannot read identifiers: it needs the Admin role"; return 1; fi
-  found=$(printf '%s' "$json" | jqr --arg id "$P_BUNDLE_ID" '.data[]? | select(.attributes.identifier == $id) | .attributes.seedId')
-  if [ "$found" = "$P_TEAM_ID" ]; then line OK "key team" "$P_TEAM_ID (App ID prefix of $P_BUNDLE_ID)"
-  else line MISS "key team" "App ID prefix is '${found:-?}', profile says $P_TEAM_ID"; missing=1; fi
+  local json caps id rid seed suffix missing=0 want
   for suffix in "" .share .notification .widgets; do
     id=$P_BUNDLE_ID$suffix
-    if ! printf '%s' "$json" | jqr '.data[]?.attributes.identifier' | grep -qx "$id"; then
-      line MISS "id $id" "not registered: bootstrap (or the first signed archive) registers it"; missing=1; continue
+    json=$(asc_env bundle-ids list --identifier "$id" --output json 2>/dev/null) ||
+      { line MISS "identifiers" "this key cannot read identifiers: it needs the Admin role"; return 1; }
+    rid=$(printf '%s' "$json" | jqr --arg id "$id" '[.. | objects | select(.type? == "bundleIds" and .attributes.identifier? == $id) | .id][0] // empty')
+    if [ -z "$rid" ]; then line MISS "id $id" "not registered: bootstrap (or the first signed archive) registers it"; missing=1; continue; fi
+    if [ -z "$suffix" ]; then
+      seed=$(printf '%s' "$json" | jqr --arg id "$id" '[.. | objects | select(.type? == "bundleIds" and .attributes.identifier? == $id) | .attributes.seedId][0] // empty')
+      if [ "$seed" = "$P_TEAM_ID" ]; then line OK "key team" "$P_TEAM_ID (App ID prefix of $id)"
+      else line MISS "key team" "App ID prefix is '${seed:-?}', profile says $P_TEAM_ID"; missing=1; fi
     fi
-    caps=$(printf '%s' "$json" | jqr --arg id "$id" '(.included // []) as $inc | .data[]? | select(.attributes.identifier == $id)
-      | [.relationships.bundleIdCapabilities.data[]?.id] as $ids | [$inc[] | select(.id as $i | $ids | index($i)) | .attributes.capabilityType] | join(",")')
-    case "$suffix:,$caps," in
-      :*,PUSH_NOTIFICATIONS,*) case ",$caps," in *,APP_GROUPS,*) line OK "id $id" "$caps" ;;
-        *) line MISS "id $id" "has '$caps'; needs APP_GROUPS too"; missing=1 ;; esac ;;
-      :*) line MISS "id $id" "has '$caps'; needs PUSH_NOTIFICATIONS and APP_GROUPS"; missing=1 ;;
-      .notification:*) line OK "id $id" "${caps:-no capabilities needed}" ;;
-      *,APP_GROUPS,*) line OK "id $id" "$caps" ;;
-      *) line MISS "id $id" "has '$caps'; needs APP_GROUPS"; missing=1 ;;
-    esac
+    caps=$(asc_env bundle-ids capabilities list --bundle "$rid" --paginate --output json 2>/dev/null |
+      jqr '[.. | objects | select(.type? == "bundleIdCapabilities" and has("attributes")) | .attributes.capabilityType] | unique | join(",")')
+    case "$suffix" in '') want="PUSH_NOTIFICATIONS APP_GROUPS" ;; .notification) want="" ;; *) want=APP_GROUPS ;; esac
+    # shellcheck disable=SC2086 # $want is a list of words
+    if has_caps "$caps" $want; then line OK "id $id" "${caps:-no capabilities needed}"
+    else line MISS "id $id" "has '${caps}'; needs $want"; missing=1; fi
   done
   line INFO "app group" "group.$P_BUNDLE_ID: not in Apple's public API; Xcode registers it and the IPA check proves it"
   [ "$missing" = 0 ]
+}
+
+# has_caps HAVE WANT...: true when the comma list HAVE holds every WANT.
+has_caps() {
+  local have=",$1," cap; shift
+  for cap in "$@"; do case "$have" in *,"$cap",*) ;; *) return 1 ;; esac; done
 }
 
 # remote_checks REF: everything that needs App Store Connect. Read-only (ASC_READ_ONLY makes asc refuse writes).
@@ -89,10 +91,10 @@ remote_checks() {
   gi=$(group_info "$P_GROUP" 2>/dev/null || true)
   if [ -z "$gi" ]; then
     line MISS "tester group" "no internal group '${P_GROUP:-unset}'. Internal groups: $(asc_env testflight groups list \
-      --app "$P_APP_ID" --internal --output json 2>/dev/null | jqr '[.data[]?.attributes.name] | join(", ")')"
+      --app "$P_APP_ID" --internal --output json 2>/dev/null | jqr '[.. | objects | select(.type? == "betaGroups") | .attributes.name?] | join(", ")')"
   else
     tid=$(asc_env testflight testers list --app "$P_APP_ID" --group "${gi%%$'\t'*}" --email "$P_TESTER_EMAIL" --output json 2>/dev/null |
-      jqr '.data[0].id // empty')
+      jqr '[.. | objects | select(.type? == "betaTesters" and has("attributes")) | .id][0] // empty')
     if [ -n "$tid" ]; then line OK "tester group" "'$P_GROUP' has $P_TESTER_EMAIL"
     else line MISS "tester group" "'$P_GROUP' does not have $P_TESTER_EMAIL: bootstrap adds it"; fi
   fi
@@ -115,9 +117,15 @@ cmd_check() {
   say "All set: hm-testflight ship --profile $PROFILE"
 }
 
+# bundle_rid ID: the App Store Connect resource ID of a registered bundle ID, or nothing.
+bundle_rid() {
+  asc_env bundle-ids list --identifier "$1" --output json 2>/dev/null |
+    jqr --arg id "$1" '[.. | objects | select(.type? == "bundleIds" and .attributes.identifier? == $id) | .id][0] // empty'
+}
+
 # bootstrap: registers what the key may register; prints the rest and who has to do it.
 cmd_bootstrap() {
-  local apply=1 suffix id cap gi
+  local apply=1 suffix id cap gi rid have name
   if [ "$P_FOREIGN" = 1 ] && [ "$YES" != 1 ]; then
     apply=0; DRY_RUN=1
     say "Profile $PROFILE is Zayd's team: printing what would change. Run again with --yes once he agrees."
@@ -131,23 +139,31 @@ cmd_bootstrap() {
   say "App $P_APP_ID ($P_BUNDLE_ID). Identifiers and capabilities:"
   for suffix in "" .share .notification .widgets; do
     id=$P_BUNDLE_ID$suffix
-    if ! asc_env bundle-ids list --identifier "$id" --output json 2>/dev/null | jqr '.data[]?.attributes.identifier' | grep -qx "$id"; then
-      run asc_env bundle-ids create --identifier "$id" --name "Prometheus${suffix:- app}" --platform IOS --output json || warn "could not register $id"
+    rid=$(bundle_rid "$id"); have=""
+    if [ -z "$rid" ]; then
+      name=$(printf '%s' "${suffix#.}" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')
+      run asc_env bundle-ids create --identifier "$id" --name "Prometheus${name:+ $name}" --platform IOS --output json ||
+        warn "could not register $id"
+      [ "$DRY_RUN" = 1 ] || rid=$(bundle_rid "$id")
+    else
+      have=$(asc_env bundle-ids capabilities list --bundle "$rid" --paginate --output json 2>/dev/null |
+        jqr '[.. | objects | select(.type? == "bundleIdCapabilities" and has("attributes")) | .attributes.capabilityType] | join(",")')
     fi
     case "$suffix" in '') set -- PUSH_NOTIFICATIONS APP_GROUPS ;; .notification) set -- ;; *) set -- APP_GROUPS ;; esac
     for cap in "$@"; do
-      say "  $id: $cap"
-      if [ "$DRY_RUN" = 1 ]; then show_cmd asc bundle-ids capabilities add --bundle "<resource id of $id>" --capability "$cap" --if-exists skip
-      else
-        run asc_env bundle-ids capabilities add --if-exists skip --capability "$cap" --output json --bundle \
-          "$(asc_env bundle-ids list --identifier "$id" --output json | jqr '.data[0].id // empty')" || warn "could not add $cap to $id"
-      fi
+      if has_caps "$have" "$cap"; then say "  $id: $cap already on"; continue; fi
+      run asc_env bundle-ids capabilities add --bundle "${rid:-<new id of $id>}" --capability "$cap" --if-exists skip \
+        --output json || warn "could not add $cap to $id"
     done
   done
   gi=$(group_info "$P_GROUP" 2>/dev/null || true)
-  if [ -z "$gi" ]; then run asc_env testflight groups create --app "$P_APP_ID" --name "$P_GROUP" --internal --access-all-builds --output json || warn "could not create the group"
-    gi=$(group_info "$P_GROUP" 2>/dev/null || true); fi
-  run asc_env testflight groups add-testers --group "${gi%%$'\t'*}" --email "$P_TESTER_EMAIL" --output json || warn "could not add $P_TESTER_EMAIL"
+  if [ -z "$gi" ]; then
+    run asc_env testflight groups create --app "$P_APP_ID" --name "$P_GROUP" --internal --access-all-builds --output json ||
+      warn "could not create the group"
+    [ "$DRY_RUN" = 1 ] || gi=$(group_info "$P_GROUP" 2>/dev/null || true)
+  fi
+  run asc_env testflight groups add-testers --group "${gi:+${gi%%$'\t'*}}${gi:-<new group id>}" --email "$P_TESTER_EMAIL" --output json ||
+    warn "could not add $P_TESTER_EMAIL"
   say "Left for a person:"
   say "  - App Group group.$P_BUNDLE_ID: the first signed archive registers and assigns it (Admin key). By hand: Certificates, Identifiers & Profiles > Identifiers > App Groups."
   say "  - Time Sensitive Notifications on $P_BUNDLE_ID: Xcode enables it from the entitlements at the first signed archive."

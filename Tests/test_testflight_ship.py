@@ -20,17 +20,20 @@ FAKE_ASC = r"""#!/bin/bash
 printf '%s\n' "$*" >> "$FAKE_ASC_LOG"
 printf 'env %s|%s|%s\n' "${ASC_KEY_ID:-}" "${ASC_PRIVATE_KEY_PATH:-}" "${ASC_BYPASS_KEYCHAIN:-}" >> "$FAKE_ASC_LOG"
 case "$1 $2" in
-  "apps list") echo '{"data":[{"id":"6700000001","attributes":{"bundleId":"local.test.app"}}]}' ;;
-  "versions list") echo '{"data":[{"attributes":{"versionString":"1.0.0","appVersionState":"READY_FOR_DISTRIBUTION"}},{"attributes":{"versionString":"1.1.0","appVersionState":"WAITING_FOR_REVIEW"}}]}' ;;
+  "apps list") echo '{"data":[{"type":"apps","id":"6700000001","attributes":{"bundleId":"local.test.app"}}]}' ;;
+  "versions list") echo '{"data":[{"type":"appStoreVersions","id":"V1","attributes":{"versionString":"1.0.0","appVersionState":"READY_FOR_DISTRIBUTION"}},
+    {"type":"appStoreVersions","id":"V2","attributes":{"versionString":"1.1.0","appVersionState":"WAITING_FOR_REVIEW"}}]}' ;;
   "builds next-build-number") echo '{"latestObservedBuildNumber":"92005","nextBuildNumber":"92006"}' ;;
-  "bundle-ids list") cat <<'EOF'
-{"data":[{"id":"B1","attributes":{"identifier":"local.test.app","seedId":"TEAM987654"},"relationships":{"bundleIdCapabilities":{"data":[{"id":"C1"},{"id":"C2"}]}}},
-{"id":"B2","attributes":{"identifier":"local.test.app.share","seedId":"TEAM987654"},"relationships":{"bundleIdCapabilities":{"data":[{"id":"C3"}]}}},
-{"id":"B3","attributes":{"identifier":"local.test.app.notification","seedId":"TEAM987654"},"relationships":{"bundleIdCapabilities":{"data":[]}}}],
-"included":[{"type":"bundleIdCapabilities","id":"C1","attributes":{"capabilityType":"PUSH_NOTIFICATIONS"}},
-{"type":"bundleIdCapabilities","id":"C2","attributes":{"capabilityType":"APP_GROUPS"}},{"type":"bundleIdCapabilities","id":"C3","attributes":{"capabilityType":"APP_GROUPS"}}]}
-EOF
-  ;;
+  "bundle-ids list") case "$4" in  # --identifier ID: the .widgets App ID is not registered
+      local.test.app) rid=B1 ;; local.test.app.share) rid=B2 ;; local.test.app.notification) rid=B3 ;; *) rid= ;; esac
+    if [ -n "$rid" ]; then printf '{"data":[{"type":"bundleIds","id":"%s","attributes":{"identifier":"%s","seedId":"TEAM987654"}}]}\n' "$rid" "$4"
+    else echo '{"data":[]}'; fi ;;
+  "bundle-ids capabilities") case "$5" in  # list --bundle RID
+      B1) echo '{"data":[{"type":"bundleIdCapabilities","id":"B1_P","attributes":{"capabilityType":"PUSH_NOTIFICATIONS"}},
+            {"type":"bundleIdCapabilities","id":"B1_G","attributes":{"capabilityType":"APP_GROUPS"}}]}' ;;
+      B2) echo '{"data":[{"type":"bundleIdCapabilities","id":"B2_G","attributes":{"capabilityType":"APP_GROUPS"}}]}' ;;
+      *) echo '{"data":[]}' ;;
+    esac ;;
   "version "*) echo "7.18.3" ;;
   *) echo '{"data":[]}' ;;
 esac
@@ -219,6 +222,18 @@ class KeyPathTests(Scratch):
         out = self.ship_zayd("--yes")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("-> build 92006", out.stdout)
+
+    def test_bootstrap_on_zayds_team_changes_nothing_without_yes(self):
+        self.write_config(self.config_text.replace("OWN_", "ZAYD_") + "ZAYD_GROUP=Core\n")
+        out = subprocess.run([str(TOOL / "ship.sh"), "bootstrap", "--profile", "zayd"], env=dict(os.environ, **self.env),
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("$ asc bundle-ids create --identifier local.test.app.widgets --name Prometheus\\ Widgets", out.stdout)
+        self.assertIn("--bundle <new id of local.test.app.widgets> --capability APP_GROUPS", out.stdout)
+        self.assertIn("local.test.app: APP_GROUPS already on", out.stdout)
+        self.assertIn("Nothing changed (no --yes).", out.stdout)
+        calls = [c for c in self.log.read_text().splitlines() if not c.startswith("env ")]
+        self.assertFalse([c for c in calls if re.search(r"\b(create|add|add-testers|update|upload|delete)\b", c)], calls)
 
     def test_check_runs_the_remote_checks_read_only(self):
         self.write_config(self.config_text.replace("OWN_", "ZAYD_") + "ZAYD_GROUP=Core\n")

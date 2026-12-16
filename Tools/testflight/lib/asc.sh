@@ -11,7 +11,7 @@ app_resolve() {
   local json
   [ -n "$P_APP_ID" ] && return 0
   json=$(asc_env apps list --bundle-id "$P_BUNDLE_ID" --output json) || return 1
-  P_APP_ID=$(printf '%s' "$json" | jqr '.data[0].id // empty')
+  P_APP_ID=$(printf '%s' "$json" | jqr --arg b "$P_BUNDLE_ID" '[.. | objects | select(.type? == "apps" and .attributes.bundleId? == $b) | .id][0] // empty')
   [ -n "$P_APP_ID" ]
 }
 
@@ -24,7 +24,8 @@ ver_le() {
 train_rows() {
   local json
   json=$(asc_env versions list --app "$P_APP_ID" --platform IOS --paginate --output json) || return 1
-  printf '%s' "$json" | jqr '.data[]? | [.attributes.versionString, (.attributes.appVersionState // .attributes.appStoreState // "")] | @tsv'
+  printf '%s' "$json" | jqr '.. | objects | select(.type? == "appStoreVersions" and has("attributes"))
+    | [.attributes.versionString, (.attributes.appVersionState // .attributes.appStoreState // "")] | @tsv'
 }
 
 # train_verdict VERSION < rows: prints "open STATE", "new" or "closed APPROVED_VERSION". No network, so tests use it.
@@ -59,7 +60,8 @@ train_check() {
 group_info() {
   local json
   json=$(asc_env testflight groups list --app "$P_APP_ID" --internal --output json) || return 1
-  printf '%s' "$json" | jqr --arg n "$1" '.data[]? | select(.attributes.name == $n) | [.id, (.attributes.hasAccessToAllBuilds // false | tostring)] | @tsv' | head -1
+  printf '%s' "$json" | jqr --arg n "$1" '.. | objects | select(.type? == "betaGroups" and .attributes.name? == $n)
+    | [.id, (.attributes.hasAccessToAllBuilds // false | tostring)] | @tsv' | head -1
 }
 
 # publish_steps: upload, wait, group, notes and the local record. Never submits for review.
@@ -120,10 +122,14 @@ cmd_status() {
   app_resolve || die "no App Store Connect app for $P_BUNDLE_ID"
   json=$(asc_env builds list --app "$P_APP_ID" --sort -uploadedDate --limit 8 --include buildBetaDetail,preReleaseVersion --output json) ||
     die "could not list builds"
+  if [ "$(printf '%s' "$json" | jqr '[.. | objects | select(.type? == "builds")] | length')" = 0 ]; then
+    say "No builds in App Store Connect yet."; return 0
+  fi
   printf 'version\tbuild\tprocessing\tinternal\texternal\tuploaded\n'
   printf '%s' "$json" | jqr '(.included // []) as $inc | .data[] | . as $b
     | ([$inc[] | select(.type == "buildBetaDetails" and .id == $b.relationships.buildBetaDetail.data.id)][0].attributes // {}) as $d
     | ([$inc[] | select(.type == "preReleaseVersions" and .id == $b.relationships.preReleaseVersion.data.id)][0].attributes.version // "?") as $v
     | [$v, $b.attributes.version, $b.attributes.processingState, ($d.internalBuildState // "-"), ($d.externalBuildState // "-"),
-       ($b.attributes.uploadedDate // "-")] | @tsv'
+       ($b.attributes.uploadedDate // "-")] | @tsv' | grep . ||
+    asc_env builds list --app "$P_APP_ID" --sort -uploadedDate --limit 8 --output table
 }
