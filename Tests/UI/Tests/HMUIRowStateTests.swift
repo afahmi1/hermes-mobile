@@ -259,6 +259,25 @@ final class HMUIRowStateTests: XCTestCase {
         XCTAssertEqual(moved(first, second), [], "no row moved after the list came back")
     }
 
+    /// d again, with no host kept for touched rows (`-HMRowKeptLimit 0`, DEBUG): the tool list's host is let go far
+    /// off screen, so it is built again on return and must start from what was opened, at the height it had.
+    func testToolListStaysExpandedAfterItsHostIsReleased() {
+        let app = launch(["-HMDemoLong", "20", "-HMRowKeptLimit", "0"])
+        let expanded = expandTools(app)
+        let built = census().born[tools] ?? 0
+        scrollAwayAndBack(app)
+        let row = element(app, tools)
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the tool list is back on screen")
+        let first = rows(app)
+        Thread.sleep(forTimeInterval: 1.5)
+        let second = rows(app)
+        let height = second[tools]?.height ?? 0
+        print("HMRowState d-released: tool list \(expanded) -> \(height) pt, built \(built) -> \(census().born[tools] ?? 0), "
+              + "moved after arrival: \(moved(first, second))")
+        XCTAssertEqual(height, expanded, accuracy: 2, "the rebuilt tool list came back expanded")
+        XCTAssertEqual(moved(first, second), [], "no row moved after the list came back")
+    }
+
     func testQuestionAnswersSurviveScrollingAway() {
         let app = launch(["-HMDemoLong", "20"])
         XCTAssertTrue(app.buttons["Hermes is working"].waitForExistence(timeout: 25))

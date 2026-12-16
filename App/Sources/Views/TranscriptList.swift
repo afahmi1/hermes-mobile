@@ -368,7 +368,15 @@ final class TranscriptController: NSObject, UICollectionViewDataSource, UICollec
     }
 
     /// Rows the person changed keep their hosts this far: each holds one row's view tree, a photo at most.
-    static let keptLimit = 24
+    /// `-HMRowKeptLimit <n>` (DEBUG) lowers it, so a test can watch a released row come back from `RowStateStore`.
+    static let keptLimit: Int = {
+        #if DEBUG
+        if UserDefaults.standard.object(forKey: "HMRowKeptLimit") != nil {
+            return UserDefaults.standard.integer(forKey: "HMRowKeptLimit")
+        }
+        #endif
+        return 24
+    }()
 
     // MARK: Explicit navigation
 
