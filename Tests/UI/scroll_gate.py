@@ -17,6 +17,8 @@ import sys
 LIMITS = {
     "i1_app_moves_touching": 0,
     "i2_parked_drift_pt": 1.0,
+    # A jump bigger than the probe's window (500 pt past the band) shows up as a lost row, not as drift.
+    "i2_parked_row_lost_frames": 0,
     "i3_reversal_frames": 0,
     "i3_max_unexplained_pt": 1.0,
     "i4_pin_error_frames": 0,
@@ -26,6 +28,9 @@ LIMITS = {
 SCENARIOS = "abcde"
 # Seconds between two pinned moves that still read as one back-and-forth.
 OSCILLATION_WINDOW = 0.5
+# A frame that took this long (ms) dropped at least two 60 Hz frames. Reported, never a limit: the simulator's
+# timing depends on the Mac's load. A gap over a second is the app not drawing (background), not a stall.
+LONG_FRAME_MS = 50.0
 
 
 def load(path):
@@ -68,10 +73,15 @@ def analyze(frames, name):
     out = {"frames": len(frames), "app_writes_touching": 0, "layout_writes_touching": 0, "app_moves_touching": 0,
            "reversal_frames": 0, "max_unexplained_pt": 0.0, "jump_frames": 0, "parked_drift_pt": 0.0,
            "parked_lost": 0, "pin_error_frames": 0, "max_pin_error_pt": 0.0, "oscillations": 0,
-           "size_bounces": 0, "edge_bounces": 0, "writes_by_caller": {}, "examples": []}
+           "size_bounces": 0, "edge_bounces": 0, "long_frames": 0, "p99_frame_ms": 0.0,
+           "writes_by_caller": {}, "examples": []}
     view = [f for f in frames if "o" in f]
     if len(view) < 2:
         return out
+    gaps = sorted(1000 * (b["t"] - a["t"]) for a, b in zip(view, view[1:]) if b["t"] - a["t"] < 1)
+    if gaps:
+        out["long_frames"] = sum(1 for g in gaps if g > LONG_FRAME_MS)
+        out["p99_frame_ms"] = round(gaps[min(len(gaps) - 1, int(len(gaps) * 0.99))], 1)
     app_anim = False
     park_ref = None          # (row id, window y) pairs held while parked
     pin_dir = 0
@@ -208,6 +218,8 @@ def main():
         "i4_oscillations": per.get("d", {}).get("oscillations", 0),
         "i5_size_bounces": sum(v["size_bounces"] for v in per.values()),
         "i5_edge_bounces_allowed": sum(v["edge_bounces"] for v in per.values()),
+        "long_frames": sum(v["long_frames"] for v in per.values()),
+        "p99_frame_ms": max([v["p99_frame_ms"] for v in per.values()] or [0]),
     }
     broken = [k for k, limit in LIMITS.items() if total.get(k, 0) > limit]
     if missing:
