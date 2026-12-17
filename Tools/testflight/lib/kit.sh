@@ -8,7 +8,7 @@ cmd_kit_add() {
   local dir=${1:-} f tmp list name appid team uuid suffix id dest exp skip n=0 p12="" sha shas certs
   if [ -z "$dir" ] || [ ! -d "$dir" ]; then die "usage: hm-testflight kit-add <kit folder> [--profile zayd|own]"; fi
   dir=$(cd "$dir" && pwd)
-  tmp=$(hm_tmp) && list=$(hm_tmp) && certs=$(hm_tmp) || die "could not make a temp file"
+  if ! tmp=$(hm_tmp) || ! list=$(hm_tmp) || ! certs=$(hm_tmp); then die "could not make a temp file"; fi
   mkdir -p "$HMTF_PP_DIR"
   say "Profiles in $dir for $P_BUNDLE_ID (team $P_TEAM_ID):"
   for f in "$dir"/*.mobileprovision; do
