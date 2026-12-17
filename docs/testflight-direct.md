@@ -140,10 +140,10 @@ with your APNs key. No store listing, and TestFlight builds expire after 90 days
 Internal testers (App Store Connect users on the team) need no TestFlight App Review: a build is ready once
 processing ends. External groups send the first build of a version to TestFlight App Review [6].
 
-1.1.0 (92) is live in the App Store, so its train is closed: uploads of 1.1.0 fail with ITMS-90186 and ITMS-90062,
-whatever the build number [3][10]. 1.1.1 (93) went to TestFlight from this Mac on Dec 17 2026, and `Base.xcconfig`
-says 1.1.1 (93). A version waiting for review still takes TestFlight uploads; once it is approved, raise
-`MARKETING_VERSION` (a PR), or pass `--marketing-version` for a TestFlight-only build.
+1.1.0 is live in the App Store (the public lookup says so), so its train is closed: uploads of 1.1.0 fail with
+ITMS-90186 and ITMS-90062, whatever the build number [3][10]. 1.1.1 (93) went to TestFlight from this Mac on Dec 17
+2026, and `Base.xcconfig` says 1.1.1 (93). A version waiting for review still takes TestFlight uploads; once it is
+approved, raise `MARKETING_VERSION` (a PR), or pass `--marketing-version` for a TestFlight-only build.
 
 ## Trouble
 
