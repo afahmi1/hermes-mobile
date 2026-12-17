@@ -127,7 +127,8 @@ cmd_check() {
     done
   fi
   if [ "$CHECK_FAILS" -gt 0 ]; then say "$CHECK_FAILS item(s) missing or blocked. Steps: docs/testflight-direct.md"; exit 1; fi
-  say "All set: hm-testflight ship --profile $PROFILE"
+  if [ "$CHECK_WARNS" -gt 0 ]; then say "All set, with $CHECK_WARNS warning(s) above to act on: hm-testflight ship --profile $PROFILE"
+  else say "All set: hm-testflight ship --profile $PROFILE"; fi
 }
 
 # bundle_rid ID: the App Store Connect resource ID of a registered bundle ID, or nothing.

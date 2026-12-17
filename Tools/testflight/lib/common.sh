@@ -27,10 +27,10 @@ die() { warn "$*"; exit 1; }
 
 # One preflight line. Status: OK, MISS (something to fix), BLOCK (needs the API key first), WARN (works now,
 # act soon), INFO.
-CHECK_FAILS=0
+CHECK_FAILS=0 CHECK_WARNS=0
 line() {
   printf '%-5s %-24s %s\n' "$1" "$2" "$3"
-  case "$1" in MISS|BLOCK) CHECK_FAILS=$((CHECK_FAILS + 1)) ;; esac
+  case "$1" in MISS|BLOCK) CHECK_FAILS=$((CHECK_FAILS + 1)) ;; WARN) CHECK_WARNS=$((CHECK_WARNS + 1)) ;; esac
 }
 
 # Prints a command shell-quoted, with the key ID, issuer ID and key path replaced by names.
