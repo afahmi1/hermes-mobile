@@ -15,7 +15,7 @@ key_file_check() {
 }
 
 local_checks() {
-  local ref=$1 ver sha fetched age mode
+  local ref=$1 ver sha fetched age mode src
   ver=$(xcodebuild -version 2>/dev/null | awk 'NR==1 {print $2}')
   case "${ver%%.*}" in
     ''|*[!0-9]*) line MISS Xcode "xcodebuild not found" ;;
@@ -30,6 +30,23 @@ local_checks() {
   if [ -n "$P_TEAM_ID" ]; then line OK "team ID" "$P_TEAM_ID"; else line MISS "team ID" "set ${P_PREFIX}_TEAM_ID"; fi
   if [ -n "$P_BUNDLE_ID" ]; then line OK "bundle ID" "$P_BUNDLE_ID (+ .share .notification .widgets)"
   else line MISS "bundle ID" "set ${P_PREFIX}_BUNDLE_ID"; fi
+  if is_manual; then
+    line OK "signing" "manual: distribution certificate and App Store profiles on this Mac, no API key"
+  else
+    key_checks
+  fi
+  sha=$(git -C "$REPO" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null || true)
+  fetched=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)/FETCH_HEAD
+  if [ -f "$fetched" ]; then age="last fetch $(( ($(date +%s) - $(stat -f %m "$fetched")) / 60 )) min ago"; else age="never fetched"; fi
+  if [ -n "$sha" ]; then
+    line OK "ref" "$ref = ${sha:0:10}, $(xcconfig_at "$sha" MARKETING_VERSION) ($(xcconfig_at "$sha" CURRENT_PROJECT_VERSION)); $age (ship fetches)"
+    if is_manual; then src="tags, branch tips and the last ship here; ship fetches first"; else src="App Store Connect can raise it"; fi
+    line INFO "next build" "$(bn_choose "$P_NUMBERING" "$(xcconfig_at "$sha" CURRENT_PROJECT_VERSION)" "$(bn_repo_max "$sha")" "" "$(state_get "$PROFILE" build)") or higher ($P_NUMBERING numbering; $src)"
+  else line MISS "ref" "$ref is not here: git -C $REPO fetch origin"; fi
+}
+
+# key_checks: the API key lines (cloud signing).
+key_checks() {
   if [ -n "$P_KEY_ID" ]; then line OK "API key ID" "set ($P_KEY_TYPE key)"
   else line MISS "API key ID" "set ${P_PREFIX}_KEY_ID (App Store Connect > Users and Access > Integrations)"; fi
   if [ "$P_KEY_TYPE" = individual ]; then line MISS "API key type" "individual keys cannot sign (no provisioning, no issuer ID): use a team key"
@@ -40,13 +57,6 @@ local_checks() {
   if [ -n "$P_GROUP" ]; then line OK "tester group" "$P_GROUP"; else line MISS "tester group" "set ${P_PREFIX}_GROUP (an internal TestFlight group)"; fi
   if command -v asc >/dev/null; then line OK "asc" "$(asc version 2>/dev/null | awk '{print $1}')"
   else line MISS "asc" "brew install asc"; fi
-  sha=$(git -C "$REPO" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null || true)
-  fetched=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)/FETCH_HEAD
-  if [ -f "$fetched" ]; then age="last fetch $(( ($(date +%s) - $(stat -f %m "$fetched")) / 60 )) min ago"; else age="never fetched"; fi
-  if [ -n "$sha" ]; then
-    line OK "ref" "$ref = ${sha:0:10}, $(xcconfig_at "$sha" MARKETING_VERSION) ($(xcconfig_at "$sha" CURRENT_PROJECT_VERSION)); $age (ship fetches)"
-    line INFO "next build" "$(bn_choose "$P_NUMBERING" "$(xcconfig_at "$sha" CURRENT_PROJECT_VERSION)" "$(bn_repo_max "$sha")" "" "$(state_get "$PROFILE" build)") or higher ($P_NUMBERING numbering; App Store Connect can raise it)"
-  else line MISS "ref" "$ref is not here: git -C $REPO fetch origin"; fi
 }
 
 # ids_report: one line per signed bundle's App ID and its capabilities. Read-only. Fails when one is missing,
@@ -104,17 +114,21 @@ remote_checks() {
 }
 
 cmd_check() {
-  local ref=$1 name
+  local ref=$1 name sha
   say "Preflight, profile $PROFILE (read-only). Config: $HMTF_CONFIG"
   local_checks "$ref"
-  if have_key && [ "$P_KEY_TYPE" = team ] && command -v asc >/dev/null; then remote_checks "$ref"
+  if is_manual; then
+    sha=$(git -C "$REPO" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null || true)
+    manual_checks "${sha:-$ref}" check
+  elif have_key && [ "$P_KEY_TYPE" = team ] && command -v asc >/dev/null; then remote_checks "$ref"
   else
     for name in "app record" "key team" "identifiers (4)" "app group" "tester group" "version train" "highest build"; do
       line BLOCK "$name" "blocked: needs API key"
     done
   fi
   if [ "$CHECK_FAILS" -gt 0 ]; then say "$CHECK_FAILS item(s) missing or blocked. Steps: docs/testflight-direct.md"; exit 1; fi
-  say "All set: hm-testflight ship --profile $PROFILE"
+  if [ "$CHECK_WARNS" -gt 0 ]; then say "All set, with $CHECK_WARNS warning(s) above to act on: hm-testflight ship --profile $PROFILE"
+  else say "All set: hm-testflight ship --profile $PROFILE"; fi
 }
 
 # bundle_rid ID: the App Store Connect resource ID of a registered bundle ID, or nothing.
@@ -126,6 +140,11 @@ bundle_rid() {
 # bootstrap: registers what the key may register; prints the rest and who has to do it.
 cmd_bootstrap() {
   local apply=1 suffix id cap gi rid have name
+  if is_manual; then
+    say "Profile $PROFILE signs manually: nothing to set up on App Store Connect. The certificate and profiles"
+    say "come from Zayd: hm-testflight kit-add <kit folder>, then hm-testflight check."
+    return 0
+  fi
   if [ "$P_FOREIGN" = 1 ] && [ "$YES" != 1 ]; then
     apply=0; DRY_RUN=1
     say "Profile $PROFILE is Zayd's team: printing what would change. Run again with --yes once he agrees."

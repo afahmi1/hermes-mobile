@@ -11,18 +11,26 @@ HMTF_SCRATCH=${HMTF_SCRATCH%/}/hm-testflight
 # Zayd's team, as in Relay/wrangler.jsonc (APPLE_TEAM). Team and bundle IDs are public: every signed build carries them.
 HMTF_ZAYD_TEAM=9H224CYHBX
 HMTF_ZAYD_BUNDLE=wtf.zayd.hermesmobile
-HMTF_PROFILE_KEYS="TEAM_ID BUNDLE_ID APP_ID KEY_ID ISSUER_ID KEY_PATH KEY_TYPE TESTER_EMAIL GROUP RELAY_HOST NUMBERING LOCALE"
+HMTF_PROFILE_KEYS="TEAM_ID BUNDLE_ID APP_ID KEY_ID ISSUER_ID KEY_PATH KEY_TYPE TESTER_EMAIL GROUP RELAY_HOST NUMBERING LOCALE
+  SIGNING CERT_SHA1 PROFILE_APP PROFILE_SHARE PROFILE_NOTIFICATION PROFILE_WIDGETS"
+# Manual signing: Xcode reads installed provisioning profiles here (the second folder is the pre-Xcode 16 one),
+# and the Organizer lists archives kept under the archives folder.
+HMTF_PP_DIR=${HM_TESTFLIGHT_PROFILES_DIR:-$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles}
+HMTF_PP_DIRS=("$HMTF_PP_DIR")
+if [ -z "${HM_TESTFLIGHT_PROFILES_DIR:-}" ]; then HMTF_PP_DIRS+=("$HOME/Library/MobileDevice/Provisioning Profiles"); fi
+HMTF_ARCHIVES=${HM_TESTFLIGHT_ARCHIVES_DIR:-$HOME/Library/Developer/Xcode/Archives}
 DRY_RUN=${DRY_RUN:-0}
 
 say() { printf '%s\n' "$*"; }
 warn() { printf 'hm-testflight: %s\n' "$*" >&2; }
 die() { warn "$*"; exit 1; }
 
-# One preflight line. Status: OK, MISS (something to fix), BLOCK (needs the API key first), INFO.
-CHECK_FAILS=0
+# One preflight line. Status: OK, MISS (something to fix), BLOCK (needs the API key first), WARN (works now,
+# act soon), INFO.
+CHECK_FAILS=0 CHECK_WARNS=0
 line() {
   printf '%-5s %-24s %s\n' "$1" "$2" "$3"
-  case "$1" in MISS|BLOCK) CHECK_FAILS=$((CHECK_FAILS + 1)) ;; esac
+  case "$1" in MISS|BLOCK) CHECK_FAILS=$((CHECK_FAILS + 1)) ;; WARN) CHECK_WARNS=$((CHECK_WARNS + 1)) ;; esac
 }
 
 # Prints a command shell-quoted, with the key ID, issuer ID and key path replaced by names.
@@ -116,9 +124,23 @@ profile_load() {
   # RELAY_HOST: "keep" uses the ref's Base.xcconfig value (push.zayd.wtf). Empty turns the relay off.
   if cfg_set "${p}_RELAY_HOST"; then P_RELAY_HOST=$(cfg "${p}_RELAY_HOST" ""); else P_RELAY_HOST=$d_relay; fi
   [ "$p" = ZAYD ] && P_FOREIGN=1 || P_FOREIGN=0
+  # SIGNING: cloud (an API key signs with the team's cloud-managed certificate) or manual (a distribution
+  # certificate in the login keychain plus one installed App Store profile per bundle; no API key).
+  P_SIGNING=$(cfg "${p}_SIGNING" cloud)
+  P_CERT_SHA1=$(cfg "${p}_CERT_SHA1" "" | tr '[:lower:]' '[:upper:]')
   case "$P_NUMBERING" in shared|independent) ;; *) die "${p}_NUMBERING must be shared or independent" ;; esac
   case "$P_KEY_TYPE" in team|individual) ;; *) die "${p}_KEY_TYPE must be team or individual" ;; esac
+  case "$P_SIGNING" in cloud|manual) ;; *) die "${p}_SIGNING must be cloud or manual" ;; esac
 }
+
+is_manual() { [ "$P_SIGNING" = manual ]; }
+
+# pp_key SUFFIX: the setting that names a bundle's profile ('' -> PROFILE_APP, .share -> PROFILE_SHARE).
+pp_key() {
+  case "$1" in '') printf PROFILE_APP ;; *) printf 'PROFILE_%s' "$(printf '%s' "${1#.}" | tr '[:lower:]' '[:upper:]')" ;; esac
+}
+# pp_name SUFFIX: the provisioning profile name configured for that bundle, or nothing.
+pp_name() { cfg "${P_PREFIX}_$(pp_key "$1")" ""; }
 
 # True when the profile has everything an App Store Connect call needs (the file itself is checked separately).
 have_key() {
