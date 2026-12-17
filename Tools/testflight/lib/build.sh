@@ -33,6 +33,19 @@ key_flags() {
     -authenticationKeyID "${P_KEY_ID:-<key-id>}" -authenticationKeyIssuerID "${P_ISSUER_ID:-<issuer-id>}")
 }
 
+# manual_flags: build settings that sign every target with the distribution certificate and the profile named for
+# its bundle ID. Swift packages match no PROFILE_ setting and get no profile, which is what they need.
+manual_flags() {
+  local suffix name
+  MANUAL_FLAGS=(DEVELOPMENT_TEAM="$P_TEAM_ID" CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=Apple Distribution")
+  for suffix in "" .share .notification .widgets; do
+    name=$(pp_name "$suffix")
+    MANUAL_FLAGS+=("PROFILE_$(printf '%s' "$P_BUNDLE_ID$suffix" | tr -c 'A-Za-z0-9_' _)=${name:-<profile name>}")
+  done
+  # shellcheck disable=SC2016 # xcodebuild expands this per target, not the shell
+  MANUAL_FLAGS+=('PROVISIONING_PROFILE_SPECIFIER=$(PROFILE_$(PRODUCT_BUNDLE_IDENTIFIER:c99extidentifier))')
+}
+
 # xcb LOG CMD...: runs xcodebuild with its real exit status; shows the errors and the log path on failure.
 xcb() {
   local log=$1 rc=0; shift
@@ -42,7 +55,12 @@ xcb() {
   if [ "$rc" -ne 0 ]; then
     grep -E '(error|fatal)[: ]' "$log" | sort -u | tail -n 15 >&2
     if grep -q errSecInternalComponent "$log"; then warn "codesign could not reach the key: is the Mac locked?"; fi
-    if grep -q 'No Accounts' "$log"; then warn "xcodebuild wanted an Xcode account: the API key flags were not used"; fi
+    if grep -q 'No Accounts' "$log"; then
+      if is_manual; then warn "xcodebuild found no Apple ID: add yours in Xcode > Settings > Accounts"
+      else warn "xcodebuild wanted an Xcode account: the API key flags were not used"; fi
+    fi
+    if grep -q 'ITMS-90189' "$log"; then warn "build ${BUILD:-?} is already in App Store Connect: ship again with --build $((${BUILD:-0} + 1))"; fi
+    if grep -q -E 'ITMS-90186|ITMS-90062' "$log"; then warn "version ${VERSION:-?} takes no more builds: pass --marketing-version (docs/testflight-direct.md)"; fi
     warn "xcodebuild failed (exit $rc). Full log: $log"
   fi
   return "$rc"
@@ -56,6 +74,8 @@ archive_build() {
     -derivedDataPath "$WORK_DIR/DerivedData")
   if [ "$unsigned" = 1 ]; then
     cmd+=(CODE_SIGNING_ALLOWED=NO)
+  elif is_manual; then
+    manual_flags; cmd+=("${MANUAL_FLAGS[@]}")
   else
     key_flags; cmd+=("${KEY_FLAGS[@]}")
   fi
@@ -63,23 +83,41 @@ archive_build() {
   [ "$DRY_RUN" = 1 ] || mkdir -p "$WORK_DIR/logs"
   if xcb "$log" "${cmd[@]}"; then return 0; fi
   # A first -allowProvisioningUpdates build can lose a profile Xcode swaps in mid-build. Once more fixes it.
-  if [ "$unsigned" != 1 ] && grep -q 'unable to read input file.*mobileprovision' "$log"; then
+  if [ "$unsigned" != 1 ] && ! is_manual && grep -q 'unable to read input file.*mobileprovision' "$log"; then
     say "Xcode replaced a profile mid-build; archiving once more."
     xcb "$log" "${cmd[@]}" && return 0
   fi
   return 1
 }
 
+xml_esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+# export_options [DESTINATION]: cloud mode signs automatically through the key (destination export). Manual mode
+# names the certificate and one profile per bundle; DESTINATION is export (a signed IPA) or upload (to App Store
+# Connect, signed in as the Apple ID in Xcode > Settings > Accounts).
 export_options() {
+  local suffix
   cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>method</key><string>app-store-connect</string>
-  <key>destination</key><string>export</string>
-  <key>signingStyle</key><string>automatic</string>
+  <key>destination</key><string>${1:-export}</string>
   <key>teamID</key><string>$P_TEAM_ID</string>
+EOF
+  if is_manual; then
+    printf '  <key>signingStyle</key><string>manual</string>\n'
+    printf '  <key>signingCertificate</key><string>%s</string>\n' "$P_CERT_SHA1"
+    printf '  <key>provisioningProfiles</key>\n  <dict>\n'
+    for suffix in "" .share .notification .widgets; do
+      printf '    <key>%s</key><string>%s</string>\n' "$P_BUNDLE_ID$suffix" "$(xml_esc "$(pp_name "$suffix")")"
+    done
+    printf '  </dict>\n'
+  else
+    printf '  <key>signingStyle</key><string>automatic</string>\n'
+  fi
+  cat <<EOF
   <key>uploadSymbols</key><true/>
   <key>manageAppVersionAndBuildNumber</key><false/>
 </dict>
@@ -87,14 +125,33 @@ export_options() {
 EOF
 }
 
-# ipa_export ARCHIVE: signs for App Store Connect (cloud-managed distribution certificate) into WORK_DIR/export.
+# ipa_export ARCHIVE: a signed IPA in WORK_DIR/export. Cloud mode signs through the key with the team's
+# cloud-managed distribution certificate; manual mode with the certificate and profiles on this Mac.
 ipa_export() {
   local plist=$WORK_DIR/ExportOptions.plist
+  if is_manual; then
+    plist=$WORK_DIR/ExportOptions-export.plist
+    say "  # $(basename "$plist"): app-store-connect, destination export, manual signing, certificate ${P_CERT_SHA1:0:10}, four profiles"
+    [ "$DRY_RUN" = 1 ] || export_options export > "$plist"
+    xcb "$WORK_DIR/logs/export.log" xcodebuild -exportArchive -archivePath "$1" -exportPath "$WORK_DIR/export" \
+      -exportOptionsPlist "$plist"
+    return
+  fi
   say "  # ExportOptions.plist: app-store-connect, destination export, automatic signing, team $P_TEAM_ID"
   [ "$DRY_RUN" = 1 ] || export_options > "$plist"
   key_flags
   xcb "$WORK_DIR/logs/export.log" xcodebuild -exportArchive -archivePath "$1" -exportPath "$WORK_DIR/export" \
     -exportOptionsPlist "$plist" "${KEY_FLAGS[@]}"
+}
+
+# ipa_upload ARCHIVE: manual mode's upload, the same signing with destination upload. xcodebuild signs in as the
+# Apple ID in Xcode > Settings > Accounts; no API key and no altool.
+ipa_upload() {
+  local plist=$WORK_DIR/ExportOptions-upload.plist
+  say "  # $(basename "$plist"): the same, destination upload (as the Apple ID signed in to Xcode)"
+  [ "$DRY_RUN" = 1 ] || export_options upload > "$plist"
+  xcb "$WORK_DIR/logs/upload.log" xcodebuild -exportArchive -archivePath "$1" -exportPath "$WORK_DIR/upload" \
+    -exportOptionsPlist "$plist"
 }
 
 pb() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }

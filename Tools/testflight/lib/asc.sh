@@ -133,6 +133,12 @@ cmd_status() {
   if [ -n "$last" ]; then
     say "Last ship from this Mac: $(state_get "$PROFILE" version) ($last), $(state_get "$PROFILE" ref) at $(state_get "$PROFILE" sha | cut -c1-10), $(state_get "$PROFILE" at)"
   else say "No ship from this Mac yet."; fi
+  if is_manual; then
+    say "App Store version on sale: $(store_live 2>/dev/null || printf 'unknown (lookup failed)')"
+    say "Manual signing has no API key, so processing and TestFlight state are not readable here. Look in the"
+    say "TestFlight app on the phone, or App Store Connect > Apps > Prometheus > TestFlight."
+    return 0
+  fi
   have_key || { say "No API key for $PROFILE: App Store Connect not asked. Run: hm-testflight check --profile $PROFILE"; return 1; }
   app_resolve || die "no App Store Connect app for $P_BUNDLE_ID"
   json=$(asc_env builds list --app "$P_APP_ID" --sort -uploadedDate --limit 8 --include buildBetaDetail,preReleaseVersion --output json) ||
