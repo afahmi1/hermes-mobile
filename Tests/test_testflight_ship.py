@@ -705,6 +705,8 @@ class ManualShipTests(ManualFixture):
         for flag in ("-allowProvisioningUpdates", "-authenticationKey", "$ asc "):
             self.assertNotIn(flag, out.stdout)
         self.assertEqual(self.fake_log("xcodebuild"), "")
+        self.assertEqual(self.fake_log("codesign"), "")  # the key probe signs nothing in a dry run
+        self.assertRegex(out.stdout, r"INFO\s+private key\s+not tried in a dry run")
         self.assertFalse((self.cfg / "state.json").exists())
         self.assertFalse((self.tmp / "work").exists())
         self.assertEqual(self.git("tag", "-l"), "")

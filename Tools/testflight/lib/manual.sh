@@ -189,6 +189,7 @@ pp_check() {
 key_probe() {
   local dir pid waited=0 rc=0 limit=${HM_TESTFLIGHT_PROBE_SECS:-20}
   [ -n "$P_CERT_SHA1" ] || { line INFO "private key" "not tried: no certificate set"; return; }
+  if [ "$DRY_RUN" = 1 ]; then line INFO "private key" "not tried in a dry run (check tries it)"; return; fi
   if mac_locked; then line INFO "private key" "not tried: the Mac is locked"; return; fi
   dir=$(mktemp -d "${TMPDIR:-/tmp}/hmtf-probe.XXXXXX") || return 1
   cp /usr/bin/true "$dir/probe"
