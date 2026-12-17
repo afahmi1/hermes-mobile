@@ -3,12 +3,18 @@
 Offline: a fake `asc` on PATH answers with canned JSON, and the only key is a throwaway EC key made here.
 Run: python3 -m unittest Tests.test_testflight_ship (or discover with -p 'test_*.py').
 """
+import datetime
+import hashlib
+import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +53,42 @@ def bash(script, env=None, cwd=TOOL):
     full = dict(os.environ, **(env or {}))
     return subprocess.run(["/bin/bash", "-c", "set -euo pipefail; " + script], cwd=cwd, env=full,
                           capture_output=True, text=True, timeout=120)
+
+
+# The four targets' .entitlements as App/ has them. Fixed here so the tests do not follow the real repo.
+ENTITLEMENTS = {
+    "App/Resources/HermesMobile.entitlements": {
+        "keychain-access-groups": ["$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)", "$(AppIdentifierPrefix)$(HERMES_BUNDLE_ID).push"],
+        "aps-environment": "$(APS_ENVIRONMENT)", "com.apple.developer.usernotifications.time-sensitive": True,
+        "com.apple.security.application-groups": ["group.$(HERMES_BUNDLE_ID)"]},
+    "App/ShareExtension/ShareExtension.entitlements": {"com.apple.security.application-groups": ["group.$(HERMES_BUNDLE_ID)"]},
+    "App/NotificationService/NotificationService.entitlements": {"keychain-access-groups": ["$(AppIdentifierPrefix)$(HERMES_BUNDLE_ID).push"]},
+    "App/Widgets/Widgets.entitlements": {"com.apple.security.application-groups": ["group.$(HERMES_BUNDLE_ID)"]},
+}
+
+
+def make_repo(root, version="1.1.0", build=92, entitlements=None, origin=False):
+    """A small git repo shaped like this one (Base.xcconfig, the four .entitlements files) with origin/main on it.
+    origin=True gives it a real bare origin to fetch from and push tags to."""
+    repo = root / "repo"
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout
+    (repo / "App" / "Config").mkdir(parents=True)
+    (repo / "App" / "Config" / "Base.xcconfig").write_text(
+        "MARKETING_VERSION = %s\nCURRENT_PROJECT_VERSION = %d\nHERMES_BUNDLE_ID = com.example.hermesmobile\n" % (version, build))
+    for rel, ents in (entitlements or ENTITLEMENTS).items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        with (repo / rel).open("wb") as f:
+            plistlib.dump(ents, f)
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com"); git("config", "user.name", "t")
+    git("add", "-A"); git("commit", "-qm", "Add the app")
+    if origin:
+        bare = root / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        git("remote", "add", "origin", str(bare)); git("push", "-q", "origin", "main"); git("fetch", "-q", "origin")
+    else:
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+    return repo
 
 
 class Scratch(unittest.TestCase):
@@ -189,6 +231,9 @@ class KeyPathTests(Scratch):
         (bin_dir / "asc").chmod(0o755)
         self.log = self.tmp / "asc.log"
         self.env.update(PATH="%s:%s" % (bin_dir, os.environ["PATH"]), FAKE_ASC_LOG=str(self.log))
+        # origin/main at 1.1.0 (92), as the canned App Store Connect answers assume; not the real repo's main.
+        repo = make_repo(self.tmp)
+        self.env.update(HM_TESTFLIGHT_REPO=str(repo), REPO=str(repo))
         self.config_text = ("OWN_TEAM_ID=TEAM987654\nOWN_BUNDLE_ID=local.test.app\nOWN_KEY_ID=TESTKEY123\n"
                             "OWN_ISSUER_ID=00000000-1111-2222-3333-444444444444\nOWN_KEY_PATH=%s\n"
                             "OWN_TESTER_EMAIL=t@example.com\n" % self.key)
@@ -338,6 +383,412 @@ class SigningCheckTests(Scratch):
         out = self.verify()
         self.assertNotEqual(out.returncode, 0)
         self.assertRegex(out.stdout, r"MISS\s+Hermes.app\s+wrong: aps-environment profile-has-devices profile-get-task-allow")
+
+
+MLIBS = LIBS + "; . lib/key.sh; . lib/manual.sh; . lib/upload.sh; . lib/kit.sh"
+
+# Fakes for manual signing. None of them touches the real keychain, Xcode account or network.
+FAKE_SECURITY = r"""#!/bin/bash
+# Lists identities from a file and decodes profiles with openssl, so no keychain is involved (the real
+# `security cms -D` needs a default keychain, and HOME is a temp folder). Anything else is refused.
+printf '%s\n' "$*" >> "$FAKE_LOG.security"
+case "$1" in
+  find-identity) cat "$FAKE_IDENTITIES" ;;
+  cms) while [ $# -gt 0 ]; do if [ "$1" = -i ]; then in=$2; fi; shift; done
+    exec openssl cms -verify -noverify -inform DER -in "$in" 2>/dev/null ;;
+  *) echo "fake security: refused $1" >&2; exit 1 ;;
+esac
+"""
+FAKE_CODESIGN = r"""#!/bin/bash
+# Checks go to the real codesign. Signing (the key probe) answers as FAKE_CODESIGN says.
+case " $* " in *" --verify "*|*" -d "*) exec /usr/bin/codesign "$@" ;; esac
+printf '%s\n' "$*" >> "$FAKE_LOG.codesign"
+case "${FAKE_CODESIGN:-ok}" in
+  ok) exit 0 ;;
+  hang) exec sleep 30 ;; # what codesign does while a keychain prompt waits at the Mac
+  *) echo "$FAKE_CODESIGN" >&2; exit 1 ;;
+esac
+"""
+FAKE_CURL = r"""#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_LOG.curl"
+[ -n "${FAKE_STORE_VERSION:-}" ] || { echo "curl: (6) Could not resolve host: itunes.apple.com" >&2; exit 6; }
+printf '{"resultCount":1,"results":[{"bundleId":"local.test.app","version":"%s"}]}\n' "$FAKE_STORE_VERSION"
+"""
+FAKE_DEFAULTS = r"""#!/bin/bash
+if [ "$1 $2" = "export com.apple.dt.Xcode" ] && [ -f "$FAKE_XCODE_PREFS" ]; then exec cat "$FAKE_XCODE_PREFS"; fi
+exit 1
+"""
+FAKE_XCODEBUILD = r'''#!/usr/bin/env python3
+"""Fake xcodebuild: -version; archive makes four ad-hoc signed bundles shaped like the app; -exportArchive makes
+an IPA (destination export) or pretends to upload (destination upload). Every call is logged."""
+import datetime, os, plistlib, shutil, subprocess, sys, tempfile
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"] + ".xcodebuild", "a") as log:
+    log.write(" ".join(args) + "\n")
+opt = lambda name: args[args.index(name) + 1]
+keys = os.environ["FAKE_SIGNER_DIR"]
+PARTS = (("Hermes.app/PlugIns/PrometheusShare.appex", ".share"), ("Hermes.app/PlugIns/PrometheusNotification.appex",
+         ".notification"), ("Hermes.app/PlugIns/PrometheusWidgets.appex", ".widgets"), ("Hermes.app", ""))
+
+
+def sign(bundle, team, bid, suffix, aps="production"):
+    ents = {"com.apple.developer.team-identifier": team}
+    if suffix in ("", ".share", ".widgets"):
+        ents["com.apple.security.application-groups"] = ["group." + bid]
+    if suffix in ("", ".notification"):
+        ents["keychain-access-groups"] = ["%s.%s.push" % (team, bid)]
+    if suffix == "":
+        ents.update({"aps-environment": aps, "com.apple.developer.usernotifications.time-sensitive": True})
+    prof = {"TeamIdentifier": [team], "ExpirationDate": datetime.datetime(2099, 1, 1), "Entitlements": {"get-task-allow": False}}
+    with tempfile.TemporaryDirectory() as tmp:
+        e, p = os.path.join(tmp, "e.plist"), os.path.join(tmp, "p.plist")
+        with open(e, "wb") as f:
+            plistlib.dump(ents, f)
+        with open(p, "wb") as f:
+            plistlib.dump(prof, f)
+        subprocess.run(["openssl", "cms", "-sign", "-binary", "-nodetach", "-outform", "DER", "-in", p, "-signer", keys + "/s.pem",
+                        "-inkey", keys + "/s.key", "-out", bundle + "/embedded.mobileprovision"], check=True, capture_output=True)
+        subprocess.run(["/usr/bin/codesign", "--force", "-s", "-", "--entitlements", e, bundle], check=True, capture_output=True)
+
+
+if args == ["-version"]:
+    print("Xcode 27.0\nBuild version 27A1")
+elif "-exportArchive" in args:
+    with open(opt("-exportOptionsPlist"), "rb") as f:
+        options = plistlib.load(f)
+    os.makedirs(opt("-exportPath"), exist_ok=True)
+    if options["destination"] == "upload":
+        if os.environ.get("FAKE_UPLOAD_FAIL"):
+            print("error: ITMS-90189: Redundant Binary Upload")
+            sys.exit(70)
+        print("Progress 100%: Upload succeeded.\n** EXPORT SUCCEEDED **")
+        sys.exit(0)
+    with tempfile.TemporaryDirectory() as tmp:
+        app = os.path.join(tmp, "Payload", "Hermes.app")
+        shutil.copytree(os.path.join(opt("-archivePath"), "Products", "Applications", "Hermes.app"), app, symlinks=True)
+        if os.environ.get("FAKE_BAD_EXPORT"):  # signed for development push: the IPA check must stop it
+            with open(app + "/Info.plist", "rb") as f:
+                bid = plistlib.load(f)["CFBundleIdentifier"]
+            sign(app, options["teamID"], bid, "", aps="development")
+        subprocess.run(["zip", "-qry", os.path.join(opt("-exportPath"), "Hermes.ipa"), "Payload"], cwd=tmp, check=True)
+    print("** EXPORT SUCCEEDED **")
+elif args[-1:] == ["archive"]:
+    conf = {}
+    for name in ("Base.xcconfig", "Signing.xcconfig"):
+        with open(os.path.join(os.path.dirname(opt("-project")), "Config", name)) as f:
+            for line in f:
+                if "=" in line and not line.lstrip().startswith("//"):
+                    key, value = line.split("=", 1)
+                    conf[key.strip()] = value.strip()
+    for rel, suffix in PARTS:
+        bundle = os.path.join(opt("-archivePath"), "Products", "Applications", rel)
+        os.makedirs(bundle, exist_ok=True)
+        with open(bundle + "/Info.plist", "wb") as f:
+            plistlib.dump({"CFBundleIdentifier": conf["HERMES_BUNDLE_ID"] + suffix, "CFBundleExecutable": "bin",
+                           "CFBundleVersion": conf["CURRENT_PROJECT_VERSION"], "CFBundleShortVersionString": conf["MARKETING_VERSION"]}, f)
+        shutil.copy("/usr/bin/true", bundle + "/bin")
+        sign(bundle, conf["DEVELOPMENT_TEAM"], conf["HERMES_BUNDLE_ID"], suffix)
+    print("** ARCHIVE SUCCEEDED **")
+else:
+    sys.exit(64)
+'''
+NAMES = {"": "Test App Profile", ".share": "Test Share Profile", ".notification": "Test Notification Profile",
+         ".widgets": "Test Widgets Profile"}
+
+
+class ManualFixture(Scratch):
+    """Manual signing against fakes: real CMS-wrapped App Store profiles made here for a throwaway distribution
+    certificate, and fake security, codesign, xcodebuild, curl and defaults on PATH. HOME is a temp folder."""
+    TEAM, ID = "TEAM987654", "local.test.app"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keys = Path(tempfile.mkdtemp(prefix="hmtf-keys-"))
+        # Fixed command strings, no outside input: shell=True only spares quoting here.
+        run = lambda cmd: subprocess.run(cmd, shell=True, check=True, capture_output=True, cwd=cls.keys)
+        # RSA: macOS `security cms` rejects LibreSSL's explicit-parameter EC certificates ("invalid key").
+        run("openssl req -x509 -newkey rsa:2048 -nodes -keyout s.key -out s.pem -days 1 -subj /CN=throwaway")
+        for name in ("dist", "other"):
+            run("openssl req -x509 -newkey rsa:2048 -nodes -keyout %s.key -out %s.pem -days 400 -subj /CN=Distribution" % (name, name))
+            run("openssl x509 -in %s.pem -outform der -out %s.der" % (name, name))
+        cls.der = {n: (cls.keys / (n + ".der")).read_bytes() for n in ("dist", "other")}
+        cls.sha = {n: hashlib.sha1(d).hexdigest().upper() for n, d in cls.der.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.keys, ignore_errors=True)
+
+    def setUp(self):
+        super().setUp()
+        self.home, self.pp, self.bin = self.tmp / "home", self.tmp / "profiles", self.tmp / "bin"
+        for folder in (self.home, self.pp, self.bin):
+            folder.mkdir()
+        for name, text in (("security", FAKE_SECURITY), ("codesign", FAKE_CODESIGN), ("curl", FAKE_CURL), ("defaults", FAKE_DEFAULTS),
+                           ("xcodebuild", FAKE_XCODEBUILD), ("ioreg", "#!/bin/bash\nexit 0\n"), ("caffeinate", "#!/bin/bash\nexit 0\n")):
+            (self.bin / name).write_text(text)
+            (self.bin / name).chmod(0o755)
+        self.ids = self.tmp / "identities.txt"
+        self.good_ids = '  1) %s "Apple Distribution: TEST (TEAM987654)"\n     1 valid identities found\n' % self.sha["dist"]
+        self.ids.write_text(self.good_ids)
+        prefs = self.tmp / "xcode.plist"
+        with prefs.open("wb") as f:
+            plistlib.dump({"DVTDeveloperAccountManagerAppleIDLists": {"IDE.Identifiers.Prod": [{"identifier": "0F0F0F0F-1111"}]}}, f)
+        self.repo = make_repo(self.tmp, version="1.1.1", build=93, origin=True)
+        self.env.update(PATH="%s:%s" % (self.bin, os.environ["PATH"]), HOME=str(self.home), FAKE_LOG=str(self.tmp / "fake"),
+                        FAKE_IDENTITIES=str(self.ids), FAKE_XCODE_PREFS=str(prefs), FAKE_SIGNER_DIR=str(self.keys),
+                        FAKE_STORE_VERSION="1.1.0", HM_TESTFLIGHT_PROFILES_DIR=str(self.pp), HM_TESTFLIGHT_PROBE_SECS="3",
+                        HM_TESTFLIGHT_ARCHIVES_DIR=str(self.tmp / "archives"), HM_TESTFLIGHT_REPO=str(self.repo), REPO=str(self.repo))
+        self.write_config("ZAYD_TEAM_ID=%s\nZAYD_BUNDLE_ID=%s\nZAYD_SIGNING=manual\nZAYD_CERT_SHA1=%s\n" % (self.TEAM, self.ID, self.sha["dist"])
+                          + "".join("ZAYD_PROFILE_%s=%s\n" % ((s[1:] or "app").upper(), n) for s, n in NAMES.items()))
+        self.files = {}
+        for suffix in NAMES:
+            self.profile(suffix)
+
+    def profile(self, suffix, cert="dist", expires=None, devices=False, drop=(), folder=None, name=None):
+        """An App Store profile for one bundle, CMS-wrapped like Apple's and filed by UUID. In the installed folder
+        it replaces the bundle's earlier one."""
+        t, b = self.TEAM, self.ID
+        ents = {"application-identifier": "%s.%s%s" % (t, b, suffix), "get-task-allow": devices,
+                "com.apple.developer.team-identifier": t, "keychain-access-groups": ["%s.*" % t, "com.apple.token"]}
+        if suffix in ("", ".share", ".widgets"):
+            ents["com.apple.security.application-groups"] = ["group." + b]
+        if suffix == "":
+            ents.update({"aps-environment": "production", "com.apple.developer.usernotifications.time-sensitive": True})
+        for key in drop:
+            ents.pop(key)
+        prof = {"Name": name or NAMES[suffix], "UUID": str(uuid.uuid4()).upper(), "TeamIdentifier": [t], "Entitlements": ents,
+                "ExpirationDate": expires or datetime.datetime(2099, 1, 1), "DeveloperCertificates": [self.der[cert]]}
+        if devices:
+            prof["ProvisionedDevices"] = ["00008110-000000000000001E"]
+        plain, path = self.tmp / "p.plist", (folder or self.pp) / ("%s.mobileprovision" % prof["UUID"])
+        with plain.open("wb") as f:
+            plistlib.dump(prof, f)
+        subprocess.run(["openssl", "cms", "-sign", "-binary", "-nodetach", "-outform", "DER", "-in", str(plain), "-signer",
+                        str(self.keys / "s.pem"), "-inkey", str(self.keys / "s.key"), "-out", str(path)], check=True, capture_output=True)
+        if folder is None:
+            if suffix in self.files:
+                self.files[suffix].unlink()
+            self.files[suffix] = path
+        return path
+
+    def ship(self, *args, **env):
+        return subprocess.run([str(TOOL / "ship.sh"), *args], env={**os.environ, **self.env, **env},
+                              capture_output=True, text=True, timeout=180)
+
+    def fake_log(self, tool):
+        path = Path("%s.%s" % (self.tmp / "fake", tool))
+        return path.read_text() if path.exists() else ""
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True).stdout
+
+
+class ManualCheckTests(ManualFixture):
+    """`check` with SIGNING=manual: one line per item, exit 1 on any MISS, the keychain only read."""
+
+    def test_check_passes_on_a_good_kit_and_only_reads_the_keychain(self):
+        out = self.ship("check")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        for pattern in (r"OK\s+signing\s+manual", r"OK\s+certificate\s+Apple Distribution: TEST \(TEAM987654\), %s" % self.sha["dist"][:10],
+                        r"OK\s+targets\s+app, share, notification, widgets", r"OK\s+profile app\s+'Test App Profile' \(\w{8}\), App Store",
+                        r"OK\s+entitlements app\s+grants every entitlement the target asks for \(4\)", r"OK\s+profile widgets",
+                        r"OK\s+entitlements notification", r"OK\s+private key\s+signs without a prompt",
+                        r"OK\s+Xcode account\s+1 Apple ID signed in \(not shown\)", r"OK\s+store version\s+1.1.0 is live; 1.1.1 is higher",
+                        r"INFO\s+next build\s+94 or higher"):
+            self.assertRegex(out.stdout, pattern)
+        for line in ("API key ID", "issuer ID", "API key file", "tester group", "BLOCK"):
+            self.assertNotIn(line, out.stdout)
+        self.assertNotIn("0F0F0F0F", out.stdout + out.stderr)  # the Xcode account is never printed
+        calls = self.fake_log("security").splitlines()
+        self.assertTrue(calls and all(c.startswith(("find-identity", "cms -D")) for c in calls), calls)
+        self.assertEqual(len(self.fake_log("codesign").splitlines()), 1)  # one throwaway probe
+
+    def test_check_fails_on_an_expired_profile_and_warns_before_expiry(self):
+        soon = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(days=10)
+        self.profile(".widgets", expires=soon)
+        out = self.ship("check")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertRegex(out.stdout, r"WARN\s+profile widgets\s+'Test Widgets Profile' expires %s \(in (9|10) days\): "
+                                     r"Zayd must issue new profiles" % soon.strftime("%Y-%m-%d"))
+        self.profile(".share", expires=datetime.datetime(2020, 1, 1))
+        out = self.ship("check")
+        self.assertEqual(out.returncode, 1)
+        self.assertRegex(out.stdout, r"MISS\s+profile share\s+'Test Share Profile': expired 2020-01-01. Ask Zayd for new profiles")
+
+    def test_check_fails_when_a_profile_lacks_an_entitlement(self):
+        widgets = self.repo / "App" / "Widgets" / "Widgets.entitlements"
+        with widgets.open("wb") as f:  # a new capability lands in the repo
+            plistlib.dump(dict(ENTITLEMENTS["App/Widgets/Widgets.entitlements"], **{"com.apple.developer.icloud-services": ["CloudKit"]}), f)
+        self.git("commit", "-qam", "Sync widgets through iCloud")
+        self.profile("", drop=("aps-environment",))
+        out = self.ship("check", "--ref", "main")
+        self.assertEqual(out.returncode, 1)
+        self.assertRegex(out.stdout, r"MISS\s+entitlements widgets\s+the profile does not grant com.apple.developer.icloud-services: "
+                                     r"ask Zayd for new profiles")
+        self.assertRegex(out.stdout, r"MISS\s+entitlements app\s+the profile does not grant aps-environment")
+        self.assertRegex(out.stdout, r"OK\s+entitlements share")
+
+    def test_check_fails_on_a_profile_for_another_certificate(self):
+        self.profile(".notification", cert="other")
+        out = self.ship("check")
+        self.assertEqual(out.returncode, 1)
+        self.assertRegex(out.stdout, r"MISS\s+profile notification\s+'Test Notification Profile': made for another certificate, "
+                                     r"not %s" % self.sha["dist"][:10])
+
+    def test_check_fails_when_the_key_waits_on_a_prompt(self):
+        started = time.monotonic()
+        out = self.ship("check", FAKE_CODESIGN="hang")
+        self.assertLess(time.monotonic() - started, 25)
+        self.assertEqual(out.returncode, 1)
+        self.assertRegex(out.stdout, r"MISS\s+private key\s+codesign waited 3s: macOS is asking at the Mac to use the key. "
+                                     r"At the Mac, type the login password .*click Always Allow")
+
+    def test_check_names_what_is_not_installed(self):
+        self.files[""].unlink()
+        self.ids.write_text("     0 valid identities found\n")
+        out = self.ship("check")
+        self.assertEqual(out.returncode, 1)
+        self.assertRegex(out.stdout, r"MISS\s+profile app\s+'Test App Profile' is not installed: hm-testflight kit-add")
+        self.assertRegex(out.stdout, r"MISS\s+certificate\s+%s is not in the login keychain" % self.sha["dist"][:10])
+        self.assertRegex(out.stdout, r"OK\s+profile share")
+
+
+class VersionGuardTests(ManualFixture):
+    def guard(self, live, version, mode="ship"):
+        return bash(MLIBS + "; cfg_load; profile_load zayd; store_guard %s %s" % (version, mode), dict(self.env, FAKE_STORE_VERSION=live))
+
+    def test_guard_stops_at_an_equal_or_lower_live_version(self):
+        out = self.guard("1.1.1", "1.1.1")
+        self.assertEqual(out.returncode, 1)
+        self.assertRegex(out.stdout, r"MISS\s+store version\s+1.1.1 is live and Apple refuses 1.1.1: pass --marketing-version 1.1.2")
+        out = self.guard("1.2.0", "1.1.1")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("--marketing-version 1.2.1", out.stdout)
+        out = self.guard("1.1.0", "1.1.1")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertRegex(out.stdout, r"OK\s+store version\s+1.1.0 is live; 1.1.1 is higher")
+        out = self.guard("", "1.1.1")  # the lookup fails: warn and go on
+        self.assertEqual(out.returncode, 0)
+        self.assertRegex(out.stdout, r"WARN\s+store version\s+App Store lookup failed; going on")
+        out = self.guard("1.1.1", "1.1.1", "check")
+        self.assertEqual(out.returncode, 0)
+        self.assertRegex(out.stdout, r"WARN\s+store version\s+1.1.1 is live; ship stops on 1.1.1")
+        self.assertIn("itunes.apple.com/lookup?bundleId=local.test.app", self.fake_log("curl"))
+
+    def test_ship_stops_before_the_archive_while_the_version_is_live(self):
+        out = self.ship("ship", "--dry-run", FAKE_STORE_VERSION="1.1.1")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("-> build 94", out.stdout)
+        self.assertRegex(out.stdout, r"MISS\s+store version\s+1.1.1 is live")
+        self.assertNotIn("5. Archive", out.stdout)
+        self.assertIn("stopped before the archive", out.stderr)
+        out = self.ship("ship", "--dry-run", "--marketing-version", "1.1.2", FAKE_STORE_VERSION="1.1.1")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("MARKETING_VERSION = 1.1.2", out.stdout)
+
+
+class ManualShipTests(ManualFixture):
+    def test_dry_run_prints_manual_signing_two_exports_and_no_key_flags(self):
+        out = self.ship("ship", "--dry-run")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("-> build 94", out.stdout)
+        archive = [l for l in out.stdout.splitlines() if "xcodebuild -project" in l]
+        self.assertEqual(len(archive), 1, out.stdout)
+        for setting in ("CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=Apple\\ Distribution", "DEVELOPMENT_TEAM=TEAM987654",
+                        "PROFILE_local_test_app=Test\\ App\\ Profile", "PROFILE_local_test_app_widgets=Test\\ Widgets\\ Profile",
+                        "PROVISIONING_PROFILE_SPECIFIER=\\$\\(PROFILE_\\$\\(PRODUCT_BUNDLE_IDENTIFIER:c99extidentifier\\)\\)"):
+            self.assertIn(setting, archive[0])
+        self.assertEqual(out.stdout.count("xcodebuild -exportArchive"), 2)
+        self.assertIn("ExportOptions-export.plist: app-store-connect, destination export, manual signing", out.stdout)
+        self.assertIn("ExportOptions-upload.plist: the same, destination upload", out.stdout)
+        self.assertIn("push --quiet origin refs/tags/build-94", out.stdout)
+        for flag in ("-allowProvisioningUpdates", "-authenticationKey", "$ asc "):
+            self.assertNotIn(flag, out.stdout)
+        self.assertEqual(self.fake_log("xcodebuild"), "")
+        self.assertFalse((self.cfg / "state.json").exists())
+        self.assertFalse((self.tmp / "work").exists())
+        self.assertEqual(self.git("tag", "-l"), "")
+
+    def test_failed_ipa_check_uploads_nothing(self):
+        out = self.ship("ship", FAKE_BAD_EXPORT="1")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("IPA check failed; nothing was uploaded", out.stderr)
+        self.assertRegex(out.stdout, r"MISS\s+Hermes.app\s+wrong: aps-environment")
+        calls = self.fake_log("xcodebuild")
+        self.assertIn("ExportOptions-export.plist", calls)
+        self.assertNotIn("ExportOptions-upload.plist", calls)
+        self.assertFalse((self.cfg / "state.json").exists())
+        self.assertEqual(self.git("ls-remote", "--tags", "origin"), "")
+
+    def test_no_upload_stops_after_the_signed_ipa_check(self):
+        out = self.ship("ship", "--no-upload")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("Stopped after the IPA check (--no-upload). Nothing was uploaded.", out.stdout)
+        self.assertEqual(len(re.findall(r"OK\s+PrometheusWidgets.appex\s+local.test.app.widgets 1.1.1 \(94\)", out.stdout)), 2)
+        self.assertEqual(len(self.fake_log("xcodebuild").splitlines()), 2)  # archive and export only
+        self.assertEqual(len(list((self.tmp / "work").rglob("Hermes.ipa"))), 1)
+        self.assertFalse((self.cfg / "state.json").exists())
+
+    def test_upload_records_the_ship_tags_it_and_keeps_the_archive(self):
+        out = self.ship("ship")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        calls = self.fake_log("xcodebuild").splitlines()
+        self.assertEqual(len(calls), 3, calls)  # archive, export, upload
+        self.assertIn("CODE_SIGN_STYLE=Manual", calls[0])
+        self.assertIn("ExportOptions-export.plist", calls[1])
+        self.assertIn("ExportOptions-upload.plist", calls[2])
+        self.assertFalse([c for c in calls if "-authenticationKey" in c or "-allowProvisioningUpdates" in c])
+        with next((self.tmp / "work").rglob("ExportOptions-upload.plist")).open("rb") as f:
+            options = plistlib.load(f)
+        self.assertEqual((options["destination"], options["signingStyle"], options["signingCertificate"]), ("upload", "manual", self.sha["dist"]))
+        self.assertEqual(options["provisioningProfiles"], {self.ID + s: n for s, n in NAMES.items()})
+        state = json.loads((self.cfg / "state.json").read_text())
+        self.assertEqual((state["zayd"]["build"], state["zayd"]["version"]), (94, "1.1.1"))
+        self.assertIn("refs/tags/build-94", self.git("ls-remote", "--tags", "origin"))
+        self.assertEqual(self.git("cat-file", "-t", "build-94").strip(), "tag")  # annotated
+        kept = list((self.tmp / "archives").glob("*/zayd-94-*.xcarchive"))
+        self.assertEqual([k.parent.name for k in kept], [datetime.date.today().isoformat()])
+        self.assertFalse(list((self.tmp / "work").rglob("*.xcarchive")))
+        self.assertIn("Not done: without an API key this cannot watch processing, add the build to a tester group", out.stdout)
+        self.assertIn("App Store Connect > Apps > Prometheus > TestFlight", out.stdout)
+
+    def test_an_existing_tag_is_left_alone(self):
+        self.git("tag", "-a", "build-77", "-m", "earlier", "HEAD")
+        out = bash(MLIBS + "; cfg_load; profile_load zayd; BUILD=77; VERSION=1.1.1; SHA=$(git -C \"$REPO\" rev-parse HEAD); tag_build",
+                   self.env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("tag build-77 exists already", out.stdout)
+        self.assertEqual(self.git("ls-remote", "--tags", "origin"), "")
+
+
+class KitAddTests(ManualFixture):
+    def test_kit_add_installs_profiles_records_them_and_prints_the_import(self):
+        kit = self.tmp / "kit"
+        kit.mkdir()
+        for path in self.files.values():
+            path.unlink()
+        for suffix in NAMES:
+            self.profile(suffix, folder=kit)
+        self.profile(".share", folder=kit, devices=True, name="Dev Share")  # a development profile: skipped
+        (kit / "Kit.p12").write_bytes(os.urandom(64))  # stands in for the .p12, which kit-add never opens
+        self.write_config("ZAYD_TEAM_ID=%s\nZAYD_BUNDLE_ID=%s\n" % (self.TEAM, self.ID))
+        self.ids.write_text("     0 valid identities found\n")
+        out = self.ship("kit-add", str(kit))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(len(list(self.pp.glob("*.mobileprovision"))), 4)
+        self.assertRegex(out.stdout, r"skipped \S+: lists devices")
+        config = (self.cfg / "config.env").read_text()
+        for line in ["ZAYD_SIGNING=manual", "ZAYD_CERT_SHA1=" + self.sha["dist"]] + [
+                "ZAYD_PROFILE_%s=%s" % ((s[1:] or "app").upper(), n) for s, n in NAMES.items()]:
+            self.assertIn(line + "\n", config)
+        self.assertEqual((self.cfg / "config.env").stat().st_mode & 0o777, 0o600)
+        self.assertIn("security import '%s' -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign" % (kit / "Kit.p12"), out.stdout)
+        self.assertNotIn(" -P ", out.stdout)
+        self.assertFalse([c for c in self.fake_log("security").splitlines() if not c.startswith(("find-identity", "cms -D"))])
+        self.assertEqual(list(self.tmp.rglob("*.p12")), [kit / "Kit.p12"])
+        self.ids.write_text(self.good_ids)  # after the owner imports it
+        out = self.ship("check")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
 
 if __name__ == "__main__":

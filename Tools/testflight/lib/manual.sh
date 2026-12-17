@@ -64,7 +64,7 @@ cert_expiry() {
     pp_decode "${found%%$'\t'*}" "$tmp" || { rm -f "$tmp"; continue; }
     while IFS=$'\t' read -r sha b64; do
       [ "$sha" = "$P_CERT_SHA1" ] || continue
-      end=$(printf '%s' "$b64" | base64 -D | openssl x509 -inform der -noout -enddate 2>/dev/null | sed 's/^notAfter=//')
+      end=$(printf '%s' "$b64" | base64 -D | openssl x509 -inform der -noout -enddate 2>/dev/null | sed 's/^notAfter=//' || true)
       rm -f "$tmp"
       date -j -u -f '%b %d %T %Y %Z' "$end" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null
       return
@@ -82,7 +82,7 @@ identity_check() {
     '') line MISS certificate "set ${P_PREFIX}_CERT_SHA1 (kit-add records it; security find-identity -v -p codesigning lists it)"; return ;;
     *[!0-9A-F]*) line MISS certificate "${P_PREFIX}_CERT_SHA1 must be the certificate's SHA-1 (40 hex digits)"; return ;;
   esac
-  found=$(security find-identity -v -p codesigning 2>/dev/null | grep -F "$P_CERT_SHA1" | sed -n 's/^[^"]*"\(.*\)".*/\1/p' | head -1)
+  found=$(security find-identity -v -p codesigning 2>/dev/null | grep -F "$P_CERT_SHA1" | sed -n 's/^[^"]*"\(.*\)".*/\1/p' | head -1 || true)
   if [ -z "$found" ]; then
     if security find-identity -p codesigning 2>/dev/null | grep -q -F "$P_CERT_SHA1"; then
       line MISS certificate "${P_CERT_SHA1:0:10} is in the keychain but not valid (expired or revoked): ask Zayd for a new certificate"
@@ -106,7 +106,7 @@ targets_check() {
     for entry in $HMTF_ENTITLEMENTS; do [ "${entry#*:}" = "$f" ] && known=1; done
     [ "$known" = 1 ] || extra="$extra $f"
   done <<EOF
-$(git -C "$REPO" ls-tree -r --name-only "$1" -- App 2>/dev/null | grep '\.entitlements$')
+$(git -C "$REPO" ls-tree -r --name-only "$1" -- App 2>/dev/null | grep '\.entitlements$' || true)
 EOF
   if [ -n "$extra" ]; then line MISS targets "unknown target entitlements:$extra. Ask Zayd for new profiles, then add the target to Tools/testflight"
   else line OK targets "app, share, notification, widgets: one profile each"; fi
@@ -161,8 +161,8 @@ pp_check() {
   fi
   copies=${found#*$'\t'}; tmp=$(hm_tmp) || return 1
   pp_decode "${found%%$'\t'*}" "$tmp" || { line MISS "profile $part" "'$name': cannot decode ${found%%$'\t'*}"; rm -f "$tmp"; return; }
-  team=$(pb "$tmp" TeamIdentifier:0); appid=$(pb "$tmp" Entitlements:application-identifier)
-  exp=$(plutil -extract ExpirationDate raw -o - "$tmp" 2>/dev/null || true); uuid=$(pb "$tmp" UUID)
+  team=$(pb "$tmp" TeamIdentifier:0 || true); appid=$(pb "$tmp" Entitlements:application-identifier || true)
+  exp=$(plutil -extract ExpirationDate raw -o - "$tmp" 2>/dev/null || true); uuid=$(pb "$tmp" UUID || true)
   [ "$team" = "$P_TEAM_ID" ] || bad="$bad; team $team, not $P_TEAM_ID"
   [ "$appid" = "$P_TEAM_ID.$id" ] || bad="$bad; made for $appid, not $P_TEAM_ID.$id"
   if pb "$tmp" ProvisionedDevices >/dev/null || [ "$(pb "$tmp" ProvisionsAllDevices)" = true ]; then

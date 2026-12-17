@@ -14,8 +14,8 @@ cmd_kit_add() {
   for f in "$dir"/*.mobileprovision; do
     [ -f "$f" ] || continue
     if ! pp_decode "$f" "$tmp"; then say "  skipped $(basename "$f"): not a provisioning profile"; continue; fi
-    name=$(pb "$tmp" Name); uuid=$(pb "$tmp" UUID); team=$(pb "$tmp" TeamIdentifier:0)
-    appid=$(pb "$tmp" Entitlements:application-identifier); id=${appid#*.}; skip=""
+    name=$(pb "$tmp" Name || true); uuid=$(pb "$tmp" UUID || true); team=$(pb "$tmp" TeamIdentifier:0 || true)
+    appid=$(pb "$tmp" Entitlements:application-identifier || true); id=${appid#*.}; skip=""
     exp=$(plutil -extract ExpirationDate raw -o - "$tmp" 2>/dev/null || true)
     case "$id" in "$P_BUNDLE_ID") suffix="" ;; "$P_BUNDLE_ID".*) suffix=.${id#"$P_BUNDLE_ID".} ;; *) suffix=.none ;; esac
     case "$suffix" in ''|.share|.notification|.widgets) ;; *) skip="for $id, not one of the four bundles" ;; esac
@@ -47,7 +47,7 @@ cmd_kit_add() {
   else sha=""; say "The profiles do not share exactly one certificate: set ${P_PREFIX}_CERT_SHA1 by hand."; fi
   cfg_write "${P_PREFIX}_SIGNING" manual
   say "Recorded in $HMTF_CONFIG: ${P_PREFIX}_SIGNING=manual, the profile names${sha:+, ${P_PREFIX}_CERT_SHA1=$sha}."
-  for f in "$dir"/*.p12; do [ -f "$f" ] && p12=$f && break; done
+  for f in "$dir"/*.p12; do if [ -f "$f" ]; then p12=$f; break; fi; done
   if [ -n "$sha" ] && security find-identity -v -p codesigning 2>/dev/null | grep -q -F "$sha"; then
     say "The certificate is in your keychain already. Next: hm-testflight check --profile $PROFILE"
     return 0
