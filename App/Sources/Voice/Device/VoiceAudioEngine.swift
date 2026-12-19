@@ -1,0 +1,263 @@
+#if os(iOS)
+import AVFoundation
+#if canImport(ZoneCoreVoice)
+import ZoneCoreVoice
+#endif
+
+/// The device audio for voice mode: one `AVAudioEngine` for capture and playback with voice processing on,
+/// so the echo canceller hears what the phone plays and keeps it out of the microphone. Adapted from Zone's
+/// `AudioCaptureEngine` (tap, 16 kHz conversion, interruption and route-change handling, the stall watch with
+/// `InterruptionPolicy.inputStallThreshold`), plus a player for the bridge's 24 kHz s16le replies.
+///
+/// Not tested on a device yet: echo cancellation quality, Bluetooth routes and lock-screen behavior
+/// (docs/voice/app.md, "Not tested on a device").
+@MainActor
+final class VoiceAudioEngine: VoiceAudio {
+    nonisolated static let captureFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
+                                                         channels: 1, interleaved: false)!
+    private static let playbackFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000,
+                                                      channels: 1, interleaved: false)!
+
+    var onSamples: (@Sendable ([Float]) -> Void)? {
+        didSet { capture.sink = onSamples }
+    }
+    var onEvent: ((VoiceAudioEvent) -> Void)?
+    private(set) var isRunning = false
+    var isMuted = false { didSet { player.volume = isMuted ? 0 : 1 } }
+
+    private var engine = AVAudioEngine()
+    private var player = AVAudioPlayerNode()
+    private let capture = VoiceCaptureTap(target: VoiceAudioEngine.captureFormat)
+    private var ledger = VoicePlaybackLedger(sampleRate: 24_000)
+    private var decoder = VoicePCMDecoder()
+    private var route: VoiceAudioRoute = .automatic
+    private var tapInstalled = false
+    private var observers: [NSObjectProtocol] = []
+    private var stallWatch: Task<Void, Never>?
+
+    init() {}
+
+    /// Asks for the microphone once; false when he said no before (Settings > Privacy > Microphone).
+    static func requestMicrophone() async -> Bool {
+        await AVAudioApplication.requestRecordPermission()
+    }
+
+    func start(route: VoiceAudioRoute) throws {
+        self.route = route
+        try Self.configureSession(route)
+        if !engine.attachedNodes.contains(player) {
+            engine.attach(player)
+            // Voice processing links input and output: the canceller's reference is what this engine plays.
+            try engine.inputNode.setVoiceProcessingEnabled(true)
+            engine.connect(player, to: engine.mainMixerNode, format: Self.playbackFormat)
+        }
+        try installTap()
+        engine.prepare()
+        try engine.start()
+        player.play()
+        isRunning = true
+        if observers.isEmpty { observe() }
+        startStallWatch()
+    }
+
+    func stop() {
+        stallWatch?.cancel()
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        player.stop()
+        if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
+        engine.stop()
+        ledger.clear()
+        decoder.reset()
+        isRunning = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    func beginUtterance(_ id: String) {
+        ledger.begin(id)
+        decoder.reset()
+    }
+
+    func enqueue(pcm: Data) {
+        let samples = decoder.decode(pcm)
+        guard isRunning, !samples.isEmpty,
+              let buffer = AVAudioPCMBuffer(pcmFormat: Self.playbackFormat, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channel = buffer.floatChannelData else { return }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { channel[0].update(from: $0.baseAddress!, count: samples.count) }
+        ledger.append(frames: samples.count, nowFrame: nowFrame ?? ledger.queueEnd)
+        player.scheduleBuffer(buffer)
+    }
+
+    func dropQueued() {
+        // Stopping the player node drops every scheduled buffer at once and restarts its timeline.
+        player.stop()
+        ledger.clear()
+        decoder.reset()
+        if isRunning { player.play() }
+    }
+
+    var position: VoicePlaybackPosition? {
+        guard let now = nowFrame else { return nil }
+        return ledger.position(at: now)
+    }
+
+    /// Frames the player has rendered since it last started; nil while it is not running.
+    private var nowFrame: Int? {
+        guard isRunning, let render = player.lastRenderTime,
+              let time = player.playerTime(forNodeTime: render) else { return nil }
+        return Int(time.sampleTime)
+    }
+
+    // MARK: session and tap
+
+    private static func configureSession(_ route: VoiceAudioRoute) throws {
+        let session = AVAudioSession.sharedInstance()
+        // .voiceChat turns on the system's echo cancellation and gain control for this session; HFP lets a
+        // Bluetooth headset be both microphone and speaker. No .mixWithOthers: voice mode owns the audio.
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try? session.setPreferredIOBufferDuration(0.02)
+        try session.setActive(true)
+        try session.overrideOutputAudioPort(route == .speaker ? .speaker : .none)
+    }
+
+    private func installTap() throws {
+        let input = engine.inputNode
+        if tapInstalled { input.removeTap(onBus: 0); tapInstalled = false }
+        let format = input.outputFormat(forBus: 0)
+        // Mid-switch (AirPods connecting) the input can report 0 Hz; a tap with that format raises.
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceAudioError.inputNotReady }
+        capture.reset()
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [capture] buffer, _ in capture.process(buffer) }
+        tapInstalled = true
+    }
+
+    // MARK: interruptions and route changes (Zone's AudioCaptureEngine, adapted)
+
+    private func observe() {
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] note in
+            let info = note.userInfo ?? [:]
+            let type = (info[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            let options = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            MainActor.assumeIsolated { self?.handleInterruption(type, shouldResume: options.contains(.shouldResume)) }
+        })
+        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleConfigurationChange(attempt: 0) }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleMediaReset() }
+        })
+    }
+
+    private func handleInterruption(_ type: AVAudioSession.InterruptionType?, shouldResume: Bool) {
+        switch type {
+        case .began:
+            stallWatch?.cancel()
+            isRunning = false
+            ledger.clear()
+            onEvent?(.interruptionBegan)
+        case .ended:
+            onEvent?(.interruptionEnded(shouldResume: shouldResume))
+        default:
+            break
+        }
+    }
+
+    /// A route or format change stops the engine: reinstall the tap for the new format and start again.
+    private func handleConfigurationChange(attempt: Int) {
+        guard isRunning || attempt > 0, !engine.isRunning else { return }
+        ledger.clear()
+        do {
+            try installTap()
+            try engine.start()
+            player.play()
+            isRunning = true
+            onEvent?(.routeChanged)
+        } catch VoiceAudioError.inputNotReady where attempt < 5 {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                self?.handleConfigurationChange(attempt: attempt + 1)
+            }
+        } catch {
+            isRunning = false
+            onEvent?(.failed("The microphone stopped after a route change: \(error.localizedDescription)"))
+        }
+    }
+
+    /// After a media services reset every engine object is invalid: build new ones and start again.
+    private func handleMediaReset() {
+        stop()
+        engine = AVAudioEngine()
+        player = AVAudioPlayerNode()
+        do { try start(route: route); onEvent?(.routeChanged) }
+        catch { onEvent?(.failed("Audio restarted and the microphone did not come back: \(error.localizedDescription)")) }
+    }
+
+    /// The tap delivers a buffer every ~43 ms. Buffers that stop with no notification mean the input stalled:
+    /// restart once, then report it.
+    private func startStallWatch() {
+        stallWatch?.cancel()
+        stallWatch = Task { @MainActor [weak self] in
+            var restarted = false
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled, self.isRunning else { return }
+                guard InterruptionPolicy.inputStalled(lastBufferAge: self.capture.lastBufferAge) else { restarted = false; continue }
+                if restarted {
+                    self.isRunning = false
+                    self.onEvent?(.failed("The microphone stopped delivering audio."))
+                    return
+                }
+                restarted = true
+                self.engine.stop()
+                self.handleConfigurationChange(attempt: 1)
+            }
+        }
+    }
+}
+
+enum VoiceAudioError: Error { case inputNotReady }
+
+/// The microphone tap's side, on the audio thread: converts each buffer to 16 kHz mono and hands it on.
+/// The converter is rebuilt when the hardware format changes (Zone's `converterMatching`).
+final class VoiceCaptureTap: @unchecked Sendable {
+    private let lock = NSLock()
+    private let target: AVAudioFormat
+    private var converter: AVAudioConverter?
+    private var lastBuffer = ProcessInfo.processInfo.systemUptime
+    var sink: (@Sendable ([Float]) -> Void)? {
+        get { lock.withLock { storedSink } }
+        set { lock.withLock { storedSink = newValue } }
+    }
+    private var storedSink: (@Sendable ([Float]) -> Void)?
+
+    init(target: AVAudioFormat) { self.target = target }
+
+    var lastBufferAge: TimeInterval { ProcessInfo.processInfo.systemUptime - lock.withLock { lastBuffer } }
+
+    func reset() { lock.withLock { converter = nil; lastBuffer = ProcessInfo.processInfo.systemUptime } }
+
+    func process(_ buffer: AVAudioPCMBuffer) {
+        let (converter, sink) = lock.withLock { () -> (AVAudioConverter?, (@Sendable ([Float]) -> Void)?) in
+            lastBuffer = ProcessInfo.processInfo.systemUptime
+            if converter?.inputFormat != buffer.format { converter = AVAudioConverter(from: buffer.format, to: target) }
+            return (converter, storedSink)
+        }
+        guard let converter, let sink else { return }
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * target.sampleRate / buffer.format.sampleRate) + 16
+        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+        var consumed = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, outStatus in
+            if consumed { outStatus.pointee = .noDataNow; return nil }
+            consumed = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, error == nil, let channel = output.floatChannelData, output.frameLength > 0 else { return }
+        sink(Array(UnsafeBufferPointer(start: channel[0], count: Int(output.frameLength))))
+    }
+}
+#endif

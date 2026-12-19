@@ -1,0 +1,126 @@
+import Foundation
+
+/// What happened to the audio session underneath voice mode.
+enum VoiceAudioEvent: Equatable, Sendable {
+    /// iOS took the microphone and speaker (a call, an alarm, Siri). The engine is stopped.
+    case interruptionBegan
+    /// The interruption is over. `shouldResume` is iOS's hint that the app may take audio back.
+    case interruptionEnded(shouldResume: Bool)
+    /// Headphones came or went, Bluetooth connected, or the engine's format changed. The engine restarted itself.
+    case routeChanged
+    /// The engine could not start again after a route change or reset.
+    case failed(String)
+}
+
+/// Which way the audio goes. Both keep capture and playback in one voice-processed engine.
+enum VoiceAudioRoute: Equatable, Sendable {
+    /// A Bluetooth headset (HFP) when one is connected, otherwise the loudspeaker, never the earpiece.
+    case automatic
+    /// The loudspeaker even with a headset connected.
+    case speaker
+}
+
+/// Where reply playback is now: the utterance coming out of the speaker and how much of it has played.
+struct VoicePlaybackPosition: Equatable, Sendable {
+    var utteranceID: String
+    var playedMs: Int
+}
+
+/// The audio side of voice mode (docs/voice/CONTRACT.md "Phone behavior"): one engine for capture and playback
+/// with voice processing on, so the phone does not hear itself. `VoiceAudioEngine` is the device one; tests and
+/// the simulator demo use fakes. Called on the main actor.
+@MainActor
+protocol VoiceAudio: AnyObject {
+    /// 16 kHz mono samples from the microphone, delivered off the main thread as they arrive.
+    var onSamples: (@Sendable ([Float]) -> Void)? { get set }
+    var onEvent: ((VoiceAudioEvent) -> Void)? { get set }
+    var isRunning: Bool { get }
+    /// Activates the session and starts the engine. Throws when the microphone is not allowed or the session can't start.
+    func start(route: VoiceAudioRoute) throws
+    /// Stops the engine and releases the session for other apps.
+    func stop()
+    /// Marks where an utterance's audio begins in the queue (`sentence_start`).
+    func beginUtterance(_ id: String)
+    /// Queues 24 kHz s16le mono PCM for the utterance begun last.
+    func enqueue(pcm: Data)
+    /// Drops everything not yet played, at once.
+    func dropQueued()
+    /// Silences playback without dropping it (barge-in waits for confirmation).
+    var isMuted: Bool { get set }
+    /// Nil when nothing is playing.
+    var position: VoicePlaybackPosition? { get }
+}
+
+/// Bookkeeping for the playback queue, in the player's own timeline (frames since it last started): where each
+/// queued piece starts and which utterance it belongs to, so "now" can be named as an utterance and the time
+/// played of it. A piece queued after the queue ran dry starts at "now", not at the end of the last one. Pure,
+/// so it is tested on its own.
+struct VoicePlaybackLedger: Equatable {
+    struct Segment: Equatable {
+        var utteranceID: String
+        var startFrame: Int
+        var frames: Int
+        /// Frames of the same utterance queued before this piece.
+        var offset: Int
+    }
+
+    let sampleRate: Int
+    private(set) var segments: [Segment] = []
+    private var currentUtterance: String?
+
+    init(sampleRate: Int = 24_000) { self.sampleRate = sampleRate }
+
+    /// The frame where the queue runs out.
+    var queueEnd: Int { segments.last.map { $0.startFrame + $0.frames } ?? 0 }
+
+    mutating func begin(_ utteranceID: String) { currentUtterance = utteranceID }
+
+    /// Files `frames` more frames for the utterance begun last (audio before any utterance is filed under "").
+    /// Returns the frame they start at.
+    @discardableResult
+    mutating func append(frames: Int, nowFrame: Int) -> Int {
+        let start = max(queueEnd, nowFrame)
+        guard frames > 0 else { return start }
+        let id = currentUtterance ?? ""
+        let offset = segments.last.map { $0.utteranceID == id ? $0.offset + $0.frames : 0 } ?? 0
+        segments.append(Segment(utteranceID: id, startFrame: start, frames: frames, offset: offset))
+        if segments.count > 512 { segments.removeFirst(segments.count - 512) }
+        return start
+    }
+
+    /// The utterance playing at `nowFrame` and how much of it has played. Nil before the first piece and once
+    /// everything queued has played.
+    func position(at nowFrame: Int) -> VoicePlaybackPosition? {
+        guard nowFrame < queueEnd, let index = segments.lastIndex(where: { $0.startFrame <= nowFrame }) else { return nil }
+        let segment = segments[index]
+        let into = min(nowFrame - segment.startFrame, segment.frames)
+        return VoicePlaybackPosition(utteranceID: segment.utteranceID,
+                                     playedMs: (segment.offset + into) * 1_000 / sampleRate)
+    }
+
+    func isDrained(at nowFrame: Int) -> Bool { nowFrame >= queueEnd }
+
+    /// Everything queued is gone: dropped, or the player restarted its timeline.
+    mutating func clear() { segments.removeAll() }
+}
+
+/// Turns the stream's PCM payloads (s16le) into Float samples, carrying an odd trailing byte into the next payload.
+struct VoicePCMDecoder: Equatable {
+    private var carry: UInt8?
+
+    mutating func decode(_ data: Data) -> [Float] {
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(data.count + 1)
+        if let carry { bytes.append(carry) }
+        bytes.append(contentsOf: data)
+        carry = bytes.count % 2 == 1 ? bytes.removeLast() : nil
+        var samples = [Float](repeating: 0, count: bytes.count / 2)
+        for index in samples.indices {
+            let value = Int16(bitPattern: UInt16(bytes[2 * index]) | UInt16(bytes[2 * index + 1]) << 8)
+            samples[index] = Float(value) / 32_768
+        }
+        return samples
+    }
+
+    mutating func reset() { carry = nil }
+}

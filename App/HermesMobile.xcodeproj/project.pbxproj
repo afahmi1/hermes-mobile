@@ -23,6 +23,7 @@
 		13EC70EBF845B6FBB26EADC7 /* ProjectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 587EB11B4B0982F2A981F8F5 /* ProjectsView.swift */; };
 		190C88A4CEDDD7430275D3CA /* ScrollProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35DD2B67F5E96C675F7002D6 /* ScrollProbe.swift */; };
 		21C618C9FE5D9D592FC15641 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 00D2206F453A8AFC484AB829 /* PrivacyInfo.xcprivacy */; };
+		2916898F6932F1C1FE1B6B15 /* VoiceAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64931541E8F29D5516926E8A /* VoiceAudio.swift */; };
 		2A1AF0E938E8FF41B72770B0 /* ManageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEDF83C8338A7C71FD8C2FB4 /* ManageViews.swift */; };
 		2B813FA6CBE1A2730D43ED05 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C32D8FB93B9E6002372A230 /* SettingsView.swift */; };
 		2C98D189CE0FE4B1D73C06BF /* VoiceDemoBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC014AF93D311DE9CEE5254E /* VoiceDemoBridge.swift */; };
@@ -60,6 +61,7 @@
 		808875C4E9669A8894F742F5 /* RecentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8B09A12DF8227E0055AF3A1 /* RecentModels.swift */; };
 		84F5ECFABAFB7E7E41ED417B /* ZoneCoreVoice in Frameworks */ = {isa = PBXBuildFile; productRef = A6F38644ECFB7B056779FB0C /* ZoneCoreVoice */; };
 		86A2FEB20F77FAEC97182AB7 /* AgentLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04A62BDDF2248B80B3A4567F /* AgentLiveActivity.swift */; };
+		87A843ABE5198A6F2B6DD041 /* VoiceAudioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B29DA6AE3B11B7AE93D6BCC0 /* VoiceAudioEngine.swift */; };
 		8804A8743FC8FE2B1081C118 /* WidgetStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FA11CEEC4959ACBAD21E6CE /* WidgetStyle.swift */; };
 		881390F3E9B4F84F1A91CAFE /* VoiceFrameParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD0BAE7568909EC1D083FDE6 /* VoiceFrameParser.swift */; };
 		8A4E00281757A01511A1DDD4 /* GodfireMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE95A2A79A8F8588B00C1E8A /* GodfireMark.swift */; };
@@ -200,6 +202,7 @@
 		58F51569AD63B884F3438036 /* DemoServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoServer.swift; sourceTree = "<group>"; };
 		617C5AFAF562CEF59746B167 /* AgentSurfaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSurfaces.swift; sourceTree = "<group>"; };
 		61E10ADFF2E3A4AFD313C17C /* NotificationActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationActions.swift; sourceTree = "<group>"; };
+		64931541E8F29D5516926E8A /* VoiceAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAudio.swift; sourceTree = "<group>"; };
 		6686DC90CF4C5218AD9EE3C5 /* HermesMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesMobileApp.swift; sourceTree = "<group>"; };
 		66ACD344C8D0AAB1D4095EB2 /* WhatsNew.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatsNew.swift; sourceTree = "<group>"; };
 		6CAFDCB93EEDC430BFDA90D7 /* VoiceIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceIntent.swift; sourceTree = "<group>"; };
@@ -232,6 +235,7 @@
 		AAD07289071E7483A587F926 /* Projects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Projects.swift; sourceTree = "<group>"; };
 		AEDE9C050CDF0DF9C49E0B64 /* Management.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Management.swift; sourceTree = "<group>"; };
 		B2964B8E32E7A6E7CAE8E6CD /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		B29DA6AE3B11B7AE93D6BCC0 /* VoiceAudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAudioEngine.swift; sourceTree = "<group>"; };
 		B365B3A03323F77225B1C96C /* BackgroundUploads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundUploads.swift; sourceTree = "<group>"; };
 		B5CA155670BCA2B51CF30F64 /* VoiceBargeGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceBargeGate.swift; sourceTree = "<group>"; };
 		B78667CBE8AAC7D77E9C07E4 /* RelayDeviceKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayDeviceKey.swift; sourceTree = "<group>"; };
@@ -350,6 +354,14 @@
 			path = AgentShared;
 			sourceTree = "<group>";
 		};
+		84924732A8E76C6BD819CF6F /* Device */ = {
+			isa = PBXGroup;
+			children = (
+				B29DA6AE3B11B7AE93D6BCC0 /* VoiceAudioEngine.swift */,
+			);
+			path = Device;
+			sourceTree = "<group>";
+		};
 		885E8F8307636D94085EA353 /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -439,12 +451,14 @@
 			isa = PBXGroup;
 			children = (
 				07F1BFEB6C4D1D847ADA1DC2 /* VoiceAPI.swift */,
+				64931541E8F29D5516926E8A /* VoiceAudio.swift */,
 				B5CA155670BCA2B51CF30F64 /* VoiceBargeGate.swift */,
 				EC014AF93D311DE9CEE5254E /* VoiceDemoBridge.swift */,
 				FED97402778F716B23BA6DC7 /* VoiceEchoGuard.swift */,
 				E171CBC1253DE6F4C70CBAAE /* VoiceEndpointing.swift */,
 				FD0BAE7568909EC1D083FDE6 /* VoiceFrameParser.swift */,
 				6CAFDCB93EEDC430BFDA90D7 /* VoiceIntent.swift */,
+				84924732A8E76C6BD819CF6F /* Device */,
 			);
 			path = Voice;
 			sourceTree = "<group>";
@@ -776,6 +790,8 @@
 				7E59AA02F2C57A5FB9997CF0 /* TranscriptLayout.swift in Sources */,
 				38FE6D660DA90AA6F63AF9FB /* TranscriptList.swift in Sources */,
 				FF8DF086018E5FB6326E81CF /* VoiceAPI.swift in Sources */,
+				2916898F6932F1C1FE1B6B15 /* VoiceAudio.swift in Sources */,
+				87A843ABE5198A6F2B6DD041 /* VoiceAudioEngine.swift in Sources */,
 				9E371DC92244A33A6372F71B /* VoiceBargeGate.swift in Sources */,
 				2C98D189CE0FE4B1D73C06BF /* VoiceDemoBridge.swift in Sources */,
 				475C0D4D0D06D9B7AC6C0782 /* VoiceEchoGuard.swift in Sources */,
