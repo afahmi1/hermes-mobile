@@ -222,6 +222,8 @@ struct PendingSend: Codable {
     var composerText: String?
     var composerPastes: [PastedText]?
     var returningToComposer: Bool?
+    /// A voice turn: the voice session that speaks its reply (nil for every text send).
+    var voiceSession: String? = nil
 }
 
 /// A message written while Hermes was busy (Send next) or meant to steer the running reply. It is saved
@@ -245,6 +247,8 @@ struct Outgoing: Codable, Identifiable, Equatable {
     var problem: String? = nil
     /// An edit typed after the original may already have reached the Mac: applied once that's confirmed.
     var edit: String? = nil
+    /// A steer said out loud in voice mode (nil for typed ones).
+    var spoken: Bool? = nil
 
     var onMac: Bool { admission != nil }
     var label: String { text.isEmpty ? "\(files) attachment\(files == 1 ? "" : "s")" : text }

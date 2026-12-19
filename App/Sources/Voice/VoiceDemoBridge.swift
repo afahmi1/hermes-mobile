@@ -1,0 +1,196 @@
+import Foundation
+
+/// The shared stream fixture (docs/voice/fixtures/stream.bin), rebuilt in code so the demo bridge can serve it
+/// without shipping the file. `Tests/VoiceAPITests.swift` checks it is byte-identical to the file. PCM byte i
+/// of the k-th PCM frame is (k + 7 i) mod 251: a test pattern, not speech.
+enum VoiceDemoStream {
+    enum Piece { case event(String), pcm(bytes: Int) }
+
+    static let pieces: [Piece] = [
+        .event(#"{"type":"sentence_start","index":0,"utterance_id":"u_ack1","turn_id":"turn_a","kind":"ack","spoken":"Checking that now."}"#),
+        .pcm(bytes: 4_800), .pcm(bytes: 9_600),
+        .event(#"{"type":"keepalive"}"#),
+        .event(#"{"type":"sentence_start","index":1,"utterance_id":"u_r1","turn_id":"turn_a","kind":"reply","spoken":"I found it. It’s in the scroll handler — café test."}"#),
+        .pcm(bytes: 15_360), .pcm(bytes: 2), .pcm(bytes: 15_360),
+        .event(#"{"type":"turn_end","turn_id":"turn_a"}"#),
+        .event(#"{"type":"sentence_start","index":2,"utterance_id":"u_r2","turn_id":"turn_b","kind":"reply","spoken":"This one gets cut off."}"#),
+        .pcm(bytes: 7_680),
+        .event(#"{"type":"flushed"}"#),
+        .event(#"{"type":"future_event_clients_must_ignore","x":1}"#),
+        .event(#"{"type":"end"}"#),
+    ]
+
+    /// Every frame of the fixture, encoded.
+    static var frames: [Data] {
+        var pcmOrdinal = 0
+        return pieces.map { piece in
+            switch piece {
+            case .event(let json): return frame(type: 1, payload: Data(json.utf8))
+            case .pcm(let count):
+                pcmOrdinal += 1
+                let k = pcmOrdinal
+                return frame(type: 2, payload: Data((0..<count).map { UInt8((k + 7 * $0) % 251) }))
+            }
+        }
+    }
+
+    /// The fixture cut where a demo bridge would send it: turn_a's reply after the first voice turn, turn_b's
+    /// cut-off reply after the second, and `end` only when the voice session is deleted.
+    static var segments: (turnA: Data, turnB: Data, end: Data) {
+        let all = frames
+        return (all[0..<9].reduce(Data(), +), all[9..<13].reduce(Data(), +), all[13])
+    }
+
+    static func frame(type: UInt8, payload: Data) -> Data {
+        let n = UInt32(payload.count)
+        return Data([type, UInt8(n >> 24), UInt8(n >> 16 & 0xFF), UInt8(n >> 8 & 0xFF), UInt8(n & 0xFF)]) + payload
+    }
+}
+
+/// The demo bridge's voice routes (sample mode and `-HMDemo 1`), so the real client, parser and player run
+/// with no Mac and no speech service. `-HMDemoVoice 1` lists `voice_v1`; `-HMDemoVoiceDown 1` answers 503 like
+/// a bridge whose speech service is off. Requests are kept (the last 64) so tests can read what was sent.
+enum VoiceDemoBridge {
+    struct Request: Sendable { let method: String; let path: String; let body: Data }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var sessions: Set<String> = []
+    nonisolated(unsafe) private static var readers: [String: VoiceDemoReader] = [:]
+    nonisolated(unsafe) private static var voiceTurns = 0
+    nonisolated(unsafe) private static var log: [Request] = []
+
+    static var advertised: Bool { DemoMode.isOn && flag("HMDemoVoice") }
+    static var recorded: [Request] { lock.withLock { log } }
+
+    static func record(method: String, path: String, body: Data) {
+        lock.withLock {
+            log.append(Request(method: method, path: path, body: body))
+            if log.count > 64 { log.removeFirst(log.count - 64) }
+        }
+    }
+
+    /// A send carrying `voice`: the demo answers as the bridge would, speaking the next canned reply on that voice
+    /// session. Returns the turn id to use (the fixture's), or nil for a text send.
+    static func voiceTurn(_ body: [String: Any]) -> String? {
+        guard let voice = body["voice"] as? [String: Any], let session = voice["session"] as? String else { return nil }
+        let (known, turn, reader) = lock.withLock { () -> (Bool, Int, VoiceDemoReader?) in
+            guard sessions.contains(session) else { return (false, 0, nil) }
+            voiceTurns += 1
+            return (true, voiceTurns, readers[session])
+        }
+        guard known else { return nil }  // an unknown session: the turn runs as text
+        let segments = VoiceDemoStream.segments
+        reader?.push(turn % 2 == 1 ? segments.turnA : segments.turnB, after: 0.5)
+        return turn % 2 == 1 ? "turn_a" : "turn_b"
+    }
+
+    /// Answers `/m/voice/...`; false for any other path.
+    static func handle(_ proto: DemoURLProtocol, method: String, path: String, body: [String: Any]) -> Bool {
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count >= 3, parts[0] == "m", parts[1] == "voice", parts[2] == "sessions" else { return false }
+        if flag("HMDemoVoiceDown") {
+            proto.respond(503, ["error": "The speech service on the Mac is not running."])
+            return true
+        }
+        if method == "POST", parts.count == 3 {
+            let id = "vs_" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(16)
+            lock.withLock { _ = sessions.insert(id) }
+            proto.respond(200, ["voice_session": id, "rate": 24_000, "format": "s16le", "channels": 1])
+            return true
+        }
+        guard parts.count >= 4, lock.withLock({ sessions.contains(parts[3]) }) else {
+            proto.respond(404, ["error": "unknown voice session"])
+            return true
+        }
+        let session = parts[3]
+        switch (method, parts.count == 5 ? parts[4] : "") {
+        case ("GET", "audio"):
+            let reader = VoiceDemoReader(proto)
+            let old = lock.withLock { () -> VoiceDemoReader? in
+                defer { readers[session] = reader }
+                return readers[session]
+            }
+            old?.finish()  // one reader at a time: the new one replaces the old
+            reader.open()
+        case ("POST", "attach"):
+            let turn = body["turn_id"] as? String ?? ""
+            if turn.hasPrefix("turn_") { proto.respond(200, ["ok": true]) } else { proto.respond(404, ["error": "unknown turn"]) }
+        case ("POST", "barge"):
+            lock.withLock { readers[session] }?.push(VoiceDemoStream.frame(type: 1, payload: Data(#"{"type":"flushed"}"#.utf8)), after: 0)
+            proto.respond(200, ["ok": true])
+        case ("POST", "say"):
+            let kind = body["kind"] as? String ?? ""
+            guard ["status", "notice"].contains(kind), let text = body["text"] as? String, !text.isEmpty else {
+                proto.respond(400, ["error": "bad say"])
+                return true
+            }
+            let event = ["type": "sentence_start", "index": 0, "utterance_id": "u_say", "kind": kind, "spoken": text] as [String: Any]
+            let json = (try? JSONSerialization.data(withJSONObject: event)) ?? Data()
+            let pcm = VoiceDemoStream.frame(type: 2, payload: Data(count: 4_800))
+            lock.withLock { readers[session] }?.push(VoiceDemoStream.frame(type: 1, payload: json) + pcm, after: 0.2)
+            proto.respond(200, ["ok": true])
+        case ("POST", "feedback"):
+            let signal = body["signal"] as? String ?? ""
+            if VoiceFeedbackSignal(rawValue: signal) == nil { proto.respond(400, ["error": "unknown signal"]) }
+            else { proto.respond(200, ["ok": true]) }
+        case ("DELETE", ""):
+            let reader = lock.withLock { () -> VoiceDemoReader? in
+                sessions.remove(session)
+                return readers.removeValue(forKey: session)
+            }
+            reader?.push(VoiceDemoStream.segments.end, after: 0, thenFinish: true)
+            proto.respond(200, ["ok": true])
+        default:
+            proto.respond(404, ["error": "not found"])
+        }
+        return true
+    }
+
+    private static func flag(_ key: String) -> Bool {
+        UserDefaults.standard.bool(forKey: key) || ProcessInfo.processInfo.environment[key] == "1"
+    }
+}
+
+/// One open demo audio stream. URLProtocol clients must be called on the loading thread, so every write is
+/// scheduled on that thread's run loop.
+final class VoiceDemoReader: @unchecked Sendable {
+    private weak var proto: DemoURLProtocol?
+    private let runLoop: CFRunLoop
+    private var finished = false
+
+    init(_ proto: DemoURLProtocol) {
+        self.proto = proto
+        runLoop = CFRunLoopGetCurrent()
+    }
+
+    func open() {
+        guard let proto, let url = proto.request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [
+                  "Content-Type": "application/x-prometheus-voice", "Cache-Control": "no-store",
+                  "X-Accel-Buffering": "no", "Connection": "close"]) else { return }
+        proto.client?.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+    }
+
+    func push(_ data: Data, after delay: TimeInterval, thenFinish: Bool = false) {
+        let deliver: () -> Void = { [self] in
+            guard !finished, let proto else { return }
+            proto.client?.urlProtocol(proto, didLoad: data)
+            if thenFinish { finished = true; proto.client?.urlProtocolDidFinishLoading(proto) }
+        }
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) {
+            if delay <= 0 { return deliver() }
+            let timer = Timer(timeInterval: delay, repeats: false) { _ in deliver() }
+            RunLoop.current.add(timer, forMode: .common)
+        }
+        CFRunLoopWakeUp(runLoop)
+    }
+
+    func finish() {
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) { [self] in
+            guard !finished, let proto else { return }
+            finished = true
+            proto.client?.urlProtocolDidFinishLoading(proto)
+        }
+        CFRunLoopWakeUp(runLoop)
+    }
+}

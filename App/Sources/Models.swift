@@ -932,6 +932,9 @@ struct BridgeCapabilities: Decodable {
     /// The bridge announces every finished turn itself (any origin), knows the chat on screen, keeps the badge and
     /// per-category choices. The app then posts no local notification of its own for those events.
     var announces: Bool { features.contains("push_v2") }
+    /// The bridge can speak replies through the Mac's speech service (docs/voice/CONTRACT.md). Listed only while
+    /// that service answers, so the app shows no voice entry point without it.
+    var voice: Bool { features.contains("voice_v1") }
     /// This bridge install's own id: the same Mac whatever address or sign-in reaches it. Older bridges don't send it.
     var bridgeID: String? = nil
     enum CodingKeys: String, CodingKey {

@@ -84,6 +84,9 @@ final class DemoURLProtocol: URLProtocol {
         let latency = UserDefaults.standard.integer(forKey: "HMDemoLatency")
         if latency > 0 { Thread.sleep(forTimeInterval: Double(latency) / 1000) }
         #endif
+        // Voice mode's routes (Voice/VoiceDemoBridge.swift). Every request is noted there for the voice tests.
+        VoiceDemoBridge.record(method: method, path: path, body: requestBody)
+        if path.hasPrefix("/m/voice/"), VoiceDemoBridge.handle(self, method: method, path: path, body: jsonBody()) { return }
 
         if method == "GET", path.hasPrefix("/m/turns/"), path.hasSuffix("/events") {
             let id = path.split(separator: "/").dropLast().last.map(String.init) ?? ""
@@ -245,7 +248,8 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", let p) where p.count == 4 && p[0] == "chat" && p[3] == "queue": body = ["pending": [Any](), "paused": false]
         case ("POST", let p) where p.count == 4 && p[0] == "chat" && ["send", "send-once"].contains(p[3]):
             let text = (jsonBody()["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let id = "turn_sample" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            let id = VoiceDemoBridge.voiceTurn(jsonBody())
+                ?? "turn_sample" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
             let now = Date().timeIntervalSince1970
             Self.stateLock.withLock {
                 var rows = Self.sentRows[p[2], default: []]
@@ -321,7 +325,8 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", ["manage", "archived"]): body = ["projects": [Any](), "bots": [Any]()]
         case ("GET", ["manage", "pin"]): body = ["configured": true]
         case ("GET", ["capabilities"]):
-            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "project_rules_v1", "addons_v1", "schedule_v1", "gateway_battery_v1", "context_breakdown_v1"],
+            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "project_rules_v1", "addons_v1", "schedule_v1", "gateway_battery_v1", "context_breakdown_v1"]
+                        + (VoiceDemoBridge.advertised ? ["voice_v1"] : []),
                     "battery": ["percent": 28, "state": "onBattery", "minutes": 29, "health": 100, "cycles": 428],
                     "device_id": "dev_demo",
                     "manage_devices": true, "can_restart": true, "can_manage_addons": true]
@@ -348,7 +353,8 @@ final class DemoURLProtocol: URLProtocol {
         respond(200, body)
     }
 
-    private func jsonBody() -> [String: Any] {
+    /// The request's body, read once: URLSession hands it over as a stream that can only be read one time.
+    private(set) lazy var requestBody: Data = {
         var data = request.httpBody ?? Data()
         if data.isEmpty, let stream = request.httpBodyStream {
             let size = 4096
@@ -361,7 +367,11 @@ final class DemoURLProtocol: URLProtocol {
                 data.append(contentsOf: buffer.prefix(n))
             }
         }
-        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        return data
+    }()
+
+    private func jsonBody() -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: requestBody) as? [String: Any]) ?? [:]
     }
 
     private func scheduledRequest(key: String, action: String) {
@@ -400,7 +410,7 @@ final class DemoURLProtocol: URLProtocol {
 
     private func fail() { client?.urlProtocol(self, didFailWithError: URLError(.badURL)) }
 
-    private func respond(_ status: Int, _ object: Any) {
+    func respond(_ status: Int, _ object: Any) {
         guard let url = request.url,
               let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
                                              headerFields: ["Content-Type": "application/json"]) else { return fail() }

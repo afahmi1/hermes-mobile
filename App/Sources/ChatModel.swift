@@ -1376,7 +1376,7 @@ final class ChatModel {
     }
 
     func send(_ raw: String, projectContext: String? = nil, attachments: [SendAttachment] = [], shown: String? = nil,
-              id: UUID = UUID(), fromQueue: Bool = false) async {
+              id: UUID = UUID(), fromQueue: Bool = false, voiceSession: String? = nil) async {
         flushDraft()
         if needsDraftRestore && !fromQueue {
             retryDraftStorage()
@@ -1403,7 +1403,7 @@ final class ChatModel {
             if picked && sessionId != nil { await refreshServed() }
             let sid = try await ensureSession(account: account)
             guard let key = sendKey else { throw APIError.notSignedIn }
-            let send = PendingSend(id: id, text: text, choice: picked ? choice : .botDefault, project: projectContext, attachments: attachments.isEmpty ? nil : attachments, composerText: authoredText, composerPastes: authoredPastes)
+            let send = PendingSend(id: id, text: text, choice: picked ? choice : .botDefault, project: projectContext, attachments: attachments.isEmpty ? nil : attachments, composerText: authoredText, composerPastes: authoredPastes, voiceSession: voiceSession)
             try await InboxDisk.shared.stage(send, key: key)
             guard key == sendKey else { throw APIError.notSignedIn }
             pendingSend = send
@@ -1509,7 +1509,7 @@ final class ChatModel {
                 run = try await api.startRun(profile: profile, session: session, text: send.text,
                                                     choice: send.choice, projectContext: send.project, submission: send.id,
                                                     attachments: send.attachments ?? [], recovering: !allowLegacy,
-                                                    progress: uploadProgress)
+                                                    voiceSession: send.voiceSession, progress: uploadProgress)
             } catch APIError.http(404, _) where allowLegacy && send.attachments == nil {
                 // Legacy sends cannot be repeated safely. Keep the authored data recoverable
                 // across a crash, but turn off automatic delivery before the single legacy POST.
@@ -1854,7 +1854,7 @@ final class ChatModel {
 
     /// Queue (Send next) or steer (Guide this reply). Returns true once it is safely on disk.
     /// `id`: a caller that may repeat the same message (a Share extension hand-off) passes a stable id.
-    func enqueue(_ raw: String, mode: String, attachments: [SendAttachment], id: UUID = UUID()) async -> Bool {
+    func enqueue(_ raw: String, mode: String, attachments: [SendAttachment], id: UUID = UUID(), spoken: Bool = false) async -> Bool {
         flushDraft()
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return false }
@@ -1863,8 +1863,9 @@ final class ChatModel {
         if question != nil, attachments.isEmpty, !text.isEmpty { return await answerQuestion(text) }
         var pick = mode == "queue" && picked ? choice : RuntimeChoice.botDefault
         if pick.model == nil, pick.effort != nil, let bot = app?.bot(profile) { pick.model = bot.model; pick.provider = bot.provider }
-        let item = Outgoing(id: id, mode: mode, text: text, attachments: attachments.isEmpty ? nil : attachments,
+        var item = Outgoing(id: id, mode: mode, text: text, attachments: attachments.isEmpty ? nil : attachments,
                             choice: pick, created: Date(), files: attachments.count)
+        if spoken, mode == "steer" { item.spoken = true }
         guard let key = sendKey else {
             error = "The chat is still opening. Please try again."
             return false
@@ -1941,7 +1942,8 @@ final class ChatModel {
             // Hermes answers with that same admission instead of filing a second copy. Edits apply after.
             let (accepted, admission) = try await api.followUpReceipt(run: run, mode: item.mode, text: item.text,
                                                                       submission: item.id, choice: item.choice ?? .botDefault,
-                                                                      attachments: item.attachments ?? [], progress: uploadProgress)
+                                                                      attachments: item.attachments ?? [], spoken: item.spoken == true,
+                                                                      progress: uploadProgress)
             retryDelay = 2
             if error?.hasPrefix("Waiting to send") == true { error = nil }
             if item.mode == "steer" {

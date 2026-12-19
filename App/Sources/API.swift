@@ -259,6 +259,20 @@ final class API: @unchecked Sendable {
         try JSONDecoder().decode(T.self, from: try await send(try request(path, method: "POST", body: body)))
     }
     static func escapePath(_ s: String) -> String { esc(s) }
+    /// For feature files outside this one (Voice/VoiceAPI.swift): any method, a JSON object back.
+    func callJSON(_ path: String, method: String, body: [String: Any]? = nil) async throws -> [String: Any] {
+        try await json(path, method: method, body: body)
+    }
+    /// For feature files outside this one: a signed GET on the long-lived stream session. The caller's delegate
+    /// receives the response and the bytes as they arrive; the session's own delegate still refuses redirects.
+    func streamTask(_ path: String, accept: String, delegate: URLSessionDataDelegate) throws -> URLSessionDataTask {
+        var r = try request(path)
+        r.timeoutInterval = 45
+        r.setValue(accept, forHTTPHeaderField: "Accept")
+        let task = streamSession.dataTask(with: r)
+        task.delegate = delegate
+        return task
+    }
 
     private func json(_ path: String, method: String, body: Any?) async throws -> [String: Any] {
         let data = try await send(try request(path, method: method, body: body))
@@ -1168,13 +1182,16 @@ final class API: @unchecked Sendable {
     }
 
     /// Start a turn. The Mac holds it; it keeps running if the phone locks or loses signal.
+    /// `voiceSession`: a voice turn (docs/voice/CONTRACT.md): the bridge speaks the reply on that voice session.
+    /// Without it the body is exactly what a text send has always been.
     func startRun(profile: String, session: String, text: String, choice: RuntimeChoice,
                   projectContext: String? = nil, submission: UUID? = nil, attachments: [SendAttachment] = [], recovering: Bool = false,
-                  progress: (@Sendable (Double) -> Void)? = nil) async throws -> String {
+                  voiceSession: String? = nil, progress: (@Sendable (Double) -> Void)? = nil) async throws -> String {
         var body = Self.choiceBody(choice)
         body["text"] = text
         ProjectContext.apply(to: &body, projectID: projectContext)
         if let submission { body["submission_id"] = submission.uuidString }
+        if let voiceSession { body["voice"] = ["session": voiceSession] }
         let endpoint = "/m/chat/\(Self.esc(profile))/\(Self.esc(session))/"
         if recovering, let submission, !attachments.isEmpty {
             var probe = body
@@ -1208,15 +1225,18 @@ final class API: @unchecked Sendable {
 
     /// Queue the next message or steer the running reply, optionally with the files staged in the composer.
     /// Returns how many attachments the bridge accepted: an older bridge ignores them and reports none.
+    /// `spoken`: a steer said out loud in voice mode; the bridge passes it to Hermes as a voice aside.
     @discardableResult
     func followUp(run: String, mode: String, text: String, submission: UUID, choice: RuntimeChoice,
-                  attachments: [SendAttachment] = [], progress: (@Sendable (Double) -> Void)? = nil) async throws -> Int {
+                  attachments: [SendAttachment] = [], spoken: Bool = false,
+                  progress: (@Sendable (Double) -> Void)? = nil) async throws -> Int {
         var body = mode == "queue" ? Self.choiceBody(choice) : [:]
         // Older bridges ignore unknown JSON fields. A distinct route refuses an unsupported
         // override before it can submit the message with the wrong model.
         let action = body.isEmpty ? mode : "queue-with-runtime"
         body["text"] = text
         body["submission_id"] = submission.uuidString
+        if spoken, mode == "steer" { body["spoken"] = true }
         if !attachments.isEmpty {
             body["attachments"] = try await wire(attachments, progress: progress)
         }
@@ -1228,11 +1248,13 @@ final class API: @unchecked Sendable {
 
     /// Same as `followUp`, plus the admission Hermes filed a queued message under (newer bridges).
     func followUpReceipt(run: String, mode: String, text: String, submission: UUID, choice: RuntimeChoice,
-                         attachments: [SendAttachment] = [], progress: (@Sendable (Double) -> Void)? = nil) async throws -> (files: Int, admission: String?) {
+                         attachments: [SendAttachment] = [], spoken: Bool = false,
+                         progress: (@Sendable (Double) -> Void)? = nil) async throws -> (files: Int, admission: String?) {
         var body = mode == "queue" ? Self.choiceBody(choice) : [:]
         let action = body.isEmpty ? mode : "queue-with-runtime"
         body["text"] = text
         body["submission_id"] = submission.uuidString
+        if spoken, mode == "steer" { body["spoken"] = true }
         if !attachments.isEmpty {
             body["attachments"] = try await wire(attachments, progress: progress)
         }
