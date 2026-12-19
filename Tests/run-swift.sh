@@ -9,6 +9,9 @@ trap 'rm -rf "$out"' EXIT
 export CFFIXED_USER_HOME="$out/test-home"
 mkdir -p "$CFFIXED_USER_HOME"
 lib=(App/PushShared/NotificationActions.swift App/AgentShared/AgentSurfaces.swift App/Sources/{AIConsent,API,AppModel,InboxCache,ChatModel,KawaiiFilter,Management,ManagementAPI,Models,Projects,StatusModel,ContextBreakdown,RecentModels,StreamRecovery,Workspaces,MediaStaging,ReplyNotifier,Changelog,SentPreviews,DemoServer,DraftMirror,ChatLanding,ScrollDiagnostics,PasteEdit,BackgroundUploads,MediaFormats,PhotoExtras,SharedInbox,ShareIntake}.swift)
+# Voice suites also link the host-testable voice core and the vendored ZoneCore slice. Device-only voice
+# code (audio engine, FluidAudio) lives in App/Sources/Voice/Device and is not compiled here.
+voice=(App/Sources/Voice/*.swift App/Packages/ZoneCoreVoice/Sources/ZoneCoreVoice/*.swift)
 suite_filter=${HM_SWIFT_SUITE:-}
 if [[ -n "$suite_filter" && ( ! "$suite_filter" =~ ^[A-Za-z0-9]+$ || ! -f "Tests/${suite_filter}Tests.swift" ) ]]; then
   echo "Unknown Swift suite: $suite_filter" >&2
@@ -22,7 +25,9 @@ for source in Tests/*Tests.swift; do
   suite=$(basename "$source" Tests.swift)
   [[ -z "$suite_filter" || "$suite_filter" == "$suite" ]] || continue
   [[ "$suite" == MediaImport || "$suite" == PixelSprites ]] && continue
-  swiftc -parse-as-library "${lib[@]}" "$source" -o "$out/$suite"
+  extra=()
+  [[ "$suite" == Voice* ]] && extra=("${voice[@]}")
+  swiftc -parse-as-library "${lib[@]}" ${extra[@]+"${extra[@]}"} "$source" -o "$out/$suite"
   if [[ "$suite" == ComposerDraft ]]; then "$out/$suite" --write; fi
   "$out/$suite"
 done
