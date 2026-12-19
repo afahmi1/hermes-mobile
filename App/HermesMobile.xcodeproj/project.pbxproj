@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0088DC8FFC2469804DF87673 /* PasteProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22DD63E2765098ACF3C145F8 /* PasteProbe.swift */; };
 		040EECE81F4B000CAF3EFD44 /* Workspaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13CB626AADCB78BCEFD62E2 /* Workspaces.swift */; };
+		0651DE03B76616FE3685FF31 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = EA368860F34995CCE91B9A81 /* FluidAudio */; };
 		06F259BFBCA480D178465DCE /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E7B82EEB179DC61751CFE04C /* PrivacyInfo.xcprivacy */; };
 		08E0E60D77FDAEF92675424D /* ShareIntake.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3693819620572456CB158BA7 /* ShareIntake.swift */; };
 		08ED71C62E2C7AC742848AF9 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5C951BAAEA0B569AB229B9E /* DesignSystem.swift */; };
@@ -55,6 +56,7 @@
 		7E59AA02F2C57A5FB9997CF0 /* TranscriptLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 262A7DB270A55FCDA02F40B3 /* TranscriptLayout.swift */; };
 		80357C91C4C9EB0691CC64D8 /* AgentActivityKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28F9C51B5AC03F9BEA887E4F /* AgentActivityKit.swift */; };
 		808875C4E9669A8894F742F5 /* RecentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8B09A12DF8227E0055AF3A1 /* RecentModels.swift */; };
+		84F5ECFABAFB7E7E41ED417B /* ZoneCoreVoice in Frameworks */ = {isa = PBXBuildFile; productRef = A6F38644ECFB7B056779FB0C /* ZoneCoreVoice */; };
 		86A2FEB20F77FAEC97182AB7 /* AgentLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04A62BDDF2248B80B3A4567F /* AgentLiveActivity.swift */; };
 		8804A8743FC8FE2B1081C118 /* WidgetStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FA11CEEC4959ACBAD21E6CE /* WidgetStyle.swift */; };
 		8A4E00281757A01511A1DDD4 /* GodfireMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE95A2A79A8F8588B00C1E8A /* GodfireMark.swift */; };
@@ -244,6 +246,7 @@
 		E256D7DDB009A90C7A3D6D43 /* MediaCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaCapture.swift; sourceTree = "<group>"; };
 		E5C951BAAEA0B569AB229B9E /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
 		E7B82EEB179DC61751CFE04C /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		EAB896A321C2F8C17F044553 /* ZoneCoreVoice */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ZoneCoreVoice; path = Packages/ZoneCoreVoice; sourceTree = SOURCE_ROOT; };
 		ECDEB9C331133609CCEB6A5C /* DebugShot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugShot.swift; sourceTree = "<group>"; };
 		EDB234DADFA2E2239394DFA7 /* Widgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Widgets.entitlements; sourceTree = "<group>"; };
 		F13CB626AADCB78BCEFD62E2 /* Workspaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspaces.swift; sourceTree = "<group>"; };
@@ -260,6 +263,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A0580A5DDE956E58669DAE6E /* ThinkingOrbs in Frameworks */,
+				0651DE03B76616FE3685FF31 /* FluidAudio in Frameworks */,
+				84F5ECFABAFB7E7E41ED417B /* ZoneCoreVoice in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -372,6 +377,7 @@
 				58E3ECF5099DB36D17F74873 /* AgentShared */,
 				388850E9F37B78200E7367D8 /* Config */,
 				B9B18E104960024B1BC0EA6C /* NotificationService */,
+				F9787B30E8E9681945ED54C1 /* Packages */,
 				D078C6AC4E5498EBA62640EB /* PushShared */,
 				98FD2D3370C8FBD628B0E295 /* Resources */,
 				BA01D5C39A5A500E7DA2B91B /* ShareExtension */,
@@ -412,6 +418,14 @@
 				925E078A2AB1A98FC82CCAAF /* RelayEnvelope.swift */,
 			);
 			path = PushShared;
+			sourceTree = "<group>";
+		};
+		F9787B30E8E9681945ED54C1 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				EAB896A321C2F8C17F044553 /* ZoneCoreVoice */,
+			);
+			path = Packages;
 			sourceTree = "<group>";
 		};
 		FD05A63C1F8FBADBE8115E39 /* Views */ = {
@@ -528,6 +542,8 @@
 			name = HermesMobile;
 			packageProductDependencies = (
 				60CF435CEB215C2EACC7966D /* ThinkingOrbs */,
+				EA368860F34995CCE91B9A81 /* FluidAudio */,
+				A6F38644ECFB7B056779FB0C /* ZoneCoreVoice */,
 			);
 			productName = HermesMobile;
 			productReference = E11909D98B0F5781E0DA91D1 /* HermesMobile.app */;
@@ -570,7 +586,9 @@
 			mainGroup = 9C206139AC908A0338E738A2;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				B3ED40EA6092E76AB53E37FB /* XCRemoteSwiftPackageReference "FluidAudio" */,
 				2FFDE4F4E78C2BCB88CFC3C1 /* XCRemoteSwiftPackageReference "ThinkingOrbs" */,
+				BB01A6FB17C05C62217427F5 /* XCLocalSwiftPackageReference "Packages/ZoneCoreVoice" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 885E8F8307636D94085EA353 /* Products */;
@@ -1095,6 +1113,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		BB01A6FB17C05C62217427F5 /* XCLocalSwiftPackageReference "Packages/ZoneCoreVoice" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ZoneCoreVoice;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		2FFDE4F4E78C2BCB88CFC3C1 /* XCRemoteSwiftPackageReference "ThinkingOrbs" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -1104,6 +1129,14 @@
 				version = 1.1.0;
 			};
 		};
+		B3ED40EA6092E76AB53E37FB /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/FluidInference/FluidAudio";
+			requirement = {
+				kind = exactVersion;
+				version = 0.17.7;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -1111,6 +1144,15 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 2FFDE4F4E78C2BCB88CFC3C1 /* XCRemoteSwiftPackageReference "ThinkingOrbs" */;
 			productName = ThinkingOrbs;
+		};
+		A6F38644ECFB7B056779FB0C /* ZoneCoreVoice */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ZoneCoreVoice;
+		};
+		EA368860F34995CCE91B9A81 /* FluidAudio */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B3ED40EA6092E76AB53E37FB /* XCRemoteSwiftPackageReference "FluidAudio" */;
+			productName = FluidAudio;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

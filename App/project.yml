@@ -10,12 +10,24 @@ packages:
   ThinkingOrbs:  # MIT, haplollc/ThinkingOrbs: dotted 3D thinking indicators
     url: https://github.com/haplollc/ThinkingOrbs
     exactVersion: 1.1.0
+  # Apache 2.0, FluidInference/FluidAudio: on-device streaming speech recognition and voice
+  # activity detection for voice mode. Same version Zone pins.
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio
+    exactVersion: 0.17.7
+  # MIT, a small vendored part of Zone's ZoneCore: personal vocabulary and interruption policy.
+  ZoneCoreVoice:
+    path: Packages/ZoneCoreVoice
 targets:
   HermesMobile:
     type: application
     platform: iOS
     dependencies:
       - package: ThinkingOrbs
+      - package: FluidAudio
+        product: FluidAudio
+      - package: ZoneCoreVoice
+        product: ZoneCoreVoice
       - target: ShareExtension
       - target: NotificationService
       - target: Widgets
