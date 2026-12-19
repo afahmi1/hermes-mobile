@@ -1,0 +1,95 @@
+import Foundation
+
+/// End-of-turn timing for voice mode, ported from the Hermes desktop app
+/// (apps/desktop/src/lib/voice-endpointing.ts). A turn that reads as finished ends after 600 ms of
+/// silence; one that trails off ("and", "um", "the") or has no words yet waits 1400 ms. No turn runs
+/// past 30 seconds of speech.
+enum VoiceEndpointing {
+    static let completeHoldMs = 600
+    static let incompleteHoldMs = 1_400
+    static let maxUtteranceMs = 30_000
+
+    enum Shape: Equatable { case complete, incomplete }
+
+    /// A trailing word that promises more: conjunctions, fillers, articles, prepositions, possessives.
+    static let trailingIncomplete: Set<String> = [
+        "a", "about", "actually", "after", "ah", "an", "and", "as", "at", "because", "before", "but", "by",
+        "cause", "er", "erm", "for", "from", "hmm", "if", "in", "into", "is", "like", "mm", "my", "of", "on",
+        "or", "our", "so", "than", "that", "the", "their", "then", "to", "uh", "um", "unless", "until", "was",
+        "what", "when", "where", "which", "while", "with", "your",
+    ]
+
+    /// Opening words of a question or a command: whole once the speaker pauses, even unpunctuated.
+    static let completeOpeners: Set<String> = [
+        "are", "call", "can", "check", "could", "did", "do", "does", "find", "give", "how", "is", "open",
+        "play", "read", "remind", "search", "send", "set", "should", "show", "start", "tell", "turn", "was",
+        "what", "when", "where", "which", "who", "why", "will", "would",
+    ]
+
+    private static let sentenceEnd = try! NSRegularExpression(pattern: #"[.!?。！？]["'”’)\]]*$"#)
+    private static let trailingContinuation = try! NSRegularExpression(pattern: #"[,;:\-–—…]$"#)
+    private static let possessive = try! NSRegularExpression(pattern: #"[’']s\b"#)
+    private static let wordSplit = try! NSRegularExpression(pattern: #"[^\p{L}\p{N}']+"#)
+
+    static func words(_ text: String) -> [String] {
+        let lower = text.lowercased()
+        let stripped = possessive.stringByReplacingMatches(
+            in: lower, range: NSRange(lower.startIndex..., in: lower), withTemplate: "")
+        let spaced = wordSplit.stringByReplacingMatches(
+            in: stripped, range: NSRange(stripped.startIndex..., in: stripped), withTemplate: " ")
+        return spaced.split(separator: " ").map(String.init)
+    }
+
+    /// Does the live transcript read as a finished turn? A bare stop phrase reads as incomplete on
+    /// purpose, so "Stop. Actually, ..." is not cut at the period.
+    static func shape(_ transcript: String, isStopPhrase: (String) -> Bool = VoiceIntent.isStopCommand) -> Shape {
+        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spoken = words(text)
+        guard let last = spoken.last, !isStopPhrase(text), !matches(trailingContinuation, text) else {
+            return .incomplete
+        }
+        if trailingIncomplete.contains(last) { return .incomplete }
+        return matches(sentenceEnd, text) || completeOpeners.contains(spoken[0]) ? .complete : .incomplete
+    }
+
+    /// Silence (ms) that ends the turn, given the latest live transcript. A fixed hold wins.
+    static func holdMs(for transcript: String, fixedMs: Int? = nil,
+                       isStopPhrase: (String) -> Bool = VoiceIntent.isStopCommand) -> Int {
+        if let fixedMs { return fixedMs }
+        switch shape(transcript, isStopPhrase: isStopPhrase) {
+        case .complete: return completeHoldMs
+        case .incomplete: return max(completeHoldMs, incompleteHoldMs)
+        }
+    }
+
+    private static func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
+        regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+}
+
+/// Decides when one spoken utterance is over: the hold from `VoiceEndpointing` after the last voiced
+/// moment, or the 30 second cap from the first. Times are milliseconds on the session clock.
+struct VoiceEndpointTracker: Equatable {
+    private(set) var speechStartedMs: Int?
+    private(set) var lastVoiceMs: Int?
+    var fixedHoldMs: Int?
+
+    var isHearing: Bool { speechStartedMs != nil }
+
+    mutating func voice(at nowMs: Int) {
+        if speechStartedMs == nil { speechStartedMs = nowMs }
+        lastVoiceMs = nowMs
+    }
+
+    /// True once the utterance has ended. Nothing has ended before any voice was heard.
+    func hasEnded(at nowMs: Int, transcript: String) -> Bool {
+        guard let start = speechStartedMs, let last = lastVoiceMs else { return false }
+        if nowMs - start >= VoiceEndpointing.maxUtteranceMs { return true }
+        return nowMs - last >= VoiceEndpointing.holdMs(for: transcript, fixedMs: fixedHoldMs)
+    }
+
+    mutating func reset() {
+        speechStartedMs = nil
+        lastVoiceMs = nil
+    }
+}
