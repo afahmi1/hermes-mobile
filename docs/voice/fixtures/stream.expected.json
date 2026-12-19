@@ -1,0 +1,107 @@
+{
+ "total_bytes": 53416,
+ "pcm_bytes": 52802,
+ "frames": [
+  {
+   "frame": "event",
+   "json": {
+    "type": "sentence_start",
+    "index": 0,
+    "utterance_id": "u_ack1",
+    "turn_id": "turn_a",
+    "kind": "ack",
+    "spoken": "Checking that now."
+   }
+  },
+  {
+   "frame": "pcm",
+   "bytes": 4800,
+   "first": 1,
+   "last": 211
+  },
+  {
+   "frame": "pcm",
+   "bytes": 9600,
+   "first": 2,
+   "last": 178
+  },
+  {
+   "frame": "event",
+   "json": {
+    "type": "keepalive"
+   }
+  },
+  {
+   "frame": "event",
+   "json": {
+    "type": "sentence_start",
+    "index": 1,
+    "utterance_id": "u_r1",
+    "turn_id": "turn_a",
+    "kind": "reply",
+    "spoken": "I found it. It’s in the scroll handler — café test."
+   }
+  },
+  {
+   "frame": "pcm",
+   "bytes": 15360,
+   "first": 3,
+   "last": 88
+  },
+  {
+   "frame": "pcm",
+   "bytes": 2,
+   "first": 4,
+   "last": 11
+  },
+  {
+   "frame": "pcm",
+   "bytes": 15360,
+   "first": 5,
+   "last": 90
+  },
+  {
+   "frame": "event",
+   "json": {
+    "type": "turn_end",
+    "turn_id": "turn_a"
+   }
+  },
+  {
+   "frame": "event",
+   "json": {
+    "type": "sentence_start",
+    "index": 2,
+    "utterance_id": "u_r2",
+    "turn_id": "turn_b",
+    "kind": "reply",
+    "spoken": "This one gets cut off."
+   }
+  },
+  {
+   "frame": "pcm",
+   "bytes": 7680,
+   "first": 6,
+   "last": 45
+  },
+  {
+   "frame": "event",
+   "json": {
+    "type": "flushed"
+   }
+  },
+  {
+   "frame": "event",
+   "json": {
+    "type": "future_event_clients_must_ignore",
+    "x": 1
+   }
+  },
+  {
+   "frame": "event",
+   "json": {
+    "type": "end"
+   }
+  }
+ ]
+}
