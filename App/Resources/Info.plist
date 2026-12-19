@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>RelayHost</key><string>$(PROMETHEUS_RELAY_HOST)</string>
-  <key>UIBackgroundModes</key><array><string>remote-notification</string></array>
+  <key>UIBackgroundModes</key><array><string>remote-notification</string><string>audio</string></array>
   <key>RelayKeyGroup</key><string>$(AppIdentifierPrefix)$(HERMES_BUNDLE_ID).push</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
