@@ -73,7 +73,7 @@ final class FakeChat: VoiceChat {
         runningTurnID = nextTurn
         return true
     }
-    func steerSpoken(_ text: String) async -> Bool { steers.append(text); return true }
+    func steerSpoken(_ text: String, voiceSession: String?) async -> Bool { steers.append(text); return true }
     func stopTurn() async { stops += 1; runningTurnID = nil }
 }
 

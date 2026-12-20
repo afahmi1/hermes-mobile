@@ -35,7 +35,7 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
 
     func prepare(progress: @escaping @MainActor (Double) -> Void) async throws {
         let root = try VoiceModelStore.directory()
-        if !Self.hasModels(in: root), !VoiceModelStore.hasRoom(for: Self.downloadBytes, at: root) { throw Failure.noRoom }
+        if !VoiceModelStore.isInstalled(at: root), !VoiceModelStore.hasRoom(for: Self.downloadBytes, at: root) { throw Failure.noRoom }
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .cpuOnly
         let weights: [Double] = [1, 9]
@@ -122,11 +122,6 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
         buffer.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { channel[0].update(from: $0.baseAddress!, count: samples.count) }
         return buffer
-    }
-
-    private static func hasModels(in root: URL) -> Bool {
-        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return false }
-        return walker.contains { ($0 as? URL)?.pathExtension == "mlmodelc" }
     }
 }
 

@@ -39,6 +39,16 @@ protocol VoiceRecognizer: AnyObject {
 enum VoiceModelStore {
     /// Room to leave on the phone beyond the download itself.
     static let spareBytes: Int64 = 200 * 1_024 * 1_024
+    /// What the first start downloads, for the question before it: the compiled models FluidAudio 0.17.7 fetches,
+    /// summed from the repositories' file listings on 2026-12-19 (Parakeet EOU 120M at 160 ms, about 225 MB;
+    /// Silero VAD, about 1 MB). Not measured on a phone.
+    static let downloadEstimateBytes: Int64 = 230_000_000
+
+    /// Where the models live, without creating anything.
+    static func location(_ fileManager: FileManager = .default) -> URL? {
+        fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Voice/Models", isDirectory: true)
+    }
 
     static func directory(_ fileManager: FileManager = .default) throws -> URL {
         let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -48,6 +58,31 @@ enum VoiceModelStore {
         values.isExcludedFromBackup = true
         try directory.setResourceValues(values)
         return directory
+    }
+
+    /// True when compiled models are on the phone, so a start loads them instead of downloading.
+    static func isInstalled(at root: URL? = location()) -> Bool {
+        guard let root, let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return false }
+        return walker.contains { ($0 as? URL)?.pathExtension == "mlmodelc" }
+    }
+
+    /// Bytes the models take on the phone (0 when none).
+    static func bytesOnDisk(at root: URL? = location()) -> Int64 {
+        guard let root, let walker = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in walker {
+            guard let values = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true else { continue }
+            total += Int64(values.totalFileAllocatedSize ?? 0)
+        }
+        return total
+    }
+
+    /// Deletes every model. The next start asks again before downloading.
+    static func deleteAll(at root: URL? = location()) throws {
+        guard let root, FileManager.default.fileExists(atPath: root.path) else { return }
+        try FileManager.default.removeItem(at: root)
     }
 
     /// True when the volume can take `bytes` more and still keep `spareBytes` free.

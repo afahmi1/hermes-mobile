@@ -31,7 +31,7 @@ for source in Tests/*Tests.swift; do
   [[ "$suite" == MediaImport || "$suite" == PixelSprites ]] && continue
   extra=()
   [[ "$suite" == Voice* ]] && extra=("${voice[@]}")
-  swiftc -parse-as-library "${lib[@]}" ${extra[@]+"${extra[@]}"} "$source" -o "$out/$suite"
+  swiftc -parse-as-library -D HM_VOICE_DEMO "${lib[@]}" ${extra[@]+"${extra[@]}"} "$source" -o "$out/$suite"
   if [[ "$suite" == ComposerDraft ]]; then "$out/$suite" --write; fi
   "$out/$suite"
   # HM_SWIFT_REPEAT=N reruns the built binary N more times (no recompile) and stops at the first failure.

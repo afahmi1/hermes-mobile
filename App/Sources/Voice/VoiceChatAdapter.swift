@@ -16,12 +16,12 @@ extension ChatModel: VoiceChat {
 
     func sendVoiceTurn(_ text: String, voiceSession: String) async -> Bool {
         // A turn still starting has no run id yet: the words guide it instead of being refused.
-        if isRunning { return await steerSpoken(text) }
+        if isRunning { return await steerSpoken(text, voiceSession: voiceSession) }
         await send(text, voiceSession: voiceSession)
         return error == nil
     }
 
-    func steerSpoken(_ text: String) async -> Bool {
+    func steerSpoken(_ text: String, voiceSession: String?) async -> Bool {
         await enqueue(text, mode: "steer", attachments: [], spoken: true)
     }
 

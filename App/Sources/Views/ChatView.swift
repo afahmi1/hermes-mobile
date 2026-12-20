@@ -94,6 +94,13 @@ struct ChatScreen: View {
     /// Owned by the chat, not the working row: that row comes and goes with every status change, and a sheet
     /// it owned closed each time.
     @State private var showThinking = false
+    /// Voice mode for this chat (docs/voice/app.md, "Screens"). Owned here for the same reason as `showThinking`:
+    /// it must outlive every row and status change. Leaving the chat ends it.
+    @State private var voice = VoiceMode.app()
+    /// The bridge lists `voice_v1` (its speech service answers). Without it there is no voice control at all.
+    @State private var voiceAvailable = false
+    /// The bar's keyboard control ended voice mode: the message box takes the keyboard as it comes back.
+    @State private var typingAfterVoice = false
     /// A recording, scan or pick is in progress. An approval waits for it to close instead of throwing it away,
     /// then appears: the approval sheet's binding turns true at that moment, so it is presented.
     private var capturing: Bool {
@@ -474,6 +481,14 @@ struct ChatScreen: View {
             }
         }
         .task(id: scenePhase) { if scenePhase == .active { await poll() } }
+        // The voice control follows the bridge's `voice_v1`, asked again when the gateway or the app comes back.
+        .task(id: [chat.profile, app.health?.ok == true ? "up" : "down", scenePhase == .active ? "on" : "off"]) {
+            guard scenePhase == .active else { return }
+            if let caps = try? await API.shared.capabilities(), !Task.isCancelled { voiceAvailable = caps.voice }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { voice.session?.appBecameActive() } }
+        .onDisappear { voice.end() }
+        .modifier(VoiceModeAlerts(voice: voice))
     }
 
     /// The pickers, camera and video consent dialog. Kept out of `body`: one long modifier chain is more
@@ -535,10 +550,11 @@ struct ChatScreen: View {
             .onDisappear { discardVideo() }
             .sheet(isPresented: $showVoice) { VoiceRecorderSheet { attachRecording($0) } }
             #if DEBUG
-            // Screenshot QA: `-HMDemoVoice 1` opens the recorder; `-HMDemoMedia <folder>` stages its samples as chips.
+            // Screenshot QA: `-HMDemoRecorder 1` opens the recorder; `-HMDemoMedia <folder>` stages its samples as chips.
+            // (`-HMDemoVoice 1` is voice mode's demo: VoiceDemoBridge.)
             .task {
                 guard DemoMode.isOn else { return }
-                if UserDefaults.standard.bool(forKey: "HMDemoVoice") { showVoice = true }
+                if UserDefaults.standard.bool(forKey: "HMDemoRecorder") { showVoice = true }
                 if let folder = UserDefaults.standard.string(forKey: "HMDemoMedia") {
                     let samples: [(String, String)] = [("sample.mov", "Video 2026-11-29 09.41.mov"), ("sample.m4a", "Voice 2026-11-29 09.41.m4a"),
                                                        ("sample.pdf", "Scan 2026-11-29 09.41.pdf"), ("sample.heics", "IMG_0412.heics")]
@@ -734,7 +750,43 @@ struct ChatScreen: View {
     private func composerField(expanded: Bool) -> some View {
         ComposerField(text: $chat.draft, placeholder: "Message \(bot?.name ?? "Hermes")",
                       expanded: expanded, onPasteText: chat.absorbPaste, onPasteImage: importPastedImage,
-                      onPasteFile: importPastedFile)
+                      onPasteFile: importPastedFile, focusOnAppear: !expanded && typingAfterVoice)
+    }
+
+    /// The voice control takes the send slot only while there is nothing to send, and only on a bridge that lists
+    /// `voice_v1`.
+    private var showsVoiceControl: Bool {
+        voiceAvailable && chat.draftIsBlank && chat.draftAttachments.isEmpty && !preparingMedia
+    }
+
+    private var voiceControl: some View {
+        Button { startVoice() } label: { HMVoiceGlyph().hmTouchTarget() }
+            .accessibilityLabel("Voice mode")
+            .accessibilityHint("Talk with \(bot?.name ?? "Hermes") hands-free. The chat stays on screen.")
+            .accessibilityIdentifier("voice-mode")
+    }
+
+    private func startVoice() {
+        Self.hideKeyboard()
+        typingAfterVoice = false
+        voice.begin(chat)
+    }
+
+    /// The bar's keyboard control: voice mode ends and the message box comes back with the keyboard up.
+    private func typeInstead() {
+        typingAfterVoice = true
+        voice.end()
+    }
+
+    private func voiceNoticeRow(_ notice: VoiceMode.Notice) -> some View {
+        VoiceNoticeRow(notice: notice, dismiss: { voice.notice = nil }) {
+            switch notice.action {
+            case .openSettings:
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            case .tryAgain: startVoice()
+            case nil: break
+            }
+        }
     }
 
     @ViewBuilder private var draftShelf: some View {
@@ -871,104 +923,118 @@ struct ChatScreen: View {
                     .padding(.horizontal, HMDesign.gutter)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // One row: tools left, the field, send right. The model lives in the title, so no pill here,
-            // and every line the composer does not take is a line of conversation.
-            HStack(alignment: .bottom, spacing: 0) {
-                if canAttach { attachmentMenu }
-                Button { showCommands = true } label: {
-                    Image(systemName: "command").font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .frame(width: 34, height: HMDesign.touch).contentShape(Rectangle())
-                }
-                .foregroundStyle(HMDesign.text2)
-                .accessibilityShowsLargeContentViewer()
-                .accessibilityLabel("Commands and skills")
-                composerField(expanded: false)
-                    .padding(.leading, HMDesign.medium).padding(.vertical, HMDesign.small)
-                    .padding(.trailing, (longDraft || keyboardUp) ? 30 : HMDesign.medium)
-                    .frame(maxWidth: .infinity, minHeight: HMDesign.touch)
-                    .hmField()
-                    .overlay(alignment: .topTrailing) {
-                        if longDraft {
-                            Button { showFullComposer = true } label: {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption)
-                                    .frame(width: 30, height: 30).contentShape(Rectangle())
-                            }
-                            .foregroundStyle(HMDesign.text2)
-                            .accessibilityLabel("Expand composer")
-                        }
+            if let notice = voice.notice, !voice.isOn { voiceNoticeRow(notice) }
+            if let session = voice.session {
+                // Voice mode: the bar takes the input row's place; the trays above (questions, outbox) stay.
+                VoiceBar(voice: voice, session: session, botName: bot?.name ?? "Hermes") { typeInstead() }
+            } else {
+                // One row: tools left, the field, send right. The model lives in the title, so no pill here,
+                // and every line the composer does not take is a line of conversation.
+                HStack(alignment: .bottom, spacing: 0) {
+                    if canAttach { attachmentMenu }
+                    Button { showCommands = true } label: {
+                        Image(systemName: "command").font(.body).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .frame(width: 34, height: HMDesign.touch).contentShape(Rectangle())
                     }
-                    .overlay(alignment: .bottomTrailing) {
-                        if keyboardUp {
-                            Button { Self.hideKeyboard() } label: {
-                                Image(systemName: "keyboard.chevron.compact.down").font(.caption)
-                                    .frame(width: 30, height: 30).contentShape(Rectangle())
+                    .foregroundStyle(HMDesign.text2)
+                    .accessibilityShowsLargeContentViewer()
+                    .accessibilityLabel("Commands and skills")
+                    composerField(expanded: false)
+                        .padding(.leading, HMDesign.medium).padding(.vertical, HMDesign.small)
+                        .padding(.trailing, (longDraft || keyboardUp) ? 30 : HMDesign.medium)
+                        .frame(maxWidth: .infinity, minHeight: HMDesign.touch)
+                        .hmField()
+                        .overlay(alignment: .topTrailing) {
+                            if longDraft {
+                                Button { showFullComposer = true } label: {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption)
+                                        .frame(width: 30, height: 30).contentShape(Rectangle())
+                                }
+                                .foregroundStyle(HMDesign.text2)
+                                .accessibilityLabel("Expand composer")
                             }
-                            .foregroundStyle(HMDesign.text2)
-                            .accessibilityLabel("Hide keyboard")
                         }
-                    }
-                    .padding(.horizontal, HMDesign.micro)
-                if chat.isRunning {
-                    Button { Task { await chat.stop() } } label: {
-                        Image(systemName: "stop.circle.fill").font(.title2).foregroundStyle(HMDesign.danger)
+                        .overlay(alignment: .bottomTrailing) {
+                            if keyboardUp {
+                                Button { Self.hideKeyboard() } label: {
+                                    Image(systemName: "keyboard.chevron.compact.down").font(.caption)
+                                        .frame(width: 30, height: 30).contentShape(Rectangle())
+                                }
+                                .foregroundStyle(HMDesign.text2)
+                                .accessibilityLabel("Hide keyboard")
+                            }
+                        }
+                        .padding(.horizontal, HMDesign.micro)
+                    if chat.isRunning {
+                        Button { Task { await chat.stop() } } label: {
+                            Image(systemName: "stop.circle.fill").font(.title2).foregroundStyle(HMDesign.danger)
+                                .hmTouchTarget()
+                        }
+                        .accessibilityLabel("Stop reply")
+                        // While Hermes replies, Send queues the message for right after this reply.
+                        // Touch and hold to guide the current reply instead.
+                        let canQueue = !(preparingMedia || chat.updatingSchedule || (chat.draftIsBlank && chat.draftAttachments.isEmpty))
+                        if showsVoiceControl {
+                            // Nothing to queue yet: the slot offers voice mode instead of a disabled Queue.
+                            voiceControl
+                        } else {
+                            Button { followUp("queue") } label: {
+                                Group {
+                                    if HMTheme.isThermocline { HMSendGlyph(enabled: canQueue) }
+                                    else { Image(systemName: "arrow.up.circle.fill").font(.title) }
+                                }
+                                    .overlay(alignment: .bottomTrailing) {
+                                        Image(systemName: "clock.fill").font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(HMTheme.isThermocline ? HMDesign.bubbleText : .white, HMDesign.accentFill)
+                                            .background(Circle().fill(HMDesign.canvas).padding(-1))
+                                            .offset(x: 2, y: 2)
+                                    }
+                                    .hmTouchTarget()
+                            }
+                            .disabled(!canQueue)
+                            .contextMenu {
+                                Button { followUp("queue") } label: { Label("Send next (after this reply)", systemImage: "text.line.last.and.arrowtriangle.forward") }
+                                Button { followUp("steer") } label: { Label("Guide this reply now", systemImage: "arrow.turn.up.right") }
+                                Section { sendLaterActions }
+                            }
+                            .accessibilityLabel("Queue message")
+                            .accessibilityHint("Queues after this reply. Touch and hold to guide or send later.")
+                        }
+                    } else if showsVoiceControl {
+                        // Nothing to send yet: the slot offers voice mode instead of a disabled Send (as in other chat apps).
+                        voiceControl
+                    } else {
+                        let canSend = !(preparingMedia || chat.savingRuntime || chat.slashBusy || chat.updatingSchedule
+                                        || (chat.draftIsBlank && chat.draftAttachments.isEmpty))
+                        Button { send() } label: {
+                            Group {
+                                if HMTheme.isThermocline { HMSendGlyph(enabled: canSend) }
+                                else { Image(systemName: "arrow.up.circle.fill").font(.title) }
+                            }
                             .hmTouchTarget()
-                    }
-                    .accessibilityLabel("Stop reply")
-                    // While Hermes replies, Send queues the message for right after this reply.
-                    // Touch and hold to guide the current reply instead.
-                    let canQueue = !(preparingMedia || chat.updatingSchedule || (chat.draftIsBlank && chat.draftAttachments.isEmpty))
-                    Button { followUp("queue") } label: {
-                        Group {
-                            if HMTheme.isThermocline { HMSendGlyph(enabled: canQueue) }
-                            else { Image(systemName: "arrow.up.circle.fill").font(.title) }
                         }
-                            .overlay(alignment: .bottomTrailing) {
-                                Image(systemName: "clock.fill").font(.system(size: 11, weight: .bold))
-                                    .foregroundStyle(HMTheme.isThermocline ? HMDesign.bubbleText : .white, HMDesign.accentFill)
-                                    .background(Circle().fill(HMDesign.canvas).padding(-1))
-                                    .offset(x: 2, y: 2)
-                            }
-                            .hmTouchTarget()
+                        .disabled(!canSend)
+                        .contextMenu { sendLaterActions }
+                        .accessibilityLabel("Send message")
+                        .accessibilityHint("Touch and hold to send later.")
                     }
-                    .disabled(!canQueue)
-                    .contextMenu {
-                        Button { followUp("queue") } label: { Label("Send next (after this reply)", systemImage: "text.line.last.and.arrowtriangle.forward") }
-                        Button { followUp("steer") } label: { Label("Guide this reply now", systemImage: "arrow.turn.up.right") }
-                        Section { sendLaterActions }
-                    }
-                    .accessibilityLabel("Queue message")
-                    .accessibilityHint("Queues after this reply. Touch and hold to guide or send later.")
-                } else {
-                    let canSend = !(preparingMedia || chat.savingRuntime || chat.slashBusy || chat.updatingSchedule
-                                    || (chat.draftIsBlank && chat.draftAttachments.isEmpty))
-                    Button { send() } label: {
-                        Group {
-                            if HMTheme.isThermocline { HMSendGlyph(enabled: canSend) }
-                            else { Image(systemName: "arrow.up.circle.fill").font(.title) }
+                }
+                .buttonStyle(.borderless)
+                .padding(.horizontal, HMDesign.small).padding(.bottom, HMDesign.micro)
+                // Send already queues. Guide only shows once there is something to say: an empty row costs a line of chat.
+                if chat.isRunning, !chat.draftIsBlank || !chat.draftAttachments.isEmpty {
+                    HStack(spacing: HMDesign.gutter) {
+                        Button { followUp("steer") } label: {
+                            Label("Guide this reply instead", systemImage: "arrow.turn.up.right").hmTouchTarget()
                         }
-                        .hmTouchTarget()
+                        Spacer()
+                        Text("Send queues it").font(.caption).foregroundStyle(HMDesign.text2)
                     }
-                    .disabled(!canSend)
-                    .contextMenu { sendLaterActions }
-                    .accessibilityLabel("Send message")
-                    .accessibilityHint("Touch and hold to send later.")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .font(.subheadline.weight(.medium))
+                    .disabled(!chat.acceptsFollowUp || (chat.draftIsBlank && chat.draftAttachments.isEmpty))
+                    .padding(.horizontal, 16).padding(.bottom, 5)
                 }
-            }
-            .buttonStyle(.borderless)
-            .padding(.horizontal, HMDesign.small).padding(.bottom, HMDesign.micro)
-            // Send already queues. Guide only shows once there is something to say: an empty row costs a line of chat.
-            if chat.isRunning, !chat.draftIsBlank || !chat.draftAttachments.isEmpty {
-                HStack(spacing: HMDesign.gutter) {
-                    Button { followUp("steer") } label: {
-                        Label("Guide this reply instead", systemImage: "arrow.turn.up.right").hmTouchTarget()
-                    }
-                    Spacer()
-                    Text("Send queues it").font(.caption).foregroundStyle(HMDesign.text2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .font(.subheadline.weight(.medium))
-                .disabled(!chat.acceptsFollowUp || (chat.draftIsBlank && chat.draftAttachments.isEmpty))
-                .padding(.horizontal, 16).padding(.bottom, 5)
             }
         }
         .padding(.top, HMDesign.micro)
@@ -2074,6 +2140,8 @@ struct ComposerField: UIViewRepresentable {
     var onPasteText: (String) -> Void
     var onPasteImage: (UIImage) -> Void
     var onPasteFile: (NSItemProvider, UTType) -> Void
+    /// Takes the keyboard when it appears (voice mode's "type instead").
+    var focusOnAppear = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -2099,7 +2167,7 @@ struct ComposerField: UIViewRepresentable {
         view.onPasteText = onPasteText
         view.onPasteImage = onPasteImage
         view.onPasteFile = onPasteFile
-        view.focusOnAppearance = expanded
+        view.focusOnAppearance = expanded || focusOnAppear
         view.accessibilityLabel = placeholder
         view.placeholder = placeholder
         view.text = text

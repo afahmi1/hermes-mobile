@@ -57,6 +57,6 @@ final class DemoAPIChat: VoiceChat {
         sent.append(turn)
         return true
     }
-    func steerSpoken(_ text: String) async -> Bool { false }
+    func steerSpoken(_ text: String, voiceSession: String?) async -> Bool { false }
     func stopTurn() async {}
 }

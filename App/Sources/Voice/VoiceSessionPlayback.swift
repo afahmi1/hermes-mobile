@@ -102,6 +102,7 @@ extension VoiceSession {
     func tick() {
         apply(gate.tick(nowMs: now))
         checkEndpoint()
+        updateLevel()
         guard heldSince == nil else { return }
         if !reportsPlayback { observePlayback(deps.audio.position) }
         switch state {

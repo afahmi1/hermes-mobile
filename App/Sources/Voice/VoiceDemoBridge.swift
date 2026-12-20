@@ -59,7 +59,25 @@ enum VoiceDemoBridge {
     nonisolated(unsafe) private static var voiceTurns = 0
     nonisolated(unsafe) private static var log: [Request] = []
 
-    static var advertised: Bool { DemoMode.isOn && flag("HMDemoVoice") }
+    /// `-HMDemoVoice 1` and `-HMDemoVoiceDown 1` exist only in Debug builds and in the host tests (`-D HM_VOICE_DEMO`
+    /// in Tests/run-swift.sh): a Release build, sample mode included, never lists voice_v1 and carries neither name.
+    static var advertised: Bool {
+        #if DEBUG || HM_VOICE_DEMO
+        return DemoMode.isOn && flag("HMDemoVoice")
+        #else
+        return false
+        #endif
+    }
+
+    /// The demo's speech service is off: every voice route answers 503.
+    static var serviceDown: Bool {
+        #if DEBUG || HM_VOICE_DEMO
+        return flag("HMDemoVoiceDown")
+        #else
+        return false
+        #endif
+    }
+
     static var recorded: [Request] { lock.withLock { log } }
 
     static func record(method: String, path: String, body: Data) {
@@ -88,7 +106,7 @@ enum VoiceDemoBridge {
     static func handle(_ proto: DemoURLProtocol, method: String, path: String, body: [String: Any]) -> Bool {
         let parts = path.split(separator: "/").map(String.init)
         guard parts.count >= 3, parts[0] == "m", parts[1] == "voice", parts[2] == "sessions" else { return false }
-        if flag("HMDemoVoiceDown") {
+        if serviceDown {
             proto.respond(503, ["error": "The speech service on the Mac is not running."])
             return true
         }

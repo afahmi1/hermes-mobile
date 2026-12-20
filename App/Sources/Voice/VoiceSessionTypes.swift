@@ -45,8 +45,10 @@ protocol VoiceChat: AnyObject {
     var runningTurnID: String? { get }
     /// Sends a voice turn (`voice: {session}` on the send). False when it did not go out.
     func sendVoiceTurn(_ text: String, voiceSession: String) async -> Bool
-    /// Steers the running turn with words said out loud (`spoken: true`). False when it did not go out.
-    func steerSpoken(_ text: String) async -> Bool
+    /// Steers the running turn with words said out loud (`spoken: true`). False when it did not go out. When the
+    /// turn ends before the steer reaches it, the words go as a new voice turn on `voiceSession`, so the reply to
+    /// them is spoken too (contract v1.1).
+    func steerSpoken(_ text: String, voiceSession: String?) async -> Bool
     /// The existing stop for the running turn.
     func stopTurn() async
 }
@@ -78,6 +80,18 @@ enum VoiceState: Equatable, Sendable {
     }
 }
 
+/// Why voice mode stopped on a problem, so the screens can offer the one action that helps: Settings for the
+/// microphone, Try again for the models or the connection.
+enum VoiceFailure: Equatable, Sendable {
+    /// He said no to the microphone (Settings > Privacy & Security > Microphone).
+    case microphone
+    /// The bridge has no speech service right now (503 on create).
+    case speechService
+    /// The speech models could not download or load.
+    case models
+    case other
+}
+
 /// Everything the session uses, injected so tests and the simulator demo can swap any of it.
 struct VoiceSessionDependencies {
     var transport: VoiceTransport
@@ -93,6 +107,10 @@ struct VoiceSessionDependencies {
     var requestMicrophone: () async -> Bool = { true }
     /// Runs once the session listens (the simulator demo starts its script here).
     var onStart: ((VoiceSession) -> Void)? = nil
+    /// The speech service's voice and tone for this session (`caramel-2-female`, `normal`); nil leaves the
+    /// service's own default.
+    var voice: String? = nil
+    var tone: String? = nil
 }
 
 /// Sentences the bridge spoke for a turn, for captions, the echo guard and "say that again".

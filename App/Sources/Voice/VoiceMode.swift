@@ -1,0 +1,137 @@
+import Foundation
+import Observation
+
+/// Voice mode in one open chat, as the screens see it (docs/voice/app.md, "Screens"). ChatScreen owns one, so it
+/// outlives every transcript row and status change. It asks before the first model download, runs the session while
+/// the voice bar shows, keeps what a finished session left to say, and tracks the reply that "say that again" and
+/// "sounded wrong" act on. No SwiftUI here: the tests drive it with fakes.
+@MainActor @Observable
+final class VoiceMode {
+    /// What a finished session leaves above the composer: one plain line and, when it helps, one action.
+    struct Notice: Equatable {
+        enum Action: Equatable { case openSettings, tryAgain }
+        var text: String
+        var action: Action?
+    }
+
+    /// The running session. The voice bar takes the composer's place while it is set.
+    private(set) var session: VoiceSession?
+    /// The first start on this phone: the model's size and a yes or no, before anything downloads.
+    private(set) var askingToDownload = false
+    /// This start fetches the models, so the bar says "Downloading" with the size rather than "Getting ready".
+    private(set) var downloading = false
+    /// What the last session left to say. Shown above the composer until dismissed or voice mode starts again.
+    var notice: Notice?
+    /// The reply sentence the feedback controls act on: set when a reply plays, cleared when his next words go out.
+    private(set) var feedbackUtterance: String?
+    /// Sentences he already marked "sounded wrong" in this session.
+    private(set) var markedWrong: Set<String> = []
+    /// Every transition of the running session, after this model's own bookkeeping.
+    @ObservationIgnored var onTransition: ((VoiceState) -> Void)?
+
+    @ObservationIgnored private let make: @MainActor (VoiceChat) -> VoiceSession
+    @ObservationIgnored private let modelsInstalled: () -> Bool
+    @ObservationIgnored private var waitingChat: VoiceChat?
+    @ObservationIgnored private var starting: Task<Void, Never>?
+
+    init(make: @escaping @MainActor (VoiceChat) -> VoiceSession, modelsInstalled: @escaping () -> Bool) {
+        self.make = make
+        self.modelsInstalled = modelsInstalled
+    }
+
+    var isOn: Bool { session != nil }
+    var canGiveFeedback: Bool { feedbackUtterance != nil }
+    /// The reply on offer was already marked "sounded wrong".
+    var feedbackNoted: Bool { feedbackUtterance.map(markedWrong.contains) ?? false }
+
+    /// The composer's voice control. The first time on this phone it asks before the models download.
+    func begin(_ chat: VoiceChat) {
+        guard session == nil, !askingToDownload else { return }
+        notice = nil
+        if modelsInstalled() { return start(chat, downloading: false) }
+        waitingChat = chat
+        askingToDownload = true
+    }
+
+    func agreeToDownload() {
+        askingToDownload = false
+        guard let chat = waitingChat else { return }
+        waitingChat = nil
+        start(chat, downloading: true)
+    }
+
+    func declineDownload() {
+        askingToDownload = false
+        waitingChat = nil
+    }
+
+    /// End, "type instead", and Cancel during the download. The chat and any running turn carry on.
+    func end() {
+        starting?.cancel()
+        guard let session else { return }
+        if session.state.isActive || session.voiceSessionID != nil { session.end() } else { finish(session) }
+    }
+
+    func toggleMicrophone() {
+        guard let session else { return }
+        session.setMicMuted(!session.micMuted)
+    }
+
+    /// "Say that again": the reply on offer, re-spoken through `say`.
+    func sayAgain() {
+        session?.repeatLast()
+    }
+
+    /// "Sounded wrong" (`misheard`) about the reply sentence on offer.
+    func soundedWrong() {
+        guard let session, let utterance = feedbackUtterance, !markedWrong.contains(utterance) else { return }
+        markedWrong.insert(utterance)
+        session.feedback(.misheard, utteranceID: utterance)
+    }
+
+    private func start(_ chat: VoiceChat, downloading: Bool) {
+        let session = make(chat)
+        self.downloading = downloading
+        feedbackUtterance = nil
+        markedWrong = []
+        session.onTransition = { [weak self, weak session] state in
+            guard let self, let session, self.session === session else { return }
+            self.changed(state, in: session)
+        }
+        self.session = session
+        starting = Task { await session.start() }
+    }
+
+    private func changed(_ state: VoiceState, in session: VoiceSession) {
+        switch state {
+        case .idle, .failed:
+            finish(session)
+        case .speaking(_, let id):
+            if session.lastReply.contains(where: { $0.utteranceID == id }) { feedbackUtterance = id }
+        case .hearing:
+            // A line about the last send stays until he talks again.
+            if session.notice != nil { session.notice = nil }
+        case .sending:
+            feedbackUtterance = nil
+        default:
+            break
+        }
+        onTransition?(state)
+    }
+
+    private func finish(_ session: VoiceSession) {
+        starting = nil
+        if let text = session.notice { notice = Notice(text: text, action: Self.action(for: session.failure)) }
+        self.session = nil
+        downloading = false
+        feedbackUtterance = nil
+    }
+
+    static func action(for failure: VoiceFailure?) -> Notice.Action? {
+        switch failure {
+        case .microphone: return .openSettings
+        case .models, .other: return .tryAgain
+        case .speechService, nil: return nil
+        }
+    }
+}

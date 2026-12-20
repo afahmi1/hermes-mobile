@@ -20,11 +20,18 @@ final class VoiceSession {
     @ObservationIgnored var onTransition: ((VoiceState) -> Void)?
     /// A plain sentence about the last thing that went wrong or ended voice mode.
     var notice: String?
+    /// What kind of problem stopped voice mode, when one did (cleared on the next start).
+    var failure: VoiceFailure?
     var voiceSessionID: String?
     /// The latest spoken reply, sentence by sentence, for the "sounded wrong" and "say that again" controls.
     var lastReply: [VoiceSpokenSentence] = []
     /// Playback is silenced while barge-in waits to tell speech from a cough.
     var isMuted = false
+    /// He turned the microphone off: nothing he says is heard; replies still play.
+    var micMuted = false
+    /// The microphone's level for the meter, 0...1, updated on the tick (10 times a second at most). Only the meter
+    /// should read it, so a level change redraws nothing else.
+    var inputLevel = 0.0
 
     @ObservationIgnored let chat: VoiceChat
     @ObservationIgnored let deps: VoiceSessionDependencies
@@ -48,6 +55,10 @@ final class VoiceSession {
     @ObservationIgnored var tickTimer: VoiceTimer?
     @ObservationIgnored var inFlight: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var reconnects = 0
+    /// Collects the microphone's loudness on the audio thread; the tick turns it into `inputLevel`.
+    @ObservationIgnored let levelMeter = VoiceLevelMeter()
+    /// A stand-in level from voice activity, for a recognizer with no samples behind it (the simulator demo).
+    @ObservationIgnored var activityLevel = 0.0
 
     init(chat: VoiceChat, dependencies: VoiceSessionDependencies) {
         self.chat = chat
@@ -65,6 +76,7 @@ final class VoiceSession {
     func start() async {
         guard !state.isActive else { return }
         notice = nil
+        failure = nil
         state = .preparing(progress: 0)
         deps.recognizer.onEvent = { [weak self] event in self?.handle(event) }
         deps.audio.onEvent = { [weak self] event in self?.handle(event) }
@@ -75,30 +87,34 @@ final class VoiceSession {
                 self.state = .preparing(progress: fraction)
             }
         } catch {
-            return fail("The speech models could not load: \(error.localizedDescription)")
+            guard case .preparing = state else { return }  // ended (a cancelled download) while preparing
+            return fail("The speech models could not load: \(error.localizedDescription)", .models)
         }
         guard case .preparing = state else { return }  // ended while preparing
         guard await deps.requestMicrophone() else {
-            return fail("Voice mode needs the microphone. Allow it in Settings > Privacy & Security > Microphone.")
+            return fail("Voice mode needs the microphone. Allow it in Settings > Privacy & Security > Microphone.", .microphone)
         }
+        guard case .preparing = state else { return }  // ended while iOS asked
         let info: VoiceSessionInfo
         do {
-            info = try await deps.transport.createVoiceSession(voice: nil, tone: nil)
+            info = try await deps.transport.createVoiceSession(voice: deps.voice, tone: deps.tone)
         } catch APIError.http(503, let message) {
-            return fail(message.isEmpty ? "The speech service on the Mac is not running." : message)
+            guard case .preparing = state else { return }
+            return fail(message.isEmpty ? "The speech service on the Mac is not running." : message, .speechService)
         } catch {
+            guard case .preparing = state else { return }
             return fail("Voice mode could not start: \(error.localizedDescription)")
         }
+        guard case .preparing = state else { return forget(info.id) }  // ended while the bridge answered
         voiceSessionID = info.id
-        let recognizer = deps.recognizer
-        deps.audio.onSamples = { samples in recognizer.feed(samples) }
+        connectMicrophone()
         do {
             try deps.audio.start(route: deps.route)
         } catch {
             fail("The microphone could not start: \(error.localizedDescription)")
             return forget(info.id)
         }
-        recognizer.start()
+        deps.recognizer.start()
         openStream()
         state = .listening
         scheduleTick()
@@ -115,11 +131,13 @@ final class VoiceSession {
         if let id { forget(id) }
     }
 
-    func fail(_ message: String) {
+    func fail(_ message: String, _ kind: VoiceFailure = .other) {
+        failure = kind
         shutDown(state: .failed(message: message), notice: message)
     }
 
     /// Stops everything local. Never touches the chat: a running turn and text chat go on as before.
+    /// The notice is set before the final state, so whoever watches `onTransition` reads it with the state.
     func shutDown(state final: VoiceState, notice: String?) {
         streamTask?.cancel()
         streamTask = nil
@@ -129,6 +147,9 @@ final class VoiceSession {
         deps.audio.onSamples = nil
         if deps.audio.isRunning { deps.audio.stop() }
         isMuted = false
+        micMuted = false
+        inputLevel = 0
+        activityLevel = 0
         voiceSessionID = nil
         attachedTurn = nil
         tracker.reset()
@@ -141,8 +162,8 @@ final class VoiceSession {
         playingUtterance = nil
         reported = nil
         heldSince = nil
-        state = final
         if let notice { self.notice = notice }
+        state = final
     }
 
     /// Deletes the voice session on the bridge, best effort.
@@ -168,12 +189,16 @@ final class VoiceSession {
 
     func handle(_ event: VoiceRecognizerEvent) {
         guard state.isActive, heldSince == nil else { return }
+        if micMuted, !event.isFailure { return }
         switch event {
         case .speechStarted:
             if !tracker.isHearing { utteranceStartMs = now; partial = "" }
             tracker.voice(at: now)
         case .activity(let voiced, let ms):
-            if voiced { tracker.voice(at: now) }
+            if voiced {
+                tracker.voice(at: now)
+                activityLevel = 0.55 + Double((now / 256) % 5) * 0.08
+            }
             apply(gate.frame(voiced: voiced, durationMs: ms, playing: deps.audio.position != nil, nowMs: now))
             if voiced, !isMuted, deps.audio.position == nil, !awaitingFinal { state = .hearing(partial: partial) }
             checkEndpoint()
@@ -227,8 +252,8 @@ final class VoiceSession {
         case .steer(let words):
             state = .sending(text: words)
             if let turn = chat.runningTurnID, turn != attachedTurn { attach(turn) }
-            run { [weak self, chat] in
-                let sent = await chat.steerSpoken(words)
+            run { [weak self, chat, voiceSessionID] in
+                let sent = await chat.steerSpoken(words, voiceSession: voiceSessionID)
                 guard let self, case .sending = self.state else { return }
                 if !sent { self.notice = "That didn’t reach the running reply. It’s still in the chat to retry." }
                 self.settleState()
@@ -261,5 +286,53 @@ final class VoiceSession {
         guard let id = voiceSessionID else { return }
         attachedTurn = turn
         run { [transport = deps.transport] in try? await transport.attachVoice(session: id, turnID: turn) }
+    }
+
+    // MARK: the microphone switch and its level
+
+    /// The microphone's samples go to the recognizer and the level meter.
+    func connectMicrophone() {
+        let recognizer = deps.recognizer, meter = levelMeter
+        deps.audio.onSamples = { samples in
+            recognizer.feed(samples)
+            meter.feed(samples)
+        }
+    }
+
+    /// Turns the microphone off or back on without ending voice mode. Off drops what he was saying and any barge
+    /// still waiting for confirmation; replies keep playing.
+    func setMicMuted(_ muted: Bool) {
+        guard state.isActive, muted != micMuted else { return }
+        micMuted = muted
+        guard muted else { return connectMicrophone() }
+        deps.audio.onSamples = nil
+        tracker.reset()
+        awaitingFinal = false
+        partial = ""
+        deps.recognizer.reset()
+        if isMuted { setMuted(false) }
+        gate.rearm()
+        inputLevel = 0
+        activityLevel = 0
+        if case .hearing = state { settleState() }
+    }
+
+    /// The meter's next reading: the samples' loudness, or voice activity when no samples come (the demo).
+    func updateLevel() {
+        let measured = levelMeter.take()
+        var next = measured ?? (levelMeter.hasSamples ? 0 : activityLevel)
+        activityLevel *= 0.5
+        switch state {
+        case .listening, .hearing: if micMuted || heldSince != nil { next = 0 }
+        default: next = 0
+        }
+        if abs(next - inputLevel) >= 0.02 || (next == 0 && inputLevel != 0) { inputLevel = next }
+    }
+}
+
+extension VoiceRecognizerEvent {
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
     }
 }
