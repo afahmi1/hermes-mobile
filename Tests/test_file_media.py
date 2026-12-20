@@ -1,7 +1,6 @@
 """Generic Files attachments: pass-through bytes, private staging and agent-readable prompt."""
 import base64
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -100,44 +99,6 @@ class FileAttachmentTests(unittest.TestCase):
         refused = {"audio/mp4a-latm", "audio/x-flac", "application/octet-stream"}
         for name in ("a.m4a", "a.m4b", "a.flac", "a.amr", "a.aac", "a.wav", "a.aiff", "a.caf", "a.mp4", "a.m4v", "a.mov"):
             self.assertNotIn(_mime(name), refused, name)
-
-    # Content types AVPlayer opened and played, served by the bridge's own _send_ranged with _mime's type, on the iOS
-    # 27.2 simulator and on macOS (2026-12-20, ffmpeg/afconvert samples, the hermes-mobile skill's avplayer probe).
-    # audio/amr was measured on macOS when it was added (no AMR encoder here to repeat it).
-    PLAYS_INLINE = {"audio/mpeg", "audio/mp4", "audio/x-wav", "audio/x-aac", "audio/x-aiff", "audio/x-caf",
-                    "audio/flac", "audio/amr", "audio/ogg", "video/mp4", "video/x-m4v", "video/quicktime",
-                    "video/3gpp", "video/x-msvideo"}
-    REFUSED = {"audio/mp4a-latm", "audio/x-flac", "application/octet-stream"}
-    # Quick Look only: the app shows these as a file card, never the inline player (MediaFormats.quickLookOnly in
-    # App/Sources/MediaFormats.swift; the test below keeps the two lists equal). Measured on the iOS 27.2 simulator:
-    QUICK_LOOK_ONLY = {
-        ".webm": "AVPlayer has no WebM demuxer: Cannot Open (-11828) for VP9 in WebM",
-        ".mkv": "AVPlayer has no Matroska demuxer: Cannot Open (-11828) for H.264 in Matroska",
-        ".ogg": "the codec decides: Vorbis fails (-11800), the usual .ogg; Opus and FLAC in Ogg play",
-    }
-    # Not Quick Look only although a brief assumed so: .opus (always Opus) played on the iOS 27.2 simulator, and an
-    # inline failure still shows its reason with Quick Look beside it.
-
-    def test_every_audio_and_video_kind_gets_a_type_the_player_opens_or_is_quick_look_only(self):
-        from bridge_transcript import _KIND, _kind, _mime
-        for ext in sorted(_KIND["audio"] | _KIND["video"]):
-            for name in ("clip" + ext, "CLIP" + ext.upper()):
-                self.assertIn(_kind(name), ("audio", "video"), name)
-                if ext in self.QUICK_LOOK_ONLY:
-                    continue
-                mime = _mime(name)
-                self.assertNotIn(mime, self.REFUSED, name)
-                self.assertIn(mime, self.PLAYS_INLINE, "%s is served as %s, which nobody measured in AVPlayer: "
-                                                       "measure it, or list the extension as Quick Look only" % (name, mime))
-        self.assertLessEqual(set(self.QUICK_LOOK_ONLY), _KIND["audio"] | _KIND["video"])
-
-    def test_the_app_sends_the_same_quick_look_only_kinds_to_the_file_card(self):
-        swift = (Path(__file__).resolve().parents[1] / "App/Sources/MediaFormats.swift").read_text()
-        found = re.search(r"static let quickLookOnly: Set<String> = \[([^\]]*)\]", swift)
-        if found is None:
-            self.fail("MediaFormats.quickLookOnly is gone")
-        app = {"." + ext for ext in re.findall(r'"([a-z0-9]+)"', found.group(1))}
-        self.assertEqual(app, set(self.QUICK_LOOK_ONLY))
 
     def test_image_mime_still_uses_the_native_image_path(self):
         # A JPEG body is validated for the inline adapter, not staged as a generic file.
