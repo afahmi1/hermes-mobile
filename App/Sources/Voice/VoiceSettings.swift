@@ -51,6 +51,17 @@ enum VoiceSettings {
         UserDefaults.standard.string(forKey: talkModeKey).flatMap(VoiceTalkMode.init) ?? .handsFree
     }
 
+    /// Whether the recognizer's own end-of-utterance may end a hands-free turn before the silence hold
+    /// (`VoiceEndpointTracker`). Not a setting: it is on for everyone. A Debug build launched with `-HMVoiceEOU 0`
+    /// turns it off, for tests that need the plain hold.
+    static var endOfUtteranceAssist: Bool {
+        #if DEBUG
+        let flags = UserDefaults.standard
+        if flags.object(forKey: "HMVoiceEOU") != nil { return flags.bool(forKey: "HMVoiceEOU") }
+        #endif
+        return true
+    }
+
     /// What the picker shows: his choice, or the service's shipped default.
     static var voice: Voice { chosenVoice ?? .female }
     static var tone: Tone { chosenTone ?? .normal }

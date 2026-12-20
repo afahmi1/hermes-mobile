@@ -12,10 +12,10 @@ final class HMUIVoiceTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     private func launch(voice: Bool, _ extra: [String] = [], pace: String = "natural", mode: String = "handsFree",
-                        slowdown: Int = 4) -> XCUIApplication {
+                        slowdown: Int = 4, chat: String? = nil) -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-HMDemo", "1", "-HMNoWhatsNew", "1", "-appTheme", "thermocline",
-                               "-HMOpenChat", chat, "-hm.voice.replyPace", pace, "-hm.voice.talkMode", mode]
+                               "-HMOpenChat", chat ?? self.chat, "-hm.voice.replyPace", pace, "-hm.voice.talkMode", mode]
             + (voice ? ["-HMDemoVoice", "1", "-HMDemoVoiceSlow", String(slowdown)] : []) + extra
         app.launch()
         return app
@@ -200,6 +200,36 @@ final class HMUIVoiceTests: XCTestCase {
         let remainder = transcriptText(app, matching: NSPredicate(format: "label BEGINSWITH %@", "Check the logs and look"))
         XCTAssertFalse(remainder.exists, "the unspoken remainder wasn't sent")
         element(app, "voice-end").tap()
+    }
+
+    /// The recognizer's end-of-utterance ends the turn before the hold. The scripted line pauses for 1024 ms after
+    /// words that read complete, less than the Patient hold of 1800 ms, and the demo's model signals in that pause
+    /// as the real one does. A send inside the pause, with no tap, can only be the end-of-utterance rule (500 ms
+    /// floor): the hold would still be running when the words go on. The second launch is the control,
+    /// `-HMVoiceEOU 0`: the same line is then one message, as it was before.
+    func testEndOfUtteranceSendsBeforeTheHold() {
+        let first = "Check the logs today", whole = "Check the logs today and look for warnings"
+        func message(_ app: XCUIApplication, _ words: String) -> XCUIElement {
+            transcriptText(app, matching: NSPredicate(format: "label == %@ OR label == %@", words + ".", words))
+        }
+        let app = launch(voice: true, ["-HMDemoVoiceScenario", "eou"], pace: "patient")
+        let status = startVoice(app)
+        allowing(app, "the first part goes out in the pause, with no tap") { message(app, first).exists }
+        XCTAssertFalse(message(app, whole).exists, "the hold never got to join the two parts")
+        // The bar has left his words for the reply: nothing is held back waiting for the 1800 ms hold.
+        allowing(app, "the reply to the early turn is spoken") { status.label == "Speaking" }
+        XCTAssertFalse(value(status).hasPrefix("Check the logs"), "the bar no longer shows his words")
+        XCTAssertFalse(transcriptText(app, matching: NSPredicate(format: "label CONTAINS %@", "look for warnings")).exists,
+                       "the rest of the line was never said or sent")
+        element(app, "voice-end").tap()
+        app.terminate()
+
+        let control = launch(voice: true, ["-HMDemoVoiceScenario", "eou", "-HMVoiceEOU", "0"], pace: "patient",
+                             chat: "default/demo-new-\(UUID().uuidString)")
+        _ = startVoice(control)
+        allowing(control, "without the assist the pause holds and one message goes out") { message(control, whole).exists }
+        XCTAssertFalse(message(control, first).exists, "the first part is never its own message")
+        element(control, "voice-end").tap()
     }
 
     func testStopSpeakingByTouchKeepsTextReply() {

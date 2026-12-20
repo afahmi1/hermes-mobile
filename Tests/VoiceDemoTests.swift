@@ -42,7 +42,37 @@ struct VoiceDemoTests {
         precondition(VoiceDemoBridge.recorded.contains { $0.method == "DELETE" && $0.path.hasPrefix("/m/voice/sessions/vs_") },
                      "ending deletes the voice session")
         try await bargeOverTheReply()
+        try await endOfUtteranceInThePause()
         print("VoiceDemo: ok (\(seen.count) states)")
+    }
+
+    /// What `-HMDemoVoiceScenario eou` gives the UI test, at the Patient pace: complete words, then a pause of
+    /// 1024 ms, shorter than the 1800 ms hold. The demo's model signals end-of-utterance in the pause. With the
+    /// assist the first part goes out there and the rest is never said; with `-HMVoiceEOU 0` the hold restarts when
+    /// the words go on, and the line is one message.
+    @MainActor static func endOfUtteranceInThePause() async throws {
+        for (assist, expected) in [(true, "Check the logs today."), (false, "Check the logs today and look for warnings.")] {
+            let chat = DemoAPIChat()
+            let session = VoiceSession.demo(chat: chat, lines: VoiceDemoScript.endOfUtterance, playbackSpeed: 20,
+                                            replyPace: .patient, endOfUtteranceAssist: assist)
+            var sent: [String] = []
+            var heardAfter = false
+            session.onTransition = { state in
+                if case .sending(let text) = state { sent.append(text) }
+                else if case .hearing = state, !sent.isEmpty { heardAfter = true }
+            }
+            await session.start()
+            // Bounded (15 s): the script runs on the wall clock, 256 ms a frame.
+            for _ in 0..<600 where sent.isEmpty || session.state != .listening {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            try await Task.sleep(for: .milliseconds(600))  // two more frames: words said after the send would show
+            session.end()
+            await session.settle()
+            precondition(sent == [expected], "assist \(assist): \(sent)")
+            precondition(!heardAfter, "assist \(assist): nothing more is said once the turn has gone out")
+            precondition(chat.sent.count == 1, "one voice turn reached the demo bridge: \(chat.sent)")
+        }
     }
 
     /// What `-HMDemoVoiceBarge 1 -HMDemoVoiceSlow 4` gives the UI test: the second line is said over the reply, which

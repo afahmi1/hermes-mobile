@@ -39,12 +39,14 @@ extension VoiceSession {
                 switch flags.string(forKey: "HMDemoVoiceScenario") {
                 case "pause": lines = VoiceDemoScript.naturalPause
                 case "send-now": lines = VoiceDemoScript.sendNow
+                case "eou": lines = VoiceDemoScript.endOfUtterance
                 case "stop-speaking": lines = Array(VoiceDemoScript.standard.prefix(1))
                 default: lines = VoiceDemoScript.standard
                 }
             }
             return demo(chat: chat, lines: lines, playbackSlowdown: slowdown,
-                        replyPace: VoiceSettings.replyPace, talkMode: mode)
+                        replyPace: VoiceSettings.replyPace, talkMode: mode,
+                        endOfUtteranceAssist: VoiceSettings.endOfUtteranceAssist)
         }
         #endif
         return VoiceSession(chat: chat, dependencies: .device())
@@ -128,6 +130,7 @@ extension VoiceSessionDependencies {
         deps.replyPace = VoiceSettings.replyPace
         deps.talkMode = VoiceSettings.talkMode
         deps.echoCancellation = echoCancellation
+        deps.endOfUtteranceAssist = VoiceSettings.endOfUtteranceAssist
         return deps
     }
 }

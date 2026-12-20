@@ -8,7 +8,7 @@ extension VoiceSession {
     static func demo(chat: VoiceChat, clock: VoiceClock? = nil, transport: VoiceTransport? = nil,
                      lines: [VoiceDemoScript.Line] = VoiceDemoScript.standard,
                      playbackSpeed: Int = 1, playbackSlowdown: Int = 1, replyPace: VoiceReplyPace = .default,
-                     talkMode: VoiceTalkMode = .handsFree) -> VoiceSession {
+                     talkMode: VoiceTalkMode = .handsFree, endOfUtteranceAssist: Bool = true) -> VoiceSession {
         let clock = clock ?? SystemVoiceClock()
         let transport = transport ?? API.shared
         let recognizer = ScriptedVoiceRecognizer()
@@ -16,7 +16,8 @@ extension VoiceSession {
         let script = VoiceDemoScript(recognizer: recognizer, clock: clock, lines: lines)
         var deps = VoiceSessionDependencies(transport: transport,
                                             audio: DemoVoiceAudio(clock: clock, speed: playbackSpeed, slowdown: playbackSlowdown),
-                                            recognizer: recognizer, clock: clock, replyPace: replyPace, talkMode: talkMode)
+                                            recognizer: recognizer, clock: clock, replyPace: replyPace, talkMode: talkMode,
+                                            endOfUtteranceAssist: endOfUtteranceAssist)
         deps.textPass = VoiceTextPass.make(vocabulary: nil)
         deps.onStart = { session in script.run(session) }
         return VoiceSession(chat: chat, dependencies: deps)
@@ -133,6 +134,12 @@ final class VoiceDemoScript {
     nonisolated static let sendNow = [
         Line(text: "Check the logs and look for warnings.", afterMs: 1_000, pauseAfterFrame: 2, pauseFrames: 11),
     ]
+    /// A pause after words that read complete ("Check the logs today"), 1024 ms: shorter than the Patient hold of
+    /// 1800 ms the tests run it at, longer than the 500 ms floor. Only the recognizer's end-of-utterance can end
+    /// the turn inside it; without it the hold restarts when the words go on and the whole line is one message.
+    nonisolated static let endOfUtterance = [
+        Line(text: "Check the logs today and look for warnings.", afterMs: 1_000, pauseAfterFrame: 2, pauseFrames: 4),
+    ]
     nonisolated static let holdToTalk = [Line(text: "Check the microphone.", afterMs: 256)]
     nonisolated static let frameMs = 256
 
@@ -150,6 +157,12 @@ final class VoiceDemoScript {
     }
     private var speaking: Speech?
     private var lastHoldStart: Int?
+    /// The utterance that last had voice, and the one the model last called finished. Like FluidAudio's, the demo's
+    /// model says "finished" once per utterance: a pause he talks through uses it up.
+    private var voicedIn: Int?
+    private var signalledIn: Int?
+    /// Utterances are counted by the recognizer's finishes and resets, which is when the real one starts over.
+    private var utterance: Int { recognizer.finishes + recognizer.resets }
 
     init(recognizer: ScriptedVoiceRecognizer, clock: VoiceClock, lines: [Line]) {
         self.recognizer = recognizer
@@ -161,6 +174,21 @@ final class VoiceDemoScript {
         self.session = session
         listeningSince = nil
         step()
+    }
+
+    /// A voiced frame, as the models would report it.
+    private func voiced() {
+        voicedIn = utterance
+        recognizer.emit(.activity(voiced: true, durationMs: Self.frameMs))
+    }
+
+    /// A silent frame. The first one after voice is followed by the model's end-of-utterance: the real model's
+    /// came 170 to 300 ms after synthetic speech stopped (docs/voice/app.md).
+    private func silent() {
+        recognizer.emit(.activity(voiced: false, durationMs: Self.frameMs))
+        guard voicedIn == utterance, signalledIn != utterance else { return }
+        signalledIn = utterance
+        recognizer.emit(.endOfUtterance)
     }
 
     private func step() {
@@ -186,12 +214,12 @@ final class VoiceDemoScript {
             if current.frame == current.line.pauseAfterFrame, current.pauseLeft > 0 {
                 current.pauseLeft -= 1
                 speaking = current
-                recognizer.emit(.activity(voiced: false, durationMs: Self.frameMs))
+                silent()
                 return schedule()
             }
             current.frame += 1
             if current.frame == 1 { recognizer.emit(.speechStarted) }
-            recognizer.emit(.activity(voiced: true, durationMs: Self.frameMs))
+            voiced()
             let shown = current.words.count * current.frame / current.frames
             let words = current.words.prefix(shown).joined(separator: " ")
             recognizer.willHear(words)
@@ -199,7 +227,7 @@ final class VoiceDemoScript {
             speaking = current.frame < current.frames ? current : nil
             return schedule()
         }
-        recognizer.emit(.activity(voiced: false, durationMs: Self.frameMs))
+        silent()
         let speakingReply: Bool
         if case .speaking(_, let id) = session.state { speakingReply = session.sentences[id]?.kind == "reply" }
         else { speakingReply = false }
