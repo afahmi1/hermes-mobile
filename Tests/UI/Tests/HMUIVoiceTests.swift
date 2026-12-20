@@ -6,13 +6,16 @@ import XCTest
 /// its label and the words (his, or the caption being spoken) as its value.
 final class HMUIVoiceTests: XCTestCase {
     let bundle = "com.example.hermesmobile"
+    // The phone's durable outbox survives app relaunches even though the demo server doesn't.
+    // Isolate test cases and suite runs; the service-down regression still relaunches the very same chat.
+    private let chat = "default/demo-new-\(UUID().uuidString)"
     override func setUp() { continueAfterFailure = false }
 
     private func launch(voice: Bool, _ extra: [String] = [], pace: String = "natural", mode: String = "handsFree",
                         slowdown: Int = 4) -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-HMDemo", "1", "-HMNoWhatsNew", "1", "-appTheme", "thermocline",
-                               "-HMOpenChat", "default/demo-thermocline", "-hm.voice.replyPace", pace, "-hm.voice.talkMode", mode]
+                               "-HMOpenChat", chat, "-hm.voice.replyPace", pace, "-hm.voice.talkMode", mode]
             + (voice ? ["-HMDemoVoice", "1", "-HMDemoVoiceSlow", String(slowdown)] : []) + extra
         app.launch()
         return app
