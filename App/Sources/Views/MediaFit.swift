@@ -111,11 +111,20 @@ struct GIFPlayback: View {
 
 
 /// One inline player's state. It takes the app's audio session through InlineAudio before it plays (sound through the
-/// silent switch) and hands it back when it pauses, ends, fails or goes away.
+/// silent switch) and hands it back when it pauses, ends, fails or goes away. The row reads the clock, the length and,
+/// when the item fails, the system's reason from here.
 @MainActor final class AttachmentPlayback: ObservableObject {
     @Published private(set) var player: AVPlayer?
     @Published private(set) var playing = false
+    /// Play was asked for and the player is waiting for data.
+    @Published private(set) var waiting = false
+    @Published private(set) var elapsed: Double = 0
+    /// The clip's length: from the file's header before the first play, then from the player.
+    @Published private(set) var duration: Double?
+    /// The system's reason, set when the item fails and cleared by the next start.
+    @Published private(set) var failure: String?
     private var observation: AnyCancellable?
+    private var clock: TimeWatch?
     private var asset: AVURLAsset?
     /// This player's key in InlineAudio.
     private let id = UUID().uuidString
@@ -126,7 +135,7 @@ struct GIFPlayback: View {
     }
 
     func start(_ request: URLRequest) {
-        if let player, player.currentItem?.status != .failed, player.status != .failed {
+        if let player, failure == nil, player.currentItem?.status != .failed, player.status != .failed {
             if let item = player.currentItem, item.duration.isNumeric, player.currentTime() >= item.duration {
                 player.seek(to: .zero)
             }
@@ -135,6 +144,8 @@ struct GIFPlayback: View {
             return
         }
         if player != nil { asset = nil }
+        failure = nil
+        elapsed = 0
         guard let asset = asset(for: request) else { return }
         let item = AVPlayerItem(asset: asset)
         let next = AVPlayer(playerItem: item)
@@ -146,6 +157,13 @@ struct GIFPlayback: View {
                 guard let self, let next, self.player === next else { return }
                 self.sync(next)
             }
+        clock = TimeWatch(next, every: 0.25) { [weak self] time in
+            MainActor.assumeIsolated {
+                let seconds = time.seconds
+                guard let self, seconds.isFinite, abs(seconds - self.elapsed) >= 0.05 else { return }
+                self.elapsed = max(0, seconds)
+            }
+        }
         player = next
         #if DEBUG
         DebugMediaLog.watch(next, tag: String(request.url?.lastPathComponent.prefix(12) ?? "?"))
@@ -156,14 +174,30 @@ struct GIFPlayback: View {
 
     func pause() { player?.pause() }
 
+    /// The length from the file's header, so the row shows it before the first play. A failure stays quiet here:
+    /// playing reports it with the system's reason.
+    func loadDuration(_ request: URLRequest) async {
+        guard duration == nil, let asset = asset(for: request),
+              let seconds = try? await asset.load(.duration).seconds, seconds.isFinite, seconds > 0 else { return }
+        if duration == nil { duration = seconds }
+    }
+
     /// Before `play()`: the category is set before any sound starts. Voice mode starting pauses this player.
     private func hold() {
         InlineAudio.shared.played(id) { [weak self] in self?.player?.pause() }
     }
 
     private func sync(_ player: AVPlayer) {
-        let now = player.timeControlStatus != .paused && player.currentItem?.status != .failed
+        let item = player.currentItem
+        if item?.status == .failed || player.status == .failed {
+            let reason = MediaWords.reason(item?.error ?? player.error)
+            if failure != reason { failure = reason }
+        }
+        if let seconds = item?.duration.seconds, seconds.isFinite, seconds > 0, duration != seconds { duration = seconds }
+        let now = player.timeControlStatus != .paused && failure == nil
+        let stalled = now && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         if playing != now { playing = now }
+        if waiting != stalled { waiting = stalled }
         if now { hold() } else { InlineAudio.shared.stopped(id) }
     }
 
@@ -174,6 +208,20 @@ struct GIFPlayback: View {
         asset = next
         return next
     }
+}
+
+/// A periodic time observer that is removed with its owner, so a row going away never leaves one on a player.
+private final class TimeWatch {
+    private let player: AVPlayer
+    private let token: Any
+
+    init(_ player: AVPlayer, every seconds: Double, _ tick: @escaping @Sendable (CMTime) -> Void) {
+        self.player = player
+        token = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: seconds, preferredTimescale: 600),
+                                               queue: .main, using: tick)
+    }
+
+    deinit { player.removeTimeObserver(token) }
 }
 
 #if DEBUG

@@ -3015,7 +3015,9 @@ private struct TranscriptImages: View {
                 }
                 ForEach(files, id: \.digest) { ref in
                     if ref.kind == "video" || ref.kind == "audio", let session, let request = try? API.shared.mediaRequest(profile: profile, session: session, digest: ref.digest) {
-                        InlinePlayer(request: request, name: ref.name, video: ref.kind == "video")
+                        InlinePlayer(request: request, name: ref.name, video: ref.kind == "video") {
+                            try await TranscriptFile.download(ref, profile: profile, session: session)
+                        }
                     } else {
                         TranscriptFile(ref: ref, profile: profile, session: session ?? "")
                     }
@@ -3582,17 +3584,22 @@ struct TranscriptFile: View {
         failed = nil
         defer { loading = false }
         do {
-            let data = try await API.shared.chatMedia(profile: profile, session: session, digest: ref.digest)
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-files", isDirectory: true)
-                .appendingPathComponent(String(ref.digest.prefix(16)), isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let safeName = ref.name.replacingOccurrences(of: "/", with: "_")
-            let url = folder.appendingPathComponent(safeName.isEmpty ? "file" : safeName)
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
-            preview = url
+            preview = try await Self.download(ref, profile: profile, session: session)
         } catch {
             failed = "Couldn't open: " + error.localizedDescription
         }
+    }
+
+    /// The whole file from the Mac, written where Quick Look can open it. The inline player's fallback uses it too.
+    static func download(_ ref: ChatMediaRef, profile: String, session: String) async throws -> URL {
+        let data = try await API.shared.chatMedia(profile: profile, session: session, digest: ref.digest)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-files", isDirectory: true)
+            .appendingPathComponent(String(ref.digest.prefix(16)), isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let safeName = ref.name.replacingOccurrences(of: "/", with: "_")
+        let url = folder.appendingPathComponent(safeName.isEmpty ? "file" : safeName)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        return url
     }
 
     static func symbol(for name: String) -> String {

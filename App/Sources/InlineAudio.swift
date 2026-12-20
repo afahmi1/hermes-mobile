@@ -115,3 +115,52 @@ struct InlineAudioPolicy: Equatable {
         #endif
     }
 }
+
+/// What the inline player says: the clock on screen, the same time for VoiceOver, and the system's reason when a clip
+/// can't play. Foundation only, so the InlineAudio suite checks it on the Mac.
+enum MediaWords {
+    /// 0:07, 12:05, 1:02:03.
+    static func clock(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite else { return "--:--" }
+        let s = max(0, Int(seconds.rounded(.down)))
+        let (h, m, r) = (s / 3600, s / 60 % 60, s % 60)
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, r) : String(format: "%d:%02d", m, r)
+    }
+
+    /// "7 seconds", "1 minute 5 seconds": VoiceOver reads these better than 1:05.
+    static func spoken(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite else { return "unknown length" }
+        let s = max(0, Int(seconds.rounded(.down)))
+        let (h, m, r) = (s / 3600, s / 60 % 60, s % 60)
+        var parts: [String] = []
+        if h > 0 { parts.append("\(h) hour\(h == 1 ? "" : "s")") }
+        if m > 0 { parts.append("\(m) minute\(m == 1 ? "" : "s")") }
+        if r > 0 || parts.isEmpty { parts.append("\(r) second\(r == 1 ? "" : "s")") }
+        return parts.joined(separator: " ")
+    }
+
+    /// The system's own words and codes, so a screenshot from the phone names the cause:
+    /// "Cannot Open. This media format is not supported. (AVFoundation -11828, -12847)".
+    static func reason(_ error: Error?) -> String {
+        guard let error else { return "The player stopped without saying why." }
+        let e = error as NSError
+        var words = e.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let why = e.localizedFailureReason?.trimmingCharacters(in: .whitespacesAndNewlines), !why.isEmpty,
+           !words.contains(why) {
+            words += (words.hasSuffix(".") ? " " : ". ") + why
+        }
+        var codes = "\(short(e.domain)) \(e.code)"
+        if let under = e.userInfo[NSUnderlyingErrorKey] as? NSError {
+            codes += under.domain == e.domain ? ", \(under.code)" : ", \(short(under.domain)) \(under.code)"
+        }
+        return "\(words) (\(codes))"
+    }
+
+    private static func short(_ domain: String) -> String {
+        switch domain {
+        case NSURLErrorDomain: return "URL"
+        case NSOSStatusErrorDomain: return "OSStatus"
+        default: return domain.hasSuffix("ErrorDomain") ? String(domain.dropLast("ErrorDomain".count)) : domain
+        }
+    }
+}

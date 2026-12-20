@@ -11,7 +11,26 @@ struct InlineAudioTests {
         ownersAreCounted()
         clipStartedDuringVoice()
         coordinatorPausesAndPerforms()
+        words()
         print("InlineAudio: ok")
+    }
+
+    /// The row's clock, the same time for VoiceOver, and the failure line built from the system's error.
+    static func words() {
+        precondition(MediaWords.clock(0) == "0:00" && MediaWords.clock(7.9) == "0:07" && MediaWords.clock(65) == "1:05")
+        precondition(MediaWords.clock(3723) == "1:02:03" && MediaWords.clock(nil) == "--:--" && MediaWords.clock(.nan) == "--:--")
+        precondition(MediaWords.spoken(0) == "0 seconds" && MediaWords.spoken(1) == "1 second")
+        precondition(MediaWords.spoken(65) == "1 minute 5 seconds" && MediaWords.spoken(3600) == "1 hour")
+        precondition(MediaWords.spoken(nil) == "unknown length")
+        let under = NSError(domain: NSOSStatusErrorDomain, code: -12847)
+        let cannotOpen = NSError(domain: "AVFoundationErrorDomain", code: -11828, userInfo: [
+            NSLocalizedDescriptionKey: "Cannot Open", NSLocalizedFailureReasonErrorKey: "This media format is not supported.",
+            NSUnderlyingErrorKey: under])
+        let text = MediaWords.reason(cannotOpen)
+        precondition(text == "Cannot Open. This media format is not supported. (AVFoundation -11828, OSStatus -12847)", text)
+        let offline = NSError(domain: NSURLErrorDomain, code: -1009, userInfo: [NSLocalizedDescriptionKey: "The Internet connection appears to be offline."])
+        precondition(MediaWords.reason(offline) == "The Internet connection appears to be offline. (URL -1009)", MediaWords.reason(offline))
+        precondition(MediaWords.reason(nil) == "The player stopped without saying why.")
     }
 
     static func takesAndReleases() {

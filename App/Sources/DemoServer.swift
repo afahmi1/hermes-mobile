@@ -59,6 +59,52 @@ enum DemoMode {
     #endif
 }
 
+#if DEBUG
+/// `-HMDemoMedia YES`'s files. AVPlayer reads files and HTTP itself and never sees DemoURLProtocol, so the media
+/// request for these digests is a file written on first use: a soft six-second tone, and bytes that are not audio.
+enum DemoMedia {
+    static let audioDigest = "demo-media-tone", audioName = "release-note.wav"
+    static let brokenDigest = "demo-media-damaged", brokenName = "damaged-copy.m4a"
+    static let brokenVideoDigest = "demo-media-damaged-video", brokenVideoName = "damaged-recording.mp4"
+
+    static func file(for digest: String) -> URL? {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-demo-media", isDirectory: true)
+        switch digest {
+        case audioDigest: return write(folder.appendingPathComponent(audioName)) { wav(seconds: 6) }
+        case brokenDigest: return write(folder.appendingPathComponent(brokenName)) { Data(repeating: 0x5A, count: 4096) }
+        case brokenVideoDigest: return write(folder.appendingPathComponent(brokenVideoName)) { Data(repeating: 0x5A, count: 4096) }
+        default: return nil
+        }
+    }
+
+    private static func write(_ url: URL, _ make: () -> Data) -> URL? {
+        if FileManager.default.fileExists(atPath: url.path) { return url }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return (try? make().write(to: url, options: .atomic)) == nil ? nil : url
+    }
+
+    /// 16-bit mono PCM at 16 kHz: a quiet 440 Hz tone with short fades.
+    static func wav(seconds: Double, rate: Int = 16_000) -> Data {
+        let count = Int(seconds * Double(rate))
+        var pcm = Data(capacity: count * 2)
+        for n in 0..<count {
+            let t = Double(n) / Double(rate)
+            let fade = min(1, t / 0.2, (seconds - t) / 0.2)
+            let sample = Int16(sin(2 * Double.pi * 440 * t) * 0.15 * fade * Double(Int16.max))
+            withUnsafeBytes(of: sample.littleEndian) { pcm.append(contentsOf: $0) }
+        }
+        var d = Data()
+        func u32(_ x: UInt32) { withUnsafeBytes(of: x.littleEndian) { d.append(contentsOf: $0) } }
+        func u16(_ x: UInt16) { withUnsafeBytes(of: x.littleEndian) { d.append(contentsOf: $0) } }
+        d.append(contentsOf: Array("RIFF".utf8)); u32(UInt32(36 + pcm.count)); d.append(contentsOf: Array("WAVE".utf8))
+        d.append(contentsOf: Array("fmt ".utf8)); u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate * 2))
+        u16(2); u16(16)
+        d.append(contentsOf: Array("data".utf8)); u32(UInt32(pcm.count)); d.append(pcm)
+        return d
+    }
+}
+#endif
+
 /// Answers every request while demo mode is on. Unknown routes get a 404 like an older bridge would.
 final class DemoURLProtocol: URLProtocol {
     /// Heartbeats for an open event stream, on the loading thread's run loop (where the client must be called).
@@ -840,6 +886,18 @@ enum DemoFixtures {
                 call("c7", "terminal", "bash Tests/UI/run-ui.sh")]])
             rows.append(["id": 122, "role": "assistant", "content": "The transcript on the simulator:", "timestamp": now - 8 * 60,
                          "media": [["name": "transcript.jpg", "digest": "probe-7-1200-900", "kind": "image"]]])
+        }
+        // `-HMDemoMedia YES`: replies that hand over a damaged video, a short audio clip and a damaged audio copy, for
+        // HMUIMediaTests. All are files DemoMedia writes on the phone.
+        if UserDefaults.standard.bool(forKey: "HMDemoMedia") {
+            rows.append(["id": 129, "role": "assistant", "content": "The screen recording came back damaged too.",
+                         "timestamp": now - 8 * 60,
+                         "media": [["name": DemoMedia.brokenVideoName, "digest": DemoMedia.brokenVideoDigest, "kind": "video"]]])
+            rows.append(["id": 130, "role": "user", "content": "Read me the release note.", "timestamp": now - 7 * 60])
+            rows.append(["id": 131, "role": "assistant", "content": "Here it is as audio.", "timestamp": now - 6 * 60,
+                         "media": [["name": DemoMedia.audioName, "digest": DemoMedia.audioDigest, "kind": "audio"]]])
+            rows.append(["id": 132, "role": "assistant", "content": "This copy came back damaged.", "timestamp": now - 5 * 60,
+                         "media": [["name": DemoMedia.brokenName, "digest": DemoMedia.brokenDigest, "kind": "audio"]]])
         }
         #endif
         if DemoMode.live {

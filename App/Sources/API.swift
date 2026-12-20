@@ -905,7 +905,11 @@ final class API: @unchecked Sendable {
 
     /// A request the player can stream: the bridge serves Range, so video scrubs without downloading whole.
     func mediaRequest(profile: String, session: String, digest: String) throws -> URLRequest {
-        try request("/m/chat/\(Self.esc(profile))/\(Self.esc(session))/media/\(Self.esc(digest))")
+        #if DEBUG
+        // Sample mode's clips are files on the phone: AVPlayer reads HTTP itself and never sees DemoURLProtocol.
+        if DemoMode.isOn, let file = DemoMedia.file(for: digest) { return URLRequest(url: file) }
+        #endif
+        return try request("/m/chat/\(Self.esc(profile))/\(Self.esc(session))/media/\(Self.esc(digest))")
     }
 
     /// Create a skill file, or append a note to one this bot already has. Returns the names Hermes now lists.
