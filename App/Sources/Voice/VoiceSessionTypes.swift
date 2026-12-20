@@ -103,6 +103,7 @@ struct VoiceSessionDependencies {
     var audio: VoiceAudio
     var recognizer: VoiceRecognizer
     var clock: VoiceClock
+    var diagnostics: VoiceDiagnostics? = nil
     /// The personal vocabulary pass on final text (VoiceTextPass).
     var textPass: (String) -> String = { $0 }
     /// Whether the app is on screen, for the interruption policy.

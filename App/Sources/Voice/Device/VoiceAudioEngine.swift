@@ -40,13 +40,14 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private var observers: [NSObjectProtocol] = []
     private var stallWatch: Task<Void, Never>?
     private var configurationRetry: Task<Void, Never>?
+    private let diagnostics: VoiceDiagnostics?
     /// Pieces scheduled on the player and not played back yet, in order. `epoch` changes whenever the player's queue
     /// is thrown away, so a callback from a dropped buffer is ignored.
     private var pieces: [VoicePlaybackPosition] = []
     private var epoch = 0
     private var lastReported: VoicePlaybackPosition?
 
-    init() {}
+    init(diagnostics: VoiceDiagnostics? = nil) { self.diagnostics = diagnostics }
 
     /// Asks for the microphone once; false when he said no before (Settings > Privacy > Microphone).
     static func requestMicrophone() async -> Bool {
@@ -56,6 +57,8 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     func start(route: VoiceAudioRoute) throws {
         self.route = route
         try Self.configureSession(route)
+        let initial = observers.isEmpty
+        recordRoute(initial: initial)
         if !engine.attachedNodes.contains(player) {
             engine.attach(player)
             // Voice processing links input and output: the canceller's reference is what this engine plays.
@@ -67,6 +70,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         try engine.start()
         player.play()
         isRunning = true
+        diagnostics?.count(.engineStarts)
         #if DEBUG
         let audioSession = AVAudioSession.sharedInstance()
         NSLog("HMVoice engine started isRunning=%@ engine=%@ output=%@ input=%@ volume=%.2f", String(isRunning),
@@ -98,25 +102,34 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     }
 
     func enqueue(pcm: Data) {
+        guard isRunning, engine.isRunning else {
+            diagnostics?.count(.enqueueDroppedNotRunning)
+            #if DEBUG
+            NSLog("HMVoice enqueue dropped bytes=%d isRunning=%@ engine=%@", pcm.count, String(isRunning), String(engine.isRunning))
+            #endif
+            return
+        }
         let samples = decoder.decode(pcm)
         #if DEBUG
         NSLog("HMVoice PCM decoded bytes=%d samples=%d isRunning=%@ engine=%@ playing=%@ renderFrame=%@", pcm.count,
               samples.count, String(isRunning), String(engine.isRunning), String(player.isPlaying), String(describing: nowFrame))
         #endif
-        guard isRunning, engine.isRunning, !samples.isEmpty,
-              let buffer = AVAudioPCMBuffer(pcmFormat: Self.playbackFormat, frameCapacity: AVAudioFrameCount(samples.count)),
-              let channel = buffer.floatChannelData else { return }
+        let frameCount = samples.count
+        guard frameCount > 0 else { return }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: Self.playbackFormat, frameCapacity: AVAudioFrameCount(frameCount)),
+              let channel = buffer.floatChannelData else { diagnostics?.problem(.audioBuffer); return }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { channel[0].update(from: $0.baseAddress!, count: samples.count) }
         ledger.append(frames: samples.count, nowFrame: nowFrame ?? ledger.queueEnd)
-        guard let segment = ledger.segments.last else { return player.scheduleBuffer(buffer) }
+        guard let segment = ledger.segments.last else { return }
         let piece = VoicePlaybackPosition(utteranceID: segment.utteranceID, playedMs: segment.offset * 1_000 / 24_000)
         let startsNow = pieces.isEmpty
         pieces.append(piece)
         let token = epoch
+        diagnostics?.scheduledFrames += frameCount
         // Called on an audio thread once the buffer has been heard (or the player stopped); main-queue hops keep order.
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.playedBack(token) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.playedBack(token, frames: frameCount) } }
         }
         #if DEBUG
         NSLog("HMVoice buffer scheduled samples=%d volume=%.2f", samples.count, player.volume)
@@ -125,10 +138,11 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     }
 
     /// One buffer finished: the next piece starts (reported when it begins another utterance), or the queue ran dry.
-    private func playedBack(_ token: Int) {
+    private func playedBack(_ token: Int, frames: Int) {
         guard token == epoch, !pieces.isEmpty else { return }
+        diagnostics?.playedFrames += frames
         #if DEBUG
-        NSLog("HMVoice played-back callback isRunning=%@ engine=%@", String(isRunning), String(engine.isRunning))
+        NSLog("HMVoice played-back callback samples=%d isRunning=%@ engine=%@", frames, String(isRunning), String(engine.isRunning))
         #endif
         pieces.removeFirst()
         report(pieces.first)
@@ -205,6 +219,19 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
 
     // MARK: interruptions and route changes (Zone's AudioCaptureEngine, adapted)
 
+    private func recordRoute(initial: Bool) {
+        let session = AVAudioSession.sharedInstance()
+        let route = session.currentRoute
+        diagnostics?.route(input: route.inputs.map { VoiceDiagnostics.port($0.portType) },
+                           output: route.outputs.map { VoiceDiagnostics.port($0.portType) },
+                           volume: VoiceDiagnostics.volume(session), initial: initial)
+        #if DEBUG
+        NSLog("HMVoice route initial=%@ output=%@ input=%@ volume=%.2f", String(initial),
+              route.outputs.map(\.portType.rawValue).joined(separator: ","), route.inputs.map(\.portType.rawValue).joined(separator: ","),
+              session.outputVolume)
+        #endif
+    }
+
     private func observe() {
         let center = NotificationCenter.default
         let session = AVAudioSession.sharedInstance()
@@ -215,7 +242,13 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
             MainActor.assumeIsolated { self?.handleInterruption(type, shouldResume: options.contains(.shouldResume)) }
         })
         observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.handleConfigurationChange(attempt: 0) }
+            MainActor.assumeIsolated {
+                self?.diagnostics?.count(.configurationChanges)
+                self?.handleConfigurationChange(attempt: 0)
+            }
+        })
+        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recordRoute(initial: false) }
         })
         observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleMediaReset() }
@@ -254,6 +287,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
             try engine.start()
             player.play()
             isRunning = true
+            diagnostics?.count(.engineStarts)
             #if DEBUG
             NSLog("HMVoice engine restarted isRunning=%@ engine=%@ playing=%@", String(isRunning), String(engine.isRunning), String(player.isPlaying))
             #endif

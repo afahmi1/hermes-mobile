@@ -487,13 +487,18 @@ struct ChatScreen: View {
             guard scenePhase == .active else { return }
             let caps = try? await API.shared.capabilities()
             guard !Task.isCancelled else { return }
+            #if DEBUG && targetEnvironment(simulator)
             let wasAvailable = voiceAvailable
+            #endif
             voiceAvailable = caps?.voice == true
             #if DEBUG && targetEnvironment(simulator)
             if voiceAvailable, !wasAvailable, VoiceSimulatorProbe.utterance != nil { voice.begin(chat) }
             #endif
         }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { voice.session?.appBecameActive() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { voice.session?.appBecameActive() }
+            if phase == .background { voice.session?.appEnteredBackground() }
+        }
         .onDisappear { voice.end() }
         .modifier(VoiceModeAlerts(voice: voice))
         // VoiceOver hears that voice mode ended, and why. Nothing is announced while it runs: the microphone is open

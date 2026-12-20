@@ -6,6 +6,7 @@ struct VoiceSettingsSection: View {
     let available: Bool
     @AppStorage(VoiceSettings.voiceKey) private var voice = VoiceSettings.Voice.female.rawValue
     @AppStorage(VoiceSettings.toneKey) private var tone = VoiceSettings.Tone.normal.rawValue
+    @AppStorage(VoiceDiagnostics.sharingKey) private var shareDiagnostics = false
     @State private var words = VoiceWords()
     /// The model is on this iPhone (a quick look); its size is measured once the section shows, off the main thread.
     @State private var installed = VoiceModelStore.isInstalled()
@@ -34,6 +35,9 @@ struct VoiceSettingsSection: View {
                     Button("Delete Speech Model", role: .destructive) { confirmDelete = true }
                 }
                 if let deleteProblem { Text(deleteProblem).font(.footnote).foregroundStyle(HMDesign.warningText) }
+                Toggle("Share voice diagnostics with your Mac", isOn: $shareDiagnostics)
+                Text("Playback counts, audio routes and errors from new voice sessions. No words or recordings.")
+                    .font(.footnote).foregroundStyle(.secondary)
             } header: { HMHeader("Voice") } footer: {
                 Text(VoiceSettings.attribution)
             }

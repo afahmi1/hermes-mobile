@@ -25,6 +25,7 @@ struct VoiceFrameParser {
     private var start = 0
     private var header: (type: UInt8, length: Int)?
     private var skipping = 0
+    private(set) var skippedFrames = 0
 
     /// Bytes held for a frame that has not finished arriving.
     var bufferedBytes: Int { pending.count - start }
@@ -58,6 +59,7 @@ struct VoiceFrameParser {
                 if type == Self.eventType || type == Self.pcmType {
                     header = (type, length)
                 } else {
+                    skippedFrames += 1
                     skipping = length
                     continue
                 }
@@ -77,6 +79,7 @@ struct VoiceFrameParser {
         start = 0
         header = nil
         skipping = 0
+        skippedFrames = 0
     }
 
     private mutating func compact() {

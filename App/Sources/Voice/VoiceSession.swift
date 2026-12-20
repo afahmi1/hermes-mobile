@@ -74,6 +74,7 @@ final class VoiceSession {
     /// Prepares the models, opens a voice session on the bridge and starts listening.
     func start() async {
         guard !state.isActive else { return }
+        deps.diagnostics?.reset()
         notice = nil
         failure = nil
         state = .preparing(progress: 0)
@@ -111,6 +112,7 @@ final class VoiceSession {
         do {
             try deps.audio.start(route: deps.route)
         } catch {
+            deps.diagnostics?.problem(.audioStart)
             fail("The microphone could not start: \(error.localizedDescription)")
             return forget(info.id)
         }
@@ -145,9 +147,12 @@ final class VoiceSession {
         tickTimer = nil
         deps.recognizer.stop()
         deps.audio.onSamples = nil
-        // `start` can activate the audio session before throwing; an interruption can also leave it held.
-        if voiceSessionID != nil { deps.audio.stop() }
         setDucked(false, reason: "session ended")
+        // `start` can activate the audio session before throwing; an interruption can also leave it held.
+        if voiceSessionID != nil {
+            deps.diagnostics?.flush(now: now, ended: true)
+            deps.audio.stop()
+        }
         micMuted = false
         inputLevel = 0
         activityLevel = 0
@@ -165,6 +170,10 @@ final class VoiceSession {
         heldSince = nil
         if let notice { self.notice = notice }
         state = final
+    }
+
+    func appEnteredBackground() {
+        if voiceSessionID != nil { deps.diagnostics?.flush(now: now, ended: false) }
     }
 
     /// Deletes the voice session on the bridge, best effort.
@@ -217,6 +226,7 @@ final class VoiceSession {
             finished(text)
         case .failed(let message):
             let id = voiceSessionID
+            deps.diagnostics?.problem(.recognizer)
             fail(message)
             if let id { forget(id) }
         }
@@ -262,7 +272,10 @@ final class VoiceSession {
             run { [weak self, chat, voiceSessionID] in
                 let sent = await chat.steerSpoken(words, voiceSession: voiceSessionID)
                 guard let self, case .sending = self.state else { return }
-                if !sent { self.notice = "That didn’t reach the running reply. It’s still in the chat to retry." }
+                if !sent {
+                    self.deps.diagnostics?.problem(.steer)
+                    self.notice = "That didn’t reach the running reply. It’s still in the chat to retry."
+                }
                 self.settleState()
             }
         case .newTurn(let words):
@@ -271,7 +284,10 @@ final class VoiceSession {
             run { [weak self, chat] in
                 let sent = await chat.sendVoiceTurn(words, voiceSession: id)
                 guard let self, case .sending = self.state else { return }
-                if !sent { self.notice = "That didn’t send. Your words are in the chat." }
+                if !sent {
+                    self.deps.diagnostics?.problem(.send)
+                    self.notice = "That didn’t send. Your words are in the chat."
+                }
                 self.settleState()
             }
         }
@@ -292,7 +308,10 @@ final class VoiceSession {
     func attach(_ turn: String) {
         guard let id = voiceSessionID else { return }
         attachedTurn = turn
-        run { [transport = deps.transport] in try? await transport.attachVoice(session: id, turnID: turn) }
+        run { [weak self, transport = deps.transport] in
+            do { try await transport.attachVoice(session: id, turnID: turn) }
+            catch { if self?.voiceSessionID == id { self?.deps.diagnostics?.problem(.attach) } }
+        }
     }
 
     // MARK: the microphone switch and its level

@@ -134,6 +134,34 @@ class HTTPDiagnostics(unittest.TestCase):
         big = report(model="i" * 20, moves={"land": 1}, padding="x" * 5000)
         self.assertEqual(413, self.req("POST", "/m/diagnostics/scroll", big, token=self.token)[0])
 
+    def test_voice_checkpoints_update_one_content_free_line(self):
+        url = "/m/diagnostics/voice"
+        body = {"v": 1, "id": "B2D2CEC2-01AF-4ADE-BEAE-23818A462428", "revision": 1, "ended": False,
+                "version": "1.1.1", "build": "94", "stream_bytes": 48300, "frames": {"pcm": 5, "sentence_start": 1},
+                "pcm_received_ms": 1000, "scheduled_ms": 1000, "played_ms": 600, "gate_mutes": 1, "gate_unmutes": 1,
+                "gate_barges": 0, "gate_muted_ms": 120, "engine_starts": 2, "configuration_changes": 1,
+                "interruptions": 0, "enqueue_dropped_not_running": 0, "route_changes": 0, "output_volume_pct": 60,
+                "errors": {}, "routes": [{"at": "start", "input": ["microphone"], "output": ["speaker"],
+                                         "volume_pct": 60, "name": "Private device name"}],
+                "transcript": "Private transcript", "audio": "Private recording", "chat_id": "Private chat"}
+        path = self.state / "diagnostics" / "voice.jsonl"
+        self.assertEqual(401, self.req("POST", url, body)[0])
+        for bad in ({"frames": {"Private transcript": 1}}, {"errors": {"stream_io": "Private error"}},
+                    {"routes": [{**body["routes"][0], "output": ["Private port"]}]}, {"output_volume_pct": True}):
+            self.assertEqual(400, self.req("POST", url, {**body, **bad}, token=self.token)[0])
+        self.assertFalse(path.exists())
+        self.assertEqual(413, self.req("POST", url, {**body, "padding": "x" * diag.MAX_BODY}, token=self.token)[0])
+        self.assertEqual((200, {"ok": True}), self.req("POST", url, body, token=self.token))
+        self.assertEqual(600, diag.read(path)[0]["played_ms"])
+        final = {**body, "revision": 2, "ended": True, "played_ms": 1000}
+        for snapshot in (final, body, final):
+            self.assertEqual((200, {"ok": True}), self.req("POST", url, snapshot, token=self.token))
+        self.assertEqual(0o600, stat.S_IMODE(path.stat().st_mode))
+        self.assertNotIn("Private", path.read_text())
+        [stored] = diag.read(path)
+        self.assertEqual((2, True, 1000), (stored["revision"], stored["ended"], stored["played_ms"]))
+        self.assertFalse((path.parent / "scroll.jsonl").exists())
+
 
 class DroppedConnections(unittest.TestCase):
     """A phone that hangs up is not a bridge failure: no traceback, no "failed" line, no reply into the void."""

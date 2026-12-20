@@ -18,7 +18,20 @@ extension VoiceSession {
             do {
                 for try await chunk in stream {
                     guard let self, !Task.isCancelled else { return }
-                    for frame in try self.parser.feed(chunk) { self.handle(frame) }
+                    self.deps.diagnostics?.count(.streamBytes, by: chunk.count)
+                    let skippedBefore = self.parser.skippedFrames
+                    let frames = try self.parser.feed(chunk)
+                    let skipped = self.parser.skippedFrames - skippedBefore
+                    if skipped > 0 {
+                        self.deps.diagnostics?.frame(.unknownWire, by: skipped)
+                        #if DEBUG
+                        NSLog("HMVoice frames skipped unknown wire type count=%d", skipped)
+                        #endif
+                    }
+                    for frame in frames {
+                        guard !Task.isCancelled else { return }
+                        self.handle(frame)
+                    }
                     self.reconnects = 0
                 }
                 guard let self, !Task.isCancelled else { return }
@@ -34,6 +47,14 @@ extension VoiceSession {
     /// unless the bridge says the voice session is gone.
     func streamDropped(error: Error?) {
         guard state.isActive, voiceSessionID != nil else { return }
+        if let diagnostics = deps.diagnostics {
+            switch error {
+            case nil: diagnostics.problem(.streamClosed)
+            case APIError.http?: diagnostics.problem(.streamHTTP)
+            case is VoiceFrameParser.ParseError: diagnostics.problem(.frameParse)
+            default: diagnostics.problem(.streamIO)
+            }
+        }
         if case APIError.http(404, _)? = error {
             return shutDown(state: .idle, notice: "Voice mode ended: the Mac closed the voice session.")
         }
@@ -53,6 +74,7 @@ extension VoiceSession {
     func handle(_ frame: VoiceFrameParser.Frame) {
         switch frame {
         case .pcm(let data):
+            deps.diagnostics?.pcm(bytes: data.count)
             #if DEBUG
             NSLog("HMVoice frame pcm bytes=%d", data.count)
             #endif
@@ -64,17 +86,18 @@ extension VoiceSession {
     }
 
     func handle(_ event: VoiceStreamEvent) {
-        #if DEBUG
-        let kind: String
+        let kind: VoiceDiagnostics.Frame
         switch event {
-        case .sentenceStart: kind = "sentence_start"
-        case .turnEnd: kind = "turn_end"
-        case .flushed: kind = "flushed"
-        case .end: kind = "end"
-        case .keepalive: kind = "keepalive"
-        case .unknown: kind = "unknown"
+        case .sentenceStart: kind = .sentenceStart
+        case .turnEnd: kind = .turnEnd
+        case .flushed: kind = .flushed
+        case .end: kind = .end
+        case .keepalive: kind = .keepalive
+        case .unknown: kind = .unknownEvent
         }
-        NSLog("HMVoice frame event=%@", kind)
+        deps.diagnostics?.frame(kind)
+        #if DEBUG
+        NSLog("HMVoice frame event=%@", kind.rawValue)
         #endif
         switch event {
         case .sentenceStart(let start):
@@ -97,6 +120,7 @@ extension VoiceSession {
             if reportsPlayback, case .speaking = state, !tracker.isHearing { settleState() }
         case .end:
             // The bridge closed the voice session itself: nothing to delete.
+            deps.diagnostics?.problem(.speechEnded)
             shutDown(state: .idle, notice: "Voice mode ended: the speech service on the Mac stopped. The chat is unaffected.")
         case .keepalive, .unknown:
             break
@@ -183,6 +207,7 @@ extension VoiceSession {
     func setDucked(_ ducked: Bool, reason: String) {
         guard isDucked != ducked else { return }
         isDucked = ducked
+        deps.diagnostics?.duck(ducked, now: now)
         deps.audio.playbackGain = ducked ? VoiceBargeGate.duckedGain : 1
         #if DEBUG
         NSLog("HMVoice gate ducked=%@ gain=%.2f reason=%@", String(ducked), deps.audio.playbackGain, reason)
@@ -192,14 +217,16 @@ extension VoiceSession {
     /// Confirmed speech over the reply: drop what is left of it, tell the bridge once, and listen.
     func barge() {
         let heard = deps.audio.position
+        deps.diagnostics?.count(.gateBarges)
         deps.audio.dropQueued()
         setDucked(false, reason: "barge")
         playbackStopped()
         dropUntilFlushed = true
         state = .hearing(partial: partial)
         guard let id = voiceSessionID else { return }
-        run { [transport = deps.transport] in
-            try? await transport.bargeVoice(session: id, utteranceID: heard?.utteranceID, heardMs: heard?.playedMs)
+        run { [weak self, transport = deps.transport] in
+            do { try await transport.bargeVoice(session: id, utteranceID: heard?.utteranceID, heardMs: heard?.playedMs) }
+            catch { if self?.voiceSessionID == id { self?.deps.diagnostics?.problem(.barge) } }
         }
     }
 
@@ -219,6 +246,7 @@ extension VoiceSession {
         switch event {
         case .interruptionBegan:
             guard InterruptionPolicy.began(heldSince == nil ? .recording : .held) == .hold else { return }
+            deps.diagnostics?.count(.interruptions)
             stopSpeaking()
             heldSince = Date()
             tracker.reset()
@@ -235,6 +263,7 @@ extension VoiceSession {
             if playingUtterance != nil { playbackStopped() }
         case .failed(let message):
             let id = voiceSessionID
+            deps.diagnostics?.problem(.audioRestart)
             fail(message)
             if let id { forget(id) }
         }
@@ -255,6 +284,7 @@ extension VoiceSession {
         do {
             try deps.audio.start(route: deps.route)
         } catch {
+            deps.diagnostics?.problem(.audioRestart)
             return end(notice: "Voice mode ended: the microphone did not come back after the interruption.")
         }
         heldSince = nil

@@ -10,6 +10,8 @@ once it passes MAX_BYTES).
     python3 Bridge/bridge_diagnostics.py [--days N] [--json]
 
 prints a summary per app build: what an improvement to scroll feel should move.
+
+Use --kind voice to read one content-free snapshot per voice session (voice.jsonl).
 """
 import argparse
 from collections import deque
@@ -28,6 +30,7 @@ MAX_BODY = 4096  # a report is a few hundred bytes
 _ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 MAX_COUNT = 1_000_000
 MAX_BYTES = 512 * 1024
+PATHS = {f"/m/diagnostics/{kind}": kind for kind in ("scroll", "voice")}
 _TEXT = re.compile(r"[A-Za-z0-9 ._,()-]{1,32}")
 _lock = threading.Lock()
 _recent_ids = deque(maxlen=200)
@@ -85,14 +88,92 @@ def clean(report):
     return out
 
 
-def store(path, report, now=None):
-    """Append a cleaned report. Returns False when it isn't valid. A report whose id is already stored (the phone
-    sent it again because the first answer was lost) is accepted and not stored twice."""
-    entry = clean(report)
+_VOICE_COUNTS = ("stream_bytes", "pcm_received_ms", "scheduled_ms", "played_ms", "gate_mutes", "gate_unmutes",
+                 "gate_barges", "gate_muted_ms", "engine_starts", "configuration_changes", "interruptions",
+                 "enqueue_dropped_not_running", "route_changes")
+_VOICE_FRAMES = set("pcm sentence_start turn_end flushed keepalive end unknown_event unknown_wire".split())
+_VOICE_ERRORS = set(("audio_start audio_restart recognizer stream_closed stream_http stream_io frame_parse "
+                     "audio_buffer barge attach send steer speech_ended").split())
+_VOICE_PORTS = set(("speaker receiver microphone headphones headset_mic bluetooth_hfp bluetooth_a2dp bluetooth_le "
+                    "usb airplay car hdmi line_in line_out other").split())
+
+
+def _voice_count(value):
+    return type(value) is int and 0 <= value < (1 << 53)
+
+
+def clean_voice(report):
+    if not isinstance(report, dict) or type(report.get("v")) is not int or report["v"] != 1:
+        return None
+    if not isinstance(report.get("id"), str) or not re.fullmatch(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}", report["id"]):
+        return None
+    if not _count(report.get("revision")) or not report["revision"] or type(report.get("ended")) is not bool:
+        return None
+    for key in ("version", "build"):
+        if not isinstance(report.get(key), str) or not re.fullmatch(r"(?:[0-9.]{1,24}|unknown)", report[key]):
+            return None
+    if not all(_voice_count(report.get(key)) for key in _VOICE_COUNTS):
+        return None
+    out = {key: report[key] for key in ("v", "id", "revision", "ended", "version", "build") + _VOICE_COUNTS}
+    for key, allowed in (("frames", _VOICE_FRAMES), ("errors", _VOICE_ERRORS)):
+        values = report.get(key)
+        if not isinstance(values, dict) or set(values) - allowed or not all(_voice_count(n) for n in values.values()):
+            return None
+        out[key] = values
+    volume = report.get("output_volume_pct")
+    if volume is not None:
+        if not _count(volume) or volume > 100:
+            return None
+        out["output_volume_pct"] = volume
+    routes = report.get("routes")
+    if not isinstance(routes, list) or len(routes) > 12:
+        return None
+    out["routes"] = []
+    for route in routes:
+        if not isinstance(route, dict) or route.get("at") not in ("start", "change"):
+            return None
+        for key in ("input", "output"):
+            ports = route.get(key)
+            if not isinstance(ports, list) or len(ports) > 8 or not all(isinstance(p, str) and p in _VOICE_PORTS for p in ports):
+                return None
+        if not _count(route.get("volume_pct")) or route["volume_pct"] > 100:
+            return None
+        out["routes"].append({key: route[key] for key in ("at", "input", "output", "volume_pct")})
+    return out
+
+
+def _store_voice(path, entry):
+    """Replace a background checkpoint with the newer snapshot, including on out-of-order delivery."""
+    with _lock:
+        rows = read(path)
+        for i, row in enumerate(rows):
+            if row.get("id") == entry["id"]:
+                if row.get("revision", 0) >= entry["revision"] or (row.get("ended") and not entry["ended"]):
+                    return True
+                rows.pop(i)
+                break
+        rows.append(entry)
+        lines = [json.dumps(row, separators=(",", ":")) + "\n" for row in rows]
+        if sum(map(len, lines)) > MAX_BYTES:
+            lines = lines[len(lines) // 2:]
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.writelines(lines)
+        os.replace(tmp, path)
+    return True
+
+
+def store(path, report, now=None, *, kind="scroll"):
+    """Store a cleaned report. Invalid bodies return False; retries never create a second line for the same id."""
+    entry = clean_voice(report) if kind == "voice" else clean(report)
     if entry is None:
         return False
     entry = {"at": round(time.time() if now is None else now, 3), **entry}
     path = Path(path)
+    if kind == "voice":
+        return _store_voice(path, entry)
     global _recent_file
     with _lock:
         stamp = (path, _file_stamp(path))
@@ -187,9 +268,9 @@ def render(rows):
     return "\n\n".join(out)
 
 
-def default_path():
+def default_path(kind="scroll"):
     from hm_project import _state_dir
-    return _state_dir() / "diagnostics" / "scroll.jsonl"
+    return _state_dir() / "diagnostics" / (kind + ".jsonl")
 
 
 def main(argv=None):
@@ -197,8 +278,19 @@ def main(argv=None):
     parser.add_argument("--days", type=float, default=30)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--path", default=None)
+    parser.add_argument("--kind", choices=("scroll", "voice"), default="scroll")
     args = parser.parse_args(argv)
-    rows = summarize(read(args.path or default_path(), time.time() - args.days * 86400))
+    entries = read(args.path or default_path(args.kind), time.time() - args.days * 86400)
+    if args.kind == "voice":
+        if args.json:
+            print(json.dumps(entries, indent=2))
+        elif entries:
+            for entry in entries:
+                print(json.dumps(entry, separators=(",", ":")))
+        else:
+            print("No voice diagnostics yet. On the phone: Settings > Voice > Share voice diagnostics with your Mac.")
+        return 0
+    rows = summarize(entries)
     print(json.dumps(rows, indent=2) if args.json else render(rows))
     return 0
 

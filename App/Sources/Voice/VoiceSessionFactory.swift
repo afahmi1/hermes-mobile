@@ -57,11 +57,14 @@ extension VoiceSessionDependencies {
     /// Zone's vocabulary pass with the words in Application Support.
     @MainActor
     static func device(route: VoiceAudioRoute = .automatic) -> VoiceSessionDependencies {
+        let api = API.shared
+        let diagnostics = VoiceDiagnostics.device(api: api)
+        let audio = VoiceAudioEngine(diagnostics: diagnostics)
         #if DEBUG && targetEnvironment(simulator)
         if let text = VoiceSimulatorProbe.utterance {
             let recognizer = ScriptedVoiceRecognizer()
-            var deps = VoiceSessionDependencies(transport: API.shared, audio: VoiceAudioEngine(), recognizer: recognizer,
-                                                clock: SystemVoiceClock(), route: route)
+            var deps = VoiceSessionDependencies(transport: api, audio: audio, recognizer: recognizer,
+                                                clock: SystemVoiceClock(), diagnostics: diagnostics, route: route)
             deps.onStart = { session in
                 Task { @MainActor [weak session] in
                     // Let the bridge install its audio reader before submitting the turn.
@@ -75,8 +78,8 @@ extension VoiceSessionDependencies {
         }
         #endif
         var deps = VoiceSessionDependencies(
-            transport: API.shared, audio: VoiceAudioEngine(), recognizer: FluidVoiceRecognizer(),
-            clock: SystemVoiceClock(), textPass: VoiceTextPass.make(),
+            transport: api, audio: audio, recognizer: FluidVoiceRecognizer(),
+            clock: SystemVoiceClock(), diagnostics: diagnostics, textPass: VoiceTextPass.make(),
             appIsActive: { UIApplication.shared.applicationState == .active }, route: route,
             requestMicrophone: { await VoiceAudioEngine.requestMicrophone() })
         deps.voice = VoiceSettings.chosenVoice?.serviceName
