@@ -1,0 +1,100 @@
+import Foundation
+
+/// The session's clock, in milliseconds, with one-shot timers. `SystemVoiceClock` is real; tests advance a fake.
+@MainActor
+protocol VoiceClock: AnyObject {
+    var nowMs: Int { get }
+    @discardableResult
+    func schedule(afterMs: Int, _ action: @escaping @MainActor () -> Void) -> VoiceTimer
+}
+
+@MainActor
+protocol VoiceTimer: AnyObject { func cancel() }
+
+@MainActor
+final class SystemVoiceClock: VoiceClock {
+    private let origin = ContinuousClock.now
+
+    init() {}
+
+    var nowMs: Int {
+        let elapsed = ContinuousClock.now - origin
+        return Int(elapsed.components.seconds) * 1_000 + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
+    }
+
+    func schedule(afterMs: Int, _ action: @escaping @MainActor () -> Void) -> VoiceTimer {
+        let task = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(max(0, afterMs)))
+            if !Task.isCancelled { action() }
+        }
+        return TaskVoiceTimer(task)
+    }
+
+    private final class TaskVoiceTimer: VoiceTimer {
+        let task: Task<Void, Never>
+        init(_ task: Task<Void, Never>) { self.task = task }
+        func cancel() { task.cancel() }
+    }
+}
+
+/// What voice mode needs from the open chat. `ChatModel` is the real one (VoiceChatAdapter.swift): turns go
+/// through its normal send and steer paths, so spoken turns appear as normal messages.
+@MainActor
+protocol VoiceChat: AnyObject {
+    /// The turn running in this chat, nil when none runs.
+    var runningTurnID: String? { get }
+    /// Sends a voice turn (`voice: {session}` on the send). False when it did not go out.
+    func sendVoiceTurn(_ text: String, voiceSession: String) async -> Bool
+    /// Steers the running turn with words said out loud (`spoken: true`). False when it did not go out.
+    func steerSpoken(_ text: String) async -> Bool
+    /// The existing stop for the running turn.
+    func stopTurn() async
+}
+
+/// Where voice mode is, for the screens a later change adds. Captions and progress ride on the states.
+enum VoiceState: Equatable, Sendable {
+    case idle
+    /// Downloading or loading the speech models (0...1).
+    case preparing(progress: Double)
+    /// The microphone is on and nothing is being said.
+    case listening
+    /// He is talking: the words so far.
+    case hearing(partial: String)
+    /// His words are going to the chat as a turn or a steer.
+    case sending(text: String)
+    /// A turn is running and nothing is being spoken right now.
+    case waiting
+    /// The phone is speaking: the sentence coming out now.
+    case speaking(caption: String, utteranceID: String)
+    /// A call, an alarm or Siri took the audio. Voice mode picks up after.
+    case paused
+    case failed(message: String)
+
+    var isActive: Bool {
+        switch self {
+        case .idle, .failed: return false
+        default: return true
+        }
+    }
+}
+
+/// Everything the session uses, injected so tests and the simulator demo can swap any of it.
+struct VoiceSessionDependencies {
+    var transport: VoiceTransport
+    var audio: VoiceAudio
+    var recognizer: VoiceRecognizer
+    var clock: VoiceClock
+    /// The personal vocabulary pass on final text (VoiceTextPass).
+    var textPass: (String) -> String = { $0 }
+    /// Whether the app is on screen, for the interruption policy.
+    var appIsActive: () -> Bool = { true }
+    var route: VoiceAudioRoute = .automatic
+}
+
+/// Sentences the bridge spoke for a turn, for captions, the echo guard and "say that again".
+struct VoiceSpokenSentence: Equatable, Sendable {
+    var utteranceID: String
+    var turnID: String?
+    var kind: String
+    var text: String
+}

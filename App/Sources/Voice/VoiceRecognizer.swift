@@ -83,7 +83,10 @@ final class ScriptedVoiceRecognizer: VoiceRecognizer {
     init() {}
 
     func prepare(progress: @escaping @MainActor (Double) -> Void) async throws {
-        for value in prepareSteps { progress(value) }
+        for value in prepareSteps {
+            progress(value)
+            await Task.yield()  // lets a screen (or a test) see each step
+        }
         if let prepareError { throw prepareError }
         prepared = true
     }

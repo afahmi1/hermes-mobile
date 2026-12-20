@@ -1,0 +1,235 @@
+import Foundation
+#if canImport(ZoneCoreVoice)
+import ZoneCoreVoice
+#endif
+
+/// The playback half of `VoiceSession`: the bridge's audio stream, captions, barge-in, interruptions and feedback.
+extension VoiceSession {
+    static let reconnectDelaysMs = [500, 1_000, 2_000, 4_000]
+
+    // MARK: the audio stream
+
+    func openStream() {
+        guard let id = voiceSessionID else { return }
+        streamTask?.cancel()
+        parser.reset()
+        let stream = deps.transport.voiceAudio(session: id)
+        streamTask = Task { @MainActor [weak self] in
+            do {
+                for try await chunk in stream {
+                    guard let self, !Task.isCancelled else { return }
+                    for frame in try self.parser.feed(chunk) { self.handle(frame) }
+                    self.reconnects = 0
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.streamDropped(error: nil)
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.streamDropped(error: error)
+            }
+        }
+    }
+
+    /// The stream closed without `end`: reconnect (a new reader replaces the old; audio lost in between stays lost),
+    /// unless the bridge says the voice session is gone.
+    func streamDropped(error: Error?) {
+        guard state.isActive, voiceSessionID != nil else { return }
+        if case APIError.http(404, _)? = error {
+            return end(notice: "Voice mode ended: the Mac closed the voice session.")
+        }
+        guard reconnects < Self.reconnectDelaysMs.count else {
+            return end(notice: "Voice mode ended: lost the connection to the Mac. The chat is unaffected.")
+        }
+        let delay = Self.reconnectDelaysMs[reconnects]
+        reconnects += 1
+        // Whatever was queued belongs to the old connection.
+        if deps.audio.position != nil { deps.audio.dropQueued() }
+        deps.clock.schedule(afterMs: delay) { [weak self] in
+            guard let self, self.state.isActive, self.voiceSessionID != nil else { return }
+            self.openStream()
+        }
+    }
+
+    func handle(_ frame: VoiceFrameParser.Frame) {
+        switch frame {
+        case .pcm(let data):
+            guard !dropUntilFlushed, heldSince == nil else { return }
+            deps.audio.enqueue(pcm: data)
+        case .event(let json):
+            handle(VoiceStreamEvent.decode(json))
+        }
+    }
+
+    func handle(_ event: VoiceStreamEvent) {
+        switch event {
+        case .sentenceStart(let start):
+            guard !dropUntilFlushed, heldSince == nil else { return }
+            let sentence = VoiceSpokenSentence(utteranceID: start.utteranceID, turnID: start.turnID,
+                                               kind: start.kind, text: start.spoken)
+            sentences[start.utteranceID] = sentence
+            if start.kind == "reply" {
+                if lastReply.first?.turnID != start.turnID { lastReply = [] }
+                lastReply.append(sentence)
+            }
+            deps.audio.beginUtterance(start.utteranceID)
+        case .turnEnd(let turn):
+            endedTurns.insert(turn)
+        case .flushed:
+            // Everything before it that is still unplayed is dropped; new audio is wanted again.
+            if !dropUntilFlushed, deps.audio.position != nil { deps.audio.dropQueued() }
+            dropUntilFlushed = false
+            playbackStopped()
+        case .end:
+            end(notice: "Voice mode ended: the speech service on the Mac stopped. The chat is unaffected.")
+        case .keepalive, .unknown:
+            break
+        }
+    }
+
+    // MARK: the clock tick: captions, drain, cough timeout, endpoint
+
+    func scheduleTick() {
+        tickTimer?.cancel()
+        tickTimer = deps.clock.schedule(afterMs: Self.tickMs) { [weak self] in
+            guard let self, self.state.isActive else { return }
+            self.tick()
+            self.scheduleTick()
+        }
+    }
+
+    func tick() {
+        apply(gate.tick(nowMs: now))
+        checkEndpoint()
+        guard heldSince == nil else { return }
+        let position = deps.audio.position
+        if let position, position.utteranceID != playingUtterance {
+            playingUtterance = position.utteranceID
+            gate.rearm()
+            if let sentence = sentences[position.utteranceID] { memory.started(sentence.text, at: now) }
+        } else if position == nil, playingUtterance != nil {
+            playbackStopped()
+        }
+        switch state {
+        case .hearing, .sending, .preparing, .paused, .idle, .failed:
+            return
+        case .listening, .waiting, .speaking:
+            if !tracker.isHearing { settleState() }
+        }
+    }
+
+    func playbackStopped() {
+        playingUtterance = nil
+        memory.stopped(at: now)
+    }
+
+    // MARK: barge-in and stopping speech
+
+    func apply(_ action: VoiceBargeGate.Action) {
+        switch action {
+        case .none: break
+        case .mute: setMuted(true)
+        case .unmute: setMuted(false)
+        case .barge: barge()
+        }
+    }
+
+    func setMuted(_ muted: Bool) {
+        isMuted = muted
+        deps.audio.isMuted = muted
+    }
+
+    /// Confirmed speech over the reply: drop what is left of it, tell the bridge once, and listen.
+    func barge() {
+        let heard = deps.audio.position
+        deps.audio.dropQueued()
+        setMuted(false)
+        playbackStopped()
+        dropUntilFlushed = true
+        state = .hearing(partial: partial)
+        guard let id = voiceSessionID else { return }
+        run { [transport = deps.transport] in
+            try? await transport.bargeVoice(session: id, utteranceID: heard?.utteranceID, heardMs: heard?.playedMs)
+        }
+    }
+
+    /// A stop phrase: silence the reply now. The bridge is told only if something was still playing or arriving.
+    func stopSpeaking() {
+        setMuted(false)
+        guard deps.audio.position != nil || playingUtterance != nil else { return }
+        if !dropUntilFlushed { barge() }
+    }
+
+    // MARK: interruptions (Zone's InterruptionPolicy)
+
+    func handle(_ event: VoiceAudioEvent) {
+        guard state.isActive else { return }
+        switch event {
+        case .interruptionBegan:
+            guard InterruptionPolicy.began(heldSince == nil ? .recording : .held) == .hold else { return }
+            stopSpeaking()
+            heldSince = Date()
+            tracker.reset()
+            awaitingFinal = false
+            deps.recognizer.reset()
+            state = .paused
+        case .interruptionEnded(let shouldResume):
+            guard heldSince != nil else { return }
+            let decision = InterruptionPolicy.ended(.held, wasStandingBy: false, shouldResume: shouldResume,
+                                                    appActive: deps.appIsActive())
+            if decision == .resume { resume() }
+        case .routeChanged:
+            // The engine restarted for the new route; anything it was playing is gone.
+            if playingUtterance != nil { playbackStopped() }
+        case .failed(let message):
+            let id = voiceSessionID
+            fail(message)
+            if let id { forget(id) }
+        }
+    }
+
+    /// The app came to the front: a session still held resumes (iOS does not always report the end), or ends with
+    /// its words kept once held past the policy's limit.
+    func appBecameActive() {
+        guard let heldSince else { return }
+        switch InterruptionPolicy.foreground(heldSince: heldSince, now: Date()) {
+        case .resume: resume()
+        case .finish: end(notice: "Voice mode ended after a long interruption.")
+        case .nothing: break
+        }
+    }
+
+    func resume() {
+        do {
+            try deps.audio.start(route: deps.route)
+        } catch {
+            return end(notice: "Voice mode ended: the microphone did not come back after the interruption.")
+        }
+        heldSince = nil
+        deps.recognizer.start()
+        state = .listening
+        settleState()
+    }
+
+    // MARK: feedback
+
+    /// "Sounded wrong" and the other signals, about one spoken sentence (the latest reply's first when nil).
+    func feedback(_ signal: VoiceFeedbackSignal, utteranceID: String? = nil, note: String? = nil) {
+        guard let id = voiceSessionID else { return }
+        let utterance = utteranceID ?? lastReply.first?.utteranceID
+        run { [transport = deps.transport] in
+            try? await transport.voiceFeedback(session: id, signal: signal, utteranceID: utterance, note: note)
+        }
+    }
+
+    /// "Say that again": sends `repeat`, then speaks the sentence (or the whole latest reply) again through `say`.
+    func repeatLast(utteranceID: String? = nil) {
+        guard let id = voiceSessionID else { return }
+        let text = utteranceID.flatMap { sentences[$0]?.text } ?? lastReply.map(\.text).joined(separator: " ")
+        guard !text.isEmpty else { return }
+        let utterance = utteranceID ?? lastReply.first?.utteranceID
+        run { [transport = deps.transport] in
+            try? await transport.voiceFeedback(session: id, signal: .repeat, utteranceID: utterance, note: nil)
+            try? await transport.sayVoice(session: id, text: text, kind: .notice)
+        }
+    }
+}
