@@ -25,6 +25,16 @@ enum VoiceReplyPace: String, CaseIterable, Identifiable, Sendable {
         case (.patient, .incomplete): 3_500
         }
     }
+
+    /// Silence since the last voiced frame before the recognizer's own end-of-utterance may end a turn whose
+    /// words read complete. Shorter than any hold, never zero: the model's signal alone is not trusted.
+    var endOfUtteranceFloorMs: Int {
+        switch self {
+        case .quick: 250
+        case .natural: 350
+        case .patient: 500
+        }
+    }
 }
 
 /// End-of-turn timing, based on the Hermes desktop app's distinction between finished and trailing thoughts.
@@ -86,7 +96,8 @@ enum VoiceEndpointing {
     }
 }
 
-/// The same silence window used by the endpoint and the bar. The cap can shorten the last window.
+/// The same silence window used by the endpoint and the bar. The cap can shorten the last window, and so can the
+/// recognizer's end-of-utterance.
 struct VoiceSilenceHold: Equatable, Sendable {
     let startMs: Int
     let deadlineMs: Int
@@ -96,12 +107,16 @@ struct VoiceSilenceHold: Equatable, Sendable {
     }
 }
 
-/// Decides when one spoken utterance is over: the hold from `VoiceEndpointing` after the last voiced
-/// moment, or the 30 second cap from the first. Times are milliseconds on the session clock.
+/// Decides when one spoken utterance is over, at the earlier of two moments. One is the hold from
+/// `VoiceEndpointing` after the last voiced moment, or the 30 second cap from the first. The other is the
+/// recognizer's own end-of-utterance signal, which counts only while the words read complete and once the pace's
+/// floor of silence has passed. Times are milliseconds on the session clock.
 struct VoiceEndpointTracker: Equatable {
     var pace: VoiceReplyPace = .default
     private(set) var speechStartedMs: Int?
     private(set) var lastVoiceMs: Int?
+    /// When the recognizer signalled end-of-utterance in this utterance. The next voiced frame takes it back.
+    private(set) var endOfUtteranceMs: Int?
     var fixedHoldMs: Int?
 
     var isHearing: Bool { speechStartedMs != nil }
@@ -109,6 +124,13 @@ struct VoiceEndpointTracker: Equatable {
     mutating func voice(at nowMs: Int) {
         if speechStartedMs == nil { speechStartedMs = nowMs }
         lastVoiceMs = nowMs
+        endOfUtteranceMs = nil
+    }
+
+    /// The recognizer reads him as finished. There is nothing to end before any voice was heard.
+    mutating func endOfUtterance(at nowMs: Int) {
+        guard isHearing else { return }
+        endOfUtteranceMs = nowMs
     }
 
     /// True once the utterance has ended. Nothing has ended before any voice was heard.
@@ -117,14 +139,32 @@ struct VoiceEndpointTracker: Equatable {
         return nowMs >= hold.deadlineMs
     }
 
+    /// True when it has ended while the silence hold alone would still be waiting: the end-of-utterance rule
+    /// ended it.
+    func endedEarly(at nowMs: Int, transcript: String) -> Bool {
+        guard let plain = holdDeadlineMs(transcript: transcript) else { return false }
+        return nowMs < plain && hasEnded(at: nowMs, transcript: transcript)
+    }
+
     func silenceHold(transcript: String) -> VoiceSilenceHold? {
+        guard let last = lastVoiceMs, var deadline = holdDeadlineMs(transcript: transcript) else { return nil }
+        if fixedHoldMs == nil, let signal = endOfUtteranceMs, VoiceEndpointing.shape(transcript) == .complete {
+            deadline = min(deadline, max(signal, last + pace.endOfUtteranceFloorMs))
+        }
+        return VoiceSilenceHold(startMs: last, deadlineMs: deadline)
+    }
+
+    /// The hold on its own, as it was before the recognizer's signal counted: silence after the last voiced
+    /// moment, or the cap.
+    private func holdDeadlineMs(transcript: String) -> Int? {
         guard let start = speechStartedMs, let last = lastVoiceMs else { return nil }
         let holdMs = VoiceEndpointing.holdMs(for: transcript, pace: pace, fixedMs: fixedHoldMs)
-        return VoiceSilenceHold(startMs: last, deadlineMs: min(last + holdMs, start + VoiceEndpointing.maxUtteranceMs))
+        return min(last + holdMs, start + VoiceEndpointing.maxUtteranceMs)
     }
 
     mutating func reset() {
         speechStartedMs = nil
         lastVoiceMs = nil
+        endOfUtteranceMs = nil
     }
 }

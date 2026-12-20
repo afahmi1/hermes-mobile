@@ -250,7 +250,12 @@ final class VoiceSession {
             state = .hearing(partial: text)
             if silenceHold != nil { updateSilenceHold(); checkEndpoint() }
         case .endOfUtterance:
-            break
+            // The model's hint, for hands-free only: Hold to talk has no timer to shorten. The tracker decides
+            // what it is worth (complete words, the pace's floor of silence) and a voiced frame takes it back.
+            guard deps.endOfUtteranceAssist, talkMode == .handsFree, tracker.isHearing else { return }
+            tracker.endOfUtterance(at: now)
+            updateSilenceHold()
+            checkEndpoint()
         case .final(let text):
             awaitingFinal = false
             let result = VoiceEndpointing.words(text).isEmpty ? submittedPartial : text

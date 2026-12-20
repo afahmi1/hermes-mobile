@@ -120,6 +120,9 @@ struct VoiceSessionDependencies {
     var replyPace: VoiceReplyPace = .default
     var talkMode: VoiceTalkMode = .handsFree
     var echoCancellation = true
+    /// Lets the recognizer's own end-of-utterance signal end a hands-free turn before the silence hold
+    /// (`VoiceEndpointTracker`). On for everyone; Debug builds turn it off with `-HMVoiceEOU 0`.
+    var endOfUtteranceAssist = true
 }
 
 enum VoiceTalkMode: String, CaseIterable, Identifiable, Sendable {

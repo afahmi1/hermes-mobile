@@ -134,19 +134,25 @@ final class Rig {
     let pace: VoiceReplyPace
     let talkMode: VoiceTalkMode
     let echoCancellation: Bool
+    let endOfUtteranceAssist: Bool
+    /// Counts what the session reports, as the device's diagnostics would (`diagnostics.flush` fills `report`).
+    var report: [String: Any] = [:]
+    lazy var diagnostics = VoiceDiagnostics { [unowned self] body in self.report = body }
 
-    init(pace: VoiceReplyPace = .default, talkMode: VoiceTalkMode = .handsFree, echoCancellation: Bool = true) {
+    init(pace: VoiceReplyPace = .default, talkMode: VoiceTalkMode = .handsFree, echoCancellation: Bool = true,
+         endOfUtteranceAssist: Bool = true) {
         self.pace = pace
         self.talkMode = talkMode
         self.echoCancellation = echoCancellation
+        self.endOfUtteranceAssist = endOfUtteranceAssist
     }
 
     lazy var session = VoiceSession(chat: chat, dependencies: VoiceSessionDependencies(
-        transport: transport, audio: audio, recognizer: recognizer, clock: clock,
+        transport: transport, audio: audio, recognizer: recognizer, clock: clock, diagnostics: diagnostics,
         textPass: { VoiceTextPass.apply($0, personalWords: ["Zayd"]) },
         appIsActive: { [unowned self] in self.appActive },
         requestMicrophone: { [unowned self] in self.micAllowed }, replyPace: pace, talkMode: talkMode,
-        echoCancellation: echoCancellation))
+        echoCancellation: echoCancellation, endOfUtteranceAssist: endOfUtteranceAssist))
 
     func start() async {
         session.onTransition = { [unowned self] state in

@@ -22,6 +22,8 @@ struct VoiceSessionTests {
         await feedback()
         await endpointAndReconnect()
         await naturalPauseRestartsHold()
+        await endOfUtteranceAssist()
+        await endOfUtteranceKeepsTheOtherPaths()
         await sendNow()
         await touchStopsOnlySpeech()
         await holdToTalk()
@@ -309,6 +311,147 @@ struct VoiceSessionTests {
         precondition(rig.session.silenceHold == nil)
         rig.session.end()
         await rig.drain()
+    }
+
+    /// The recognizer's own end-of-utterance ends the turn sooner than the hold, but only with complete words and
+    /// the pace's floor of silence. The words are as the recognizer gives them: lower case, no punctuation.
+    @MainActor static func endOfUtteranceAssist() async {
+        let rig = Rig()
+        await rig.start()
+        rig.speak("what time is it in tokyo")
+        rig.quiet(256)
+        precondition(rig.session.silenceHold?.deadlineMs == rig.clock.nowMs + 844, "the hold alone: 1100 ms")
+        rig.recognizer.emit(.endOfUtterance)
+        precondition(rig.session.silenceHold?.deadlineMs == rig.clock.nowMs + 94, "the bar now drains to the 350 ms floor")
+        rig.quiet(93)
+        precondition(rig.recognizer.finishes == 0, "349 ms of silence is under the Natural floor")
+        rig.quiet(51)
+        precondition(rig.recognizer.finishes == 1, "complete words, the signal and 400 ms of silence end the turn")
+        precondition(rig.session.silenceHold == nil)
+        await rig.drain()
+        precondition(rig.chat.sends.count == 1 && rig.chat.sends[0].text.hasPrefix("What time is it in"), "\(rig.chat.sends)")
+        rig.quiet(1_100)
+        precondition(rig.recognizer.finishes == 1, "the old hold doesn't also send")
+
+        // Trailing words: the signal ends nothing, the 2200 ms trailing hold does.
+        let trailing = Rig()
+        await trailing.start()
+        trailing.speak("check the logs and")
+        trailing.quiet(256)
+        trailing.recognizer.emit(.endOfUtterance)
+        precondition(trailing.session.silenceHold?.deadlineMs == trailing.clock.nowMs + 1_944, "the bar keeps the trailing hold")
+        trailing.quiet(1_943)
+        precondition(trailing.recognizer.finishes == 0 && trailing.chat.sends.isEmpty, "a trailing \"and\" is never cut by the model")
+        trailing.quiet(1)
+        precondition(trailing.recognizer.finishes == 1)
+
+        // Speech resuming after the signal takes it back: one message, after the full hold from the new words.
+        let resumed = Rig()
+        await resumed.start()
+        resumed.speak("check the logs")
+        resumed.quiet(256)
+        resumed.recognizer.emit(.endOfUtterance)
+        resumed.recognizer.emit(.speechStarted)
+        precondition(resumed.session.tracker.endOfUtteranceMs == nil && resumed.session.silenceHold == nil,
+                     "a new voiced frame clears the signal and the drain")
+        resumed.recognizer.emit(.partial("check the logs for today"))
+        resumed.recognizer.willHear("check the logs for today")
+        resumed.quiet(1_099)
+        precondition(resumed.recognizer.finishes == 0 && resumed.chat.sends.isEmpty, "the full hold runs again")
+        resumed.quiet(1)
+        await resumed.drain()
+        precondition(resumed.recognizer.finishes == 1 && resumed.chat.sends.map(\.text) == ["Check the logs for today."])
+
+        // Each pace has its floor: Quick 250 ms, Natural 350 ms, Patient 500 ms.
+        for pace in VoiceReplyPace.allCases {
+            let paced = Rig(pace: pace)
+            await paced.start()
+            paced.speak("what time is it in tokyo")
+            paced.recognizer.emit(.endOfUtterance)
+            paced.quiet(pace.endOfUtteranceFloorMs - 1)
+            precondition(paced.recognizer.finishes == 0, "\(pace): one millisecond short of the floor")
+            paced.quiet(1)
+            precondition(paced.recognizer.finishes == 1, "\(pace): ends at its floor")
+            await paced.drain()
+            paced.session.end()
+            await paced.drain()
+        }
+        for done in [rig, trailing, resumed] {
+            done.session.end()
+            await done.drain()
+        }
+    }
+
+    /// With the signal ignored or absent the hold is exactly what it was; Hold to talk, the stop phrase and the
+    /// 30 second cap don't move.
+    @MainActor static func endOfUtteranceKeepsTheOtherPaths() async {
+        // Assist off (`-HMVoiceEOU 0` in Debug): the signal changes nothing, here or on the bar.
+        let off = Rig(endOfUtteranceAssist: false)
+        await off.start()
+        off.speak("what time is it in tokyo")
+        off.quiet(256)
+        off.recognizer.emit(.endOfUtterance)
+        precondition(off.session.tracker.endOfUtteranceMs == nil && off.session.silenceHold?.deadlineMs == off.clock.nowMs + 844)
+        off.quiet(843)
+        precondition(off.recognizer.finishes == 0, "today's 1100 ms hold, to the millisecond")
+        off.quiet(1)
+        precondition(off.recognizer.finishes == 1)
+
+        // A signal with no utterance open ends nothing and leaves nothing behind for the next one.
+        let early = Rig()
+        await early.start()
+        early.recognizer.emit(.endOfUtterance)
+        precondition(early.session.state == .listening && early.recognizer.finishes == 0)
+        early.speak("what time is it in tokyo")
+        precondition(early.session.tracker.endOfUtteranceMs == nil)
+        early.quiet(1_099)
+        precondition(early.recognizer.finishes == 0, "no signal in this utterance: the old hold exactly")
+        early.quiet(1)
+        precondition(early.recognizer.finishes == 1)
+
+        // Hold to talk has no timer: the signal is ignored while he holds, however long the silence.
+        let hold = Rig(talkMode: .holdToTalk)
+        await hold.start()
+        hold.session.beginTalkHold()
+        hold.speak("what time is it in tokyo")
+        hold.quiet(256)
+        hold.recognizer.emit(.endOfUtterance)
+        hold.quiet(4_000)
+        precondition(hold.recognizer.finishes == 0 && hold.session.tracker.endOfUtteranceMs == nil && hold.session.silenceHold == nil,
+                     "only the release ends a held turn")
+        hold.session.releaseTalkHold()
+        await hold.drain()
+        precondition(hold.recognizer.finishes == 1 && hold.chat.sends.count == 1)
+
+        // A bare stop phrase reads incomplete on purpose, so the signal does not cut "Stop. Actually, ..." short.
+        let stop = await speakingRig()
+        stop.speak("stop", frames: 1)
+        stop.recognizer.emit(.endOfUtterance)
+        stop.quiet(2_199)
+        precondition(stop.recognizer.finishes == 1 && stop.audio.drops == 0, "the stop phrase keeps its 2200 ms hold")
+        stop.quiet(1)
+        await stop.drain()
+        precondition(stop.recognizer.finishes == 2 && stop.audio.drops == 1 && stop.transport.calls("barge").count == 1,
+                     "and then stops the reply as before")
+
+        // The 30 second cap comes first, even with a signal that the words would not let through.
+        let long = Rig(pace: .patient)
+        await long.start()
+        long.recognizer.emit(.speechStarted)
+        for _ in 0..<117 {
+            long.clock.advance(by: 256)
+            long.recognizer.emit(.activity(voiced: true, durationMs: 256))
+        }
+        long.recognizer.emit(.partial("and so on and"))
+        long.recognizer.emit(.endOfUtterance)
+        precondition(long.recognizer.finishes == 0, "under 30 s")
+        long.quiet(48)
+        precondition(long.recognizer.finishes == 1, "30 s at most")
+        for done in [off, early, hold, stop, long] {
+            await done.drain()
+            done.session.end()
+            await done.drain()
+        }
     }
 
     @MainActor static func sendNow() async {

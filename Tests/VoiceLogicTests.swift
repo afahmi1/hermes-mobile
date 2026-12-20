@@ -12,7 +12,78 @@ struct VoiceLogicTests {
         playbackRemainder()
         playbackPrefill()
         endOfUtteranceOrder()
+        endOfUtteranceRule()
         print("VoiceLogic: ok")
+    }
+
+    /// The turn ends at the earlier of the silence hold and the recognizer's end-of-utterance, which counts only
+    /// when the words read complete and a floor of silence has passed since the last voiced frame.
+    static func endOfUtteranceRule() {
+        // What the recognizer really gives: lower case, no punctuation.
+        let question = "what time is it in tokyo", trailing = "what time is it in tokyo and"
+        precondition(VoiceReplyPace.allCases.map(\.endOfUtteranceFloorMs) == [250, 350, 500], "Quick, Natural, Patient")
+
+        var tracker = VoiceEndpointTracker()
+        tracker.voice(at: 1_000)
+        tracker.endOfUtterance(at: 1_200)
+        precondition(!tracker.hasEnded(at: 1_349, transcript: question), "the signal before the 350 ms floor ends nothing")
+        precondition(tracker.hasEnded(at: 1_350, transcript: question) && tracker.endedEarly(at: 1_350, transcript: question))
+        precondition(tracker.hasEnded(at: 1_400, transcript: question), "complete words and 400 ms of silence end a Natural turn")
+        precondition(tracker.silenceHold(transcript: question) == VoiceSilenceHold(startMs: 1_000, deadlineMs: 1_350),
+                     "the bar drains to the earlier end")
+        precondition(!tracker.hasEnded(at: 3_199, transcript: trailing) && tracker.hasEnded(at: 3_200, transcript: trailing),
+                     "trailing words keep their 2200 ms hold whatever the model says")
+        precondition(!tracker.endedEarly(at: 3_200, transcript: trailing))
+        precondition(tracker.silenceHold(transcript: trailing) == VoiceSilenceHold(startMs: 1_000, deadlineMs: 3_200))
+
+        // Speech resuming takes the signal back: the full hold runs from the new voiced frame.
+        tracker.voice(at: 1_300)
+        precondition(tracker.endOfUtteranceMs == nil)
+        precondition(!tracker.hasEnded(at: 2_399, transcript: question) && tracker.hasEnded(at: 2_400, transcript: question))
+        precondition(!tracker.endedEarly(at: 2_400, transcript: question), "that end is the hold's")
+        tracker.endOfUtterance(at: 1_400)
+        tracker.reset()
+        precondition(tracker.endOfUtteranceMs == nil && !tracker.isHearing, "a reset forgets the signal")
+
+        // A signal that comes after the floor ends the turn when it comes.
+        var late = VoiceEndpointTracker()
+        late.voice(at: 0)
+        precondition(!late.hasEnded(at: 700, transcript: question))
+        late.endOfUtterance(at: 700)
+        precondition(late.hasEnded(at: 700, transcript: question) && late.silenceHold(transcript: question)?.deadlineMs == 700)
+
+        // No signal is today's hold exactly; with one, only complete words move, to the pace's floor.
+        for pace in VoiceReplyPace.allCases {
+            for text in [question, trailing, ""] {
+                let complete = VoiceEndpointing.shape(text) == .complete
+                let hold = pace.holdMs(for: complete ? .complete : .incomplete)
+                var plain = VoiceEndpointTracker(pace: pace)
+                plain.voice(at: 500)
+                precondition(plain.silenceHold(transcript: text) == VoiceSilenceHold(startMs: 500, deadlineMs: 500 + hold))
+                precondition(!plain.hasEnded(at: 499 + hold, transcript: text) && plain.hasEnded(at: 500 + hold, transcript: text))
+                precondition(!plain.endedEarly(at: 500 + hold, transcript: text), "\(pace) \(text)")
+                var assisted = plain
+                assisted.endOfUtterance(at: 600)
+                let end = 500 + (complete ? pace.endOfUtteranceFloorMs : hold)
+                precondition(assisted.silenceHold(transcript: text) == VoiceSilenceHold(startMs: 500, deadlineMs: end))
+                precondition(!assisted.hasEnded(at: end - 1, transcript: text) && assisted.hasEnded(at: end, transcript: text))
+                precondition(assisted.endedEarly(at: end, transcript: text) == complete, "\(pace) \(text)")
+            }
+        }
+
+        // Nothing to end before any voice; the 30 s cap still comes first; a fixed hold is not shortened.
+        var idle = VoiceEndpointTracker()
+        idle.endOfUtterance(at: 100)
+        precondition(idle.endOfUtteranceMs == nil && !idle.hasEnded(at: 99_000, transcript: question))
+        var long = VoiceEndpointTracker(pace: .patient)
+        for ms in stride(from: 0, through: 29_900, by: 100) { long.voice(at: ms) }
+        long.endOfUtterance(at: 29_950)
+        precondition(long.silenceHold(transcript: question)?.deadlineMs == 30_000 && !long.endedEarly(at: 30_000, transcript: question))
+        var fixed = VoiceEndpointTracker()
+        fixed.fixedHoldMs = 3_000
+        fixed.voice(at: 0)
+        fixed.endOfUtterance(at: 100)
+        precondition(!fixed.hasEnded(at: 2_999, transcript: question) && fixed.hasEnded(at: 3_000, transcript: question))
     }
 
     /// The model's end-of-utterance reaches the session in audio order with the 256 ms voice-activity frames.
