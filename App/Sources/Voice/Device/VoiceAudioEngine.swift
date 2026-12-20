@@ -66,6 +66,12 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         try engine.start()
         player.play()
         isRunning = true
+        #if DEBUG
+        let audioSession = AVAudioSession.sharedInstance()
+        NSLog("HMVoice engine started isRunning=%@ engine=%@ output=%@ input=%@ volume=%.2f", String(isRunning),
+              String(engine.isRunning), audioSession.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ","),
+              audioSession.currentRoute.inputs.map(\.portType.rawValue).joined(separator: ","), audioSession.outputVolume)
+        #endif
         if observers.isEmpty { observe() }
         startStallWatch()
     }
@@ -91,6 +97,10 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
 
     func enqueue(pcm: Data) {
         let samples = decoder.decode(pcm)
+        #if DEBUG
+        NSLog("HMVoice PCM decoded bytes=%d samples=%d isRunning=%@ engine=%@", pcm.count, samples.count,
+              String(isRunning), String(engine.isRunning))
+        #endif
         guard isRunning, !samples.isEmpty,
               let buffer = AVAudioPCMBuffer(pcmFormat: Self.playbackFormat, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = buffer.floatChannelData else { return }
@@ -106,12 +116,18 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.playedBack(token) } }
         }
+        #if DEBUG
+        NSLog("HMVoice buffer scheduled samples=%d volume=%.2f", samples.count, player.volume)
+        #endif
         if startsNow { report(piece) }
     }
 
     /// One buffer finished: the next piece starts (reported when it begins another utterance), or the queue ran dry.
     private func playedBack(_ token: Int) {
         guard token == epoch, !pieces.isEmpty else { return }
+        #if DEBUG
+        NSLog("HMVoice played-back callback isRunning=%@ engine=%@", String(isRunning), String(engine.isRunning))
+        #endif
         pieces.removeFirst()
         report(pieces.first)
     }
@@ -210,6 +226,10 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
 
     /// A route or format change stops the engine: reinstall the tap for the new format and start again.
     private func handleConfigurationChange(attempt: Int) {
+        #if DEBUG
+        NSLog("HMVoice configuration change attempt=%d isRunning=%@ engine=%@ output=%@", attempt, String(isRunning),
+              String(engine.isRunning), AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: ","))
+        #endif
         guard isRunning || attempt > 0, !engine.isRunning else { return }
         ledger.clear()
         forgetPieces()

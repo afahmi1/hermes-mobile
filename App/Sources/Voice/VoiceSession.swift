@@ -147,7 +147,7 @@ final class VoiceSession {
         deps.recognizer.stop()
         deps.audio.onSamples = nil
         if deps.audio.isRunning { deps.audio.stop() }
-        isMuted = false
+        setMuted(false, reason: "session ended")
         micMuted = false
         inputLevel = 0
         activityLevel = 0
@@ -232,13 +232,13 @@ final class VoiceSession {
         let spoken = memory.text(forUtteranceStartingAt: utteranceStartMs)
         if VoiceEchoGuard.isEcho(text, spoken: spoken) {
             // The phone heard itself: drop it, and let a reply muted by it be heard again.
-            if isMuted, !gate.tripped { setMuted(false); gate.rearm() }
+            if isMuted, !gate.tripped { setMuted(false, reason: "echo rejected"); gate.rearm() }
             return settleState()
         }
         let intent = VoiceIntent.classify(text, turnRunning: chat.runningTurnID != nil)
         switch intent {
         case .ignore:
-            if isMuted, !gate.tripped { setMuted(false); gate.rearm() }
+            if isMuted, !gate.tripped { setMuted(false, reason: "no speech recognized"); gate.rearm() }
             settleState()
         case .stopSpeaking:
             stopSpeaking()
@@ -311,7 +311,7 @@ final class VoiceSession {
         awaitingFinal = false
         partial = ""
         deps.recognizer.reset()
-        if isMuted { setMuted(false) }
+        if isMuted { setMuted(false, reason: "microphone off") }
         gate.rearm()
         inputLevel = 0
         activityLevel = 0

@@ -53,6 +53,9 @@ extension VoiceSession {
     func handle(_ frame: VoiceFrameParser.Frame) {
         switch frame {
         case .pcm(let data):
+            #if DEBUG
+            NSLog("HMVoice frame pcm bytes=%d", data.count)
+            #endif
             guard !dropUntilFlushed, heldSince == nil else { return }
             deps.audio.enqueue(pcm: data)
         case .event(let json):
@@ -61,6 +64,18 @@ extension VoiceSession {
     }
 
     func handle(_ event: VoiceStreamEvent) {
+        #if DEBUG
+        let kind: String
+        switch event {
+        case .sentenceStart: kind = "sentence_start"
+        case .turnEnd: kind = "turn_end"
+        case .flushed: kind = "flushed"
+        case .end: kind = "end"
+        case .keepalive: kind = "keepalive"
+        case .unknown: kind = "unknown"
+        }
+        NSLog("HMVoice frame event=%@", kind)
+        #endif
         switch event {
         case .sentenceStart(let start):
             guard !dropUntilFlushed, heldSince == nil else { return }
@@ -150,13 +165,16 @@ extension VoiceSession {
     func apply(_ action: VoiceBargeGate.Action) {
         switch action {
         case .none: break
-        case .mute: setMuted(true)
-        case .unmute: setMuted(false)
+        case .mute: setMuted(true, reason: "tentative speech")
+        case .unmute: setMuted(false, reason: "gate expired")
         case .barge: barge()
         }
     }
 
-    func setMuted(_ muted: Bool) {
+    func setMuted(_ muted: Bool, reason: String) {
+        #if DEBUG
+        if isMuted != muted { NSLog("HMVoice gate muted=%@ reason=%@", String(muted), reason) }
+        #endif
         isMuted = muted
         deps.audio.isMuted = muted
     }
@@ -165,7 +183,7 @@ extension VoiceSession {
     func barge() {
         let heard = deps.audio.position
         deps.audio.dropQueued()
-        setMuted(false)
+        setMuted(false, reason: "barge")
         playbackStopped()
         dropUntilFlushed = true
         state = .hearing(partial: partial)
@@ -178,7 +196,7 @@ extension VoiceSession {
     /// A stop phrase: silence the reply now. The bridge is told when something is playing, or when a turn is
     /// running whose reply it would go on speaking.
     func stopSpeaking() {
-        setMuted(false)
+        setMuted(false, reason: "speech stopped")
         guard deps.audio.position != nil || playingUtterance != nil || chat.runningTurnID != nil else { return }
         if !dropUntilFlushed { barge() }
     }

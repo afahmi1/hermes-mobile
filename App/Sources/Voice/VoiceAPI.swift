@@ -103,11 +103,17 @@ private final class VoiceAudioReader: NSObject, URLSessionDataDelegate, @uncheck
             continuation.finish(throwing: APIError.badResponse)
             return completionHandler(.cancel)
         }
+        #if DEBUG
+        NSLog("HMVoice stream status=%d", http.statusCode)
+        #endif
         if http.statusCode != 200 { lock.withLock { failure = (http.statusCode, Data()) } }
         completionHandler(.allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        #if DEBUG
+        NSLog("HMVoice stream read bytes=%d", data.count)
+        #endif
         let failed = lock.withLock { () -> Bool in
             guard failure != nil else { return false }
             if failure!.body.count < 4096 { failure!.body.append(data) }

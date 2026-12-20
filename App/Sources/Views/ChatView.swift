@@ -486,7 +486,12 @@ struct ChatScreen: View {
         .task(id: [chat.profile, app.health?.ok == true ? "up" : "down", scenePhase == .active ? "on" : "off"]) {
             guard scenePhase == .active else { return }
             let caps = try? await API.shared.capabilities()
-            if !Task.isCancelled { voiceAvailable = caps?.voice == true }
+            guard !Task.isCancelled else { return }
+            let wasAvailable = voiceAvailable
+            voiceAvailable = caps?.voice == true
+            #if DEBUG && targetEnvironment(simulator)
+            if voiceAvailable, !wasAvailable, VoiceSimulatorProbe.utterance != nil { voice.begin(chat) }
+            #endif
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { voice.session?.appBecameActive() } }
         .onDisappear { voice.end() }

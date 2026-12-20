@@ -3,6 +3,15 @@ import Foundation
 import UIKit
 #endif
 
+#if DEBUG && targetEnvironment(simulator)
+enum VoiceSimulatorProbe {
+    static var utterance: String? {
+        guard !DemoMode.isOn, let text = UserDefaults.standard.string(forKey: "HMVoiceProbeUtterance"), !text.isEmpty else { return nil }
+        return text
+    }
+}
+#endif
+
 /// Builds voice mode for a chat. ChatScreen holds a `VoiceMode.app()` and shows the voice control only when the
 /// bridge lists `voice_v1` (`BridgeCapabilities.voice`).
 extension VoiceSession {
@@ -32,6 +41,9 @@ extension VoiceMode {
         VoiceMode(make: { VoiceSession.make(chat: $0) }, modelsInstalled: {
             #if DEBUG
             if DemoMode.isOn, VoiceDemoBridge.advertised { return !UserDefaults.standard.bool(forKey: "HMDemoVoiceFirstRun") }
+            #if targetEnvironment(simulator)
+            if VoiceSimulatorProbe.utterance != nil { return true }
+            #endif
             #endif
             return VoiceModelStore.isInstalled()
         })
@@ -45,6 +57,23 @@ extension VoiceSessionDependencies {
     /// Zone's vocabulary pass with the words in Application Support.
     @MainActor
     static func device(route: VoiceAudioRoute = .automatic) -> VoiceSessionDependencies {
+        #if DEBUG && targetEnvironment(simulator)
+        if let text = VoiceSimulatorProbe.utterance {
+            let recognizer = ScriptedVoiceRecognizer()
+            var deps = VoiceSessionDependencies(transport: API.shared, audio: VoiceAudioEngine(), recognizer: recognizer,
+                                                clock: SystemVoiceClock(), route: route)
+            deps.onStart = { session in
+                Task { @MainActor [weak session] in
+                    // Let the bridge install its audio reader before submitting the turn.
+                    try? await Task.sleep(for: .seconds(1))
+                    guard session?.state == .listening else { return }
+                    NSLog("HMVoice probe injected one recognized utterance")
+                    recognizer.emit(.final(text))
+                }
+            }
+            return deps
+        }
+        #endif
         var deps = VoiceSessionDependencies(
             transport: API.shared, audio: VoiceAudioEngine(), recognizer: FluidVoiceRecognizer(),
             clock: SystemVoiceClock(), textPass: VoiceTextPass.make(),
