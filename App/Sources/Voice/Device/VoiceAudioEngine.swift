@@ -56,7 +56,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private var checkpointTask: Task<Void, Never>?
     private var lastReported: VoicePlaybackPosition?
     #if DEBUG && targetEnvironment(simulator)
-    private var probeFile: AVAudioFile?
+    private var mixerRecorder: VoiceMixerRecorder?
     private var probeTapInstalled = false
     #endif
 
@@ -106,7 +106,8 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         clearPlayback()
         stopGraph()
         #if DEBUG && targetEnvironment(simulator)
-        probeFile = nil
+        mixerRecorder?.close()
+        mixerRecorder = nil
         #endif
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -330,25 +331,10 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
               UserDefaults.standard.bool(forKey: "HMVoiceProbeMixer") else { return }
         let format = mixer.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return }
-        do {
-            if probeFile == nil {
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-mixer-probe.wav")
-                var settings = format.settings
-                settings[AVLinearPCMBitDepthKey] = 16
-                settings[AVLinearPCMIsFloatKey] = false
-                probeFile = try AVAudioFile(forWriting: url, settings: settings,
-                                            commonFormat: format.commonFormat, interleaved: format.isInterleaved)
-            }
-            guard let file = probeFile, file.processingFormat == format else {
-                NSLog("HMVoice probe mixer format changed; WAV capture incomplete")
-                return
-            }
-            mixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
-                do { try file.write(from: buffer) }
-                catch { NSLog("HMVoice probe mixer write failed: %@", error.localizedDescription) }
-            }
-            probeTapInstalled = true
-        } catch { NSLog("HMVoice probe mixer open failed: %@", error.localizedDescription) }
+        let recorder = mixerRecorder ?? VoiceMixerRecorder()
+        mixerRecorder = recorder
+        mixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in recorder.record(buffer) }
+        probeTapInstalled = true
     }
 
     private func removeProbeTap() {
@@ -505,6 +491,45 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// The stopped mixer can advertise a different rate than it actually renders. Use the first tap buffer to
+/// write the header (notably, the simulator's unprocessed audio can go from 44.1 kHz to 48 kHz at start).
+private final class VoiceMixerRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var file: AVAudioFile?
+    private var closed = false
+
+    func record(_ buffer: AVAudioPCMBuffer) {
+        lock.withLock {
+            guard !closed else { return }
+            do {
+                let format = buffer.format
+                if file == nil {
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-mixer-probe.wav")
+                    var settings = format.settings
+                    settings[AVLinearPCMBitDepthKey] = 16
+                    settings[AVLinearPCMIsFloatKey] = false
+                    settings[AVLinearPCMIsNonInterleaved] = false
+                    file = try AVAudioFile(forWriting: url, settings: settings,
+                                           commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+                }
+                guard let file, file.processingFormat.sampleRate == format.sampleRate else {
+                    NSLog("HMVoice probe mixer rate changed; WAV capture incomplete")
+                    closed = true
+                    return
+                }
+                try file.write(from: buffer)
+            } catch {
+                NSLog("HMVoice probe mixer failed: %@", error.localizedDescription)
+                closed = true
+            }
+        }
+    }
+
+    func close() { lock.withLock { closed = true; file = nil } }
+}
+#endif
 
 enum VoiceAudioError: Error { case inputNotReady }
 

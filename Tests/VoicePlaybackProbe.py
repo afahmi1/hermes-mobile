@@ -183,6 +183,8 @@ def run_case(out, udid, bundle, scenario, url, launch_args):
                 else:
                     subprocess.run([*sim, "io", udid, "screenshot", str(out / "failure.png")], capture_output=True)
                     raise RuntimeError(f"App did not complete the probe; see {log}")
+                if "HMVoice probe mixer " in log.read_text(errors="replace"):
+                    raise RuntimeError(f"Mixer recorder reported an incomplete capture; see {log}")
                 if not wav.exists() or wav.stat().st_mtime_ns == previous:
                     raise RuntimeError("App did not write a fresh mixer WAV")
                 shutil.copyfile(wav, out / "mixer.wav")
