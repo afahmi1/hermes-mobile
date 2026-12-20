@@ -135,9 +135,13 @@ expected frames. Both halves test against it.
   seconds at most.
 - Barge-in: speech detected during playback mutes playback immediately; once confirmed as speech
   (not a cough) the phone calls `barge` and drops unplayed audio up to `flushed`.
-- What the words become: a stop phrase alone ("stop", "cancel", "never mind") ends speech and,
-  with "stop the task" or "cancel that" while a turn runs, stops the turn; anything else while a
-  turn runs is a spoken steer; anything else is a new voice turn.
+- What the words become (v1.1, settled from the app core's questions): a stop phrase alone
+  ("stop", "cancel") stops the spoken reply and keeps listening; a goodbye ("bye", "that's all",
+  "stop listening", "end the conversation") ends voice mode; "stop the task", "cancel that" or
+  "never mind" while a turn runs stops the turn; anything else while a turn runs is a spoken
+  steer, status questions included; a spoken steer that arrives after its turn ended is sent as
+  a new voice turn; anything else is a new voice turn.
+- "Say that again" re-speaks through `say` with kind `notice`.
 - Voice mode lives inside the chat: the transcript, tool activity and code stay on screen and
   keep updating while he talks. Spoken turns appear as normal messages.
 - Interruptions (a call, an alarm, a route change) pause the session and it resumes listening
