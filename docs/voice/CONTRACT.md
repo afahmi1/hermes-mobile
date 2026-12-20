@@ -131,10 +131,14 @@ expected frames. Both halves test against it.
 - Echo: capture and playback share one audio engine with voice processing on, so the phone does
   not hear itself. As a second guard, a final transcript that matches the last spoken text
   (similarity 0.6 or more, 10 characters or more) is dropped.
-- Endpoint: 600 ms of silence when the words read as complete, 1400 ms when they trail off, 30
-  seconds at most.
-- Barge-in: speech detected during playback mutes playback immediately; once confirmed as speech
-  (not a cough) the phone calls `barge` and drops unplayed audio up to `flushed`.
+- Endpoint (hands-free): a pace he sets. Quick 600 / 1400 ms, Natural 1100 / 2200 ms (default),
+  Patient 1800 / 3500 ms: the first when the words read as complete, the second when they trail
+  off; 30 seconds at most. The bar shows the hold draining; speaking again restarts it. A tap
+  sends at once. Hold to talk is the other mode: heard only while held, release sends, no timer.
+- A tap on the bar's main control while it speaks stops the spoken reply, not the turn.
+- Barge-in: sound detected during playback lowers it to half, never to silence; once confirmed
+  by recognized words unlike the reply, the phone calls `barge` and drops unplayed audio up to
+  `flushed`. A stop phrase cuts at once.
 - What the words become (v1.1, settled from the app core's questions): a stop phrase alone
   ("stop", "cancel") stops the spoken reply and keeps listening; a goodbye ("bye", "that's all",
   "stop listening", "end the conversation") ends voice mode; "stop the task", "cancel that" or
