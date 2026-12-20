@@ -27,20 +27,25 @@ class VoicePolicy(unittest.TestCase):
         self.clock.now = now
         return self.policy.tick()
 
-    def test_ack_after_700ms_of_silence_and_only_once(self):
-        self.assertEqual(self.at(0.699), [])
-        self.assertEqual(self.at(0.7), [Write("One moment.", "ack", flush=True)])
-        self.assertEqual(self.at(12), [])  # silence alone is not progress
-        self.assertEqual(self.push("tool.started", tool_name="terminal"), [])
+    def test_no_acknowledgement_is_spoken(self):
+        self.assertEqual(self.policy.deadline(), float("inf"))
+        for now in (0.7, 3, 12):
+            self.assertEqual(self.at(now), [])  # silence alone is not speech
+        self.assertEqual(self.policy.deadline(), float("inf"))
 
-    def test_first_tool_ack_uses_desktop_tool_kind(self):
-        for tool, line in (("web_search", "Checking that now."), ("search_files", "Working on it."),
-                           ("execute_code", "Working on it."), ("browser_click", "Checking that now."),
-                           ("delegate_task", "One moment.")):
+    def test_tool_start_speaks_nothing_until_first_progress_line(self):
+        for tool in ("web_search", "search_files", "execute_code", "browser_click", "delegate_task"):
             with self.subTest(tool=tool):
+                self.clock.now = 0
                 policy = SpeechPolicy(self.clock)
-                self.assertEqual(policy.handle("tool.started", {"tool_name": tool}), [Write(line, "ack", flush=True)])
                 self.assertEqual(policy.handle("tool.started", {"tool_name": tool}), [])
+                self.assertEqual(policy.deadline(), 4.0)
+                self.clock.now = 3.999
+                self.assertEqual(policy.tick(), [])
+                self.clock.now = 4.0
+                writes = policy.tick()
+                self.assertEqual([w.kind for w in writes], ["progress"])
+                self.assertEqual(policy.deadline(), 14.0)
 
     def test_progress_waits_four_seconds_throttles_ten_and_alternates(self):
         self.clock.now = 0.25
@@ -55,18 +60,18 @@ class VoicePolicy(unittest.TestCase):
         self.push("tool.completed", tool_name="web_search", preview="never spoken")
         self.assertEqual(self.at(100), [])
 
-    def test_only_live_reply_text_suppresses_ack_and_progress(self):
+    def test_only_live_reply_text_suppresses_progress(self):
         for event in ("reasoning.delta", "thinking.delta", "status", "notice", "subagent", "tool.output"):
             self.assertEqual(self.push(event, text="Ignore this", delta="Ignore this"), [])
         self.assertEqual(self.push("message.delta", delta="<thi"), [])
         self.assertEqual(self.push("message.delta", delta="nk>hidden</thi"), [])
-        self.assertEqual(self.at(0.7), [Write("One moment.", "ack", flush=True)])
+        self.assertEqual(self.at(0.7), [])
         self.assertEqual(self.push("tool.started", tool_name="web_extract", preview="Don't read this"), [])
         self.assertEqual(self.at(4.7), [Write("Still researching, reading through the details now.", "progress", flush=True)])
         self.assertEqual(self.push("message.delta", delta="nk>Actual answer "), [Write("Actual answer ")])
         self.assertEqual(self.at(40), [])
 
-    def test_reply_before_ack_and_tool_start_seals_the_pending_piece(self):
+    def test_reply_before_tool_start_seals_the_pending_piece(self):
         self.assertEqual(self.push("message.delta", delta="I will che"), [Write("I will ")])
         self.assertEqual(self.push("message.delta", delta="ck"), [])
         self.assertEqual(self.push("tool.started", tool_name="read_file"), [Write("check"), Write(flush=True)])
