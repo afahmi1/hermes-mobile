@@ -55,6 +55,8 @@ final class VoiceSession {
     @ObservationIgnored var endedTurns: Set<String> = []
     @ObservationIgnored var heldSince: Date?
     @ObservationIgnored var streamTask: Task<Void, Never>?
+    @ObservationIgnored var audioTurnID: String?
+    @ObservationIgnored var standaloneAudioTimer: VoiceTimer?
     @ObservationIgnored var tickTimer: VoiceTimer?
     @ObservationIgnored var inFlight: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var reconnects = 0
@@ -149,6 +151,7 @@ final class VoiceSession {
     func shutDown(state final: VoiceState, notice: String?) {
         streamTask?.cancel()
         streamTask = nil
+        resetAudioBoundary()
         tickTimer?.cancel()
         tickTimer = nil
         disconnectMicrophone()

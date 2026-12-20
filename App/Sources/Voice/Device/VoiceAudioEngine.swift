@@ -44,6 +44,9 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private var pieces: [VoiceScheduledPCM] = []
     private var retained: [VoiceQueuedPCM] = []
     private var waiting: [VoiceQueuedPCM] = []
+    private var prefilling: [VoiceQueuedPCM] = []
+    private var prefill = VoiceUtterancePrefill()
+    private var drainedUtterance: String?
     private var recoveringReply = false
     /// AVAudioPlayerNode also calls completions for discarded buffers. Invalidate before stopping it.
     private var epoch = 0
@@ -108,17 +111,37 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     }
 
     func beginUtterance(_ id: String) {
+        finishUtterance()
         utteranceID = id
         utteranceOffset = 0
+        prefill = VoiceUtterancePrefill()
         decoder.reset()
     }
 
     func enqueue(pcm: Data) {
         let samples = decoder.decode(pcm)
         guard !samples.isEmpty else { return }
-        waiting.append(VoiceQueuedPCM(utteranceID: utteranceID, offset: utteranceOffset, samples: samples[...]))
+        let chunk = VoiceQueuedPCM(utteranceID: utteranceID, offset: utteranceOffset, samples: samples[...])
         utteranceOffset += samples.count
+        if prefill.ready {
+            waiting.append(chunk)
+        } else {
+            prefilling.append(chunk)
+            prefill.receive(samples.count)
+            if prefill.ready { releasePrefill() }
+        }
         scheduleWaiting()
+    }
+
+    func finishUtterance() {
+        prefill.finish()
+        releasePrefill()
+        scheduleWaiting()
+    }
+
+    private func releasePrefill() {
+        waiting.append(contentsOf: prefilling)
+        prefilling.removeAll(keepingCapacity: true)
     }
 
     private func startGraph() throws {
@@ -138,7 +161,19 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
             if schedule(pcm) { diagnostics?.rescheduledFrames += pcm.samples.count }
         }
         retained.removeAll(keepingCapacity: true)
-        for pcm in waiting { _ = schedule(pcm) }
+        for pcm in waiting {
+            // Count only proven mid-utterance gaps. A queue can drain right at a normal sentence end, before the
+            // bridge sends the next delimiter. The next chunk of the same utterance distinguishes those cases.
+            if drainedUtterance == pcm.utteranceID ||
+                (pieces.last.map { last in last.pcm.utteranceID == pcm.utteranceID && (nowFrame ?? 0) > last.end } ?? false) {
+                diagnostics?.underruns += 1
+                #if DEBUG
+                NSLog("HMVoice playback underrun before source_frame=%d", pcm.offset)
+                #endif
+            }
+            drainedUtterance = nil
+            schedule(pcm)
+        }
         waiting.removeAll(keepingCapacity: true)
         guard let first = pieces.first, !player.isPlaying else { return }
         player.play()
@@ -161,9 +196,10 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         let piece = VoiceScheduledPCM(pcm: pcm, start: max(pieces.last?.end ?? 0, nowFrame ?? 0))
         pieces.append(piece)
         let token = epoch
+        let end = piece.end
         diagnostics?.scheduledFrames += frameCount
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.playedBack(token, through: piece.end) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.playedBack(token, through: end) } }
         }
         #if DEBUG
         NSLog("HMVoice buffer scheduled samples=%d frame=%d", frameCount, piece.start)
@@ -175,13 +211,16 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         guard token == epoch, isRunning, engine.isRunning else { return }
         let completed = pieces.prefix { $0.end <= frame }
         let frames = completed.reduce(0) { $0 + $1.pcm.samples.count }
-        guard !completed.isEmpty else { return }
+        guard let last = completed.last else { return }
         pieces.removeFirst(completed.count)
         diagnostics?.playedFrames += frames
         #if DEBUG
         NSLog("HMVoice played-back callback samples=%d", frames)
         #endif
-        if pieces.isEmpty { resetPlayer() }
+        if pieces.isEmpty {
+            drainedUtterance = last.pcm.utteranceID
+            resetPlayer()
+        }
         report(pieces.first?.pcm.position(after: 0))
     }
 
@@ -203,6 +242,9 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         pieces.removeAll()
         waiting.removeAll()
         retained.removeAll()
+        prefilling.removeAll()
+        prefill = VoiceUtterancePrefill()
+        drainedUtterance = nil
         recoveringReply = false
         lastReported = nil
         utteranceID = ""
@@ -232,7 +274,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         if retained.isEmpty { report(nil) }
     }
 
-    var hasQueuedAudio: Bool { !pieces.isEmpty || !retained.isEmpty || !waiting.isEmpty }
+    var hasQueuedAudio: Bool { !pieces.isEmpty || !retained.isEmpty || !waiting.isEmpty || !prefilling.isEmpty }
 
     var position: VoicePlaybackPosition? {
         guard let now = nowFrame, let piece = pieces.first(where: { now < $0.end }) else { return nil }

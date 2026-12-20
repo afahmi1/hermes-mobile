@@ -115,7 +115,8 @@ class Wire:
                 self.write_pcm(payload[:remaining])
             self.stalled = True
             self.flush()
-            time.sleep(.400)
+            # Include time the real synthesizer spent making the next packet, so the gap *on the wire* is 400 ms.
+            time.sleep(max(0, self.frames[-1]["time"] + .400 - time.monotonic()))
             payload = payload[remaining:]
         self.write_pcm(payload)
         return count + 5

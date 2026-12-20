@@ -10,7 +10,23 @@ struct VoiceLogicTests {
         echo()
         bargeGate()
         playbackRemainder()
+        playbackPrefill()
         print("VoiceLogic: ok")
+    }
+
+    static func playbackPrefill() {
+        var prefill = VoiceUtterancePrefill()
+        prefill.receive(2_400)
+        prefill.receive(3_599)
+        precondition(!prefill.ready, "one frame short of 250 ms")
+        prefill.receive(1)
+        precondition(prefill.ready, "250 ms primes the utterance")
+        prefill.receive(1)
+        precondition(prefill.ready, "a refill never starts a new prefill for the same utterance")
+        prefill = VoiceUtterancePrefill()
+        prefill.receive(480)
+        prefill.finish()
+        precondition(prefill.ready, "the final chunk releases a short utterance")
     }
 
     static func playbackRemainder() {

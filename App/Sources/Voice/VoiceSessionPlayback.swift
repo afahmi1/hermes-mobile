@@ -65,6 +65,7 @@ extension VoiceSession {
         reconnects += 1
         // Whatever was queued belongs to the old connection.
         if deps.audio.hasQueuedAudio { deps.audio.dropQueued(); playbackStopped() }
+        resetAudioBoundary()
         deps.clock.schedule(afterMs: delay) { [weak self] in
             guard let self, self.state.isActive, self.voiceSessionID != nil else { return }
             self.openStream()
@@ -80,6 +81,7 @@ extension VoiceSession {
             #endif
             guard !dropUntilFlushed, !isHoldingToTalk else { return }
             deps.audio.enqueue(pcm: data)
+            if audioTurnID == nil { finishStandaloneAudioAfterIdle() }
         case .event(let json):
             handle(VoiceStreamEvent.decode(json))
         }
@@ -104,6 +106,8 @@ extension VoiceSession {
             guard !dropUntilFlushed else { return }
             // A reply may arrive after the press, before any speaker audio has started.
             if isHoldingToTalk { return barge(whileHearing: false) }
+            resetAudioBoundary()
+            audioTurnID = start.turnID
             let sentence = VoiceSpokenSentence(utteranceID: start.utteranceID, turnID: start.turnID,
                                                kind: start.kind, text: start.spoken)
             sentences[start.utteranceID] = sentence
@@ -114,10 +118,12 @@ extension VoiceSession {
             deps.audio.beginUtterance(start.utteranceID)
         case .turnEnd(let turn):
             endedTurns.insert(turn)
+            if audioTurnID == turn { deps.audio.finishUtterance(); resetAudioBoundary() }
         case .flushed:
             // Everything before it that is still unplayed is dropped; new audio is wanted again.
             if !dropUntilFlushed, deps.audio.hasQueuedAudio { deps.audio.dropQueued() }
             dropUntilFlushed = false
+            resetAudioBoundary()
             playbackStopped()
             if reportsPlayback, case .speaking = state, !tracker.isHearing { settleState() }
         case .end:
@@ -126,6 +132,23 @@ extension VoiceSession {
             shutDown(state: .idle, notice: "Voice mode ended: the speech service on the Mac stopped. The chat is unaffected.")
         case .keepalive, .unknown:
             break
+        }
+    }
+
+    func resetAudioBoundary() {
+        standaloneAudioTimer?.cancel()
+        standaloneAudioTimer = nil
+        audioTurnID = nil
+    }
+
+    /// `say` and a reconnected mid-sentence stream have no reliable end marker. Don't strand a final sub-250 ms
+    /// clip on an older bridge; a quiet period is the fallback only for these unframed cases.
+    private func finishStandaloneAudioAfterIdle() {
+        standaloneAudioTimer?.cancel()
+        standaloneAudioTimer = deps.clock.schedule(afterMs: 250) { [weak self] in
+            guard let self, !self.dropUntilFlushed else { return }
+            self.deps.audio.finishUtterance()
+            self.standaloneAudioTimer = nil
         }
     }
 
@@ -201,6 +224,7 @@ extension VoiceSession {
         let heard = deps.audio.position
         deps.diagnostics?.count(.gateBarges)
         deps.audio.dropQueued()
+        resetAudioBoundary()
         playbackStopped()
         dropUntilFlushed = true
         if whileHearing { state = .hearing(partial: partial) }

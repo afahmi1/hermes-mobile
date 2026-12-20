@@ -43,6 +43,8 @@ protocol VoiceAudio: AnyObject {
     func beginUtterance(_ id: String)
     /// Queues 24 kHz s16le mono PCM for the utterance begun last.
     func enqueue(pcm: Data)
+    /// The next sentence, turn end, or a complete local clip marks the end of this utterance's input.
+    func finishUtterance()
     /// Drops everything not yet played, at once.
     func dropQueued()
     /// Nil when nothing is playing.
@@ -53,6 +55,19 @@ protocol VoiceAudio: AnyObject {
 
 extension VoiceAudio {
     var hasQueuedAudio: Bool { position != nil }
+    func finishUtterance() {}
+}
+
+/// Build a quarter second of lead at the start, once per utterance. If it later runs dry, play the next chunk
+/// immediately instead of adding a fresh prefill delay on top of the network stall.
+struct VoiceUtterancePrefill {
+    static let startFrames = 6_000 // 250 ms at 24 kHz
+    private(set) var frames = 0
+    private(set) var finished = false
+    var ready: Bool { finished || frames >= Self.startFrames }
+
+    mutating func receive(_ count: Int) { if !ready { frames += count } }
+    mutating func finish() { finished = true }
 }
 
 /// A decoded chunk and its source offset, unchanged by a new engine's player timeline.
