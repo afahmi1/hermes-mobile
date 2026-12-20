@@ -8,10 +8,35 @@ enum VoiceRecognizerEvent: Equatable, Sendable {
     case speechStarted
     /// The words so far in the current utterance.
     case partial(String)
+    /// The model's own end-of-utterance signal: it reads him as finished. A hint for the endpoint
+    /// (`VoiceEndpointTracker`), never the end itself: the session still decides and asks for `.final`.
+    case endOfUtterance
     /// The utterance is over: its final text (empty when nothing was understood).
     case final(String)
     /// Recognition stopped working.
     case failed(String)
+}
+
+/// Puts the model's end-of-utterance signal in audio order with the voice-activity frames. The recognizer hears
+/// 160 ms chunks and voice activity 256 ms frames, so the signal can come before the frame that holds the last of
+/// his speech. Sent as it came, that late voiced frame would read as speech resuming and cancel it.
+struct VoiceEouOrder: Equatable {
+    private(set) var held = false
+
+    /// The model signalled an end. True: pass it on now, the latest frame already reads as silence. False: it
+    /// waits for the next frame, the one that covers where the speech stopped.
+    mutating func signalled(latestFrameVoiced: Bool) -> Bool {
+        held = latestFrameVoiced
+        return !latestFrameVoiced
+    }
+
+    /// A voice-activity frame went out. True: the waiting signal goes out right after it.
+    mutating func frame() -> Bool {
+        defer { held = false }
+        return held
+    }
+
+    mutating func reset() { held = false }
 }
 
 /// On-device streaming recognition (docs/voice/CONTRACT.md "Phone behavior": nothing he says leaves the phone as

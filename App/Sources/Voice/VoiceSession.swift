@@ -218,7 +218,7 @@ final class VoiceSession {
         }
         if awaitingFinal {
             switch event {
-            case .activity, .speechStarted, .partial: return
+            case .activity, .speechStarted, .partial, .endOfUtterance: return
             case .final, .failed: break
             }
         }
@@ -249,6 +249,8 @@ final class VoiceSession {
             if case .speaking = state, playbackPosition != nil { return }
             state = .hearing(partial: text)
             if silenceHold != nil { updateSilenceHold(); checkEndpoint() }
+        case .endOfUtterance:
+            break
         case .final(let text):
             awaitingFinal = false
             let result = VoiceEndpointing.words(text).isEmpty ? submittedPartial : text

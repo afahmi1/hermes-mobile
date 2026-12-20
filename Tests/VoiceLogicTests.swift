@@ -11,7 +11,22 @@ struct VoiceLogicTests {
         bargeGate()
         playbackRemainder()
         playbackPrefill()
+        endOfUtteranceOrder()
         print("VoiceLogic: ok")
+    }
+
+    /// The model's end-of-utterance reaches the session in audio order with the 256 ms voice-activity frames.
+    static func endOfUtteranceOrder() {
+        var order = VoiceEouOrder()
+        precondition(order.signalled(latestFrameVoiced: false) && !order.held, "after a silent frame it goes out at once")
+        precondition(!order.frame(), "nothing waits")
+        precondition(!order.signalled(latestFrameVoiced: true) && !order.signalled(latestFrameVoiced: true) && order.held,
+                     "after a voiced frame it waits, however often the loop asks")
+        precondition(order.frame(), "the next frame releases it")
+        precondition(!order.frame(), "once")
+        precondition(!order.signalled(latestFrameVoiced: true))
+        order.reset()
+        precondition(!order.frame(), "a reset forgets the waiting signal")
     }
 
     static func playbackPrefill() {

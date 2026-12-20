@@ -16,6 +16,14 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
     nonisolated static let voicedThreshold: Float = 0.5
     /// Room to ask for before the first download (the models' size is not measured yet).
     nonisolated static let downloadBytes: Int64 = 500 * 1_024 * 1_024
+    /// How long the model's end-of-utterance has to stand before FluidAudio reports it. FluidAudio's default of
+    /// 1280 ms is longer than the Natural hold, so the report could never shorten a turn. Zero passes the model's
+    /// own signal on: measured on the Mac with this model on the CPU, it came 170 to 300 ms after synthetic
+    /// speech stopped and never on silence or noise (docs/voice/app.md). The guard is the session's: complete
+    /// words and a floor of silence (`VoiceReplyPace.endOfUtteranceFloorMs`).
+    /// FluidAudio reports one end per `reset()`. After a pause he talks through, the rest of that utterance gets
+    /// no second signal and ends on the silence hold, as before.
+    nonisolated static let endOfUtteranceDebounceMs = 0
 
     enum Failure: LocalizedError {
         case noRoom
@@ -30,6 +38,8 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
     private var loop: Task<Void, Never>?
     /// The command queue of the running loop; a new one per `start()`, because a stream ends with its consumer.
     private let gate = VoiceFeedGate()
+    /// The model's end-of-utterance, set by its callback and passed on by the loop.
+    private let endOfUtterance = VoiceEndOfUtteranceSignal()
 
     init() {}
 
@@ -44,14 +54,20 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
             progressHandler: { update in
                 Task { @MainActor in progress(VoiceModelStore.combined(0, of: weights, fraction: update.fractionCompleted)) }
             })
-        let asr = StreamingEouAsrManager(configuration: configuration, chunkSize: .ms160)
+        let asr = StreamingEouAsrManager(configuration: configuration, chunkSize: .ms160,
+                                         eouDebounceMs: Self.endOfUtteranceDebounceMs)
         try await asr.loadModels(to: root.appendingPathComponent("parakeet-eou"), configuration: configuration,
                                  progressHandler: { update in
             Task { @MainActor in progress(VoiceModelStore.combined(1, of: weights, fraction: update.fractionCompleted)) }
         })
+        // Both callbacks run inside `process`, in audio order. A new word after the end signal means he is still
+        // talking, so it takes the signal back before the loop passes it on.
+        let endOfUtterance = self.endOfUtterance
         await asr.setPartialCallback { [weak self] text in
+            endOfUtterance.set(false)
             Task { @MainActor in self?.onEvent?(.partial(text)) }
         }
+        await asr.setEouCallback { _ in endOfUtterance.set(true) }
         self.vad = vad
         self.asr = asr
         progress(1)
@@ -61,10 +77,13 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
         guard loop == nil, let asr, let vad else { return }
         let (commands, input) = AsyncStream.makeStream(of: Command.self, bufferingPolicy: .unbounded)
         gate.input = input
+        let endOfUtterance = self.endOfUtterance
+        endOfUtterance.set(false)
         loop = Task.detached(priority: .userInitiated) { [weak self] in
             var state = await vad.makeStreamState()
             var pending: [Float] = []
             var voiced = false
+            var order = VoiceEouOrder()
             let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
             for await command in commands {
                 do {
@@ -79,16 +98,26 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
                             state = result.state
                             let now = result.probability >= Self.voicedThreshold
                             let ms = VadManager.chunkSize * 1_000 / VadManager.sampleRate
-                            await self?.send(now && !voiced ? [.speechStarted, .activity(voiced: true, durationMs: ms)]
-                                                            : [.activity(voiced: now, durationMs: ms)])
+                            var events: [VoiceRecognizerEvent] = now && !voiced
+                                ? [.speechStarted, .activity(voiced: true, durationMs: ms)] : [.activity(voiced: now, durationMs: ms)]
                             voiced = now
+                            if order.frame(), endOfUtterance.take() { events.append(.endOfUtterance) }
+                            await self?.send(events)
+                        }
+                        // The model's end-of-utterance goes out in audio order with these frames (`VoiceEouOrder`).
+                        if endOfUtterance.isSet, order.signalled(latestFrameVoiced: voiced), endOfUtterance.take() {
+                            await self?.send([.endOfUtterance])
                         }
                     case .finish:
                         let text = try await asr.finish()
                         await asr.reset()
+                        endOfUtterance.set(false)
+                        order.reset()
                         await self?.send([.final(text.trimmingCharacters(in: .whitespacesAndNewlines))])
                     case .reset:
                         await asr.reset()
+                        endOfUtterance.set(false)
+                        order.reset()
                         pending.removeAll()
                         voiced = false
                     }
@@ -132,6 +161,22 @@ private final class VoiceFeedGate: @unchecked Sendable {
     var input: AsyncStream<FluidVoiceRecognizer.Command>.Continuation? {
         get { lock.withLock { value } }
         set { lock.withLock { value = newValue } }
+    }
+}
+
+/// An end-of-utterance the model reported and the loop has not passed on yet. FluidAudio calls back from its own
+/// actor, so the flag is locked.
+private final class VoiceEndOfUtteranceSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set(_ newValue: Bool) { lock.withLock { value = newValue } }
+    /// True once per signal.
+    func take() -> Bool {
+        lock.withLock {
+            defer { value = false }
+            return value
+        }
     }
 }
 #endif
