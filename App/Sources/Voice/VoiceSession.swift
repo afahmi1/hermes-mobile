@@ -31,6 +31,8 @@ final class VoiceSession {
     /// The microphone's level for the meter, 0...1, updated on the tick (10 times a second at most). Only the meter
     /// should read it, so a level change redraws nothing else.
     var inputLevel = 0.0
+    /// Published once per pause or change in endpoint shape, never on animation ticks.
+    var silenceHold: VoiceSilenceHold?
 
     @ObservationIgnored let chat: VoiceChat
     @ObservationIgnored let deps: VoiceSessionDependencies
@@ -159,7 +161,7 @@ final class VoiceSession {
         activityLevel = 0
         voiceSessionID = nil
         attachedTurn = nil
-        tracker.reset()
+        resetEndpoint()
         gate.rearm()
         memory.reset()
         parser.reset()
@@ -205,16 +207,19 @@ final class VoiceSession {
         case .speechStarted:
             if !tracker.isHearing { utteranceStartMs = now; partial = "" }
             tracker.voice(at: now)
+            silenceHold = nil
         case .activity(let voiced, let ms):
             if voiced {
                 if !tracker.isHearing { utteranceStartMs = now; partial = "" }
                 tracker.voice(at: now)
+                silenceHold = nil
                 activityLevel = 0.55 + Double((now / 256) % 5) * 0.08
             }
             let position = deps.audio.position
             apply(gate.frame(voiced: voiced, durationMs: ms, playing: position != nil, nowMs: now))
             if voiced, let position { confirmTalkOver(partial, position: position) }
             if voiced, !isDucked, deps.audio.position == nil, !awaitingFinal { state = .hearing(partial: partial) }
+            if !voiced { updateSilenceHold() }
             checkEndpoint()
         case .partial(let text):
             guard tracker.isHearing else { return }
@@ -222,6 +227,7 @@ final class VoiceSession {
             if let position = deps.audio.position { confirmTalkOver(text, position: position) }
             if case .speaking = state, isDucked || deps.audio.position != nil { return }
             state = .hearing(partial: text)
+            if silenceHold != nil { updateSilenceHold(); checkEndpoint() }
         case .final(let text):
             awaitingFinal = false
             finished(text)
@@ -236,8 +242,19 @@ final class VoiceSession {
     func checkEndpoint() {
         guard tracker.isHearing, !awaitingFinal, tracker.hasEnded(at: now, transcript: partial) else { return }
         awaitingFinal = true
-        tracker.reset()
+        resetEndpoint()
         deps.recognizer.finishUtterance()
+    }
+
+    func updateSilenceHold() {
+        guard case .hearing = state, !awaitingFinal, let hold = tracker.silenceHold(transcript: partial),
+              now < hold.deadlineMs else { return }
+        if silenceHold != hold { silenceHold = hold }
+    }
+
+    func resetEndpoint() {
+        tracker.reset()
+        silenceHold = nil
     }
 
     /// A finished utterance: the vocabulary pass, the echo guard, then what the words become.
@@ -333,7 +350,7 @@ final class VoiceSession {
         micMuted = muted
         guard muted else { return connectMicrophone() }
         deps.audio.onSamples = nil
-        tracker.reset()
+        resetEndpoint()
         awaitingFinal = false
         partial = ""
         deps.recognizer.reset()

@@ -86,6 +86,16 @@ enum VoiceEndpointing {
     }
 }
 
+/// The same silence window used by the endpoint and the bar. The cap can shorten the last window.
+struct VoiceSilenceHold: Equatable, Sendable {
+    let startMs: Int
+    let deadlineMs: Int
+
+    func remaining(at nowMs: Int) -> Double {
+        min(1, max(0, Double(deadlineMs - nowMs) / Double(max(1, deadlineMs - startMs))))
+    }
+}
+
 /// Decides when one spoken utterance is over: the hold from `VoiceEndpointing` after the last voiced
 /// moment, or the 30 second cap from the first. Times are milliseconds on the session clock.
 struct VoiceEndpointTracker: Equatable {
@@ -103,9 +113,14 @@ struct VoiceEndpointTracker: Equatable {
 
     /// True once the utterance has ended. Nothing has ended before any voice was heard.
     func hasEnded(at nowMs: Int, transcript: String) -> Bool {
-        guard let start = speechStartedMs, let last = lastVoiceMs else { return false }
-        if nowMs - start >= VoiceEndpointing.maxUtteranceMs { return true }
-        return nowMs - last >= VoiceEndpointing.holdMs(for: transcript, pace: pace, fixedMs: fixedHoldMs)
+        guard let hold = silenceHold(transcript: transcript) else { return false }
+        return nowMs >= hold.deadlineMs
+    }
+
+    func silenceHold(transcript: String) -> VoiceSilenceHold? {
+        guard let start = speechStartedMs, let last = lastVoiceMs else { return nil }
+        let holdMs = VoiceEndpointing.holdMs(for: transcript, pace: pace, fixedMs: fixedHoldMs)
+        return VoiceSilenceHold(startMs: last, deadlineMs: min(last + holdMs, start + VoiceEndpointing.maxUtteranceMs))
     }
 
     mutating func reset() {

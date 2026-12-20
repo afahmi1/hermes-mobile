@@ -15,7 +15,7 @@ struct VoiceBar: View {
                         actions: VoiceBarActions(end: { voice.end() }, typeInstead: typeInstead,
                                                  toggleMic: { voice.toggleMicrophone() },
                                                  sayAgain: { voice.sayAgain() },
-                                                 soundedWrong: { voice.soundedWrong() })) {
+                                                 soundedWrong: { voice.soundedWrong() }), nowMs: { session.now }) {
             LiveVoiceMeter(session: session)
         }
     }
@@ -32,8 +32,10 @@ struct VoiceBarActions {
 struct VoiceBarContent<Meter: View>: View {
     let model: VoiceBarModel
     var actions = VoiceBarActions()
+    var nowMs: () -> Int = { 0 }
     @ViewBuilder var meter: () -> Meter
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? HMDesign.micro : 0) {
@@ -41,6 +43,22 @@ struct VoiceBarContent<Meter: View>: View {
                 VoiceBarLine(model: model)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if model.canGiveFeedback { feedback }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if let hold = model.silenceHold, !reduceMotion {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+                        GeometryReader { geometry in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(HMDesign.separator)
+                                Capsule().fill(HMDesign.accent)
+                                    .frame(width: geometry.size.width * hold.remaining(at: nowMs()))
+                            }
+                        }
+                        .frame(height: 2)
+                    }
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+                }
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: HMDesign.micro) { status; Spacer(minLength: HMDesign.small); controls }
@@ -57,7 +75,7 @@ struct VoiceBarContent<Meter: View>: View {
     private var status: some View {
         HStack(spacing: HMDesign.small) {
             VoiceStatusMark(model: model)
-            Text(VoiceBarText.status(model.state, micMuted: model.micMuted).uppercased())
+            Text(VoiceBarText.status(model).uppercased())
                 .font(HMType.label).tracking(1.3)
                 .foregroundStyle(HMDesign.text2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -65,7 +83,7 @@ struct VoiceBarContent<Meter: View>: View {
         }
         .frame(minHeight: HMDesign.touch)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(VoiceBarText.status(model.state, micMuted: model.micMuted))
+        .accessibilityLabel(VoiceBarText.status(model))
         .accessibilityValue(VoiceBarText.line(model) ?? "")
         .accessibilityAddTraits(.updatesFrequently)
         .accessibilityIdentifier("voice-status")

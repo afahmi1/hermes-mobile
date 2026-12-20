@@ -11,9 +11,10 @@ struct VoiceBarModel: Equatable {
     /// A line the running session left (a send that did not go out).
     var note: String?
     var botName = "Hermes"
+    var silenceHold: VoiceSilenceHold?
 
     init(state: VoiceState, micMuted: Bool = false, downloading: Bool = false, canGiveFeedback: Bool = false,
-         feedbackNoted: Bool = false, note: String? = nil, botName: String = "Hermes") {
+         feedbackNoted: Bool = false, note: String? = nil, botName: String = "Hermes", silenceHold: VoiceSilenceHold? = nil) {
         self.state = state
         self.micMuted = micMuted
         self.downloading = downloading
@@ -21,13 +22,14 @@ struct VoiceBarModel: Equatable {
         self.feedbackNoted = feedbackNoted
         self.note = note
         self.botName = botName
+        self.silenceHold = silenceHold
     }
 
     @MainActor
     init(session: VoiceSession, voice: VoiceMode, botName: String) {
         self.init(state: session.state, micMuted: session.micMuted, downloading: voice.downloading,
                   canGiveFeedback: voice.canGiveFeedback, feedbackNoted: voice.feedbackNoted,
-                  note: session.notice, botName: botName)
+                  note: session.notice, botName: botName, silenceHold: session.silenceHold)
     }
 
     var preparing: Double? {
@@ -47,6 +49,11 @@ struct VoiceBarModel: Equatable {
 
 /// The bar's words.
 enum VoiceBarText {
+    static func status(_ model: VoiceBarModel) -> String {
+        if model.silenceHold != nil, case .hearing = model.state { return "Sending soon" }
+        return status(model.state, micMuted: model.micMuted)
+    }
+
     static func status(_ state: VoiceState, micMuted: Bool) -> String {
         if micMuted, state.isActive, state != .paused, !isPreparing(state) { return "Mic off" }
         switch state {

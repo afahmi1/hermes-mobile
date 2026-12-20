@@ -249,7 +249,7 @@ extension VoiceSession {
             deps.diagnostics?.count(.interruptions)
             stopSpeaking()
             heldSince = Date()
-            tracker.reset()
+            resetEndpoint()
             awaitingFinal = false
             deps.recognizer.reset()
             state = .paused
