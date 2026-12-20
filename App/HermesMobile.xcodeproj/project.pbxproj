@@ -10,6 +10,7 @@
 		0088DC8FFC2469804DF87673 /* PasteProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22DD63E2765098ACF3C145F8 /* PasteProbe.swift */; };
 		040EECE81F4B000CAF3EFD44 /* Workspaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13CB626AADCB78BCEFD62E2 /* Workspaces.swift */; };
 		0651DE03B76616FE3685FF31 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = EA368860F34995CCE91B9A81 /* FluidAudio */; };
+		06DD4596E11AF7A4BA852AAB /* VoiceRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F6384079B051C7761375883 /* VoiceRecognizer.swift */; };
 		06F259BFBCA480D178465DCE /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E7B82EEB179DC61751CFE04C /* PrivacyInfo.xcprivacy */; };
 		08E0E60D77FDAEF92675424D /* ShareIntake.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3693819620572456CB158BA7 /* ShareIntake.swift */; };
 		08ED71C62E2C7AC742848AF9 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5C951BAAEA0B569AB229B9E /* DesignSystem.swift */; };
@@ -53,6 +54,7 @@
 		569136F100411902E2211011 /* HermesMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6686DC90CF4C5218AD9EE3C5 /* HermesMobileApp.swift */; };
 		5886EF3156ECCA38D679210B /* PrometheusWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CAFE3F7FE13908E4DECBEB4 /* PrometheusWidgets.swift */; };
 		6BFCE82C26EA31F0239C7BC8 /* MediaStaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = C87199BB4AB4041206610E84 /* MediaStaging.swift */; };
+		7338B076641F39DB98366077 /* FluidVoiceRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1E2EF0B8AA80DAB4420B23D /* FluidVoiceRecognizer.swift */; };
 		75E3FF43B6A32B69EBF53E10 /* NotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4AE99C7FBCE8F25EEF2DFFE7 /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		76D6BA0E07AD7BC36AE172AA /* DeletionPinView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 149305800C6FA857809273F1 /* DeletionPinView.swift */; };
 		7A53E883F4AA7D452B8B8B68 /* ContextBreakdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80788F5DDEB3F73E6C91114B /* ContextBreakdownView.swift */; };
@@ -177,6 +179,7 @@
 		14C08B6A83BC8185DDA27B07 /* DraftMirror.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DraftMirror.swift; sourceTree = "<group>"; };
 		14C8B1B8E8B3163B6AA3C3AC /* WorkspaceEditorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceEditorViews.swift; sourceTree = "<group>"; };
 		1509DF68364FC0FF54F1ADE8 /* SharedInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedInbox.swift; sourceTree = "<group>"; };
+		1F6384079B051C7761375883 /* VoiceRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRecognizer.swift; sourceTree = "<group>"; };
 		22DD63E2765098ACF3C145F8 /* PasteProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteProbe.swift; sourceTree = "<group>"; };
 		242AD3A8E2D2E77665D82475 /* TranscriptList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptList.swift; sourceTree = "<group>"; };
 		253437064A2D952503C4677C /* ChatModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModel.swift; sourceTree = "<group>"; };
@@ -241,6 +244,7 @@
 		B78667CBE8AAC7D77E9C07E4 /* RelayDeviceKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayDeviceKey.swift; sourceTree = "<group>"; };
 		B8933286E6CC11BD458893AA /* PixelSprites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelSprites.swift; sourceTree = "<group>"; };
 		BC12CDC9D7ABD714B42ED37D /* RelayRegistration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayRegistration.swift; sourceTree = "<group>"; };
+		C1E2EF0B8AA80DAB4420B23D /* FluidVoiceRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FluidVoiceRecognizer.swift; sourceTree = "<group>"; };
 		C53A4070F44EE6294AB808C0 /* ContextBreakdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextBreakdown.swift; sourceTree = "<group>"; };
 		C824F4F4EB06DA3220088AC5 /* Widgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = Widgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C87199BB4AB4041206610E84 /* MediaStaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaStaging.swift; sourceTree = "<group>"; };
@@ -357,6 +361,7 @@
 		84924732A8E76C6BD819CF6F /* Device */ = {
 			isa = PBXGroup;
 			children = (
+				C1E2EF0B8AA80DAB4420B23D /* FluidVoiceRecognizer.swift */,
 				B29DA6AE3B11B7AE93D6BCC0 /* VoiceAudioEngine.swift */,
 			);
 			path = Device;
@@ -458,6 +463,7 @@
 				E171CBC1253DE6F4C70CBAAE /* VoiceEndpointing.swift */,
 				FD0BAE7568909EC1D083FDE6 /* VoiceFrameParser.swift */,
 				6CAFDCB93EEDC430BFDA90D7 /* VoiceIntent.swift */,
+				1F6384079B051C7761375883 /* VoiceRecognizer.swift */,
 				84924732A8E76C6BD819CF6F /* Device */,
 			);
 			path = Voice;
@@ -744,6 +750,7 @@
 				EEC89AC641DCF06A776F598D /* DesignReview.swift in Sources */,
 				08ED71C62E2C7AC742848AF9 /* DesignSystem.swift in Sources */,
 				4444E1982C8B43E18B697C3B /* DraftMirror.swift in Sources */,
+				7338B076641F39DB98366077 /* FluidVoiceRecognizer.swift in Sources */,
 				8A4E00281757A01511A1DDD4 /* GodfireMark.swift in Sources */,
 				569136F100411902E2211011 /* HermesMobileApp.swift in Sources */,
 				F25287E5F6EA9306198EADD7 /* InboxCache.swift in Sources */,
@@ -798,6 +805,7 @@
 				D384972BFB32653D0F227BFF /* VoiceEndpointing.swift in Sources */,
 				881390F3E9B4F84F1A91CAFE /* VoiceFrameParser.swift in Sources */,
 				DE817787189DACCEA7122FA7 /* VoiceIntent.swift in Sources */,
+				06DD4596E11AF7A4BA852AAB /* VoiceRecognizer.swift in Sources */,
 				482564AE7EB3587E51D1112B /* WhatsNew.swift in Sources */,
 				F27922B6A818D0439972931F /* WorkspaceEditorViews.swift in Sources */,
 				0FBF1FA94B0C0D38F486FBDA /* WorkspaceViews.swift in Sources */,

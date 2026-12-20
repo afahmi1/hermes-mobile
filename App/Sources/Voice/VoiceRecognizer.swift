@@ -1,0 +1,110 @@
+import Foundation
+
+/// What the recognizer reports while voice mode listens.
+enum VoiceRecognizerEvent: Equatable, Sendable {
+    /// One voice-activity frame: speech or not, and how long the frame was.
+    case activity(voiced: Bool, durationMs: Int)
+    /// Speech began after silence. While the phone speaks, this is where barge-in starts.
+    case speechStarted
+    /// The words so far in the current utterance.
+    case partial(String)
+    /// The utterance is over: its final text (empty when nothing was understood).
+    case final(String)
+    /// Recognition stopped working.
+    case failed(String)
+}
+
+/// On-device streaming recognition (docs/voice/CONTRACT.md "Phone behavior": nothing he says leaves the phone as
+/// audio). `FluidVoiceRecognizer` is the device one; `ScriptedVoiceRecognizer` plays a script for tests and the
+/// simulator demo. The session decides when an utterance ends (`VoiceEndpointTracker`) and calls
+/// `finishUtterance()`; the recognizer answers with `.final`.
+@MainActor
+protocol VoiceRecognizer: AnyObject {
+    var onEvent: ((VoiceRecognizerEvent) -> Void)? { get set }
+    /// Downloads the models the first time and loads them. `progress` runs from 0 to 1.
+    func prepare(progress: @escaping @MainActor (Double) -> Void) async throws
+    func start()
+    /// 16 kHz mono samples, from the audio thread.
+    nonisolated func feed(_ samples: [Float])
+    /// The session's endpoint fired: finish this utterance and report `.final`.
+    func finishUtterance()
+    /// Forget the current utterance without a final.
+    func reset()
+    func stop()
+}
+
+/// Where voice models live: Application Support (not Caches, so iOS does not purge them mid-session), excluded
+/// from backup. Adapted from Zone's `ModelProvisioner`, which keeps Moonshine's models the same way and checks
+/// free space before a download.
+enum VoiceModelStore {
+    /// Room to leave on the phone beyond the download itself.
+    static let spareBytes: Int64 = 200 * 1_024 * 1_024
+
+    static func directory(_ fileManager: FileManager = .default) throws -> URL {
+        let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        var directory = support.appendingPathComponent("Voice/Models", isDirectory: true)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        return directory
+    }
+
+    /// True when the volume can take `bytes` more and still keep `spareBytes` free.
+    static func hasRoom(for bytes: Int64, at url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+              let available = values.volumeAvailableCapacityForImportantUsage else { return true }
+        return available >= bytes + spareBytes
+    }
+
+    /// Overall progress across downloads done one after another, each with its share of the whole.
+    static func combined(_ step: Int, of weights: [Double], fraction: Double) -> Double {
+        let total = weights.reduce(0, +)
+        guard total > 0, weights.indices.contains(step) else { return 1 }
+        let before = weights[..<step].reduce(0, +)
+        return min(1, max(0, (before + weights[step] * min(1, max(0, fraction))) / total))
+    }
+}
+
+/// A recognizer driven from outside: the tests' fake and the simulator demo's microphone (`-HMDemoVoice 1`, see
+/// VoiceDemoScript). `emit` plays an event as if the models heard it; `willHear` sets the text the next
+/// `finishUtterance()` reports as `.final`.
+@MainActor
+final class ScriptedVoiceRecognizer: VoiceRecognizer {
+    var onEvent: ((VoiceRecognizerEvent) -> Void)?
+    private(set) var started = false
+    private(set) var prepared = false
+    private(set) var finishes = 0
+    private(set) var resets = 0
+    var prepareError: Error?
+    var prepareSteps: [Double] = [0, 0.5, 1]
+    private var pendingText: String?
+
+    init() {}
+
+    func prepare(progress: @escaping @MainActor (Double) -> Void) async throws {
+        for value in prepareSteps { progress(value) }
+        if let prepareError { throw prepareError }
+        prepared = true
+    }
+
+    func start() { started = true }
+    nonisolated func feed(_ samples: [Float]) {}
+    func stop() { started = false }
+
+    func reset() {
+        resets += 1
+        pendingText = nil
+    }
+
+    func emit(_ event: VoiceRecognizerEvent) { onEvent?(event) }
+
+    func willHear(_ text: String) { pendingText = text }
+
+    func finishUtterance() {
+        finishes += 1
+        let text = pendingText ?? ""
+        pendingText = nil
+        onEvent?(.final(text))
+    }
+}
