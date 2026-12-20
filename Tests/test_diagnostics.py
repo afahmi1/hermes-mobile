@@ -214,5 +214,60 @@ class DroppedConnections(unittest.TestCase):
             self.assertEqual(loud, "Traceback" in err.getvalue(), repr(exc))
 
 
+class VoiceLatency(unittest.TestCase):
+    def row(self, text, sent, pcm, phone, *, at="2026-12-20T10:00:00.000Z"):
+        return {"v": 1, "started_at": at, "tools": 0, "reply_chars": 9, "sentences": 1,
+                "ms": {"request_received": 0, "gateway_connected": 5, "prompt_submitted": 40, "first_event": 60,
+                       "first_text_delta": text, "first_sentence_ready": sent, "speech_request_sent": sent + 1,
+                       "speech_first_pcm": pcm, "phone_first_pcm_written": phone, "turn_finished": phone + 50}}
+
+    def test_reader_prints_rows_medians_and_worst_from_a_fixture(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scratch.jsonl"
+            rows = [self.row(1000, 1100, 1500, 1520), self.row(2000, 2300, 3000, 3050), self.row(3000, 3100, 3600, 3610)]
+            rows.append({"v": 1, "started_at": "2026-12-20T10:01:00.000Z", "ms": {"request_received": 0, "first_event": 70}})
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(0, diag.main(["--kind", "voice-latency", "--path", str(path), "--days", "36500"]))
+        text = out.getvalue()
+        self.assertIn("ph_written", text)
+        self.assertIn("12-20 10:00:00", text)
+        line = {l.split("  median")[0].strip(): l for l in text.splitlines() if "median" in l}
+        # request_received -> first_text_delta: 1000, 2000, 3000
+        self.assertRegex(line["request_received -> first_text_delta"], r"median 2000  worst 3000  \(n=3\)")
+        self.assertRegex(line["first_text_delta -> first_sentence_ready"], r"median 100  worst 300  \(n=3\)")
+        self.assertRegex(line["first_sentence_ready -> speech_first_pcm"], r"median 500  worst 700")
+        self.assertRegex(line["speech_first_pcm -> phone_first_pcm_written"], r"median 20  worst 50")
+        self.assertRegex(line["request_received -> phone_first_pcm_written"], r"median 3050  worst 3610")
+
+    def test_reader_shows_only_the_last_20_and_survives_an_empty_or_missing_file(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "none.jsonl"
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(0, diag.main(["--kind", "voice-latency", "--path", str(path)]))
+            self.assertIn("No voice latency rows", out.getvalue())
+            for i in range(25):
+                diag.append_latency(path, self.row(100 + i, 200, 300, 400, at="2026-12-20T10:%02d:00.000Z" % i))
+            self.assertEqual(0o600, stat.S_IMODE(path.stat().st_mode))
+            with redirect_stdout(StringIO()) as out:
+                diag.main(["--kind", "voice-latency", "--path", str(path), "--days", "36500"])
+            self.assertEqual(20, sum(1 for l in out.getvalue().splitlines() if l.startswith("12-20 ")))
+            self.assertIn("(n=20)", out.getvalue())
+
+    def test_writes_are_bounded_and_safe_across_threads(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(diag, "LATENCY_MAX_BYTES", 4000):
+            path = Path(tmp) / "bounded.jsonl"
+            pool = [threading.Thread(target=lambda: [diag.append_latency(path, self.row(1, 2, 3, 4)) for _ in range(30)])
+                    for _ in range(4)]
+            [t.start() for t in pool]
+            [t.join() for t in pool]
+            self.assertLessEqual(path.stat().st_size, 4000 + 400)
+            self.assertTrue(all(json.loads(l)["v"] == 1 for l in path.read_text().splitlines()))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 """Prometheus voice mode: speech transport, per-device sessions and live-turn policy."""
 
+import functools
 import http.client
 import json
 import math
@@ -17,6 +18,8 @@ from contextlib import closing
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 from uuid import uuid4
+
+import bridge_latency
 
 
 _HEADER = struct.Struct(">BI")
@@ -338,23 +341,28 @@ class Reader:
     def __init__(self, sock):
         self.socket = sock
         self.frames = deque()
+        self.tags = deque()  # per frame: the latency record to stamp when its PCM is written, or None
+        self.last_tag = None
         self.size = 0
         self.pcm = False
 
     def clear(self):
         self.frames.clear()
+        self.tags.clear()
         self.size = 0
         self.pcm = False
 
-    def put(self, wire):
+    def put(self, wire, tag=None):
         if self.size + len(wire) > MAX_READER_BYTES:
             shutdown(self.socket)
             return
         self.frames.append(wire)
+        self.tags.append(tag)
         self.size += len(wire)
 
     def take(self):
         wire = self.frames.popleft()
+        self.last_tag = self.tags.popleft()
         self.size -= len(wire)
         return wire
 
@@ -420,7 +428,7 @@ class VoiceSession:
         with self.cond:
             self._launch(SpeechJob(self, text, kind))
 
-    def attach(self, turn, *, sending=False):
+    def attach(self, turn, *, sending=False, latency=None):
         # The tap also runs under turn.cond, so attach has a precise live-event boundary.
         with turn.cond, self.cond:
             if self.closed or turn.restored or turn.done or turn._terminal:
@@ -429,6 +437,8 @@ class VoiceSession:
                 return  # retries (including after barge) do not restart speech
             if getattr(turn, "_voice_job", None) is not None:
                 raise VoiceError(409, "That reply already has a voice session.")
+            if sending and latency is not None:
+                turn.latency = latency  # before the job exists: the job reads it once
             job = TurnSpeech(self, turn)
             self._launch(job)
             turn._voice_job = job
@@ -439,9 +449,9 @@ class VoiceSession:
                     turn.voice_params["interrupted"] = True
                     self.interrupted = False
 
-    def begin_send(self, turn):
+    def begin_send(self, turn, latency=None):
         try:
-            self.attach(turn, sending=True)
+            self.attach(turn, sending=True, latency=latency)
         except Exception:
             pass  # a voice session may close between send validation and admission
 
@@ -493,7 +503,9 @@ class VoiceSession:
                 if len(self.utterances) > 128:
                     del self.utterances[next(iter(self.utterances))]
                 reader.pcm = True
-            reader.put(wire)
+            reader.put(wire, job.lat if pcm else None)
+            if pcm and job.lat is not None:
+                job.lat.mark("phone_first_pcm_queued")
             self.cond.notify_all()
 
     def claim(self, sock):
@@ -530,6 +542,7 @@ class SpeechJob:
     """One upstream session. A feeder owns its lifecycle; a cancellable reader drains frames."""
 
     turn_id = None
+    lat = None  # a bridge_latency.Latency for a voice turn's job
 
     def __init__(self, session, text, kind):
         self.session = session
@@ -565,6 +578,8 @@ class SpeechJob:
         # against the tagged write (the service may split a long line into multiple pieces).
         if not isinstance(raw, str) or not isinstance(uid, str) or (sent and (not raw.strip() or raw.strip() not in sent)):
             raise ValueError("Unexpected speech sentence")
+        if self.lat is not None and kind == "reply":
+            self.lat.sentences += 1
         fields = {"index": data["index"], "utterance_id": uid, "kind": kind, "spoken": data["spoken"]}
         if self.turn_id:
             fields["turn_id"] = self.turn_id
@@ -605,6 +620,8 @@ class SpeechJob:
                                 if data["type"] == "sentence_start":
                                     self._sentence(data)
                             elif kind == 2:
+                                if self.lat is not None:
+                                    self.lat.mark("speech_first_pcm")
                                 with self.state:
                                     self.awaiting_pcm = False
                                 self.session.deliver(self, frame(kind, payload), pcm=True)
@@ -618,6 +635,8 @@ class SpeechJob:
     def send_text(self, path, text="", *, kind="reply", flush=False, done=False):
         if self.stopped.is_set() or self.audio_done.is_set():
             raise OSError("Speech is no longer streaming")
+        if self.lat is not None and text.strip():
+            self.lat.mark("speech_request_sent")
         result = self.service.call("POST", path + "/text", {"delta": text, "flush": flush, "done": done})
         count = result["queued"]
         if type(count) is not int or not 0 <= count <= 65536:
@@ -681,6 +700,7 @@ class TurnSpeech(SpeechJob):
         self.inbox = queue.Queue(maxsize=MAX_TURN_EVENTS)
         self.overflow = threading.Event()
         self.policy = SpeechPolicy()
+        self.lat = getattr(turn, "latency", None)
 
     def enqueue(self, name, fields):
         if not self.stopped.is_set():
@@ -704,7 +724,12 @@ class TurnSpeech(SpeechJob):
                     writes = self.policy.tick()
             else:
                 writes = self.policy.handle(name, fields, at)
+                if self.lat is not None and self.policy.has_reply:
+                    self.lat.mark("first_text_delta", at)
             for item in writes:
+                if self.lat is not None and item.kind == "reply" and item.text.strip():
+                    self.lat.mark("first_sentence_ready")
+                    self.lat.chars += len(item.text)
                 self.send_text(path, item.text, kind=item.kind, flush=item.flush, done=item.done)
             if self.policy.finished:
                 return
@@ -713,6 +738,8 @@ class TurnSpeech(SpeechJob):
         try:
             super().run()
         finally:
+            if self.lat is not None:
+                self.lat.flush(self.turn)  # the speech job is over: file I/O is off the turn path
             with self.turn.cond:
                 if getattr(self.turn, "_voice_job", None) is self:
                     del self.turn._voice_job
@@ -722,6 +749,12 @@ def tap(turn, name, fields):
     """Only live pushes; no service call, thread start, or session lock on the turn path."""
     job = getattr(turn, "_voice_job", None)
     if job is not None and name in SPOKEN_EVENTS:
+        if job.lat is not None:
+            if name == "tool.started":
+                job.lat.tools += 1
+                job.lat.mark("first_tool_started")
+            elif name in TERMINAL:
+                job.lat.mark("turn_finished")
         job.enqueue(name, fields)
 
 
@@ -785,12 +818,17 @@ class Sessions:
 SESSIONS = Sessions()
 
 
-def prepare_send(request, owner):
+def prepare_send(request, owner, received=None, sink=None):
+    """`received` is the monotonic time the send arrived; `sink` the voice-latency file (None: no row)."""
     voice = request.get("voice")
     if isinstance(voice, dict):
         session = SESSIONS.get(owner, voice.get("session"))
         if session:
-            return session.begin_send
+            try:
+                latency = bridge_latency.Latency(received, sink, bridge_latency.phone_fields(voice))
+            except Exception:
+                latency = None  # a recorder fault never blocks the send
+            return functools.partial(session.begin_send, latency=latency)
     return None
 
 
@@ -839,6 +877,9 @@ def _write_stream(handler, session, reader):
                 continue
         handler.wfile.write(wire)
         handler.wfile.flush()
+        if reader.last_tag is not None:
+            reader.last_tag.mark("phone_first_pcm_written")
+            reader.last_tag = None
         deadline = time.monotonic() + KEEPALIVE_SECONDS
 
 
