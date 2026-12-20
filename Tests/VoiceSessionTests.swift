@@ -123,6 +123,7 @@ struct VoiceSessionTests {
         rig.chat.runningTurnID = "turn_x"
         await rig.say("use the staging database instead")
         precondition(rig.chat.steers == ["Use the staging database instead."] && rig.chat.sends.isEmpty)
+        precondition(rig.chat.steerSessions == ["vs_test"], "the steer names its voice session, for a turn that ends first")
         precondition(rig.transport.calls("attach") == [.init(name: "attach", args: ["turn_x"])], "the reply to it will be spoken")
         precondition(rig.session.state == .waiting, "\(rig.session.state)")
     }

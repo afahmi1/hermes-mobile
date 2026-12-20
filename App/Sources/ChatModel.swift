@@ -1854,7 +1854,8 @@ final class ChatModel {
 
     /// Queue (Send next) or steer (Guide this reply). Returns true once it is safely on disk.
     /// `id`: a caller that may repeat the same message (a Share extension hand-off) passes a stable id.
-    func enqueue(_ raw: String, mode: String, attachments: [SendAttachment], id: UUID = UUID(), spoken: Bool = false) async -> Bool {
+    func enqueue(_ raw: String, mode: String, attachments: [SendAttachment], id: UUID = UUID(), spoken: Bool = false,
+                 voiceSession: String? = nil) async -> Bool {
         flushDraft()
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return false }
@@ -1865,7 +1866,10 @@ final class ChatModel {
         if pick.model == nil, pick.effort != nil, let bot = app?.bot(profile) { pick.model = bot.model; pick.provider = bot.provider }
         var item = Outgoing(id: id, mode: mode, text: text, attachments: attachments.isEmpty ? nil : attachments,
                             choice: pick, created: Date(), files: attachments.count)
-        if spoken, mode == "steer" { item.spoken = true }
+        if spoken, mode == "steer" {
+            item.spoken = true
+            item.voiceSession = voiceSession
+        }
         guard let key = sendKey else {
             error = "The chat is still opening. Please try again."
             return false
@@ -2075,7 +2079,9 @@ final class ChatModel {
             return
         }
         guard !isRunning, pendingSend == nil else { return }
-        await send(item.text, attachments: item.attachments ?? [], shown: nil, id: item.id, fromQueue: true)
+        // A spoken steer whose reply ended goes as a new voice turn, so its answer is spoken (contract v1.1).
+        await send(item.text, attachments: item.attachments ?? [], shown: nil, id: item.id, fromQueue: true,
+                   voiceSession: item.voiceSessionForSend)
         if pendingSend?.id == item.id || isRunning {
             outgoing.removeAll { $0.id == item.id }
             await persistOutgoing()

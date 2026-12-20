@@ -22,7 +22,7 @@ extension ChatModel: VoiceChat {
     }
 
     func steerSpoken(_ text: String, voiceSession: String?) async -> Bool {
-        await enqueue(text, mode: "steer", attachments: [], spoken: true)
+        await enqueue(text, mode: "steer", attachments: [], spoken: true, voiceSession: voiceSession)
     }
 
     func stopTurn() async { await stop() }

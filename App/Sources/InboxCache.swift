@@ -249,9 +249,14 @@ struct Outgoing: Codable, Identifiable, Equatable {
     var edit: String? = nil
     /// A steer said out loud in voice mode (nil for typed ones).
     var spoken: Bool? = nil
+    /// The voice session a spoken steer came from. If the reply it was meant for ends first, it goes as a new voice
+    /// turn on that session, so the answer to it is spoken too (docs/voice/CONTRACT.md v1.1).
+    var voiceSession: String? = nil
 
     var onMac: Bool { admission != nil }
     var label: String { text.isEmpty ? "\(files) attachment\(files == 1 ? "" : "s")" : text }
+    /// The voice session to send it on as the next message: only a spoken steer has one.
+    var voiceSessionForSend: String? { spoken == true ? voiceSession : nil }
 
     /// The one place that says what state a waiting message is in. Every screen and decision reads this,
     /// never the raw fields, so a new field can't create a state nobody handles.
