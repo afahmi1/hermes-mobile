@@ -8,11 +8,12 @@ final class HMUIVoiceTests: XCTestCase {
     let bundle = "com.example.hermesmobile"
     override func setUp() { continueAfterFailure = false }
 
-    private func launch(voice: Bool, _ extra: [String] = []) -> XCUIApplication {
+    private func launch(voice: Bool, _ extra: [String] = [], pace: String = "natural", mode: String = "handsFree",
+                        slowdown: Int = 4) -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: bundle)
         app.launchArguments = ["-HMDemo", "1", "-HMNoWhatsNew", "1", "-appTheme", "thermocline",
-                               "-HMOpenChat", "default/demo-thermocline"]
-            + (voice ? ["-HMDemoVoice", "1", "-HMDemoVoiceSlow", "4"] : []) + extra
+                               "-HMOpenChat", "default/demo-thermocline", "-hm.voice.replyPace", pace, "-hm.voice.talkMode", mode]
+            + (voice ? ["-HMDemoVoice", "1", "-HMDemoVoiceSlow", String(slowdown)] : []) + extra
         app.launch()
         return app
     }
@@ -23,6 +24,12 @@ final class HMUIVoiceTests: XCTestCase {
 
     private func text(_ app: XCUIApplication, beginning prefix: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+    }
+
+    // A visible word is not necessarily a submitted message: the live partial can also appear in the UI snapshot.
+    private func transcriptText(_ app: XCUIApplication, matching predicate: NSPredicate) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "timeline-"))
+            .descendants(matching: .any).matching(predicate).firstMatch
     }
 
     private func value(_ element: XCUIElement) -> String { (element.value as? String) ?? "" }
@@ -40,7 +47,7 @@ final class HMUIVoiceTests: XCTestCase {
             if allow.exists, allow.isHittable { allow.tap() }
             usleep(150_000)
         }
-        XCTAssertTrue(done(), description)
+        XCTAssertTrue(done(), "\(description)\n\(app.debugDescription)")
     }
 
     /// Opens the chat and starts voice mode; returns the bar's status element.
@@ -79,20 +86,91 @@ final class HMUIVoiceTests: XCTestCase {
     }
 
     func testTalkingOverTheReplyDropsTheCaption() {
-        let app = launch(voice: true, ["-HMDemoVoiceBarge", "1"])
+        let app = launch(voice: true, ["-HMDemoVoiceBarge", "1"], slowdown: 8)
         let status = startVoice(app)
         func shows(_ label: String, _ prefix: String) -> Bool {
             app.descendants(matching: .any).matching(identifier: "voice-status").matching(NSPredicate(
                 format: "label == %@ AND value BEGINSWITH %@", label, prefix)).firstMatch.exists
         }
         allowing(app, "the reply is speaking") { shows("Speaking", "I found it") }
-        // Hearing can last just 600 ms after the last word. Sample faster than XCTNSPredicateExpectation
+        // The live words can give way to Sending soon between polls. Sample faster than XCTNSPredicateExpectation
         // and match the label and value in one accessibility snapshot, not across two states.
         allowing(app, "his words replace the caption", timeout: 15) {
             shows("Hearing you", "Wait")
         }
         allowing(app, "back to listening", timeout: 40) { status.label == "Listening" }
         XCTAssertFalse(value(status).contains("I found it"), "the cut-off caption is gone")
+        element(app, "voice-end").tap()
+    }
+
+    func testNaturalPauseDoesNotSend() {
+        let app = launch(voice: true, ["-HMDemoVoiceScenario", "pause"])
+        _ = startVoice(app)
+        let pending = app.descendants(matching: .any).matching(identifier: "voice-status").matching(NSPredicate(
+            format: "label == %@ AND value == %@", "Sending soon", "Check the logs and")).firstMatch
+        let premature = transcriptText(app, matching: NSPredicate(
+            format: "label == %@ OR label == %@", "Check the logs and.", "Check the logs and"))
+        waitUntil("the bar shows the hold after the first part") { pending.exists }
+        XCTAssertFalse(premature.exists, "the pause hasn't sent the first part")
+        let combined = transcriptText(app, matching: NSPredicate(format: "label BEGINSWITH %@", "Check the logs and look for warnings"))
+        allowing(app, "one combined message arrives after speech resumes") {
+            combined.exists
+        }
+        XCTAssertFalse(premature.exists, "the first part never becomes its own message")
+        element(app, "voice-end").tap()
+    }
+
+    func testSendNowSubmitsJustTheWordsSoFar() {
+        let app = launch(voice: true, ["-HMDemoVoiceScenario", "send-now"], pace: "patient")
+        _ = startVoice(app)
+        let pending = app.descendants(matching: .any).matching(identifier: "voice-status").matching(NSPredicate(
+            format: "label == %@ AND value == %@", "Sending soon", "Check the logs and")).firstMatch
+        waitUntil("the pause and its partial are visible") { pending.exists }
+        let send = element(app, "voice-main")
+        XCTAssertEqual(send.label, "Send now")
+        let sent = transcriptText(app, matching: NSPredicate(format: "label == %@ OR label == %@", "Check the logs and.", "Check the logs and"))
+        XCTAssertFalse(sent.exists)
+        send.tap()
+        allowing(app, "tapping sends before the held pause expires") {
+            sent.exists
+        }
+        let remainder = transcriptText(app, matching: NSPredicate(format: "label BEGINSWITH %@", "Check the logs and look"))
+        XCTAssertFalse(remainder.exists, "the unspoken remainder wasn't sent")
+        element(app, "voice-end").tap()
+    }
+
+    func testStopSpeakingByTouchKeepsTextReply() {
+        let app = launch(voice: true, ["-HMDemoVoiceScenario", "stop-speaking"])
+        let status = startVoice(app)
+        let stop = app.buttons.matching(identifier: "voice-main").matching(NSPredicate(format: "label == %@", "Stop speaking")).firstMatch
+        allowing(app, "the bar offers Stop speaking during audio") { stop.exists }
+        let tail = transcriptText(app, matching: NSPredicate(format: "label CONTAINS %@", "then sign in with your Mac"))
+        XCTAssertFalse(tail.exists, "the text turn is still running before the tap")
+        stop.tap()
+        waitUntil("the caption goes away and the microphone stays open", timeout: 3) {
+            status.label == "Listening" || status.label == "Working"
+        }
+        XCTAssertFalse(stop.exists)
+        XCTAssertTrue(tail.waitForExistence(timeout: 12), "the text reply completes after the spoken reply is cut\n\(app.debugDescription)")
+        element(app, "voice-end").tap()
+    }
+
+    func testHoldToTalkSendsOnRelease() {
+        let app = launch(voice: true, mode: "holdToTalk")
+        let status = startVoice(app)
+        waitUntil("Hold to talk starts with a closed microphone") { status.label == "Ready" }
+        let hold = element(app, "voice-main")
+        XCTAssertEqual(hold.label, "Start talking")
+        XCTAssertFalse(element(app, "voice-mic").exists, "the hold is the only microphone control")
+        let words = text(app, beginning: "Check the microphone")
+        hold.press(forDuration: 0.12)
+        XCTAssertFalse(words.exists, "a short press with no words sends nothing")
+        XCTAssertEqual(status.label, "Ready")
+        hold.press(forDuration: 2.4)
+        allowing(app, "releasing sends the words and plays a reply") {
+            words.exists && status.label == "Speaking"
+        }
+        XCTAssertEqual(hold.label, "Start talking", "the microphone is closed after release")
         element(app, "voice-end").tap()
     }
 

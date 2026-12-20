@@ -7,7 +7,8 @@ import Foundation
 extension VoiceSession {
     static func demo(chat: VoiceChat, clock: VoiceClock? = nil, transport: VoiceTransport? = nil,
                      lines: [VoiceDemoScript.Line] = VoiceDemoScript.standard,
-                     playbackSpeed: Int = 1, playbackSlowdown: Int = 1) -> VoiceSession {
+                     playbackSpeed: Int = 1, playbackSlowdown: Int = 1, replyPace: VoiceReplyPace = .default,
+                     talkMode: VoiceTalkMode = .handsFree) -> VoiceSession {
         let clock = clock ?? SystemVoiceClock()
         let transport = transport ?? API.shared
         let recognizer = ScriptedVoiceRecognizer()
@@ -15,7 +16,7 @@ extension VoiceSession {
         let script = VoiceDemoScript(recognizer: recognizer, clock: clock, lines: lines)
         var deps = VoiceSessionDependencies(transport: transport,
                                             audio: DemoVoiceAudio(clock: clock, speed: playbackSpeed, slowdown: playbackSlowdown),
-                                            recognizer: recognizer, clock: clock)
+                                            recognizer: recognizer, clock: clock, replyPace: replyPace, talkMode: talkMode)
         deps.textPass = VoiceTextPass.make(vocabulary: nil)
         deps.onStart = { session in script.run(session) }
         return VoiceSession(chat: chat, dependencies: deps)
@@ -114,6 +115,8 @@ final class VoiceDemoScript {
         var afterMs: Int
         /// Said over the reply, `afterMs` into it (barge-in), instead of `afterMs` into listening.
         var overReply = false
+        var pauseAfterFrame: Int? = nil
+        var pauseFrames = 0
     }
 
     nonisolated static let standard = [
@@ -125,6 +128,13 @@ final class VoiceDemoScript {
         Line(text: "Where is the bug in the scroll handler?", afterMs: 1_500),
         Line(text: "Wait, use the staging database instead.", afterMs: 1_500, overReply: true),
     ]
+    nonisolated static let naturalPause = [
+        Line(text: "Check the logs and look for warnings.", afterMs: 1_000, pauseAfterFrame: 2, pauseFrames: 6),
+    ]
+    nonisolated static let sendNow = [
+        Line(text: "Check the logs and look for warnings.", afterMs: 1_000, pauseAfterFrame: 2, pauseFrames: 11),
+    ]
+    nonisolated static let holdToTalk = [Line(text: "Check the microphone.", afterMs: 256)]
     nonisolated static let frameMs = 256
 
     private let recognizer: ScriptedVoiceRecognizer
@@ -132,7 +142,15 @@ final class VoiceDemoScript {
     private var lines: [Line]
     private weak var session: VoiceSession?
     private var listeningSince: Int?
-    private var speaking: (words: [Substring], frame: Int, frames: Int)?
+    private struct Speech {
+        let line: Line
+        let words: [Substring]
+        let frames: Int
+        var frame = 0
+        var pauseLeft: Int
+    }
+    private var speaking: Speech?
+    private var lastHoldStart: Int?
 
     init(recognizer: ScriptedVoiceRecognizer, clock: VoiceClock, lines: [Line]) {
         self.recognizer = recognizer
@@ -149,25 +167,49 @@ final class VoiceDemoScript {
     private func step() {
         guard let session, session.state.isActive else { return }
         if session.state == .paused { return schedule() }
+        if session.talkMode == .holdToTalk {
+            guard session.isHoldingToTalk else {
+                speaking = nil
+                listeningSince = nil
+                return schedule()
+            }
+            if lastHoldStart != session.utteranceStartMs {
+                speaking = nil
+                listeningSince = session.utteranceStartMs
+                lastHoldStart = session.utteranceStartMs
+            }
+        }
         if var current = speaking {
+            guard current.frame == 0 || session.tracker.isHearing else {
+                speaking = nil  // The user tapped Send now or released the hold mid-line.
+                return schedule()
+            }
+            if current.frame == current.line.pauseAfterFrame, current.pauseLeft > 0 {
+                current.pauseLeft -= 1
+                speaking = current
+                recognizer.emit(.activity(voiced: false, durationMs: Self.frameMs))
+                return schedule()
+            }
             current.frame += 1
             if current.frame == 1 { recognizer.emit(.speechStarted) }
             recognizer.emit(.activity(voiced: true, durationMs: Self.frameMs))
             let shown = current.words.count * current.frame / current.frames
-            recognizer.emit(.partial(current.words.prefix(shown).joined(separator: " ")))
+            let words = current.words.prefix(shown).joined(separator: " ")
+            recognizer.willHear(words)
+            recognizer.emit(.partial(words))
             speaking = current.frame < current.frames ? current : nil
             return schedule()
         }
         recognizer.emit(.activity(voiced: false, durationMs: Self.frameMs))
-        if let next = lines.first, next.overReply ? session.state.isSpeaking : session.state == .listening {
+        if let next = lines.first, next.overReply ? session.state.isSpeaking
+            : session.talkMode == .holdToTalk ? session.isHoldingToTalk : session.state == .listening {
             let since = listeningSince ?? clock.nowMs
             listeningSince = since
             if let line = lines.first, clock.nowMs - since >= line.afterMs {
                 lines.removeFirst()
                 listeningSince = nil
                 let words = line.text.split(separator: " ")
-                speaking = (words, 0, max(2, words.count / 2))
-                recognizer.willHear(line.text)
+                speaking = Speech(line: line, words: words, frames: max(2, words.count / 2), pauseLeft: line.pauseFrames)
             }
         } else {
             listeningSince = nil

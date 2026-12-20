@@ -24,8 +24,27 @@ extension VoiceSession {
         #if DEBUG
         if DemoMode.isOn, VoiceDemoBridge.advertised {
             let flags = UserDefaults.standard
-            return demo(chat: chat, lines: flags.bool(forKey: "HMDemoVoiceBarge") ? VoiceDemoScript.barge : VoiceDemoScript.standard,
-                        playbackSlowdown: max(1, flags.integer(forKey: "HMDemoVoiceSlow")))
+            let mode = VoiceSettings.talkMode
+            let slowdown = max(1, flags.integer(forKey: "HMDemoVoiceSlow"))
+            let lines: [VoiceDemoScript.Line]
+            if mode == .holdToTalk { lines = VoiceDemoScript.holdToTalk }
+            else if flags.bool(forKey: "HMDemoVoiceBarge") {
+                lines = VoiceDemoScript.barge.map { line in
+                    var line = line
+                    if line.overReply { line.afterMs = line.afterMs * max(4, slowdown) / 4 }
+                    return line
+                }
+            }
+            else {
+                switch flags.string(forKey: "HMDemoVoiceScenario") {
+                case "pause": lines = VoiceDemoScript.naturalPause
+                case "send-now": lines = VoiceDemoScript.sendNow
+                case "stop-speaking": lines = Array(VoiceDemoScript.standard.prefix(1))
+                default: lines = VoiceDemoScript.standard
+                }
+            }
+            return demo(chat: chat, lines: lines, playbackSlowdown: slowdown,
+                        replyPace: VoiceSettings.replyPace, talkMode: mode)
         }
         #endif
         return VoiceSession(chat: chat, dependencies: .device())

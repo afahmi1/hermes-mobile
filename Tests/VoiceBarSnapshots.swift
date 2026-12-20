@@ -9,8 +9,10 @@ private let widths: [(name: String, points: CGFloat)] = [("375", 375), ("440", 4
 
 @MainActor
 private func states() -> [(String, AnyView)] {
-    func bar(_ model: VoiceBarModel, level: Double = 0.6) -> AnyView {
-        AnyView(VoiceBarContent(model: model) { VoiceMeter(level: level) })
+    func bar(_ model: VoiceBarModel, level: Double = 0.6, nowMs: Int = 0, reduceMotion: Bool = false) -> AnyView {
+        AnyView(VoiceBarContent(model: model, nowMs: { nowMs }, reduceMotionOverride: reduceMotion) {
+            VoiceMeter(level: level)
+        })
     }
     // A failure: voice mode ends and its one line sits above the message box (the input row is left out here).
     func notice(_ notice: VoiceMode.Notice) -> AnyView {
@@ -18,6 +20,13 @@ private func states() -> [(String, AnyView)] {
     }
     let question = "Where is the bug in the scroll handler, and can you check the tests too?"
     let caption = "I found it. It’s in the scroll handler, where the settle pass moves the list while you drag."
+    let hold = VoiceBarModel(state: .hearing(partial: "Check the logs and"),
+                             silenceHold: VoiceSilenceHold(startMs: 0, deadlineMs: 2_200))
+    var readyToHold = VoiceBarModel(state: .listening)
+    readyToHold.talkMode = .holdToTalk
+    var holding = VoiceBarModel(state: .hearing(partial: "Check the microphone."))
+    holding.talkMode = .holdToTalk
+    holding.isHoldingToTalk = true
     return [
         ("01-download", bar(VoiceBarModel(state: .preparing(progress: 0.42), downloading: true))),
         ("02-loading", bar(VoiceBarModel(state: .preparing(progress: 0.5)))),
@@ -36,6 +45,10 @@ private func states() -> [(String, AnyView)] {
         ("14-failed-service", notice(VoiceMode.notice("The speech service on the Mac is not running.", failure: .speechService))),
         ("15-failed-models", notice(VoiceMode.notice("The speech models could not load: The Internet connection appears to be offline.",
                                                      failure: .models))),
+        ("16-hold-draining", bar(hold, nowMs: 1_050)),
+        ("17-hold-reduce-motion", bar(hold, nowMs: 1_050, reduceMotion: true)),
+        ("18-press-to-talk-ready", bar(readyToHold)),
+        ("19-press-to-talk-held", bar(holding)),
     ]
 }
 

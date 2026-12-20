@@ -310,6 +310,9 @@ final class DemoURLProtocol: URLProtocol {
                 return respond(400, ["error": "Unknown sample approval"])
             }
             body = ["ok": true]
+        case ("POST", ["turns", "turn_a", "stop"]) where Self.delaysVoiceText("turn_a"):
+            _ = Self.stateLock.withLock { Self.sampleTurns.removeValue(forKey: "turn_a") }
+            body = ["ok": true]
         case ("GET", ["turns"]):
             body = ["turns": DemoMode.live && !DemoMode.finished
                 ? [["turn_id": DemoMode.runID, "profile": "default", "session_id": DemoMode.chatID, "done": false]] : []]
@@ -579,7 +582,18 @@ final class DemoURLProtocol: URLProtocol {
         finishSampleStream(id, turn)
     }
 
+    private static func delaysVoiceText(_ id: String) -> Bool {
+        #if DEBUG
+        // Keep the text turn active while the stop-speaking fixture plays; a real stop must prevent its ending.
+        id == "turn_a" && UserDefaults.standard.string(forKey: "HMDemoVoiceScenario") == "stop-speaking"
+        #else
+        false
+        #endif
+    }
+
     private func finishSampleStream(_ id: String, _ turn: (session: String, reply: String)) {
+        let delayedVoice = Self.delaysVoiceText(id)
+        let textDelay = delayedVoice ? 4.0 : 0
         var events: [[String: Any]] = [["event": "run.started", "turn_id": id]]
         let words = turn.reply.split(separator: " ", omittingEmptySubsequences: false)
         stride(from: 0, to: words.count, by: 4).forEach { start in
@@ -588,11 +602,17 @@ final class DemoURLProtocol: URLProtocol {
         }
         for (n, event) in events.enumerated() {
             let e = event.merging(["seq": n]) { _, seq in seq }
-            let timer = Timer(timeInterval: 0.6 + Double(n) * 0.08, repeats: false) { [weak self] _ in self?.send(e) }
+            let timer = Timer(timeInterval: 0.6 + Double(n) * 0.08 + (n == 0 ? 0 : textDelay), repeats: false) { [weak self] _ in
+                if !delayedVoice || Self.stateLock.withLock({ Self.sampleTurns[id] != nil }) { self?.send(e) }
+            }
             RunLoop.current.add(timer, forMode: .common); sampleTimers.append(timer)
         }
-        let end = Timer(timeInterval: 0.8 + Double(events.count) * 0.08, repeats: false) { [weak self] _ in
+        let end = Timer(timeInterval: 0.8 + Double(events.count) * 0.08 + textDelay, repeats: false) { [weak self] _ in
             guard let self else { return }
+            if delayedVoice, Self.stateLock.withLock({ Self.sampleTurns[id] == nil }) {
+                self.client?.urlProtocolDidFinishLoading(self)
+                return
+            }
             Self.stateLock.withLock {
                 var rows = Self.sentRows[turn.session, default: []]
                 rows.append(["id": 9000 + rows.count, "role": "assistant", "content": turn.reply,

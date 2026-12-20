@@ -17,8 +17,8 @@ struct VoiceBar: View {
                                                  toggleMic: { voice.toggleMicrophone() },
                                                  sendNow: { session.sendNow() },
                                                  stopSpeaking: { session.stopReplyAndListen() },
-                                                 beginHold: { session.beginTalkHold() }, releaseHold: { session.releaseTalkHold() },
-                                                 cancelHold: { session.cancelTalkHold() }, toggleHold: { session.toggleTalkHold() },
+                                                 hold: .init(begin: { session.beginTalkHold() }, release: { session.releaseTalkHold() },
+                                                             cancel: { session.cancelTalkHold() }, toggle: { session.toggleTalkHold() }),
                                                  sayAgain: { voice.sayAgain() },
                                                  soundedWrong: { voice.soundedWrong() }), nowMs: { session.now }) {
             LiveVoiceMeter(session: session)
@@ -27,15 +27,19 @@ struct VoiceBar: View {
 }
 
 struct VoiceBarActions {
+    struct Hold {
+        let begin: () -> Void
+        let release: () -> Void
+        let cancel: () -> Void
+        let toggle: () -> Void
+    }
+
     var end: () -> Void = {}
     var typeInstead: () -> Void = {}
     var toggleMic: () -> Void = {}
     var sendNow: () -> Void = {}
     var stopSpeaking: () -> Void = {}
-    var beginHold: () -> Void = {}
-    var releaseHold: () -> Void = {}
-    var cancelHold: () -> Void = {}
-    var toggleHold: () -> Void = {}
+    var hold: Hold?
     var sayAgain: () -> Void = {}
     var soundedWrong: () -> Void = {}
 }
@@ -44,6 +48,7 @@ struct VoiceBarContent<Meter: View>: View {
     let model: VoiceBarModel
     var actions = VoiceBarActions()
     var nowMs: () -> Int = { 0 }
+    var reduceMotionOverride: Bool? = nil  // Catalyst snapshots cannot set the system environment value.
     @ViewBuilder var meter: () -> Meter
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -56,7 +61,7 @@ struct VoiceBarContent<Meter: View>: View {
                 if model.canGiveFeedback { feedback }
             }
             .overlay(alignment: .bottomLeading) {
-                if let hold = model.silenceHold, !reduceMotion {
+                if let hold = model.silenceHold, !(reduceMotionOverride ?? reduceMotion) {
                     TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
                         GeometryReader { geometry in
                             ZStack(alignment: .leading) {
@@ -88,13 +93,13 @@ struct VoiceBarContent<Meter: View>: View {
     }
 
     private var status: some View {
-        HStack(spacing: HMDesign.small) {
+        HStack(spacing: HMDesign.micro) {
             VoiceStatusMark(model: model)
             Text(VoiceBarText.status(model).uppercased())
                 .font(HMType.label).tracking(1.3)
                 .foregroundStyle(HMDesign.text2)
                 .fixedSize(horizontal: false, vertical: true)
-            if model.listens, model.silenceHold == nil { meter().accessibilityHidden(true) }
+            if model.listens, model.silenceHold == nil, !typeSize.isAccessibilitySize { meter().accessibilityHidden(true) }
         }
         .frame(minHeight: HMDesign.touch)
         .accessibilityElement(children: .ignore)
@@ -149,9 +154,10 @@ struct VoiceBarContent<Meter: View>: View {
             ZStack {
                 VoiceControlGlyph(symbol: model.isHoldingToTalk ? "waveform" : "mic.fill", prominent: enabled)
                     .accessibilityHidden(true)
-                VoiceHoldControl(enabled: enabled, holding: model.isHoldingToTalk, speaking: model.state.isSpeaking,
-                                 begin: actions.beginHold, release: actions.releaseHold, cancel: actions.cancelHold,
-                                 toggle: actions.toggleHold)
+                if let hold = actions.hold {
+                    VoiceHoldControl(enabled: enabled, holding: model.isHoldingToTalk, speaking: model.state.isSpeaking,
+                                     actions: hold)
+                }
             }
             .frame(width: HMDesign.touch, height: HMDesign.touch)
         } else if model.state.isSpeaking {
@@ -171,10 +177,7 @@ struct VoiceHoldControl: UIViewRepresentable {
     let enabled: Bool
     let holding: Bool
     let speaking: Bool
-    let begin: () -> Void
-    let release: () -> Void
-    let cancel: () -> Void
-    let toggle: () -> Void
+    let actions: VoiceBarActions.Hold
 
     func makeUIView(context: Context) -> HoldTarget { HoldTarget() }
 
@@ -187,37 +190,31 @@ struct VoiceHoldControl: UIViewRepresentable {
         control.accessibilityHint = holding ? "Sends what you’ve said."
             : speaking ? "Stops the spoken reply and opens the microphone. Double-tap again to send."
             : "Opens the microphone. Double-tap again to send."
-        control.begin = begin
-        control.release = release
-        control.cancel = cancel
-        control.toggle = toggle
+        control.actions = actions
     }
 
     final class HoldTarget: UIControl {
-        var begin: () -> Void = {}
-        var release: () -> Void = {}
-        var cancel: () -> Void = {}
-        var toggle: () -> Void = {}
+        var actions: VoiceBarActions.Hold?
 
         override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
             guard isEnabled else { return false }
-            begin()
+            actions?.begin()
             return true
         }
 
         override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
             super.endTracking(touch, with: event)
-            release()
+            actions?.release()
         }
 
         override func cancelTracking(with event: UIEvent?) {
             super.cancelTracking(with: event)
-            cancel()
+            actions?.cancel()
         }
 
         override func accessibilityActivate() -> Bool {
             guard isEnabled else { return false }
-            toggle()
+            actions?.toggle()
             return true
         }
     }

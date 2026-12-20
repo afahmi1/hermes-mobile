@@ -176,15 +176,22 @@ struct VoiceModeTests {
         precondition(VoiceBarText.line(VoiceBarModel(state: .waiting, botName: "Mentat"))?.hasPrefix("Mentat is working.") == true)
         precondition(VoiceBarText.line(VoiceBarModel(state: .listening, note: "That didn’t send.")) == "That didn’t send.")
         precondition(VoiceBarText.line(VoiceBarModel(state: .paused))?.contains("a call") == true, "paused says why")
+        let hold = VoiceBarModel(state: .hearing(partial: "Check the logs and"),
+                                 silenceHold: VoiceSilenceHold(startMs: 0, deadlineMs: 2_200))
+        precondition(VoiceBarText.status(hold) == "Sending soon" && VoiceBarText.line(hold) == "Check the logs and")
     }
 
     /// Settings > Voice: nothing is sent to the speech service until he picks, and the personal words round-trip
     /// through Zone's vocabulary file.
     @MainActor static func settingsAndWords() {
         precondition(VoiceSettings.chosenVoice == nil && VoiceSettings.chosenTone == nil && VoiceSettings.voice == .female)
-        UserDefaults.standard.setVolatileDomain([VoiceSettings.voiceKey: "male", VoiceSettings.toneKey: "thinking"],
-                                                forName: UserDefaults.argumentDomain)
+        precondition(VoiceSettings.replyPace == .natural && VoiceSettings.talkMode == .handsFree)
+        UserDefaults.standard.setVolatileDomain([
+            VoiceSettings.voiceKey: "male", VoiceSettings.toneKey: "thinking",
+            VoiceSettings.replyPaceKey: "patient", VoiceSettings.talkModeKey: "holdToTalk",
+        ], forName: UserDefaults.argumentDomain)
         precondition(VoiceSettings.chosenVoice?.serviceName == "caramel-2-male" && VoiceSettings.chosenTone == .thinking)
+        precondition(VoiceSettings.replyPace == .patient && VoiceSettings.talkMode == .holdToTalk)
         UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
         precondition(VoiceSettings.attribution.contains("NVIDIA Open Model License") && VoiceSettings.attribution.contains("Zone (MIT)"))
 
