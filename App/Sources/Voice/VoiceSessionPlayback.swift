@@ -132,7 +132,7 @@ extension VoiceSession {
     func observePlayback(_ position: VoicePlaybackPosition?) {
         if let position, position.utteranceID != playingUtterance {
             playingUtterance = position.utteranceID
-            // After a barge, the next reply can be barged again. A mute still waiting for confirmation stays.
+            // After a barge, the next reply can be barged again.
             if gate.tripped { gate.rearm() }
             if let sentence = sentences[position.utteranceID] { memory.started(sentence.text, at: now) }
         } else if position == nil, playingUtterance != nil {
@@ -158,32 +158,42 @@ extension VoiceSession {
         playingUtterance = nil
         reported = nil
         memory.stopped(at: now)
+        gate.cancelCandidate()
+        setDucked(false, reason: "playback stopped")
     }
 
     // MARK: barge-in and stopping speech
 
+    func confirmTalkOver(_ text: String, position: VoicePlaybackPosition) {
+        guard isDucked, !dropUntilFlushed else { return }
+        let recent = memory.text(forUtteranceStartingAt: utteranceStartMs)
+        let spoken = recent.isEmpty ? (sentences[position.utteranceID]?.text ?? "") : recent
+        apply(gate.confirm(transcript: text, spoken: spoken, nowMs: now))
+    }
+
     func apply(_ action: VoiceBargeGate.Action) {
         switch action {
         case .none: break
-        case .mute: setMuted(true, reason: "tentative speech")
-        case .unmute: setMuted(false, reason: "gate expired")
+        case .duck: setDucked(true, reason: "tentative speech")
+        case .restore: setDucked(false, reason: "gate expired or playback stopped")
         case .barge: barge()
         }
     }
 
-    func setMuted(_ muted: Bool, reason: String) {
+    func setDucked(_ ducked: Bool, reason: String) {
+        guard isDucked != ducked else { return }
+        isDucked = ducked
+        deps.audio.playbackGain = ducked ? VoiceBargeGate.duckedGain : 1
         #if DEBUG
-        if isMuted != muted { NSLog("HMVoice gate muted=%@ reason=%@", String(muted), reason) }
+        NSLog("HMVoice gate ducked=%@ gain=%.2f reason=%@", String(ducked), deps.audio.playbackGain, reason)
         #endif
-        isMuted = muted
-        deps.audio.isMuted = muted
     }
 
     /// Confirmed speech over the reply: drop what is left of it, tell the bridge once, and listen.
     func barge() {
         let heard = deps.audio.position
         deps.audio.dropQueued()
-        setMuted(false, reason: "barge")
+        setDucked(false, reason: "barge")
         playbackStopped()
         dropUntilFlushed = true
         state = .hearing(partial: partial)
@@ -196,7 +206,8 @@ extension VoiceSession {
     /// A stop phrase: silence the reply now. The bridge is told when something is playing, or when a turn is
     /// running whose reply it would go on speaking.
     func stopSpeaking() {
-        setMuted(false, reason: "speech stopped")
+        gate.cancelCandidate()
+        setDucked(false, reason: "speech stopped")
         guard deps.audio.position != nil || playingUtterance != nil || chat.runningTurnID != nil else { return }
         if !dropUntilFlushed { barge() }
     }

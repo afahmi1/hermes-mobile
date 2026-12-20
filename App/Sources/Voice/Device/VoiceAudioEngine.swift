@@ -28,7 +28,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     var onEvent: ((VoiceAudioEvent) -> Void)?
     var onPlayback: ((VoicePlaybackPosition?) -> Void)?
     private(set) var isRunning = false
-    var isMuted = false { didSet { player.volume = isMuted ? 0 : 1 } }
+    var playbackGain: Float = 1 { didSet { player.volume = playbackGain } }
 
     private var engine = AVAudioEngine()
     private var player = AVAudioPlayerNode()
@@ -274,6 +274,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         stop()
         engine = AVAudioEngine()
         player = AVAudioPlayerNode()
+        player.volume = playbackGain
         do { try start(route: route); onEvent?(.routeChanged) }
         catch { onEvent?(.failed("Audio restarted and the microphone did not come back: \(error.localizedDescription)")) }
     }

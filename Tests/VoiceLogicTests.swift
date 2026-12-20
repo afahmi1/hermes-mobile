@@ -141,35 +141,41 @@ struct VoiceLogicTests {
     }
 
     static func bargeGate() {
-        // The desktop's case: a cough mutes the reply and lets it back; talking on barges in once.
+        // A cough lowers the reply and lets it back; voiced frames plus new words barge in once.
         var gate = VoiceBargeGate()
         var now = 0
         func talk(_ voiced: Bool, playing: Bool = true) -> VoiceBargeGate.Action {
             now += 100
             return gate.frame(voiced: voiced, durationMs: 100, playing: playing, nowMs: now)
         }
+        func words() -> VoiceBargeGate.Action {
+            gate.confirm(transcript: "Use the staging database.", spoken: "Here is the current status.", nowMs: now)
+        }
         precondition(talk(true, playing: false) == .none, "speech with nothing playing is not talk-over")
-        precondition(talk(true) == .mute, "talk-over mutes at once")
+        precondition(talk(true) == .duck, "talk-over ducks at once")
         precondition(talk(false) == .none && talk(false) == .none)
         precondition(gate.tick(nowMs: now + 1_299) == .none)
-        precondition(gate.tick(nowMs: now + 1_300) == .unmute, "a cough lets the reply be heard again")
+        precondition(gate.tick(nowMs: now + 1_300) == .restore, "a cough restores full gain")
         now += 1_300
-        precondition(talk(true) == .mute)
+        precondition(talk(true) == .duck)
         precondition(talk(true) == .none && talk(true) == .none, "200 ms more is not enough")
-        precondition(talk(true) == .barge, "300 ms more of talking confirms")
-        precondition(talk(true) == .none && gate.tick(nowMs: now + 5_000) == .none, "barge fires once")
+        precondition(words() == .none, "even new words need 300 ms more of voice")
+        precondition(talk(true) == .none && words() == .barge, "300 ms more with new words confirms")
+        precondition(talk(true) == .none && words() == .none && gate.tick(nowMs: now + 5_000) == .none, "barge fires once")
         gate.rearm()
-        precondition(talk(true) == .mute, "the next reply can be barged again")
+        precondition(talk(true) == .duck, "the next reply can be barged again")
 
-        // FluidAudio's 256 ms frames: one voiced frame mutes, two more confirm.
+        // FluidAudio's 256 ms frames: one voiced frame ducks, two more allow confirmation.
         var vad = VoiceBargeGate()
-        precondition(vad.frame(voiced: true, durationMs: 256, playing: true, nowMs: 256) == .mute)
+        precondition(vad.frame(voiced: true, durationMs: 256, playing: true, nowMs: 256) == .duck)
         precondition(vad.frame(voiced: true, durationMs: 256, playing: true, nowMs: 512) == .none)
-        precondition(vad.frame(voiced: true, durationMs: 256, playing: true, nowMs: 768) == .barge)
-        // A window that runs out on a voiced frame keeps the reply muted with a fresh window.
+        precondition(vad.frame(voiced: true, durationMs: 256, playing: true, nowMs: 768) == .none)
+        precondition(vad.confirm(transcript: "Here is the", spoken: "Here is the current status.", nowMs: 768) == .none)
+        precondition(vad.confirm(transcript: "Use the staging database.", spoken: "Here is the current status.", nowMs: 768) == .barge)
+        // A window that runs out on a voiced frame still restores full gain.
         var late = VoiceBargeGate()
-        precondition(late.frame(voiced: true, durationMs: 256, playing: true, nowMs: 0) == .mute)
-        precondition(late.frame(voiced: true, durationMs: 256, playing: true, nowMs: 1_500) == .mute)
-        precondition(late.isMuted && late.voicedMs == 0)
+        precondition(late.frame(voiced: true, durationMs: 256, playing: true, nowMs: 0) == .duck)
+        precondition(late.frame(voiced: true, durationMs: 256, playing: true, nowMs: 1_500) == .restore)
+        precondition(late.duckedAtMs == nil && late.voicedMs == 0)
     }
 }

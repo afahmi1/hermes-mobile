@@ -25,8 +25,7 @@ final class VoiceSession {
     var voiceSessionID: String?
     /// The latest spoken reply, sentence by sentence, for the "sounded wrong" and "say that again" controls.
     var lastReply: [VoiceSpokenSentence] = []
-    /// Playback is silenced while barge-in waits to tell speech from a cough.
-    var isMuted = false
+    @ObservationIgnored var isDucked = false
     /// He turned the microphone off: nothing he says is heard; replies still play.
     var micMuted = false
     /// The microphone's level for the meter, 0...1, updated on the tick (10 times a second at most). Only the meter
@@ -148,7 +147,7 @@ final class VoiceSession {
         deps.audio.onSamples = nil
         // `start` can activate the audio session before throwing; an interruption can also leave it held.
         if voiceSessionID != nil { deps.audio.stop() }
-        setMuted(false, reason: "session ended")
+        setDucked(false, reason: "session ended")
         micMuted = false
         inputLevel = 0
         activityLevel = 0
@@ -198,16 +197,20 @@ final class VoiceSession {
             tracker.voice(at: now)
         case .activity(let voiced, let ms):
             if voiced {
+                if !tracker.isHearing { utteranceStartMs = now; partial = "" }
                 tracker.voice(at: now)
                 activityLevel = 0.55 + Double((now / 256) % 5) * 0.08
             }
-            apply(gate.frame(voiced: voiced, durationMs: ms, playing: deps.audio.position != nil, nowMs: now))
-            if voiced, !isMuted, deps.audio.position == nil, !awaitingFinal { state = .hearing(partial: partial) }
+            let position = deps.audio.position
+            apply(gate.frame(voiced: voiced, durationMs: ms, playing: position != nil, nowMs: now))
+            if voiced, let position { confirmTalkOver(partial, position: position) }
+            if voiced, !isDucked, deps.audio.position == nil, !awaitingFinal { state = .hearing(partial: partial) }
             checkEndpoint()
         case .partial(let text):
             guard tracker.isHearing else { return }
             partial = text
-            if case .speaking = state, isMuted || deps.audio.position != nil { return }
+            if let position = deps.audio.position { confirmTalkOver(text, position: position) }
+            if case .speaking = state, isDucked || deps.audio.position != nil { return }
             state = .hearing(partial: text)
         case .final(let text):
             awaitingFinal = false
@@ -229,17 +232,19 @@ final class VoiceSession {
     /// A finished utterance: the vocabulary pass, the echo guard, then what the words become.
     func finished(_ raw: String) {
         let text = deps.textPass(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        partial = ""
         let spoken = memory.text(forUtteranceStartingAt: utteranceStartMs)
+        defer { partial = "" }
         if VoiceEchoGuard.isEcho(text, spoken: spoken) {
-            // The phone heard itself: drop it, and let a reply muted by it be heard again.
-            if isMuted, !gate.tripped { setMuted(false, reason: "echo rejected"); gate.rearm() }
+            gate.cancelCandidate()
+            setDucked(false, reason: "echo rejected")
             return settleState()
         }
         let intent = VoiceIntent.classify(text, turnRunning: chat.runningTurnID != nil)
+        if let position = deps.audio.position { confirmTalkOver(text, position: position) }
+        gate.cancelCandidate()
+        setDucked(false, reason: "recognition ended")
         switch intent {
         case .ignore:
-            if isMuted, !gate.tripped { setMuted(false, reason: "no speech recognized"); gate.rearm() }
             settleState()
         case .stopSpeaking:
             stopSpeaking()
@@ -312,7 +317,7 @@ final class VoiceSession {
         awaitingFinal = false
         partial = ""
         deps.recognizer.reset()
-        if isMuted { setMuted(false, reason: "microphone off") }
+        setDucked(false, reason: "microphone off")
         gate.rearm()
         inputLevel = 0
         activityLevel = 0
