@@ -636,6 +636,9 @@ final class ChatModel {
     private var transcriptKey: String? {
         sessionId.flatMap { app?.inboxKey(profile: profile, filter: "transcript/" + $0) }
     }
+    // Sample Mode's local server starts over with the same row IDs on each launch. Its transcript
+    // is available without a connection; merging in rows from a prior process can reuse an ID.
+    private var cachesTranscript: Bool { api.baseURL != DemoMode.origin }
     private var loadingTranscript = false
     private var loadAgain = false
     private(set) var hasOlder = false
@@ -703,7 +706,7 @@ final class ChatModel {
             loadedReceipts = true
         }
         let key = transcriptKey
-        if !lastSnapshotAttempt, let key, stored.isEmpty {
+        if cachesTranscript, !lastSnapshotAttempt, let key, stored.isEmpty {
             lastSnapshotAttempt = true
             let cached = await InboxDisk.shared.transcript(key)
             guard !Task.isCancelled, !isRunning, key == transcriptKey else { return }
@@ -726,7 +729,7 @@ final class ChatModel {
             let msgs = page.rows ?? lastPage ?? []
             if page.rows != nil, msgs != lastPage || page.validator != timelineValidator {
                 let paging = HistoryPaging.first(count: msgs.count, hasMore: page.hasMore, nextOffset: page.nextOffset)
-                if let key {
+                if cachesTranscript, let key {
                     let date = Date()
                     Task { await InboxDisk.shared.saveTranscript(msgs, at: date, key: key, hasOlder: paging.hasOlder,
                                                                  nextOffset: paging.offset, validator: page.validator) }

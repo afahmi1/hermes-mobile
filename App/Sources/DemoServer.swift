@@ -160,7 +160,7 @@ final class DemoURLProtocol: URLProtocol {
                 rows = (UserDefaults.standard.bool(forKey: "HMDemoMixed") ? PerfHarness.mixedRows(long, from: t0)
                         : PerfHarness.longRows(long, from: t0)) + rows
             }
-            // Like the real Mac: the saved copy shows first, the fresh page lands a beat later and replaces it.
+            // Hold back the fixture page to exercise a slow transcript load.
             let delay = UserDefaults.standard.integer(forKey: "HMDemoDelay")
             if delay > 0 { Thread.sleep(forTimeInterval: Double(delay) / 1000) }
             #endif

@@ -113,6 +113,18 @@ final class HMUIVoiceTests: XCTestCase {
     }
 
     func testSpeechServiceDownKeepsTextChat() {
+        // Exercise a second launch on the same sample chat, after the demo server has issued row IDs once.
+        let earlier = launch(voice: false)
+        let earlierBox = earlier.textViews["chat-composer"]
+        XCTAssertTrue(earlierBox.waitForExistence(timeout: 10))
+        earlierBox.tap()
+        earlierBox.typeText("Check the previous launch")
+        earlier.buttons["Send message"].tap()
+        allowing(earlier, "the previous sample turn finishes") {
+            text(earlier, beginning: "This is sample mode").exists && !earlier.buttons["Stop reply"].exists
+        }
+        earlier.terminate()
+
         let app = launch(voice: true, ["-HMDemoVoiceDown", "1"])
         let control = element(app, "voice-mode")
         XCTAssertTrue(control.waitForExistence(timeout: 20))
@@ -121,13 +133,19 @@ final class HMUIVoiceTests: XCTestCase {
         XCTAssertTrue(notice.waitForExistence(timeout: 15), "the unavailable notice shows")
         XCTAssertTrue(notice.label.contains("speech service"), notice.label)
         XCTAssertFalse(element(app, "voice-status").exists, "voice mode ended")
-        let box = app.textViews.firstMatch
+        let box = app.textViews["chat-composer"]
         XCTAssertTrue(box.waitForExistence(timeout: 5))
         box.tap()
-        box.typeText("Is the gateway up?")
-        app.buttons["Send message"].tap()
+        let prompt = "Is the gateway up?"
+        box.typeText(prompt)
+        XCTAssertEqual(value(box), prompt, "the restored composer accepts the whole draft")
+        let send = app.buttons["Send message"]
+        XCTAssertTrue(send.isEnabled, "the draft can be sent")
+        send.tap()
         let reply = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label BEGINSWITH %@ AND label CONTAINS %@", "This is sample mode", "Is the gateway up?")).firstMatch
+            format: "label BEGINSWITH %@ AND label CONTAINS %@", "This is sample mode", prompt)).firstMatch
         allowing(app, "a typed message still sends and gets its reply") { reply.exists }
+        waitUntil("the typed turn finishes") { !app.buttons["Stop reply"].exists }
+        XCTAssertEqual(app.state, .runningForeground, "the sample chat stays open after the reply")
     }
 }
