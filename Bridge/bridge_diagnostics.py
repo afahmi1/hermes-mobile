@@ -88,9 +88,12 @@ def clean(report):
     return out
 
 
-_VOICE_COUNTS = ("stream_bytes", "pcm_received_ms", "scheduled_ms", "played_ms", "gate_mutes", "gate_unmutes",
-                 "gate_barges", "gate_muted_ms", "engine_starts", "configuration_changes", "interruptions",
+_VOICE_COUNTS = ("stream_bytes", "pcm_received_ms", "scheduled_ms", "played_ms", "gate_barges",
+                 "engine_starts", "configuration_changes", "interruptions",
                  "enqueue_dropped_not_running", "route_changes")
+# Older phones still post duck counters; newer phones send recovery and stream starvation metrics instead.
+_VOICE_OPTIONAL_COUNTS = ("gate_mutes", "gate_unmutes", "gate_muted_ms", "underruns", "rescheduled_ms", "restarts_mid_reply")
+_VOICE_FLAGS = ("echo_cancellation", "headset_microphone_used")
 _VOICE_FRAMES = set("pcm sentence_start turn_end flushed keepalive end unknown_event unknown_wire".split())
 _VOICE_ERRORS = set(("audio_start audio_restart recognizer stream_closed stream_http stream_io frame_parse "
                      "audio_buffer barge attach send steer speech_ended").split())
@@ -115,6 +118,20 @@ def clean_voice(report):
     if not all(_voice_count(report.get(key)) for key in _VOICE_COUNTS):
         return None
     out = {key: report[key] for key in ("v", "id", "revision", "ended", "version", "build") + _VOICE_COUNTS}
+    for key in _VOICE_OPTIONAL_COUNTS:
+        if key in report:
+            if not _voice_count(report[key]):
+                return None
+            out[key] = report[key]
+    for key in _VOICE_FLAGS:
+        if key in report:
+            if type(report[key]) is not bool:
+                return None
+            out[key] = report[key]
+    if "bluetooth_output" in report:
+        if report["bluetooth_output"] not in ("a2dp", "hfp", "none"):
+            return None
+        out["bluetooth_output"] = report["bluetooth_output"]
     for key, allowed in (("frames", _VOICE_FRAMES), ("errors", _VOICE_ERRORS)):
         values = report.get(key)
         if not isinstance(values, dict) or set(values) - allowed or not all(_voice_count(n) for n in values.values()):
