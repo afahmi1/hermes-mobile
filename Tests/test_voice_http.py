@@ -4,15 +4,17 @@ import http.client
 import importlib
 import json
 import os
+import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from test_voice_fake_service import FakeSpeech
+from test_voice_fake_service import FakeSpeech, PCM
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Bridge"))
 import bridge_voice as voice
@@ -139,7 +141,7 @@ class VoiceHTTP(unittest.TestCase):
         self.assertEqual(self.req("POST", path + "/feedback", {"signal": "thumbs_up"})[0], 404)
         self.assertTrue(session.closed)
 
-    def test_feedback_validates_signal_and_say_queues_a_valid_line(self):
+    def test_feedback_validates_signal_and_say_accepts_a_valid_line(self):
         path, _ = self.create()
         self.assertEqual(self.req("POST", path + "/feedback", {"signal": "bad"})[0], 400)
         self.assertEqual(self.req("POST", path + "/feedback", {"signal": []})[0], 400)
@@ -149,3 +151,112 @@ class VoiceHTTP(unittest.TestCase):
             self.assertEqual(self.fake.feedback[-1], fields)
         self.assertEqual(self.req("POST", path + "/say", {"text": "Hey.", "kind": "reply"})[0], 400)
         self.assertEqual(self.req("POST", path + "/say", {"text": "Hey.", "kind": "notice"}), (200, {"ok": True}))
+
+    def audio(self, path):
+        conn, response = self.exchange("GET", path + "/audio")
+        self.addCleanup(conn.close)
+        self.addCleanup(response.close)
+        self.assertEqual(response.status, 200)
+        for key, value in {"Content-Type": "application/x-prometheus-voice", "Cache-Control": "no-store",
+                           "X-Accel-Buffering": "no", "Connection": "close", "Content-Length": None}.items():
+            self.assertEqual(response.getheader(key), value)
+        return response
+
+    @staticmethod
+    def next_frame(response):
+        head = response.read(5)
+        if not head:
+            return None
+        kind, length = struct.unpack(">BI", head)
+        payload = response.read(length)
+        return kind, json.loads(payload) if kind == 1 else payload
+
+    def next_live(self, response):
+        for _ in range(30):
+            result = self.next_frame(response)
+            if result != (1, {"type": "keepalive"}):
+                return result
+        self.fail("No live frame after 30 keepalives")
+
+    def wait_for(self, predicate):
+        deadline = time.monotonic() + 3
+        while not predicate() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(predicate())
+
+    def assert_line(self, audio, kind, text):
+        frame_type, info = self.next_live(audio)
+        self.assertEqual(frame_type, 1)
+        self.assertEqual(info, {"type": "sentence_start", "index": 0, "utterance_id": info["utterance_id"],
+                                "kind": kind, "spoken": text})
+        self.assertEqual(self.next_live(audio), (2, PCM))
+        return info["utterance_id"]
+
+    def test_audio_delivers_heartbeats_say_pcm_feedback_and_end(self):
+        self.enterContext(patch.object(voice, "KEEPALIVE_SECONDS", 0.05))
+        self.fake.transform = str.upper
+        path, _ = self.create({"voice": "test-voice", "tone": "test-tone"})
+        audio = self.audio(path)
+        self.assertEqual(self.next_frame(audio), (1, {"type": "keepalive"}))
+        self.assertEqual(self.req("POST", path + "/say", {"text": "Ready.", "kind": "status"})[0], 200)
+        uid = self.assert_line(audio, "status", "READY.")
+        upstream = uid.split(":")[0]
+        self.assertIn(("POST", "/v1/sessions", {"voice": "test-voice", "tone": "test-tone", "rate": 24000}),
+                      self.fake.calls)
+        self.assertEqual(self.req("POST", path + "/feedback", {"signal": "misheard", "utterance_id": uid})[0], 200)
+        self.assertEqual(self.fake.feedback[-1], {"signal": "misheard", "utterance_id": uid, "session_id": upstream})
+        self.assertEqual(self.req("DELETE", path)[0], 200)
+        self.assertEqual(self.next_live(audio), (1, {"type": "end"}))
+        self.assertIsNone(self.next_frame(audio))
+        self.wait_for(lambda: upstream in self.fake.deleted)
+
+    def test_second_reader_replaces_first_and_does_not_replay_audio(self):
+        self.enterContext(patch.object(voice, "KEEPALIVE_SECONDS", 0.05))
+        path, session = self.create()
+        first = self.audio(path)
+        self.req("POST", path + "/say", {"text": "First.", "kind": "status"})
+        self.assert_line(first, "status", "First.")
+        second = self.audio(path)
+        self.assertIsNone(self.next_live(first))
+        self.assertEqual(self.next_frame(second), (1, {"type": "keepalive"}))
+        self.assertFalse(session.closed)
+        self.req("POST", path + "/say", {"text": "Second.", "kind": "notice"})
+        self.assert_line(second, "notice", "Second.")
+
+    def test_disconnect_cancels_active_upstream_and_releases_workers(self):
+        entered, release = self.fake.stall("text")
+        path, session = self.create()
+        audio = self.audio(path)
+        self.assertEqual(self.req("POST", path + "/say", {"text": "Will be cut.", "kind": "notice"})[0], 200)
+        self.assertTrue(entered.wait(2))
+        with session.cond:
+            job = session.jobs[0]
+        try:
+            audio.close()
+            self.wait_for(lambda: session.id not in self.sessions.live)
+        finally:
+            release.set()
+        job.thread.join(3)
+        self.assertFalse(job.thread.is_alive())
+        self.assertTrue(job.audio_done.is_set())
+        self.assertIn(job.upstream_id, self.fake.deleted)
+
+    def test_truncated_upstream_frame_is_dropped_and_next_line_recovers(self):
+        self.enterContext(patch.object(voice, "KEEPALIVE_SECONDS", 0.05))
+        self.fake.truncate_audio = True
+        path, _ = self.create()
+        audio = self.audio(path)
+        self.req("POST", path + "/say", {"text": "First.", "kind": "status"})
+        _, info = self.next_live(audio)
+        self.assertEqual(info["type"], "sentence_start")
+        self.assertEqual(self.next_frame(audio), (1, {"type": "keepalive"}))
+        self.fake.truncate_audio = False
+        self.req("POST", path + "/say", {"text": "Recovered.", "kind": "notice"})
+        self.assert_line(audio, "notice", "Recovered.")
+
+    def test_device_revocation_closes_idle_audio(self):
+        path, session = self.create()
+        audio = self.audio(path)
+        self.assertTrue(self.bridge.devices().revoke(session.owner))
+        self.assertIsNone(self.next_frame(audio))
+        self.wait_for(lambda: session.id not in self.sessions.live)
