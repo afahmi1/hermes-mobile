@@ -1,11 +1,14 @@
-# Voice mode: the app's voice core
+# Voice mode: the app half
 
-The app half of [CONTRACT.md](CONTRACT.md), part 1: everything below the screens. No view uses it yet.
-Code is in `App/Sources/Voice/` (host-testable) and `App/Sources/Voice/Device/` (needs a phone).
+The app half of [CONTRACT.md](CONTRACT.md): the voice core (part 1) and the screens (part 2, "Screens" below).
+Code is in `App/Sources/Voice/` (host-testable), `App/Sources/Voice/Device/` (needs a phone) and the views in
+`App/Sources/Views/Voice*.swift`.
 
 ## Types and how they fit
 
 ```
+VoiceMode     (@MainActor @Observable, owned by ChatScreen: download question, notice, feedback target)
+  └─ VoiceSession
 VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceSessionPlayback.swift)
   state: idle | preparing(progress) | listening | hearing(partial) | sending(text) | waiting
          | speaking(caption, utteranceID) | paused | failed(message)
@@ -27,8 +30,9 @@ VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceS
 - Speaking: `VoiceFrameParser` reads the audio stream; `sentence_start` marks an utterance in the player and
   PCM is queued. `VoicePlaybackLedger` names the utterance playing and the ms played; a 100 ms tick turns
   that into captions and notices when playback drains. A player that conforms to `VoicePlaybackReporting`
-  (the demo's) instead reports each piece start and drain in order via `onPlayback`, so no caption is skipped
-  by a late tick; the device engine is still read on the tick.
+  reports each piece start and drain in order via `onPlayback` instead, so no caption is skipped by a late tick.
+  Both players do: the demo's from its PCM timeline, the device engine from `AVAudioPlayerNode`'s played-back
+  callbacks, hopped to the main queue in order (part 2; not tested on a device).
 - `VoiceSession.onTransition` is called with every state change, in order; tests use it instead of polling.
 - Barge-in: `VoiceBargeGate` mutes on the first voiced frame during playback, then confirms after 300 ms
   more voiced audio within 1.5 s: drop the queue, call `barge` once, ignore audio until `flushed`.
@@ -37,11 +41,41 @@ VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceS
 - The speech service going away (503 on create, `end` on the stream, 404) ends voice mode with a notice.
   It never touches the chat: a running turn carries on as text.
 - Feedback: `feedback(.misheard)` and `repeatLast()` (`repeat`, then the reply again through `say`).
-- Entry: `VoiceSession.make(chat:)` (VoiceSessionFactory.swift). Show it only when `BridgeCapabilities.voice`.
+- Entry: `VoiceMode.app()` and `VoiceSession.make(chat:)` (VoiceSessionFactory.swift), shown only when
+  `BridgeCapabilities.voice`. The microphone is asked before the models load, so a no costs no download.
+- The session also has `micMuted` (`setMicMuted`: no samples, no recognizer events, replies still play),
+  `inputLevel` (RMS from -50 to -10 dBFS on 0...1, set on the tick; voice activity stands in when no samples come),
+  `failure` (microphone, speech service, models, other) and the chosen voice and tone (Settings › Voice).
 
 Wire changes outside `Voice/`: `startRun(voiceSession:)` and `followUp(…spoken:)` in API.swift add their
 key only when set; `PendingSend.voiceSession` and `Outgoing.spoken` persist them; `ChatModel.send(…voiceSession:)`
 and `enqueue(…spoken:)` pass them on; `BridgeCapabilities.voice` reads `voice_v1`.
+
+## Screens
+
+- Entry: the send slot shows the voice control (a waveform in the send glyph's circle) while the draft is empty and
+  the bridge lists `voice_v1`, so it replaces a disabled Send or Queue. ChatScreen asks for capabilities on open,
+  when the gateway comes back and when the app comes to the front. No capability, no control.
+- First start: an alert says what downloads and its size before anything does (about 230 MB: Parakeet EOU at 160 ms,
+  compiled, about 225 MB, plus Silero VAD about 1 MB, summed from the Hugging Face file listings, not measured on a
+  phone). The bar then shows the download's percent of that size with Cancel; Cancel leaves no failure behind.
+- The voice bar takes the input row's place only: questions, the outbox and other trays above it stay, and the
+  transcript stays scrollable and keeps updating. Two rows of fixed height so the transcript never jumps while he
+  talks: the words (his partial words, the caption being spoken, or one line about the state) and the controls
+  (status with the live level meter, mic switch, "type instead", End). "Say that again" and "Sounded wrong" sit
+  beside the words while a reply plays and until his next words go out. The keyboard goes down at start; the
+  keyboard control ends voice mode and brings the message box back with the keyboard up.
+- Failures end voice mode and leave one line above the message box: Settings for the microphone, Try again for the
+  models, nothing for a missing speech service ("Typing works as usual."). A call pauses with the reason.
+- Leaving the chat ends voice mode (ChatScreen owns `VoiceMode`, so rows and status changes never reset it).
+- Settings › Voice: voice (female, male) and default tone, sent only once chosen; personal words over Zone's
+  vocabulary file; the speech model's size with Delete; the models' attribution.
+- Accessibility: one status element (state as label, the words as value, updates frequently); every control has a
+  label, value or hint; an announcement when voice mode ends, none while the microphone is open (VoiceOver's own
+  speech is not echo-cancelled and could be heard as his words). The words row grows to five lines at the
+  accessibility sizes and the controls stack; Reduce Motion stills the meter.
+- Snapshots: `Tests/voice-snapshots.sh [dir]` renders every bar state and the failure lines, light and dark, at
+  375 and 440 pt, on Mac Catalyst (no simulator). Catalyst ignores Dynamic Type, so it renders no AX sizes.
 
 ## Simulator demo
 
@@ -50,6 +84,10 @@ route and serves the shared fixture (rebuilt in code, checked byte-identical to 
 after the first voice turn, turn_b's cut-off reply after the second. `VoiceSession.make` then uses
 `ScriptedVoiceRecognizer` driven by `VoiceDemoScript` (two lines, said after 1.5 s and 2 s of listening) and
 `DemoVoiceAudio`, which plays silently, paced by the PCM (24 kHz s16le; `playbackSpeed` speeds it up for tests). `-HMDemoVoiceDown 1` makes create answer 503.
+The UI tests add `-HMDemoVoiceSlow N` (play N times slower so a caption stays up), `-HMDemoVoiceBarge 1` (the second
+line is said 1.5 s into the reply) and `-HMDemoVoiceFirstRun 1` (models count as missing, so the download question
+shows). All of these exist only in Debug builds and the host tests (`-D HM_VOICE_DEMO`); a Release build carries none.
+The old voice-recorder screenshot hook, which also used `-HMDemoVoice`, is now `-HMDemoRecorder 1`.
 `Tests/VoiceDemoTests.swift` runs this path on the host.
 
 ## What came from Zone
@@ -73,6 +111,10 @@ excluded from backup, free-space check). FluidAudio 0.17.7 is the version Zone p
 - Barge-in timing: mute latency and cough rejection with real VAD output.
 - Microphone permission prompt and denial, media services reset, the stall watch.
 - Audio stream latency over Tailscale.
+- The played-back callbacks' timing on a phone: captions now come from them, not the 100 ms tick.
+- The level meter's -50 to -10 dBFS range with voice processing on.
+- VoiceOver speaking while the microphone is open (not echo-cancelled); the interruption line's wording for a call.
+- The first-start question, the download progress and Cancel against the real FluidAudio download.
 
 ## Contract questions
 
@@ -86,9 +128,22 @@ excluded from backup, free-space check). FluidAudio 0.17.7 is the version Zone p
 4. Status questions ("how's it going?") are not in the contract; they go as spoken steers.
 5. "Say that again" re-speaks through `say` with kind `notice`, the closer of the two kinds allowed.
 6. The echo guard's 10-character floor applies to every match (the desktop applies it to fragments only).
-7. A spoken steer that reaches the bridge after its turn ended is demoted by ChatModel's queue to a text
-   message, so its reply is not spoken. Sending it as a voice turn instead is a follow-up.
+7. A spoken steer that reaches the bridge after its turn ended was demoted by ChatModel's queue to a text
+   message, so its reply was not spoken. Settled in v1.1 and done in part 2: the outbox row keeps the steer's voice
+   session and the demoted message goes out with `voice: {session}` (`Tests/VoiceSteerTests.swift`).
 8. VAD frames are 256 ms, so barge-in confirms after two more voiced frames, and holds end on frame
    boundaries (600 ms becomes 768 ms). Tune both on a phone.
-9. THIRD_PARTY_NOTICES.md does not list FluidAudio (Apache 2.0) or Zone (MIT) yet; it sits outside the app
-   half's files.
+9. Done in part 2: THIRD_PARTY_NOTICES.md lists FluidAudio (Apache 2.0), Zone (MIT) and the models. Parakeet
+   Realtime EOU 120M is under the NVIDIA Open Model License, not CC BY 4.0 (its model card, 2026-12-19), so its
+   attribution is NVIDIA's notice; Silero VAD is MIT. No CC BY 4.0 model is used.
+10. `-HMDemoVoice` also opened the old voice-memo recorder in demo mode, which would cover every voice UI test. The
+    recorder hook is `-HMDemoRecorder` now.
+11. A Release build carried the `HMDemoVoice` flag names (VoiceDemoBridge read them outside `#if DEBUG`). They are
+    behind `DEBUG || HM_VOICE_DEMO` now; Tests/run-swift.sh passes `-D HM_VOICE_DEMO`.
+
+## What was run (part 2, 2026-12-19)
+
+Xcode's first-launch step was pending (CoreSimulator out of date), so no simulator ran. Run: Debug and Release
+generic-simulator builds, `Tests/run-swift.sh` (all suites), VoiceMode, VoiceSteer and VoiceDemo 21 times each,
+`xcodebuild build-for-testing` of the UI tests, and the 60 snapshots. Written, not run: `Tests/UI/Tests/
+HMUIVoiceTests.swift` (five tests). Not rendered: accessibility-size snapshots.
