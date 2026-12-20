@@ -176,6 +176,9 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         return ledger.position(at: now)
     }
 
+    /// The local output check waits for the live graph, not just for `start()` to return.
+    var renderFrame: Int? { engine.isRunning ? nowFrame : nil }
+
     /// Frames the player has rendered since it last started; nil while it is not running.
     private var nowFrame: Int? {
         guard isRunning, let render = player.lastRenderTime,

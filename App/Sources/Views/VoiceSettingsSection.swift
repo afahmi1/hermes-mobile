@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Settings > Voice: one compact section. Shown while the bridge offers voice mode, or while the speech model is on
-/// this iPhone (so it can still be deleted).
+/// Settings > Voice. The local output test works even if the Mac or speech service is down.
 struct VoiceSettingsSection: View {
     let available: Bool
     @AppStorage(VoiceSettings.voiceKey) private var voice = VoiceSettings.Voice.female.rawValue
@@ -15,8 +14,8 @@ struct VoiceSettingsSection: View {
     @State private var deleteProblem: String?
 
     var body: some View {
-        if available || installed {
-            Section {
+        Section {
+            if available || installed {
                 Picker("Voice", selection: $voice) {
                     ForEach(VoiceSettings.Voice.allCases) { Text($0.label).tag($0.rawValue) }
                 }
@@ -35,20 +34,20 @@ struct VoiceSettingsSection: View {
                     Button("Delete Speech Model", role: .destructive) { confirmDelete = true }
                 }
                 if let deleteProblem { Text(deleteProblem).font(.footnote).foregroundStyle(HMDesign.warningText) }
-                Toggle("Share voice diagnostics with your Mac", isOn: $shareDiagnostics)
-                Text("Playback counts, audio routes and errors from new voice sessions. No words or recordings.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            } header: { HMHeader("Voice") } footer: {
-                Text(VoiceSettings.attribution)
             }
-            .hmRows()
-            .confirmationDialog("Delete the speech model?", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("Delete Speech Model", role: .destructive) { deleteModel() }
-            } message: {
-                Text("Voice mode asks before downloading it again, about \(VoiceBarText.size(VoiceModelStore.downloadEstimateBytes)).")
-            }
-            .task { await measure() }
+            VoiceTestSoundRow()
+            Toggle("Share voice diagnostics with your Mac", isOn: $shareDiagnostics)
+        } header: { HMHeader("Voice") } footer: {
+            Text("Diagnostics include playback counts, audio routes and errors from new voice sessions. No words or recordings.")
+            if available || installed { Text(VoiceSettings.attribution) }
         }
+        .hmRows()
+        .confirmationDialog("Delete the speech model?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete Speech Model", role: .destructive) { deleteModel() }
+        } message: {
+            Text("Voice mode asks before downloading it again, about \(VoiceBarText.size(VoiceModelStore.downloadEstimateBytes)).")
+        }
+        .task { await measure() }
     }
 
     private var modelLabel: String {
@@ -70,6 +69,37 @@ struct VoiceSettingsSection: View {
             deleteProblem = "The model couldn’t be deleted: \(error.localizedDescription)"
         }
         Task { await measure() }
+    }
+}
+
+private struct VoiceTestSoundRow: View {
+    @State private var test: Task<Void, Never>?
+    @State private var result: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                result = nil
+                test = Task {
+                    defer { test = nil }
+                    do { result = try await VoiceTestSound.play() }
+                    catch is CancellationError { }
+                    catch { result = error.localizedDescription }
+                }
+            } label: {
+                Label(test == nil ? "Play test sound" : "Testing audio…", systemImage: "speaker.wave.2")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(test != nil)
+            .accessibilityIdentifier("settings.voiceTestSound")
+            if let result {
+                Text(result).font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+        }
+        .onDisappear { test?.cancel() }
     }
 }
 
