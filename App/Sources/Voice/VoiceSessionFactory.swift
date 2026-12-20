@@ -91,6 +91,26 @@ extension VoiceSessionDependencies {
                     guard session?.state == .listening else { return }
                     NSLog("HMVoice probe injected one recognized utterance")
                     recognizer.emit(.final(text))
+                    guard UserDefaults.standard.bool(forKey: "HMVoiceProbeMixer") else { return }
+                    let scenario = UserDefaults.standard.string(forKey: "HMVoiceProbeScenario")
+                    for _ in 0..<50 {
+                        if session?.playbackPosition != nil { break }
+                        try? await Task.sleep(for: .milliseconds(40))
+                    }
+                    if scenario == "configuration" {
+                        try? await Task.sleep(for: .milliseconds(750))
+                        if session?.state.isActive == true { audio.injectPlaybackConfigurationChange() }
+                    } else if scenario == "echo" {
+                        NSLog("HMVoice probe injecting voiced VAD throughout playback")
+                        for _ in 0..<32 {
+                            guard session?.state.isActive == true else { break }
+                            if session?.playbackPosition != nil { recognizer.emit(.activity(voiced: true, durationMs: 256)) }
+                            try? await Task.sleep(for: .milliseconds(256))
+                        }
+                    }
+                    if scenario != "echo" { try? await Task.sleep(for: .seconds(8)) }
+                    session?.end()
+                    NSLog("HMVoice probe complete")
                 }
             }
             return deps

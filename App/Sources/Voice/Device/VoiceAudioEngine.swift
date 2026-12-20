@@ -46,6 +46,10 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private var pieces: [VoicePlaybackPosition] = []
     private var epoch = 0
     private var lastReported: VoicePlaybackPosition?
+    #if DEBUG && targetEnvironment(simulator)
+    private var probeFile: AVAudioFile?
+    private var probeTapInstalled = false
+    #endif
 
     init(diagnostics: VoiceDiagnostics? = nil) { self.diagnostics = diagnostics }
 
@@ -87,6 +91,10 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
         player.stop()
+        #if DEBUG && targetEnvironment(simulator)
+        removeProbeTap()
+        probeFile = nil
+        #endif
         if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
         engine.stop()
         ledger.clear()
@@ -191,13 +199,60 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private func connectPlayback() {
         let mixer = engine.mainMixerNode
         let output = engine.outputNode
+        #if DEBUG && targetEnvironment(simulator)
+        removeProbeTap()
+        #endif
         // A hardware format change stops the engine but can leave its connections on the old format.
         // Rebuild the playback edges after voice processing is configured and on each restart.
         engine.disconnectNodeOutput(player)
         engine.disconnectNodeOutput(mixer)
         engine.connect(mixer, to: output, format: nil)
         engine.connect(player, to: mixer, format: Self.playbackFormat)
+        #if DEBUG && targetEnvironment(simulator)
+        installProbeTap(mixer)
+        #endif
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private func installProbeTap(_ mixer: AVAudioMixerNode) {
+        guard VoiceSimulatorProbe.utterance != nil,
+              UserDefaults.standard.bool(forKey: "HMVoiceProbeMixer") else { return }
+        let format = mixer.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { return }
+        do {
+            if probeFile == nil {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-mixer-probe.wav")
+                var settings = format.settings
+                settings[AVLinearPCMBitDepthKey] = 16
+                settings[AVLinearPCMIsFloatKey] = false
+                probeFile = try AVAudioFile(forWriting: url, settings: settings,
+                                            commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+            }
+            guard let file = probeFile, file.processingFormat == format else {
+                NSLog("HMVoice probe mixer format changed; WAV capture incomplete")
+                return
+            }
+            mixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+                do { try file.write(from: buffer) }
+                catch { NSLog("HMVoice probe mixer write failed: %@", error.localizedDescription) }
+            }
+            probeTapInstalled = true
+        } catch { NSLog("HMVoice probe mixer open failed: %@", error.localizedDescription) }
+    }
+
+    private func removeProbeTap() {
+        guard probeTapInstalled else { return }
+        engine.mainMixerNode.removeTap(onBus: 0)
+        probeTapInstalled = false
+    }
+
+    func injectPlaybackConfigurationChange() {
+        guard engine.isRunning else { return }
+        NSLog("HMVoice probe injecting a stopped-engine configuration change")
+        engine.pause()
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
+    }
+    #endif
 
     private static func configureSession(_ route: VoiceAudioRoute) throws {
         let session = AVAudioSession.sharedInstance()

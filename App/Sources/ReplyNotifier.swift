@@ -163,6 +163,10 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// Ask at the first send, when the reason is obvious, and never again.
     func askOnce() {
+        #if DEBUG && targetEnvironment(simulator)
+        // A system prompt would leave the scratch playback probe's next launch inactive.
+        if VoiceSimulatorProbe.utterance != nil { return }
+        #endif
         guard !DemoMode.isOn, !asked else { return }
         asked = true
         Task {
