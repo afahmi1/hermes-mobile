@@ -35,7 +35,7 @@ extension VoiceSession {
     func streamDropped(error: Error?) {
         guard state.isActive, voiceSessionID != nil else { return }
         if case APIError.http(404, _)? = error {
-            return end(notice: "Voice mode ended: the Mac closed the voice session.")
+            return shutDown(state: .idle, notice: "Voice mode ended: the Mac closed the voice session.")
         }
         guard reconnects < Self.reconnectDelaysMs.count else {
             return end(notice: "Voice mode ended: lost the connection to the Mac. The chat is unaffected.")
@@ -80,7 +80,8 @@ extension VoiceSession {
             dropUntilFlushed = false
             playbackStopped()
         case .end:
-            end(notice: "Voice mode ended: the speech service on the Mac stopped. The chat is unaffected.")
+            // The bridge closed the voice session itself: nothing to delete.
+            shutDown(state: .idle, notice: "Voice mode ended: the speech service on the Mac stopped. The chat is unaffected.")
         case .keepalive, .unknown:
             break
         }
@@ -104,7 +105,8 @@ extension VoiceSession {
         let position = deps.audio.position
         if let position, position.utteranceID != playingUtterance {
             playingUtterance = position.utteranceID
-            gate.rearm()
+            // After a barge, the next reply can be barged again. A mute still waiting for confirmation stays.
+            if gate.tripped { gate.rearm() }
             if let sentence = sentences[position.utteranceID] { memory.started(sentence.text, at: now) }
         } else if position == nil, playingUtterance != nil {
             playbackStopped()
@@ -152,10 +154,11 @@ extension VoiceSession {
         }
     }
 
-    /// A stop phrase: silence the reply now. The bridge is told only if something was still playing or arriving.
+    /// A stop phrase: silence the reply now. The bridge is told when something is playing, or when a turn is
+    /// running whose reply it would go on speaking.
     func stopSpeaking() {
         setMuted(false)
-        guard deps.audio.position != nil || playingUtterance != nil else { return }
+        guard deps.audio.position != nil || playingUtterance != nil || chat.runningTurnID != nil else { return }
         if !dropUntilFlushed { barge() }
     }
 

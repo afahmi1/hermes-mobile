@@ -68,6 +68,9 @@ final class VoiceSession {
             return fail("The speech models could not load: \(error.localizedDescription)")
         }
         guard case .preparing = state else { return }  // ended while preparing
+        guard await deps.requestMicrophone() else {
+            return fail("Voice mode needs the microphone. Allow it in Settings > Privacy & Security > Microphone.")
+        }
         let info: VoiceSessionInfo
         do {
             info = try await deps.transport.createVoiceSession(voice: nil, tone: nil)

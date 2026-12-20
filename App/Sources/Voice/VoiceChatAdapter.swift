@@ -15,6 +15,8 @@ extension ChatModel: VoiceChat {
     }
 
     func sendVoiceTurn(_ text: String, voiceSession: String) async -> Bool {
+        // A turn still starting has no run id yet: the words guide it instead of being refused.
+        if isRunning { return await steerSpoken(text) }
         await send(text, voiceSession: voiceSession)
         return error == nil
     }

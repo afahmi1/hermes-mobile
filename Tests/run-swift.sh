@@ -8,10 +8,13 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/hermes-swift-suites.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 export CFFIXED_USER_HOME="$out/test-home"
 mkdir -p "$CFFIXED_USER_HOME"
-lib=(App/PushShared/NotificationActions.swift App/AgentShared/AgentSurfaces.swift App/Sources/{AIConsent,API,AppModel,InboxCache,ChatModel,KawaiiFilter,Management,ManagementAPI,Models,Projects,StatusModel,ContextBreakdown,RecentModels,StreamRecovery,Workspaces,MediaStaging,ReplyNotifier,Changelog,SentPreviews,DemoServer,DraftMirror,ChatLanding,ScrollDiagnostics,PasteEdit,BackgroundUploads,MediaFormats,PhotoExtras,SharedInbox,ShareIntake}.swift)
-# Voice suites also link the host-testable voice core and the vendored ZoneCore slice. Device-only voice
-# code (audio engine, FluidAudio) lives in App/Sources/Voice/Device and is not compiled here.
-voice=(App/Sources/Voice/*.swift App/Packages/ZoneCoreVoice/Sources/ZoneCoreVoice/*.swift)
+lib=(App/PushShared/NotificationActions.swift App/AgentShared/AgentSurfaces.swift App/Sources/{AIConsent,API,AppModel,InboxCache,ChatModel,KawaiiFilter,Management,ManagementAPI,Models,Projects,StatusModel,ContextBreakdown,RecentModels,StreamRecovery,Workspaces,MediaStaging,ReplyNotifier,Changelog,SentPreviews,DemoServer,DraftMirror,ChatLanding,ScrollDiagnostics,PasteEdit,BackgroundUploads,MediaFormats,PhotoExtras,SharedInbox,ShareIntake}.swift App/Sources/Voice/{VoiceAPI,VoiceDemoBridge}.swift)
+# Voice suites also link the rest of the host-testable voice core and the vendored ZoneCore slice. Device-only
+# voice code (audio engine, FluidAudio) lives in App/Sources/Voice/Device and is not compiled here.
+voice=()
+for file in App/Sources/Voice/*.swift App/Packages/ZoneCoreVoice/Sources/ZoneCoreVoice/*.swift; do
+  [[ " ${lib[*]} " == *" $file "* ]] || voice+=("$file")
+done
 suite_filter=${HM_SWIFT_SUITE:-}
 if [[ -n "$suite_filter" && ( ! "$suite_filter" =~ ^[A-Za-z0-9]+$ || ! -f "Tests/${suite_filter}Tests.swift" ) ]]; then
   echo "Unknown Swift suite: $suite_filter" >&2

@@ -27,7 +27,8 @@ extension VoiceSessionDependencies {
         VoiceSessionDependencies(
             transport: API.shared, audio: VoiceAudioEngine(), recognizer: FluidVoiceRecognizer(),
             clock: SystemVoiceClock(), textPass: VoiceTextPass.make(),
-            appIsActive: { UIApplication.shared.applicationState == .active }, route: route)
+            appIsActive: { UIApplication.shared.applicationState == .active }, route: route,
+            requestMicrophone: { await VoiceAudioEngine.requestMicrophone() })
     }
 }
 #endif

@@ -114,10 +114,12 @@ final class Rig {
     let chat = FakeChat()
     var progress: [Double] = []
     var appActive = true
+    var micAllowed = true
     lazy var session = VoiceSession(chat: chat, dependencies: VoiceSessionDependencies(
         transport: transport, audio: audio, recognizer: recognizer, clock: clock,
         textPass: { VoiceTextPass.apply($0, personalWords: ["Zayd"]) },
-        appIsActive: { [unowned self] in self.appActive }))
+        appIsActive: { [unowned self] in self.appActive },
+        requestMicrophone: { [unowned self] in self.micAllowed }))
 
     func start() async {
         let session = session
@@ -336,6 +338,12 @@ struct VoiceSessionTests {
     }
 
     @MainActor static func serviceGoesAway() async {
+        let noMic = Rig()
+        noMic.micAllowed = false
+        await noMic.start()
+        precondition(noMic.session.state == .failed(message: "Voice mode needs the microphone. Allow it in Settings > Privacy & Security > Microphone."))
+        precondition(noMic.transport.calls.isEmpty && noMic.audio.starts == 0, "no voice session without the microphone")
+
         let down = Rig()
         down.transport.createError = APIError.http(503, "The speech service on the Mac is not running.")
         await down.start()
