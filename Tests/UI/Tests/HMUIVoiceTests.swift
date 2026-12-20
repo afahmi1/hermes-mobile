@@ -81,10 +81,15 @@ final class HMUIVoiceTests: XCTestCase {
     func testTalkingOverTheReplyDropsTheCaption() {
         let app = launch(voice: true, ["-HMDemoVoiceBarge", "1"])
         let status = startVoice(app)
-        allowing(app, "the reply is speaking") { status.label == "Speaking" && value(status).hasPrefix("I found it") }
-        // The script talks 1.5 s into the speech: the caption gives way to his words, then voice mode listens again.
-        waitUntil("his words replace the caption", timeout: 15) {
-            status.label == "Hearing you" && self.value(status).hasPrefix("Wait")
+        func shows(_ label: String, _ prefix: String) -> Bool {
+            app.descendants(matching: .any).matching(identifier: "voice-status").matching(NSPredicate(
+                format: "label == %@ AND value BEGINSWITH %@", label, prefix)).firstMatch.exists
+        }
+        allowing(app, "the reply is speaking") { shows("Speaking", "I found it") }
+        // Hearing can last just 600 ms after the last word. Sample faster than XCTNSPredicateExpectation
+        // and match the label and value in one accessibility snapshot, not across two states.
+        allowing(app, "his words replace the caption", timeout: 15) {
+            shows("Hearing you", "Wait")
         }
         allowing(app, "back to listening", timeout: 40) { status.label == "Listening" }
         XCTAssertFalse(value(status).contains("I found it"), "the cut-off caption is gone")
