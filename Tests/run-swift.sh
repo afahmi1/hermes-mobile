@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build and run every Swift suite. The suites are plain executables that link the app's model sources,
 # so they need no Xcode test target. Usage: Tests/run-swift.sh [booted-simulator-udid]
+# HM_SWIFT_SUITE=Name runs one suite; HM_SWIFT_REPEAT=N reruns it N more times, stopping at the first failure.
 # Without a simulator the media-import suite, which needs UIKit, is skipped and reported.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -33,6 +34,10 @@ for source in Tests/*Tests.swift; do
   swiftc -parse-as-library "${lib[@]}" ${extra[@]+"${extra[@]}"} "$source" -o "$out/$suite"
   if [[ "$suite" == ComposerDraft ]]; then "$out/$suite" --write; fi
   "$out/$suite"
+  # HM_SWIFT_REPEAT=N reruns the built binary N more times (no recompile) and stops at the first failure.
+  for ((i = 1; i <= ${HM_SWIFT_REPEAT:-0}; i++)); do
+    "$out/$suite" || { echo "$suite failed on repeat $i of ${HM_SWIFT_REPEAT}" >&2; exit 1; }
+  done
 done
 if [ -n "${1:-}" ]; then
   if [[ -z "$suite_filter" || "$suite_filter" == MediaImport ]]; then

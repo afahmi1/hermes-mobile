@@ -2,7 +2,7 @@ import Foundation
 
 /// The simulator demo end to end on the host: the scripted recognizer says its lines, the real client sends voice
 /// turns to the demo bridge, the canned fixture stream comes back through the real parser, and the silent player
-/// "plays" it in real time. This is what `-HMDemo 1 -HMDemoVoice 1` gives the screens in a Debug build.
+/// "plays" it, paced by its samples. This is what `-HMDemo 1 -HMDemoVoice 1` gives the screens in a Debug build.
 @main
 struct VoiceDemoTests {
     @MainActor static func main() async throws {
@@ -14,14 +14,11 @@ struct VoiceDemoTests {
 
         let chat = DemoAPIChat()
         let session = VoiceSession.demo(chat: chat, lines: [.init(text: "Where is the bug in the scroll handler?", afterMs: 300),
-                                                            .init(text: "Can you also check the tests?", afterMs: 300)])
+                                                            .init(text: "Can you also check the tests?", afterMs: 300)],
+                                    playbackSpeed: 20)  // 20x: the reply's 940 ms of audio plays in under 50 ms
         var seen: [VoiceState] = []
-        let watch = Task { @MainActor in
-            while !Task.isCancelled {
-                if seen.last != session.state { seen.append(session.state) }
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-        }
+        // Every transition, in order, as it happens: a short state cannot be missed the way it can by polling.
+        session.onTransition = { state in if seen.last != state { seen.append(state) } }
         await session.start()
         precondition(session.voiceSessionID?.hasPrefix("vs_") == true, "a voice session on the demo bridge")
         for _ in 0..<400 where chat.sent.count < 2 || session.state != .listening {
@@ -30,7 +27,6 @@ struct VoiceDemoTests {
         try await Task.sleep(for: .milliseconds(300))
         session.end()
         await session.settle()
-        watch.cancel()
 
         func saw(_ state: VoiceState) -> Bool { seen.contains(state) }
         precondition(saw(.preparing(progress: 0.5)), "preparing shows progress: \(seen)")

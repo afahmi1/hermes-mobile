@@ -13,7 +13,11 @@ final class VoiceSession {
     static let tickMs = 100
 
     /// Read by the screens. Set only by the session.
-    var state: VoiceState = .idle
+    var state: VoiceState = .idle {
+        didSet { onTransition?(state) }
+    }
+    /// Called synchronously with every new state, in order, none dropped (a repeat of the same value included).
+    @ObservationIgnored var onTransition: ((VoiceState) -> Void)?
     /// A plain sentence about the last thing that went wrong or ended voice mode.
     var notice: String?
     var voiceSessionID: String?
@@ -35,6 +39,8 @@ final class VoiceSession {
     @ObservationIgnored var dropUntilFlushed = false
     @ObservationIgnored var sentences: [String: VoiceSpokenSentence] = [:]
     @ObservationIgnored var playingUtterance: String?
+    /// What a `VoicePlaybackReporting` player last said is playing. Unused with a player that is only polled.
+    @ObservationIgnored var reported: VoicePlaybackPosition?
     @ObservationIgnored var attachedTurn: String?
     @ObservationIgnored var endedTurns: Set<String> = []
     @ObservationIgnored var heldSince: Date?
@@ -49,6 +55,9 @@ final class VoiceSession {
     }
 
     var now: Int { deps.clock.nowMs }
+    var reportsPlayback: Bool { deps.audio is VoicePlaybackReporting }
+    /// Where playback is, as the session sees it: the player's own report in order, or its position right now.
+    var playbackPosition: VoicePlaybackPosition? { reportsPlayback ? reported : deps.audio.position }
 
     // MARK: start and end
 
@@ -59,6 +68,7 @@ final class VoiceSession {
         state = .preparing(progress: 0)
         deps.recognizer.onEvent = { [weak self] event in self?.handle(event) }
         deps.audio.onEvent = { [weak self] event in self?.handle(event) }
+        (deps.audio as? VoicePlaybackReporting)?.onPlayback = { [weak self] position in self?.playbackChanged(position) }
         do {
             try await deps.recognizer.prepare { [weak self] fraction in
                 guard let self, case .preparing = self.state else { return }
@@ -129,6 +139,7 @@ final class VoiceSession {
         awaitingFinal = false
         dropUntilFlushed = false
         playingUtterance = nil
+        reported = nil
         heldSince = nil
         state = final
         if let notice { self.notice = notice }
@@ -237,7 +248,7 @@ final class VoiceSession {
     /// Back to the state that fits what is happening now.
     func settleState() {
         guard state.isActive, heldSince == nil else { return }
-        if let position = deps.audio.position, let sentence = sentences[position.utteranceID] {
+        if let position = playbackPosition, let sentence = sentences[position.utteranceID] {
             state = .speaking(caption: sentence.text, utteranceID: sentence.utteranceID)
         } else if let turn = chat.runningTurnID, !endedTurns.contains(turn) {
             state = .waiting

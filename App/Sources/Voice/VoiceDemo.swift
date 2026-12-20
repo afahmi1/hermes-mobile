@@ -2,17 +2,18 @@ import Foundation
 
 /// Voice mode with no microphone and no speaker, for the simulator and screen tests (`-HMDemo 1 -HMDemoVoice 1`
 /// in Debug builds, see VoiceSessionFactory.swift): a scripted recognizer says two lines, the demo bridge answers
-/// with the shared fixture's audio (VoiceDemoBridge.swift), and `DemoVoiceAudio` "plays" it silently in real time.
+/// with the shared fixture's audio (VoiceDemoBridge.swift), and `DemoVoiceAudio` "plays" it silently, paced by its samples.
 /// The client, the frame parser and the session are the real ones.
 extension VoiceSession {
     static func demo(chat: VoiceChat, clock: VoiceClock? = nil, transport: VoiceTransport? = nil,
-                     lines: [VoiceDemoScript.Line] = VoiceDemoScript.standard) -> VoiceSession {
+                     lines: [VoiceDemoScript.Line] = VoiceDemoScript.standard,
+                     playbackSpeed: Int = 1) -> VoiceSession {
         let clock = clock ?? SystemVoiceClock()
         let transport = transport ?? API.shared
         let recognizer = ScriptedVoiceRecognizer()
         recognizer.prepareDelayMs = 300  // long enough for a screen to show the download
         let script = VoiceDemoScript(recognizer: recognizer, clock: clock, lines: lines)
-        var deps = VoiceSessionDependencies(transport: transport, audio: DemoVoiceAudio(clock: clock),
+        var deps = VoiceSessionDependencies(transport: transport, audio: DemoVoiceAudio(clock: clock, speed: playbackSpeed),
                                             recognizer: recognizer, clock: clock)
         deps.textPass = VoiceTextPass.make(vocabulary: nil)
         deps.onStart = { session in script.run(session) }
@@ -20,20 +21,29 @@ extension VoiceSession {
     }
 }
 
-/// Silent playback with real timing: queued PCM "plays" at 24 kHz on the session clock, so captions, the
-/// played-ms count and barge-in behave as on a phone.
+/// Silent playback paced like a speaker: queued PCM (24 kHz s16le mono) "plays" over time on the session clock, a
+/// piece taking as long as its samples last divided by `speed` (1 is real time; tests use 20 to stay fast). It
+/// reports each piece's start and the queue running dry at the moment they come due, in order, so the session
+/// shows every caption even when the main actor is late. Barge-in and played-ms behave as on a phone.
 @MainActor
-final class DemoVoiceAudio: VoiceAudio {
+final class DemoVoiceAudio: VoiceAudio, VoicePlaybackReporting {
     var onSamples: (@Sendable ([Float]) -> Void)?
     var onEvent: ((VoiceAudioEvent) -> Void)?
+    var onPlayback: ((VoicePlaybackPosition?) -> Void)?
     private(set) var isRunning = false
     var isMuted = false
     private let clock: VoiceClock
+    private let speed: Int
     private var ledger = VoicePlaybackLedger(sampleRate: 24_000)
     private var oddByte = false
     private var originMs = 0
+    private var epoch = 0
+    private var lastReported: VoicePlaybackPosition?
 
-    init(clock: VoiceClock) { self.clock = clock }
+    init(clock: VoiceClock, speed: Int = 1) {
+        self.clock = clock
+        self.speed = max(1, speed)
+    }
 
     func start(route: VoiceAudioRoute) throws {
         isRunning = true
@@ -43,6 +53,8 @@ final class DemoVoiceAudio: VoiceAudio {
     func stop() {
         isRunning = false
         ledger.clear()
+        epoch += 1
+        lastReported = nil
     }
 
     func beginUtterance(_ id: String) {
@@ -54,19 +66,39 @@ final class DemoVoiceAudio: VoiceAudio {
         guard isRunning else { return }
         let bytes = pcm.count + (oddByte ? 1 : 0)
         oddByte = bytes % 2 == 1
-        ledger.append(frames: bytes / 2, nowFrame: nowFrame)
+        let frames = bytes / 2
+        guard frames > 0 else { return }
+        let start = ledger.append(frames: frames, nowFrame: nowFrame)
+        report(at: start)
+        report(at: start + frames)
     }
 
     func dropQueued() {
         ledger.clear()
         oddByte = false
+        epoch += 1
+        lastReported = nil
         restartTimeline()
     }
 
     var position: VoicePlaybackPosition? { isRunning ? ledger.position(at: nowFrame) : nil }
 
-    private var nowFrame: Int { (clock.nowMs - originMs) * 24 }
+    /// Frames of the player's timeline that have played: 24 per millisecond, `speed` times faster.
+    private var nowFrame: Int { (clock.nowMs - originMs) * 24 * speed }
     private func restartTimeline() { originMs = clock.nowMs }
+
+    /// Says what is playing at `frame` when the clock gets there (at once if it already has).
+    private func report(at frame: Int) {
+        let due = originMs + frame / (24 * speed)
+        let token = epoch
+        clock.schedule(afterMs: max(0, due - clock.nowMs)) { [weak self] in
+            guard let self, self.epoch == token, self.isRunning else { return }
+            let position = self.ledger.position(at: frame)
+            guard position != self.lastReported else { return }
+            self.lastReported = position
+            self.onPlayback?(position)
+        }
+    }
 }
 
 /// The demo's microphone: voice-activity frames every 256 ms, and a line said each time the session has been

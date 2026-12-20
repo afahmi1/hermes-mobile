@@ -92,6 +92,16 @@ final class ManualClock: VoiceClock {
         timers.append(timer)
         return timer
     }
+    /// A main actor that was busy: time jumps by `ms` first, then every timer that came due fires, in order, late.
+    func stall(by ms: Int) {
+        let end = nowMs + ms
+        nowMs = end
+        while let next = timers.filter({ !$0.cancelled && $0.due <= end }).min(by: { $0.due < $1.due }) {
+            timers.removeAll { $0 === next }
+            next.action()
+        }
+    }
+
     /// Moves time forward, firing every timer that comes due, in order, including ones they schedule.
     func advance(by ms: Int) {
         let end = nowMs + ms
@@ -122,15 +132,11 @@ final class Rig {
         requestMicrophone: { [unowned self] in self.micAllowed }))
 
     func start() async {
-        let session = session
-        let watch = Task { @MainActor in
-            while true {
-                if case .preparing(let p) = session.state, progress.last != p { progress.append(p) }
-                if case .preparing = session.state { await Task.yield() } else { break }
-            }
+        session.onTransition = { [unowned self] state in
+            if case .preparing(let p) = state, progress.last != p { progress.append(p) }
         }
         await session.start()
-        watch.cancel()
+        session.onTransition = nil
         await drain()
     }
 
@@ -199,6 +205,7 @@ struct VoiceSessionTests {
         await serviceGoesAway()
         await feedback()
         await endpointAndReconnect()
+        await slowMainActorKeepsEveryCaption()
         print("VoiceSession: ok")
     }
 
@@ -405,5 +412,39 @@ struct VoiceSessionTests {
         rig.clock.advance(by: 1)
         await rig.drain()
         precondition(rig.transport.streamCount == 2 && rig.session.state.isActive, "a new reader replaces the old one")
+    }
+
+    /// Playback is paced by the PCM it is given (24 kHz s16le: the ack is 300 ms, the reply 640 ms). Each piece's caption
+    /// is a state of its own, in order, however late the main actor looks: here it looks once, 2 s later.
+    @MainActor static func slowMainActorKeepsEveryCaption() async {
+        let transport = FakeTransport(), recognizer = ScriptedVoiceRecognizer(), clock = ManualClock(), chat = FakeChat()
+        let audio = DemoVoiceAudio(clock: clock, speed: 1)
+        let session = VoiceSession(chat: chat, dependencies: VoiceSessionDependencies(
+            transport: transport, audio: audio, recognizer: recognizer, clock: clock,
+            textPass: { $0 }, appIsActive: { true }, requestMicrophone: { true }))
+        var seen: [VoiceState] = []
+        session.onTransition = { state in if seen.last != state { seen.append(state) } }
+        await session.start()
+        for _ in 0..<40 { await Task.yield() }
+        transport.stream?.yield(segments.turnA)
+        for _ in 0..<40 { await Task.yield() }
+        clock.advance(by: 150)
+        precondition(session.state == .speaking(caption: "Checking that now.", utteranceID: "u_ack1"), "the ack's caption is up while it plays: \(session.state)")
+        clock.advance(by: 300)
+        precondition(session.state == .speaking(caption: "I found it. It’s in the scroll handler — café test.", utteranceID: "u_r1"),
+                     "the reply's caption is up while it plays: \(session.state)")
+        clock.advance(by: 600)
+        precondition(session.state == .listening, "and goes when its audio has finished: \(session.state)")
+
+        // The same exchange again with one late look: no caption is skipped, and none is replaced early.
+        seen = []
+        transport.stream?.yield(segments.turnA)
+        for _ in 0..<40 { await Task.yield() }
+        clock.stall(by: 2_000)
+        let captions = seen.compactMap { state -> String? in if case .speaking(_, let id) = state { return id } else { return nil } }
+        precondition(captions == ["u_ack1", "u_r1"], "both captions shown in order after a late look: \(seen)")
+        precondition(seen.last == .listening, "then listening: \(seen)")
+        session.end()
+        await session.settle()
     }
 }

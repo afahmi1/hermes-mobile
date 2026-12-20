@@ -79,6 +79,7 @@ extension VoiceSession {
             if !dropUntilFlushed, deps.audio.position != nil { deps.audio.dropQueued() }
             dropUntilFlushed = false
             playbackStopped()
+            if reportsPlayback, case .speaking = state, !tracker.isHearing { settleState() }
         case .end:
             // The bridge closed the voice session itself: nothing to delete.
             shutDown(state: .idle, notice: "Voice mode ended: the speech service on the Mac stopped. The chat is unaffected.")
@@ -102,15 +103,7 @@ extension VoiceSession {
         apply(gate.tick(nowMs: now))
         checkEndpoint()
         guard heldSince == nil else { return }
-        let position = deps.audio.position
-        if let position, position.utteranceID != playingUtterance {
-            playingUtterance = position.utteranceID
-            // After a barge, the next reply can be barged again. A mute still waiting for confirmation stays.
-            if gate.tripped { gate.rearm() }
-            if let sentence = sentences[position.utteranceID] { memory.started(sentence.text, at: now) }
-        } else if position == nil, playingUtterance != nil {
-            playbackStopped()
-        }
+        if !reportsPlayback { observePlayback(deps.audio.position) }
         switch state {
         case .hearing, .sending, .preparing, .paused, .idle, .failed:
             return
@@ -119,8 +112,35 @@ extension VoiceSession {
         }
     }
 
+    /// What changed in playback: the tick's reading of the player, or (for a reporting player) its report.
+    func observePlayback(_ position: VoicePlaybackPosition?) {
+        if let position, position.utteranceID != playingUtterance {
+            playingUtterance = position.utteranceID
+            // After a barge, the next reply can be barged again. A mute still waiting for confirmation stays.
+            if gate.tripped { gate.rearm() }
+            if let sentence = sentences[position.utteranceID] { memory.started(sentence.text, at: now) }
+        } else if position == nil, playingUtterance != nil {
+            playbackStopped()
+        }
+    }
+
+    /// A reporting player says a piece started or the queue ran dry. Each report is its own transition, so a slow
+    /// main actor cannot skip a caption: the piece's caption stays until its audio has finished or `flushed`.
+    func playbackChanged(_ position: VoicePlaybackPosition?) {
+        reported = position
+        guard state.isActive, heldSince == nil else { return }
+        observePlayback(position)
+        switch state {
+        case .listening, .waiting, .speaking:
+            if !tracker.isHearing { settleState() }
+        default:
+            break
+        }
+    }
+
     func playbackStopped() {
         playingUtterance = nil
+        reported = nil
         memory.stopped(at: now)
     }
 

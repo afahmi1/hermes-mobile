@@ -51,6 +51,14 @@ protocol VoiceAudio: AnyObject {
     var position: VoicePlaybackPosition? { get }
 }
 
+/// A player that says when the utterance coming out of the speaker changes (a piece starts, or the queue runs dry:
+/// nil), at the moment it happens and in order, even if the session is slow to look. The session then needs no
+/// polling to show each piece's caption. The demo player does this; the device engine is still read on the tick.
+@MainActor
+protocol VoicePlaybackReporting: VoiceAudio {
+    var onPlayback: ((VoicePlaybackPosition?) -> Void)? { get set }
+}
+
 /// Bookkeeping for the playback queue, in the player's own timeline (frames since it last started): where each
 /// queued piece starts and which utterance it belongs to, so "now" can be named as an utterance and the time
 /// played of it. A piece queued after the queue ran dry starts at "now", not at the end of the last one. Pure,

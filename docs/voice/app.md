@@ -26,7 +26,10 @@ VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceS
   task, spoken steer, or new voice turn.
 - Speaking: `VoiceFrameParser` reads the audio stream; `sentence_start` marks an utterance in the player and
   PCM is queued. `VoicePlaybackLedger` names the utterance playing and the ms played; a 100 ms tick turns
-  that into captions and notices when playback drains.
+  that into captions and notices when playback drains. A player that conforms to `VoicePlaybackReporting`
+  (the demo's) instead reports each piece start and drain in order via `onPlayback`, so no caption is skipped
+  by a late tick; the device engine is still read on the tick.
+- `VoiceSession.onTransition` is called with every state change, in order; tests use it instead of polling.
 - Barge-in: `VoiceBargeGate` mutes on the first voiced frame during playback, then confirms after 300 ms
   more voiced audio within 1.5 s: drop the queue, call `barge` once, ignore audio until `flushed`.
 - Interruptions: `VoiceAudioEvent`s go through Zone's `InterruptionPolicy`: pause, then resume on iOS's hint
@@ -46,7 +49,7 @@ Debug builds launched with `-HMDemo 1 -HMDemoVoice 1`: the demo bridge lists `vo
 route and serves the shared fixture (rebuilt in code, checked byte-identical to `stream.bin`): turn_a's reply
 after the first voice turn, turn_b's cut-off reply after the second. `VoiceSession.make` then uses
 `ScriptedVoiceRecognizer` driven by `VoiceDemoScript` (two lines, said after 1.5 s and 2 s of listening) and
-`DemoVoiceAudio`, which plays silently in real time. `-HMDemoVoiceDown 1` makes create answer 503.
+`DemoVoiceAudio`, which plays silently, paced by the PCM (24 kHz s16le; `playbackSpeed` speeds it up for tests). `-HMDemoVoiceDown 1` makes create answer 503.
 `Tests/VoiceDemoTests.swift` runs this path on the host.
 
 ## What came from Zone
