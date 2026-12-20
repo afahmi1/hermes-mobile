@@ -183,7 +183,7 @@ final class VoiceDemoScript {
     }
 
     /// A silent frame. The first one after voice is followed by the model's end-of-utterance: the real model's
-    /// came 170 to 300 ms after synthetic speech stopped (docs/voice/app.md).
+    /// came about 170 to 540 ms after synthetic speech stopped (docs/voice/app.md), and a frame is 256 ms.
     private func silent() {
         recognizer.emit(.activity(voiced: false, durationMs: Self.frameMs))
         guard voicedIn == utterance, signalledIn != utterance else { return }

@@ -35,6 +35,16 @@ struct VoiceLogicTests {
                      "trailing words keep their 2200 ms hold whatever the model says")
         precondition(!tracker.endedEarly(at: 3_200, transcript: trailing))
         precondition(tracker.silenceHold(transcript: trailing) == VoiceSilenceHold(startMs: 1_000, deadlineMs: 3_200))
+        // What the Mac probe heard (docs/voice/app.md). The recognizer's text has no punctuation, so words read
+        // complete only by how they open. A plain statement does not, and keeps its trailing hold with or without
+        // the signal; so does the "and" the model heard as "in".
+        for heard in ["i need to restart the gateway", "check the logs in"] {
+            precondition(VoiceEndpointing.shape(heard) == .incomplete, heard)
+            precondition(tracker.silenceHold(transcript: heard) == VoiceSilenceHold(startMs: 1_000, deadlineMs: 3_200), heard)
+        }
+        for heard in ["check the logs", "what time is it in toti"] {
+            precondition(tracker.silenceHold(transcript: heard) == VoiceSilenceHold(startMs: 1_000, deadlineMs: 1_350), heard)
+        }
 
         // Speech resuming takes the signal back: the full hold runs from the new voiced frame.
         tracker.voice(at: 1_300)

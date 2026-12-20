@@ -424,6 +424,11 @@ struct VoiceSessionTests {
         cut.quiet(2_000)
         cut.speak("for today")
         precondition(cut.session.endedEarlyAtMs == nil, "asked once")
+        // The words he went on with are not lost: the first part's turn is running, so they guide it.
+        cut.quiet(2_200)
+        await cut.drain()
+        precondition(cut.chat.sends.count == 1 && cut.chat.steers.count == 1
+                     && cut.chat.steers[0].lowercased().hasPrefix("for today"), "\(cut.chat.sends) \(cut.chat.steers)")
         let cutCount = await resumedCount(cut)
         precondition(cutCount == 1, "2 s after the early end, nothing playing")
 

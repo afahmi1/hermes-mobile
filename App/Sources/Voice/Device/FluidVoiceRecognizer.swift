@@ -18,7 +18,7 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
     nonisolated static let downloadBytes: Int64 = 500 * 1_024 * 1_024
     /// How long the model's end-of-utterance has to stand before FluidAudio reports it. FluidAudio's default of
     /// 1280 ms is longer than the Natural hold, so the report could never shorten a turn. Zero passes the model's
-    /// own signal on: measured on the Mac with this model on the CPU, it came 170 to 300 ms after synthetic
+    /// own signal on: measured on the Mac with this model on the CPU, it came about 170 to 540 ms after synthetic
     /// speech stopped and never on silence or noise (docs/voice/app.md). The guard is the session's: complete
     /// words and a floor of silence (`VoiceReplyPace.endOfUtteranceFloorMs`).
     /// FluidAudio reports one end per `reset()`. After a pause he talks through, the rest of that utterance gets
