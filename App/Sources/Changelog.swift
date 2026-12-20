@@ -42,6 +42,9 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 96, items: [
+            WhatsNewItem(symbol: "waveform", text: "Voice mode waits longer, with Send now and Hold to talk"),
+        ]),
         WhatsNewRelease(build: 95, items: [
             .fix("Spoken replies could play no sound"),
             .fix("Sound near the microphone no longer mutes a reply"),

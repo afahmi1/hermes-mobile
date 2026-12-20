@@ -126,7 +126,7 @@ final class VoiceDemoScript {
     /// The first line, then words said over the reply (`-HMDemoVoiceBarge 1`).
     nonisolated static let barge = [
         Line(text: "Where is the bug in the scroll handler?", afterMs: 1_500),
-        Line(text: "Wait, use the staging database instead.", afterMs: 1_500, overReply: true),
+        Line(text: "Wait, use the staging database instead.", afterMs: 1_250, overReply: true),
     ]
     nonisolated static let naturalPause = [
         Line(text: "Check the logs and look for warnings.", afterMs: 1_000, pauseAfterFrame: 2, pauseFrames: 6),
@@ -201,7 +201,10 @@ final class VoiceDemoScript {
             return schedule()
         }
         recognizer.emit(.activity(voiced: false, durationMs: Self.frameMs))
-        if let next = lines.first, next.overReply ? session.state.isSpeaking
+        let speakingReply: Bool
+        if case .speaking(_, let id) = session.state { speakingReply = session.sentences[id]?.kind == "reply" }
+        else { speakingReply = false }
+        if let next = lines.first, next.overReply ? speakingReply
             : session.talkMode == .holdToTalk ? session.isHoldingToTalk : session.state == .listening {
             let since = listeningSince ?? clock.nowMs
             listeningSince = since
