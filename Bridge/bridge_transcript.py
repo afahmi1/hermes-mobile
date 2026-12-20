@@ -36,7 +36,14 @@ def _mime(path):
               ".usdz": "model/vnd.usdz+zip", ".gcode": "text/x-gcode",
               # The phone's player (AVPlayer) answers "Cannot Open" to Python's defaults for these: audio/mp4a-latm,
               # audio/x-flac and application/octet-stream. Measured against AVFoundation with the bridge's headers.
-              ".m4a": "audio/mp4", ".m4b": "audio/mp4", ".flac": "audio/flac", ".amr": "audio/amr"}
+              ".m4a": "audio/mp4", ".m4b": "audio/mp4", ".flac": "audio/flac", ".amr": "audio/amr",
+              # Every other audio and video kind pinned to the type AVPlayer opened on the iOS 27.2 simulator through
+              # _send_ranged (Tests/test_file_media.py lists the measurement), so a Python version or a host's
+              # mime.types or Windows registry can't change what the phone gets.
+              ".mp3": "audio/mpeg", ".wav": "audio/x-wav", ".aac": "audio/x-aac", ".aiff": "audio/x-aiff",
+              ".aif": "audio/x-aiff", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".mp4": "video/mp4",
+              ".m4v": "video/x-m4v", ".mov": "video/quicktime", ".qt": "video/quicktime", ".3gp": "video/3gpp",
+              ".avi": "video/x-msvideo"}
     for ext, mime in extras.items():
         mimetypes.add_type(mime, ext)
     return mimetypes.guess_type(str(path))[0] or "application/octet-stream"
