@@ -481,10 +481,12 @@ struct ChatScreen: View {
             }
         }
         .task(id: scenePhase) { if scenePhase == .active { await poll() } }
-        // The voice control follows the bridge's `voice_v1`, asked again when the gateway or the app comes back.
+        // The voice control follows the bridge's `voice_v1`, asked again when the gateway or the app comes back. A
+        // failed ask hides it too: no voice_v1 seen, no control (docs/voice/CONTRACT.md, "Wire: capability").
         .task(id: [chat.profile, app.health?.ok == true ? "up" : "down", scenePhase == .active ? "on" : "off"]) {
             guard scenePhase == .active else { return }
-            if let caps = try? await API.shared.capabilities(), !Task.isCancelled { voiceAvailable = caps.voice }
+            let caps = try? await API.shared.capabilities()
+            if !Task.isCancelled { voiceAvailable = caps?.voice == true }
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { voice.session?.appBecameActive() } }
         .onDisappear { voice.end() }
