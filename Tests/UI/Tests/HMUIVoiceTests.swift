@@ -93,11 +93,13 @@ final class HMUIVoiceTests: XCTestCase {
 
     func testEndingReturnsTheComposer() {
         let app = launch(voice: true)
+        // The transcript also exposes rich-text views. Only the message box should disappear.
+        let box = app.textViews["chat-composer"]
         let status = startVoice(app)
-        XCTAssertFalse(app.textViews.firstMatch.exists, "no message box while voice mode is on")
+        XCTAssertFalse(box.exists, "no message box while voice mode is on")
         element(app, "voice-end").tap()
         waitUntil("the bar goes") { !status.exists }
-        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5), "the message box is back")
+        XCTAssertTrue(box.waitForExistence(timeout: 5), "the message box is back")
         XCTAssertTrue(element(app, "voice-mode").exists, "with the voice control in the send slot")
         // Type instead: one tap from voice mode to the keyboard.
         _ = startVoice(app)

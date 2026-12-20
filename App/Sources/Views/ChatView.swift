@@ -2175,6 +2175,7 @@ struct ComposerField: UIViewRepresentable {
         view.onPasteImage = onPasteImage
         view.onPasteFile = onPasteFile
         view.focusOnAppearance = expanded || focusOnAppear
+        view.accessibilityIdentifier = "chat-composer"
         view.accessibilityLabel = placeholder
         view.placeholder = placeholder
         view.text = text
