@@ -51,7 +51,9 @@ class Latency:
         self.phone = phone or {}
         self.marks = {"request_received": self.t0}
         self.tools = self.chars = self.sentences = 0
-        self.model = self.provider = None
+        self.model = self.provider = None  # the serving route, from live session.usage only
+        self.session_model = self.session_provider = None  # the chat's own setting, from the receipt and the final usage
+        self.warm = None  # a bridge_voice.WarmCall
         self.lock = threading.Lock()
         self.flushed = False
 
@@ -63,20 +65,45 @@ class Latency:
             _failed()
 
     def receipt(self, receipt):
+        """The prompt.submit receipt names the chat's own route, not necessarily the one that answers a voice turn."""
         try:
             if isinstance(receipt, dict):
-                self.model = self.model or _label(receipt.get("model"))
-                self.provider = self.provider or _label(receipt.get("provider"))
+                self.session_model = self.session_model or _label(receipt.get("model"))
+                self.session_provider = self.session_provider or _label(receipt.get("provider"))
         except Exception:
             _failed()
+
+    def usage(self, usage, live):
+        """`live`: a mid-turn session.usage tick, whose model is the one running the turn (the gateway agent is
+        on the voice route then). The usage on message.complete is read after the route is undone, so it is the
+        chat's own model."""
+        try:
+            if isinstance(usage, dict):
+                model = _label(usage.get("fallback_model")) or _label(usage.get("model"))
+                provider = _label(usage.get("billing_provider")) or _label(usage.get("provider"))
+                if live:
+                    self.model = model or self.model
+                    self.provider = provider or self.provider
+                else:
+                    self.session_model = self.session_model or model
+                    self.session_provider = self.session_provider or provider
+        except Exception:
+            _failed()
+
+    def warm_fields(self):
+        call = self.warm
+        if call is None:
+            return {}
+        label = call.label
+        out = {"speech_warm": label or "pending"}
+        if label and isinstance(call.ms, int):
+            out["speech_warm_ms"] = call.ms
+        return out
 
     def row(self, turn=None):
         marks = dict(self.marks)
         ms = {stage: max(0, round((marks[stage] - self.t0) * 1000)) for stage in STAGES if stage in marks}
-        served = getattr(turn, "served", None)
-        served = served if isinstance(served, dict) else {}
-        model = _label(served.get("model")) or self.model
-        provider = _label(served.get("provider")) or self.provider
+        model, provider = self.model, self.provider
         out = {
             "v": 1,
             "started_at": self.started_at.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (self.started_at.microsecond // 1000),
@@ -94,6 +121,14 @@ class Latency:
             out["model"] = model
         if provider:
             out["provider"] = provider
+        if self.session_model:
+            out["session_model"] = self.session_model
+        if self.session_provider:
+            out["session_provider"] = self.session_provider
+        try:
+            out.update(self.warm_fields())
+        except Exception:
+            _failed()
         return out
 
     def flush(self, turn=None):

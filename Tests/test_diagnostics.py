@@ -221,6 +221,18 @@ class VoiceLatency(unittest.TestCase):
                        "first_text_delta": text, "first_sentence_ready": sent, "speech_request_sent": sent + 1,
                        "speech_first_pcm": pcm, "phone_first_pcm_written": phone, "turn_finished": phone + 50}}
 
+    def test_reader_table_has_a_warm_column(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scratch.jsonl"
+            warmed = {**self.row(1000, 1100, 1500, 1520), "speech_warm": "warmed", "speech_warm_ms": 42}
+            path.write_text(json.dumps(warmed) + "\n" + json.dumps(self.row(1, 2, 3, 4)) + "\n")
+            with redirect_stdout(StringIO()) as out:
+                diag.main(["--kind", "voice-latency", "--path", str(path), "--days", "36500"])
+        self.assertIn(" warm ", out.getvalue())
+        self.assertIn("warmed 42", out.getvalue())
+
     def test_reader_prints_rows_medians_and_worst_from_a_fixture(self):
         from contextlib import redirect_stdout
         from io import StringIO

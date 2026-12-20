@@ -388,3 +388,95 @@ class VoiceTurns(VoiceHTTPHarness):
         self.assertIsNone(getattr(other, "latency", None))
         self.assertEqual(self.latency_rows(), [])
         self.assertEqual(self.submits()[0], {"session_id": "chat", "submission_id": typed.submission, "text": "Keep café history."})
+
+    def warm_wait(self, count):
+        self.wait_for(lambda: self.fake.warm_count() >= count)
+
+    def test_create_warms_once_and_a_send_warms_again(self):
+        path, session = self.create()
+        self.warm_wait(1)
+        self.assertEqual(self.fake.warm_count(), 1)
+        self.wait_for(lambda: self.sessions.warm.current is None)
+        audio = self.audio(path)
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.read_spoken(audio, turn, "reply", "Reply.")
+        self.warm_wait(2)
+        self.assertEqual(self.fake.warm_count(), 2)
+        self.assertEqual(self.fake.calls[-1][2] if self.fake.calls[-1][1] == "/v1/warm" else {}, {})
+
+    def test_the_row_records_the_warm_result(self):
+        path, session = self.create()
+        self.wait_for(lambda: self.sessions.warm.current is None)
+        audio = self.audio(path)
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.read_spoken(audio, turn, "reply", "Reply.")
+        self.assertEqual(self.next_live(audio), (1, {"type": "turn_end", "turn_id": turn.id}))
+        row = self.one_row()
+        self.assertEqual((row["speech_warm"], row["speech_warm_ms"]), ("warmed", 42))
+
+    def test_a_skipped_warm_is_labelled_skipped(self):
+        self.fake.warm_body = {"ok": True, "skipped": True, "ms": 0.0}
+        path, session = self.create()
+        self.wait_for(lambda: self.sessions.warm.current is None)
+        audio = self.audio(path)
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.read_spoken(audio, turn, "reply", "Reply.")
+        self.assertEqual(self.one_row()["speech_warm"], "skipped")
+
+    def test_a_hanging_warm_never_delays_create_or_send_and_reads_pending(self):
+        self.fake.warm_delay = 5
+        start = time.monotonic()
+        path, session = self.create()
+        self.assertLess(time.monotonic() - start, 0.5)
+        audio = self.audio(path)
+        start = time.monotonic()
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.assertLess(time.monotonic() - start, 0.5)
+        self.read_spoken(audio, turn, "reply", "Reply.")
+        self.assertEqual(self.next_live(audio), (1, {"type": "turn_end", "turn_id": turn.id}))
+        row = self.one_row()
+        self.assertEqual(row["speech_warm"], "pending")
+        self.assertNotIn("speech_warm_ms", row)
+        self.assertEqual(self.fake.warm_count(), 1)  # one call in flight, not one per turn
+
+    def test_a_404_stops_warm_calls_until_the_backoff_passes(self):
+        self.fake.warm_status = 404
+        path, session = self.create()
+        self.warm_wait(1)
+        self.wait_for(lambda: self.sessions.warm.current is None)
+        audio = self.audio(path)
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.read_spoken(audio, turn, "reply", "Reply.")
+        self.assertEqual(self.fake.warm_count(), 1)
+        row = self.one_row()
+        self.assertEqual(row["speech_warm"], "unavailable")
+        self.assertNotIn("speech_warm_ms", row)
+        self.clock.now += voice.WARM_BACKOFF + 1
+        self.fake.warm_status = 200
+        self.send_turn({"voice": {"session": session.id}}, sid="again")
+        self.warm_wait(2)
+        self.assertEqual(self.fake.warm_count(), 2)
+
+    def test_the_latency_model_is_the_live_usage_and_the_chat_model_is_labelled_session(self):
+        self.gateway.events = [gateway_event("session.usage", usage={"model": "voice-model"}),
+                               gateway_event("message.delta", text="Done."),
+                               gateway_event("message.complete", status="complete", content="Done.",
+                                             usage={"model": "chat-model"})]
+        path, session = self.create()
+        audio = self.audio(path)
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.read_spoken(audio, turn, "reply", "Done.")
+        row = self.one_row()
+        self.assertEqual((row["model"], row["session_model"]), ("voice-model", "chat-model"))
+
+    def test_without_a_live_usage_event_no_model_is_claimed(self):
+        self.gateway.events = [gateway_event("message.delta", text="Done."),
+                               gateway_event("message.complete", status="complete", content="Done.",
+                                             usage={"model": "chat-model"})]
+        path, session = self.create()
+        audio = self.audio(path)
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.read_spoken(audio, turn, "reply", "Done.")
+        row = self.one_row()
+        self.assertNotIn("model", row)
+        self.assertEqual(row["session_model"], "chat-model")
