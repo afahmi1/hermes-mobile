@@ -42,6 +42,10 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 98, items: [
+            .fix("Reply audio no longer goes silent with the ringer off"),
+            WhatsNewItem(symbol: "play.circle", text: "Reply clips show time and progress, or why they can't play"),
+        ]),
         WhatsNewRelease(build: 97, items: [
             .fix("Background sound no longer lowers reply volume"),
             .fix("Spoken replies resume after audio route changes"),
