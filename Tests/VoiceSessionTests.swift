@@ -72,7 +72,7 @@ struct VoiceSessionTests {
         rig.recognizer.emit(.speechStarted)
         rig.clock.advance(by: 256)
         rig.recognizer.emit(.activity(voiced: true, durationMs: 256))
-        precondition(rig.audio.playbackGain == 0.5 && rig.session.isDucked, "playback ducked at once, not silenced")
+        precondition(rig.session.gate.candidateAtMs != nil && rig.session.state.isSpeaking, "tentative sound leaves the reply playing")
         precondition(rig.transport.calls("barge").isEmpty && rig.audio.drops == 0, "not confirmed yet")
         rig.recognizer.emit(.partial("use the staging database instead"))
         for _ in 0..<4 {
@@ -81,7 +81,7 @@ struct VoiceSessionTests {
         }
         await rig.drain()
         precondition(rig.transport.calls("barge") == [.init(name: "barge", args: ["u_r1", "500"])], "barge once: \(rig.transport.calls)")
-        precondition(rig.audio.drops == 1 && rig.audio.playbackGain == 1, "unplayed audio dropped, ready for what comes next")
+        precondition(rig.audio.drops == 1 && rig.audio.position == nil, "unplayed audio dropped, ready for what comes next")
         guard case .hearing = rig.session.state else { preconditionFailure("listening to him: \(rig.session.state)") }
         await rig.receive(segments.turnB)  // u_r2 and its audio come before `flushed`: dropped
         precondition(!rig.audio.begun.contains("u_r2") && rig.audio.queuedBytes == 0, "audio dropped until flushed")
@@ -103,7 +103,7 @@ struct VoiceSessionTests {
         precondition(idle.chat.sends.isEmpty && idle.transport.calls("barge").isEmpty && idle.session.state == .listening,
                      "stop with nothing playing changes nothing")
         let rig = await speakingRig()
-        rig.speak("stop", frames: 1)   // short: ducked, not confirmed until the explicit stop phrase
+        rig.speak("stop", frames: 1)   // too short to qualify for ordinary barge-in
         rig.quiet(2_200)
         await rig.drain()
         precondition(rig.audio.drops == 1 && rig.transport.calls("barge").count == 1, "the reply stops")
@@ -140,7 +140,7 @@ struct VoiceSessionTests {
         rig.quiet(2_200)
         await rig.drain()
         precondition(rig.chat.sends.count == 1 && rig.chat.steers.isEmpty, "echo never becomes a turn or a steer")
-        precondition(rig.transport.calls("barge").isEmpty && rig.audio.playbackGain == 1, "and the reply plays on")
+        precondition(rig.transport.calls("barge").isEmpty && rig.audio.drops == 0, "and the reply plays on")
         precondition(rig.session.state == .speaking(caption: "I found it. It’s in the scroll handler — café test.", utteranceID: "u_r1"))
     }
 
@@ -148,21 +148,18 @@ struct VoiceSessionTests {
         let rig = await speakingRig()
         let bytes = rig.audio.queuedBytes
         rig.recognizer.emit(.speechStarted)
-        var sawFullGain = false
         // One fully voiced input frame per 256 ms for the entire simulated reply, across several gate windows.
         for frame in 1...32 {
             rig.clock.advance(by: 256)
             rig.recognizer.emit(.activity(voiced: true, durationMs: 256))
             if frame > 2 { rig.recognizer.emit(.partial("it's in the scroll handler")) }
-            precondition(rig.audio.playbackGain >= 0.5, "continuous echo must never silence playback")
-            if rig.audio.playbackGain == 1 { sawFullGain = true }
+            precondition(rig.audio.position?.utteranceID == "u_r1", "continuous echo keeps the same utterance playing")
         }
         await rig.drain()
-        precondition(sawFullGain, "expiration restores full gain even on continuous echo")
         precondition(rig.audio.queuedBytes == bytes && rig.audio.drops == 0 && rig.transport.calls("barge").isEmpty,
                      "continuous echo must not cut the reply")
         rig.play(nil)
-        precondition(rig.audio.playbackGain == 1, "drain restores full gain")
+        precondition(rig.session.gate.candidateAtMs == nil, "drain clears the candidate")
     }
 
     @MainActor static func interruptions() async {
@@ -346,7 +343,7 @@ struct VoiceSessionTests {
         await rig.receive(segments.turnA)
         rig.play("u_r1")
         rig.speak("this sounds like the user")
-        precondition(rig.audio.playbackGain == 1 && rig.audio.drops == 0, "no talk-over gate in Hold to talk")
+        precondition(rig.session.gate.candidateAtMs == nil && rig.audio.drops == 0, "no talk-over gate in Hold to talk")
         rig.session.beginTalkHold()
         await rig.drain()
         precondition(rig.audio.drops == 1 && rig.audio.onSamples != nil && rig.transport.calls("barge").count == 1)

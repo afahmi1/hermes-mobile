@@ -45,8 +45,6 @@ protocol VoiceAudio: AnyObject {
     func enqueue(pcm: Data)
     /// Drops everything not yet played, at once.
     func dropQueued()
-    /// Player gain. Tentative talk-over lowers this without dropping or silencing playback.
-    var playbackGain: Float { get set }
     /// Nil when nothing is playing.
     var position: VoicePlaybackPosition? { get }
 }

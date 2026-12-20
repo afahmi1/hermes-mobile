@@ -34,7 +34,6 @@ final class DemoVoiceAudio: VoiceAudio, VoicePlaybackReporting {
     var onEvent: ((VoiceAudioEvent) -> Void)?
     var onPlayback: ((VoicePlaybackPosition?) -> Void)?
     private(set) var isRunning = false
-    var playbackGain: Float = 1
     private let clock: VoiceClock
     private let speed: Int
     private let slowdown: Int

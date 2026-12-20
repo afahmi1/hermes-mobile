@@ -28,7 +28,6 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     var onEvent: ((VoiceAudioEvent) -> Void)?
     var onPlayback: ((VoicePlaybackPosition?) -> Void)?
     private(set) var isRunning = false
-    var playbackGain: Float = 1 { didSet { player.volume = playbackGain } }
 
     private var engine = AVAudioEngine()
     private var player = AVAudioPlayerNode()
@@ -140,7 +139,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.playedBack(token, frames: frameCount) } }
         }
         #if DEBUG
-        NSLog("HMVoice buffer scheduled samples=%d volume=%.2f", samples.count, player.volume)
+        NSLog("HMVoice buffer scheduled samples=%d", samples.count)
         #endif
         if startsNow { report(piece) }
     }
@@ -366,7 +365,6 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         stop()
         engine = AVAudioEngine()
         player = AVAudioPlayerNode()
-        player.volume = playbackGain
         do { try start(route: route); onEvent?(.routeChanged) }
         catch { onEvent?(.failed("Audio restarted and the microphone did not come back: \(error.localizedDescription)")) }
     }

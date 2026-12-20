@@ -25,7 +25,6 @@ final class VoiceSession {
     var voiceSessionID: String?
     /// The latest spoken reply, sentence by sentence, for the "sounded wrong" and "say that again" controls.
     var lastReply: [VoiceSpokenSentence] = []
-    @ObservationIgnored var isDucked = false
     /// He turned the microphone off: nothing he says is heard; replies still play.
     var micMuted = false
     /// The microphone's level for the meter, 0...1, updated on the tick (10 times a second at most). Only the meter
@@ -154,7 +153,6 @@ final class VoiceSession {
         tickTimer = nil
         disconnectMicrophone()
         deps.recognizer.stop()
-        setDucked(false, reason: "session ended")
         // `start` can activate the audio session before throwing; an interruption can also leave it held.
         if voiceSessionID != nil {
             deps.diagnostics?.flush(now: now, ended: true)
@@ -234,17 +232,17 @@ final class VoiceSession {
             }
             if talkMode == .handsFree {
                 let position = deps.audio.position
-                apply(gate.frame(voiced: voiced, durationMs: ms, playing: position != nil, nowMs: now))
+                gate.frame(voiced: voiced, durationMs: ms, playing: position != nil, nowMs: now)
                 if voiced, let position { confirmTalkOver(partial, position: position) }
             }
-            if voiced, !isDucked, deps.audio.position == nil, !awaitingFinal { state = .hearing(partial: partial) }
+            if voiced, playbackPosition == nil, !awaitingFinal { state = .hearing(partial: partial) }
             if !voiced { updateSilenceHold() }
             checkEndpoint()
         case .partial(let text):
             guard tracker.isHearing || isHoldingToTalk else { return }
             partial = text
             if let position = deps.audio.position { confirmTalkOver(text, position: position) }
-            if case .speaking = state, isDucked || deps.audio.position != nil { return }
+            if case .speaking = state, playbackPosition != nil { return }
             state = .hearing(partial: text)
             if silenceHold != nil { updateSilenceHold(); checkEndpoint() }
         case .final(let text):
@@ -297,13 +295,11 @@ final class VoiceSession {
         defer { partial = "" }
         if VoiceEchoGuard.isEcho(text, spoken: spoken) {
             gate.cancelCandidate()
-            setDucked(false, reason: "echo rejected")
             return settleState()
         }
         let intent = VoiceIntent.classify(text, turnRunning: chat.runningTurnID != nil)
         if let position = deps.audio.position { confirmTalkOver(text, position: position) }
         gate.cancelCandidate()
-        setDucked(false, reason: "recognition ended")
         switch intent {
         case .ignore:
             settleState()
@@ -400,7 +396,6 @@ final class VoiceSession {
         submittedPartial = ""
         partial = ""
         deps.recognizer.reset()
-        setDucked(false, reason: "microphone off")
         gate.rearm()
         inputLevel = 0
         activityLevel = 0

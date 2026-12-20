@@ -46,7 +46,6 @@ final class FakeAudio: VoiceAudio {
     var onEvent: ((VoiceAudioEvent) -> Void)?
     var isRunning = false
     var starts = 0, stops = 0, drops = 0
-    var playbackGain: Float = 1
     var position: VoicePlaybackPosition?
     var begun: [String] = []
     var queuedBytes = 0
