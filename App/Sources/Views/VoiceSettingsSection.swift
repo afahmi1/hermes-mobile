@@ -6,6 +6,7 @@ struct VoiceSettingsSection: View {
     @AppStorage(VoiceSettings.voiceKey) private var voice = VoiceSettings.Voice.female.rawValue
     @AppStorage(VoiceSettings.toneKey) private var tone = VoiceSettings.Tone.normal.rawValue
     @AppStorage(VoiceSettings.replyPaceKey) private var replyPace = VoiceReplyPace.default.rawValue
+    @AppStorage(VoiceSettings.talkModeKey) private var talkMode = VoiceTalkMode.handsFree.rawValue
     @AppStorage(VoiceDiagnostics.sharingKey) private var shareDiagnostics = false
     @State private var words = VoiceWords()
     /// The model is on this iPhone (a quick look); its size is measured once the section shows, off the main thread.
@@ -25,6 +26,9 @@ struct VoiceSettingsSection: View {
                     ForEach(VoiceSettings.Tone.allCases) { Text($0.label).tag($0.rawValue) }
                 }
                 .accessibilityHint("How replies sound by default. Used from the next time voice mode starts.")
+                Picker("Talk mode", selection: $talkMode) {
+                    ForEach(VoiceTalkMode.allCases) { Text($0.label).tag($0.rawValue) }
+                }
                 Picker("Wait before replying", selection: $replyPace) {
                     ForEach(VoiceReplyPace.allCases) { pace in
                         VStack(alignment: .leading) {
@@ -35,6 +39,7 @@ struct VoiceSettingsSection: View {
                     }
                 }
                 .pickerStyle(.navigationLink)
+                .disabled(talkMode == VoiceTalkMode.holdToTalk.rawValue)
                 NavigationLink { VoiceWordsView(words: words) } label: {
                     LabeledContent("Personal words", value: words.words.isEmpty ? "None" : "\(words.words.count)")
                 }

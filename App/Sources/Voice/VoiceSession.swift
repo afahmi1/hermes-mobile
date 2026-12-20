@@ -33,6 +33,8 @@ final class VoiceSession {
     var inputLevel = 0.0
     /// Published once per pause or change in endpoint shape, never on animation ticks.
     var silenceHold: VoiceSilenceHold?
+    var isHoldingToTalk = false
+    var awaitingFinal = false
 
     @ObservationIgnored let chat: VoiceChat
     @ObservationIgnored let deps: VoiceSessionDependencies
@@ -42,8 +44,8 @@ final class VoiceSession {
     @ObservationIgnored var parser = VoiceFrameParser()
     @ObservationIgnored var partial = ""
     @ObservationIgnored var utteranceStartMs = 0
-    @ObservationIgnored var awaitingFinal = false
     @ObservationIgnored var submittedPartial = ""
+    @ObservationIgnored var captureLatch: VoiceCaptureLatch?
     /// After a barge or a stop: audio and sentences are ignored until the bridge says `flushed`.
     @ObservationIgnored var dropUntilFlushed = false
     @ObservationIgnored var sentences: [String: VoiceSpokenSentence] = [:]
@@ -69,6 +71,7 @@ final class VoiceSession {
     }
 
     var now: Int { deps.clock.nowMs }
+    var talkMode: VoiceTalkMode { deps.talkMode }
     var reportsPlayback: Bool { deps.audio is VoicePlaybackReporting }
     /// Where playback is, as the session sees it: the player's own report in order, or its position right now.
     var playbackPosition: VoicePlaybackPosition? { reportsPlayback ? reported : deps.audio.position }
@@ -112,7 +115,7 @@ final class VoiceSession {
         }
         guard case .preparing = state else { return forget(info.id) }  // ended while the bridge answered
         voiceSessionID = info.id
-        connectMicrophone()
+        if talkMode == .handsFree { connectMicrophone() }
         do {
             try deps.audio.start(route: deps.route)
         } catch {
@@ -149,8 +152,8 @@ final class VoiceSession {
         streamTask = nil
         tickTimer?.cancel()
         tickTimer = nil
+        disconnectMicrophone()
         deps.recognizer.stop()
-        deps.audio.onSamples = nil
         setDucked(false, reason: "session ended")
         // `start` can activate the audio session before throwing; an interruption can also leave it held.
         if voiceSessionID != nil {
@@ -158,6 +161,7 @@ final class VoiceSession {
             deps.audio.stop()
         }
         micMuted = false
+        isHoldingToTalk = false
         inputLevel = 0
         activityLevel = 0
         voiceSessionID = nil
@@ -178,6 +182,7 @@ final class VoiceSession {
     }
 
     func appEnteredBackground() {
+        cancelTalkHold()
         if voiceSessionID != nil { deps.diagnostics?.flush(now: now, ended: false) }
     }
 
@@ -205,6 +210,10 @@ final class VoiceSession {
     func handle(_ event: VoiceRecognizerEvent) {
         guard state.isActive, heldSince == nil else { return }
         if micMuted, !event.isFailure { return }
+        if talkMode == .holdToTalk, !event.isFailure {
+            if case .final = event { guard awaitingFinal else { return } }
+            else { guard isHoldingToTalk else { return } }
+        }
         if awaitingFinal {
             switch event {
             case .activity, .speechStarted, .partial: return
@@ -213,24 +222,26 @@ final class VoiceSession {
         }
         switch event {
         case .speechStarted:
-            if !tracker.isHearing { utteranceStartMs = now; partial = "" }
+            if !tracker.isHearing, !isHoldingToTalk { utteranceStartMs = now; partial = "" }
             tracker.voice(at: now)
             silenceHold = nil
         case .activity(let voiced, let ms):
             if voiced {
-                if !tracker.isHearing { utteranceStartMs = now; partial = "" }
+                if !tracker.isHearing, !isHoldingToTalk { utteranceStartMs = now; partial = "" }
                 tracker.voice(at: now)
                 silenceHold = nil
                 activityLevel = 0.55 + Double((now / 256) % 5) * 0.08
             }
-            let position = deps.audio.position
-            apply(gate.frame(voiced: voiced, durationMs: ms, playing: position != nil, nowMs: now))
-            if voiced, let position { confirmTalkOver(partial, position: position) }
+            if talkMode == .handsFree {
+                let position = deps.audio.position
+                apply(gate.frame(voiced: voiced, durationMs: ms, playing: position != nil, nowMs: now))
+                if voiced, let position { confirmTalkOver(partial, position: position) }
+            }
             if voiced, !isDucked, deps.audio.position == nil, !awaitingFinal { state = .hearing(partial: partial) }
             if !voiced { updateSilenceHold() }
             checkEndpoint()
         case .partial(let text):
-            guard tracker.isHearing else { return }
+            guard tracker.isHearing || isHoldingToTalk else { return }
             partial = text
             if let position = deps.audio.position { confirmTalkOver(text, position: position) }
             if case .speaking = state, isDucked || deps.audio.position != nil { return }
@@ -250,13 +261,14 @@ final class VoiceSession {
     }
 
     func checkEndpoint() {
-        guard tracker.isHearing, !awaitingFinal, tracker.hasEnded(at: now, transcript: partial) else { return }
+        guard talkMode == .handsFree, tracker.isHearing, !awaitingFinal,
+              tracker.hasEnded(at: now, transcript: partial) else { return }
         requestFinal()
     }
 
     /// Finalize the words already said without waiting through silence. An empty final sends nothing.
     func sendNow() {
-        guard case .hearing = state, !micMuted, tracker.isHearing, !awaitingFinal else { return }
+        guard talkMode == .handsFree, case .hearing = state, !micMuted, tracker.isHearing, !awaitingFinal else { return }
         requestFinal(fallback: partial)
     }
 
@@ -268,7 +280,7 @@ final class VoiceSession {
     }
 
     func updateSilenceHold() {
-        guard case .hearing = state, !awaitingFinal, let hold = tracker.silenceHold(transcript: partial),
+        guard talkMode == .handsFree, case .hearing = state, !awaitingFinal, let hold = tracker.silenceHold(transcript: partial),
               now < hold.deadlineMs else { return }
         if silenceHold != hold { silenceHold = hold }
     }
@@ -333,7 +345,7 @@ final class VoiceSession {
 
     /// Back to the state that fits what is happening now.
     func settleState() {
-        guard state.isActive, heldSince == nil else { return }
+        guard state.isActive, heldSince == nil, !isHoldingToTalk else { return }
         if let position = playbackPosition, let sentence = sentences[position.utteranceID] {
             state = .speaking(caption: sentence.text, utteranceID: sentence.utteranceID)
         } else if let turn = chat.runningTurnID, !endedTurns.contains(turn) {
@@ -356,20 +368,33 @@ final class VoiceSession {
 
     /// The microphone's samples go to the recognizer and the level meter.
     func connectMicrophone() {
+        let latch = VoiceCaptureLatch()
+        captureLatch = latch
         let recognizer = deps.recognizer, meter = levelMeter
         deps.audio.onSamples = { samples in
-            recognizer.feed(samples)
-            meter.feed(samples)
+            latch.admit {
+                recognizer.feed(samples)
+                meter.feed(samples)
+            }
         }
+    }
+
+    func disconnectMicrophone() {
+        captureLatch?.close()
+        captureLatch = nil
+        deps.audio.onSamples = nil
     }
 
     /// Turns the microphone off or back on without ending voice mode. Off drops what he was saying and any barge
     /// still waiting for confirmation; replies keep playing.
     func setMicMuted(_ muted: Bool) {
-        guard state.isActive, muted != micMuted else { return }
+        guard talkMode == .handsFree, state.isActive, muted != micMuted else { return }
         micMuted = muted
-        guard muted else { return connectMicrophone() }
-        deps.audio.onSamples = nil
+        guard muted else {
+            if heldSince == nil { connectMicrophone() }
+            return
+        }
+        disconnectMicrophone()
         resetEndpoint()
         awaitingFinal = false
         submittedPartial = ""
@@ -388,10 +413,63 @@ final class VoiceSession {
         var next = measured ?? (levelMeter.hasSamples ? 0 : activityLevel)
         activityLevel *= 0.5
         switch state {
-        case .listening, .hearing: if micMuted || heldSince != nil { next = 0 }
+        case .listening, .hearing: if captureLatch == nil { next = 0 }
         default: next = 0
         }
         if abs(next - inputLevel) >= 0.02 || (next == 0 && inputLevel != 0) { inputLevel = next }
+    }
+}
+
+extension VoiceSession {
+    // MARK: Hold to talk
+
+    var canStartTalkHold: Bool {
+        guard talkMode == .holdToTalk, voiceSessionID != nil, !isHoldingToTalk, !awaitingFinal else { return false }
+        switch state {
+        case .listening, .waiting, .speaking: return true
+        default: return false
+        }
+    }
+
+    func beginTalkHold() {
+        guard canStartTalkHold else { return }
+        // Drop the reply first. The capture callback isn't connected until this is done.
+        if state.isSpeaking || deps.audio.position != nil { stopReplyAndListen() }
+        deps.recognizer.reset()
+        resetEndpoint()
+        utteranceStartMs = now
+        partial = ""
+        isHoldingToTalk = true
+        connectMicrophone()
+        state = .hearing(partial: "")
+    }
+
+    func releaseTalkHold() {
+        guard isHoldingToTalk else { return }
+        disconnectMicrophone()
+        isHoldingToTalk = false
+        inputLevel = 0
+        activityLevel = 0
+        // Even a short press can contain a word the recognizer hasn't surfaced as a partial yet.
+        // Wait only for the final text, never for the silence timer. Empty text sends nothing.
+        requestFinal(fallback: partial)
+    }
+
+    func cancelTalkHold() {
+        guard isHoldingToTalk else { return }
+        disconnectMicrophone()
+        isHoldingToTalk = false
+        inputLevel = 0
+        activityLevel = 0
+        partial = ""
+        resetEndpoint()
+        deps.recognizer.reset()
+        settleState()
+    }
+
+    func toggleTalkHold() {
+        if isHoldingToTalk { releaseTalkHold() }
+        else { beginTalkHold() }
     }
 }
 

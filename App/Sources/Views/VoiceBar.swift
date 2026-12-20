@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Voice mode in the composer's place (docs/voice/app.md, "Screens"). The transcript above stays scrollable and
 /// keeps updating; the bar only says what voice mode is doing and holds its controls. Two rows of fixed height:
@@ -16,6 +17,8 @@ struct VoiceBar: View {
                                                  toggleMic: { voice.toggleMicrophone() },
                                                  sendNow: { session.sendNow() },
                                                  stopSpeaking: { session.stopReplyAndListen() },
+                                                 beginHold: { session.beginTalkHold() }, releaseHold: { session.releaseTalkHold() },
+                                                 cancelHold: { session.cancelTalkHold() }, toggleHold: { session.toggleTalkHold() },
                                                  sayAgain: { voice.sayAgain() },
                                                  soundedWrong: { voice.soundedWrong() }), nowMs: { session.now }) {
             LiveVoiceMeter(session: session)
@@ -29,6 +32,10 @@ struct VoiceBarActions {
     var toggleMic: () -> Void = {}
     var sendNow: () -> Void = {}
     var stopSpeaking: () -> Void = {}
+    var beginHold: () -> Void = {}
+    var releaseHold: () -> Void = {}
+    var cancelHold: () -> Void = {}
+    var toggleHold: () -> Void = {}
     var sayAgain: () -> Void = {}
     var soundedWrong: () -> Void = {}
 }
@@ -64,9 +71,13 @@ struct VoiceBarContent<Meter: View>: View {
                     .allowsHitTesting(false)
                 }
             }
-            ViewThatFits(in: .horizontal) {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: HMDesign.micro) {
+                    status
+                    HStack(spacing: HMDesign.micro) { Spacer(minLength: 0); controls }
+                }
+            } else {
                 HStack(spacing: HMDesign.micro) { status; Spacer(minLength: HMDesign.small); controls }
-                VStack(alignment: .leading, spacing: HMDesign.micro) { status; HStack(spacing: HMDesign.micro) { Spacer(minLength: 0); controls } }
             }
         }
         .padding(.leading, HMDesign.gutter).padding(.trailing, HMDesign.small)
@@ -83,7 +94,7 @@ struct VoiceBarContent<Meter: View>: View {
                 .font(HMType.label).tracking(1.3)
                 .foregroundStyle(HMDesign.text2)
                 .fixedSize(horizontal: false, vertical: true)
-            if model.listens { meter().accessibilityHidden(true) }
+            if model.listens, model.silenceHold == nil { meter().accessibilityHidden(true) }
         }
         .frame(minHeight: HMDesign.touch)
         .accessibilityElement(children: .ignore)
@@ -106,11 +117,13 @@ struct VoiceBarContent<Meter: View>: View {
     @ViewBuilder private var controls: some View {
         if model.preparing == nil, model.state != .paused {
             mainControl
-            VoiceIconButton(symbol: model.micMuted ? "mic.slash.fill" : "mic.fill",
-                            label: "Microphone", value: model.micMuted ? "Off" : "On",
-                            hint: model.micMuted ? "Turns the microphone back on." : "Turns the microphone off. Replies still play.",
-                            id: "voice-mic", selected: model.micMuted, action: actions.toggleMic)
-                .accessibilityAddTraits(.isToggle)
+            if model.talkMode == .handsFree {
+                VoiceIconButton(symbol: model.micMuted ? "mic.slash.fill" : "mic.fill",
+                                label: "Microphone", value: model.micMuted ? "Off" : "On",
+                                hint: model.micMuted ? "Turns the microphone back on." : "Turns the microphone off. Replies still play.",
+                                id: "voice-mic", selected: model.micMuted, action: actions.toggleMic)
+                    .accessibilityAddTraits(.isToggle)
+            }
         }
         VoiceIconButton(symbol: "keyboard", label: "Type instead", hint: "Ends voice mode and opens the keyboard.",
                         id: "voice-keyboard", action: actions.typeInstead)
@@ -130,14 +143,82 @@ struct VoiceBarContent<Meter: View>: View {
     }
 
     @ViewBuilder private var mainControl: some View {
-        if model.state.isSpeaking {
+        if model.talkMode == .holdToTalk {
+            let enabled = !model.awaitingFinal && (model.isHoldingToTalk || model.state == .listening
+                || model.state == .waiting || model.state.isSpeaking)
+            ZStack {
+                VoiceControlGlyph(symbol: model.isHoldingToTalk ? "waveform" : "mic.fill", prominent: enabled)
+                    .accessibilityHidden(true)
+                VoiceHoldControl(enabled: enabled, holding: model.isHoldingToTalk, speaking: model.state.isSpeaking,
+                                 begin: actions.beginHold, release: actions.releaseHold, cancel: actions.cancelHold,
+                                 toggle: actions.toggleHold)
+            }
+            .frame(width: HMDesign.touch, height: HMDesign.touch)
+        } else if model.state.isSpeaking {
             VoiceIconButton(symbol: "stop.fill", label: "Stop speaking", hint: "Stops the audio. The reply continues in chat.",
                             id: "voice-main", prominent: true, action: actions.stopSpeaking)
-        } else if case .hearing = model.state, !model.micMuted {
+        } else if case .hearing = model.state, !model.micMuted, !model.awaitingFinal {
             VoiceIconButton(symbol: "arrow.up", label: "Send now", hint: "Sends what you’ve said so far.",
                             id: "voice-main", prominent: true, action: actions.sendNow)
         } else {
             Color.clear.frame(width: HMDesign.touch, height: HMDesign.touch).accessibilityHidden(true)
+        }
+    }
+}
+
+/// Touch tracking distinguishes lift (send) from cancellation (discard). VoiceOver activation toggles instead.
+struct VoiceHoldControl: UIViewRepresentable {
+    let enabled: Bool
+    let holding: Bool
+    let speaking: Bool
+    let begin: () -> Void
+    let release: () -> Void
+    let cancel: () -> Void
+    let toggle: () -> Void
+
+    func makeUIView(context: Context) -> HoldTarget { HoldTarget() }
+
+    func updateUIView(_ control: HoldTarget, context: Context) {
+        control.isEnabled = enabled
+        control.isAccessibilityElement = true
+        control.accessibilityIdentifier = "voice-main"
+        control.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
+        control.accessibilityLabel = holding ? "Send" : "Start talking"
+        control.accessibilityHint = holding ? "Sends what you’ve said."
+            : speaking ? "Stops the spoken reply and opens the microphone. Double-tap again to send."
+            : "Opens the microphone. Double-tap again to send."
+        control.begin = begin
+        control.release = release
+        control.cancel = cancel
+        control.toggle = toggle
+    }
+
+    final class HoldTarget: UIControl {
+        var begin: () -> Void = {}
+        var release: () -> Void = {}
+        var cancel: () -> Void = {}
+        var toggle: () -> Void = {}
+
+        override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            guard isEnabled else { return false }
+            begin()
+            return true
+        }
+
+        override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+            super.endTracking(touch, with: event)
+            release()
+        }
+
+        override func cancelTracking(with event: UIEvent?) {
+            super.cancelTracking(with: event)
+            cancel()
+        }
+
+        override func accessibilityActivate() -> Bool {
+            guard isEnabled else { return false }
+            toggle()
+            return true
         }
     }
 }

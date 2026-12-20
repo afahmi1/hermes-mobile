@@ -12,6 +12,9 @@ struct VoiceBarModel: Equatable {
     var note: String?
     var botName = "Hermes"
     var silenceHold: VoiceSilenceHold?
+    var talkMode: VoiceTalkMode = .handsFree
+    var isHoldingToTalk = false
+    var awaitingFinal = false
 
     init(state: VoiceState, micMuted: Bool = false, downloading: Bool = false, canGiveFeedback: Bool = false,
          feedbackNoted: Bool = false, note: String? = nil, botName: String = "Hermes", silenceHold: VoiceSilenceHold? = nil) {
@@ -30,6 +33,9 @@ struct VoiceBarModel: Equatable {
         self.init(state: session.state, micMuted: session.micMuted, downloading: voice.downloading,
                   canGiveFeedback: voice.canGiveFeedback, feedbackNoted: voice.feedbackNoted,
                   note: session.notice, botName: botName, silenceHold: session.silenceHold)
+        talkMode = session.talkMode
+        isHoldingToTalk = session.isHoldingToTalk
+        awaitingFinal = session.awaitingFinal
     }
 
     var preparing: Double? {
@@ -39,7 +45,8 @@ struct VoiceBarModel: Equatable {
 
     /// The level meter shows while the microphone is open and nothing plays.
     var listens: Bool {
-        guard !micMuted else { return false }
+        guard !micMuted, !awaitingFinal else { return false }
+        if talkMode == .holdToTalk { return isHoldingToTalk }
         switch state {
         case .listening, .hearing: return true
         default: return false
@@ -50,6 +57,10 @@ struct VoiceBarModel: Equatable {
 /// The bar's words.
 enum VoiceBarText {
     static func status(_ model: VoiceBarModel) -> String {
+        if model.talkMode == .holdToTalk {
+            if model.awaitingFinal { return "Sending" }
+            if model.state == .listening { return "Ready" }
+        }
         if model.silenceHold != nil, case .hearing = model.state { return "Sending soon" }
         return status(model.state, micMuted: model.micMuted)
     }
@@ -78,13 +89,16 @@ enum VoiceBarText {
             return "Downloading the speech model: \(percent)% of \(size(VoiceModelStore.downloadEstimateBytes))"
         case .listening:
             if let note = model.note { return note }
+            if model.talkMode == .holdToTalk { return "Hold the mic to talk. Release to send." }
             return model.micMuted ? "Your microphone is off. Replies still play." : "Go ahead. Say “bye” when you’re done."
         case .hearing(let partial):
+            if model.isHoldingToTalk, partial.isEmpty { return "Release to send." }
             return partial.isEmpty ? "…" : partial
         case .sending(let text):
             return text
         case .waiting:
             if let note = model.note { return note }
+            if model.talkMode == .holdToTalk { return "\(model.botName) is working. Hold the mic to guide it." }
             return model.micMuted ? "\(model.botName) is working. Your microphone is off."
                 : "\(model.botName) is working. Talk to guide it, or say “stop the task”."
         case .speaking(let caption, _):

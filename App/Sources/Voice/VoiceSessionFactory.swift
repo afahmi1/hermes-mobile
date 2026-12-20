@@ -85,6 +85,7 @@ extension VoiceSessionDependencies {
         deps.voice = VoiceSettings.chosenVoice?.serviceName
         deps.tone = VoiceSettings.chosenTone?.rawValue
         deps.replyPace = VoiceSettings.replyPace
+        deps.talkMode = VoiceSettings.talkMode
         return deps
     }
 }

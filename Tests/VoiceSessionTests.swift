@@ -23,6 +23,7 @@ struct VoiceSessionTests {
         await naturalPauseRestartsHold()
         await sendNow()
         await touchStopsOnlySpeech()
+        await holdToTalk()
         await slowMainActorKeepsEveryCaption()
         print("VoiceSession: ok")
     }
@@ -313,6 +314,47 @@ struct VoiceSessionTests {
         precondition(rig.chat.runningTurnID == "turn_a" && rig.chat.stops == 0, "touch only stops speech")
         await rig.say("check the staging logs")
         precondition(rig.chat.steers == ["Check the staging logs."], "the microphone still hears a follow-up")
+        rig.session.end()
+        await rig.drain()
+    }
+
+    @MainActor static func holdToTalk() async {
+        let rig = Rig(talkMode: .holdToTalk)
+        await rig.start()
+        precondition(rig.audio.onSamples == nil)
+        await rig.say("check the logs")
+        precondition(rig.chat.sends.isEmpty && rig.recognizer.finishes == 0, "closed mic hears nothing")
+
+        rig.session.beginTalkHold()
+        rig.clock.advance(by: 249)
+        rig.session.releaseTalkHold()
+        await rig.drain()
+        precondition(rig.chat.sends.isEmpty && rig.audio.onSamples == nil, "empty short hold sends nothing")
+
+        rig.session.toggleTalkHold()  // The VoiceOver button's default action.
+        guard let oldSink = rig.audio.onSamples else { preconditionFailure("hold opens the mic") }
+        rig.speak("check the logs")
+        rig.quiet(4_000)
+        precondition(rig.chat.sends.isEmpty && rig.session.silenceHold == nil && rig.session.isHoldingToTalk,
+                     "no endpoint while held, even across a long silence")
+        rig.session.toggleTalkHold()
+        await rig.drain()
+        precondition(rig.audio.onSamples == nil && rig.chat.sends.map(\.text) == ["Check the logs."])
+        oldSink([0.5, 0.5])
+        precondition(rig.session.levelMeter.take() == nil, "a stale tap callback can't feed after release")
+
+        await rig.receive(segments.turnA)
+        rig.play("u_r1")
+        rig.speak("this sounds like the user")
+        precondition(rig.audio.playbackGain == 1 && rig.audio.drops == 0, "no talk-over gate in Hold to talk")
+        rig.session.beginTalkHold()
+        await rig.drain()
+        precondition(rig.audio.drops == 1 && rig.audio.onSamples != nil && rig.transport.calls("barge").count == 1)
+        rig.speak("this is cancelled")
+        rig.session.appEnteredBackground()
+        rig.session.releaseTalkHold()  // Late touch-up must not send a cancelled press.
+        await rig.drain()
+        precondition(rig.audio.onSamples == nil && rig.chat.steers.isEmpty && rig.chat.stops == 0)
         rig.session.end()
         await rig.drain()
     }

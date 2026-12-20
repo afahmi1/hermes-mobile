@@ -118,6 +118,14 @@ struct VoiceSessionDependencies {
     var voice: String? = nil
     var tone: String? = nil
     var replyPace: VoiceReplyPace = .default
+    var talkMode: VoiceTalkMode = .handsFree
+}
+
+enum VoiceTalkMode: String, CaseIterable, Identifiable, Sendable {
+    case handsFree, holdToTalk
+
+    var id: String { rawValue }
+    var label: String { self == .handsFree ? "Hands-free" : "Hold to talk" }
 }
 
 /// Sentences the bridge spoke for a turn, for captions, the echo guard and "say that again".

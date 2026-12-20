@@ -51,6 +51,19 @@ protocol VoiceAudio: AnyObject {
     var position: VoicePlaybackPosition? { get }
 }
 
+/// A tap can retain the previous callback for one more block. Closing this take before queuing `finish`
+/// orders all admitted samples before the final and keeps stale callbacks out of the next take.
+final class VoiceCaptureLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = true
+
+    func admit(_ work: () -> Void) {
+        lock.withLock { if isOpen { work() } }
+    }
+
+    func close() { lock.withLock { isOpen = false } }
+}
+
 /// A player that says when the utterance coming out of the speaker changes (a piece starts, or the queue runs dry:
 /// nil), at the moment it happens and in order, even if the session is slow to look. The session then needs no
 /// polling to show each piece's caption. The demo player does this; the device engine is still read on the tick.

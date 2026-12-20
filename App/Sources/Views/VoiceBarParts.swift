@@ -94,6 +94,7 @@ struct VoiceStatusMark: View {
     }
 
     private var color: Color {
+        if model.talkMode == .holdToTalk, !model.isHoldingToTalk, !model.state.isSpeaking { return HMDesign.text3 }
         switch model.state {
         case .listening, .hearing: return HMDesign.danger
         case .speaking: return HMDesign.accent
@@ -128,6 +129,31 @@ struct LiveVoiceMeter: View {
     var body: some View { VoiceMeter(level: session.inputLevel) }
 }
 
+/// The drawing is shared by the SwiftUI buttons and the UIKit hold target.
+struct VoiceControlGlyph: View {
+    let symbol: String
+    var selected = false
+    var prominent = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.body.weight(.medium))
+            .foregroundStyle(prominent && HMTheme.isThermocline ? HMDesign.bubbleText
+                             : prominent || selected ? HMDesign.ink : HMDesign.text2)
+            .frame(width: 36, height: 36)
+            .background {
+                if prominent && HMTheme.isThermocline {
+                    Circle().fill(HMDesign.accentFill)
+                        .shadow(color: HMDesign.accent.opacity(scheme == .dark ? HMGlow.coreOpacity : 0), radius: HMGlow.coreRadius)
+                } else if prominent || selected {
+                    Circle().fill(HMDesign.selectedFill)
+                }
+            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+}
+
 /// A 44 pt icon control on the bar.
 struct VoiceIconButton: View {
     let symbol: String
@@ -138,27 +164,11 @@ struct VoiceIconButton: View {
     var selected = false
     var prominent = false
     let action: () -> Void
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.body.weight(.medium))
-                .foregroundStyle(prominent && HMTheme.isThermocline ? HMDesign.bubbleText
-                                 : prominent || selected ? HMDesign.ink : HMDesign.text2)
-                .frame(width: 36, height: 36)
-                .background {
-                    if prominent && HMTheme.isThermocline {
-                        Circle().fill(HMDesign.accentFill)
-                            .shadow(color: HMDesign.accent.opacity(scheme == .dark ? HMGlow.coreOpacity : 0),
-                                    radius: HMGlow.coreRadius)
-                    }
-                    else if prominent { Circle().fill(HMDesign.selectedFill) }
-                    else if selected { Circle().fill(HMDesign.selectedFill) }
-                }
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .frame(minWidth: HMDesign.touch, minHeight: HMDesign.touch)
-                .contentShape(Rectangle())
+            VoiceControlGlyph(symbol: symbol, selected: selected, prominent: prominent)
+                .frame(minWidth: HMDesign.touch, minHeight: HMDesign.touch).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

@@ -78,7 +78,7 @@ extension VoiceSession {
             #if DEBUG
             NSLog("HMVoice frame pcm bytes=%d", data.count)
             #endif
-            guard !dropUntilFlushed, heldSince == nil else { return }
+            guard !dropUntilFlushed, heldSince == nil, !isHoldingToTalk else { return }
             deps.audio.enqueue(pcm: data)
         case .event(let json):
             handle(VoiceStreamEvent.decode(json))
@@ -102,6 +102,8 @@ extension VoiceSession {
         switch event {
         case .sentenceStart(let start):
             guard !dropUntilFlushed, heldSince == nil else { return }
+            // A reply may arrive after the press, before any speaker audio has started.
+            if isHoldingToTalk { return barge(whileHearing: false) }
             let sentence = VoiceSpokenSentence(utteranceID: start.utteranceID, turnID: start.turnID,
                                                kind: start.kind, text: start.spoken)
             sentences[start.utteranceID] = sentence
@@ -139,7 +141,7 @@ extension VoiceSession {
     }
 
     func tick() {
-        apply(gate.tick(nowMs: now))
+        if talkMode == .handsFree { apply(gate.tick(nowMs: now)) }
         checkEndpoint()
         updateLevel()
         guard heldSince == nil else { return }
@@ -189,7 +191,7 @@ extension VoiceSession {
     // MARK: barge-in and stopping speech
 
     func confirmTalkOver(_ text: String, position: VoicePlaybackPosition) {
-        guard isDucked, !dropUntilFlushed else { return }
+        guard talkMode == .handsFree, isDucked, !dropUntilFlushed else { return }
         let recent = memory.text(forUtteranceStartingAt: utteranceStartMs)
         let spoken = recent.isEmpty ? (sentences[position.utteranceID]?.text ?? "") : recent
         apply(gate.confirm(transcript: text, spoken: spoken, nowMs: now))
@@ -256,9 +258,12 @@ extension VoiceSession {
             deps.diagnostics?.count(.interruptions)
             stopSpeaking()
             heldSince = Date()
+            disconnectMicrophone()
+            isHoldingToTalk = false
             resetEndpoint()
             awaitingFinal = false
             submittedPartial = ""
+            partial = ""
             deps.recognizer.reset()
             state = .paused
         case .interruptionEnded(let shouldResume):
@@ -297,6 +302,7 @@ extension VoiceSession {
         }
         heldSince = nil
         deps.recognizer.start()
+        if talkMode == .handsFree, !micMuted { connectMicrophone() }
         state = .listening
         settleState()
     }

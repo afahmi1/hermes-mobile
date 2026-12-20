@@ -33,9 +33,14 @@ enum VoiceSettings {
     static let voiceKey = "hm.voice.voice"
     static let toneKey = "hm.voice.tone"
     static let replyPaceKey = "hm.voice.replyPace"
+    static let talkModeKey = "hm.voice.talkMode"
 
     static var replyPace: VoiceReplyPace {
         UserDefaults.standard.string(forKey: replyPaceKey).flatMap(VoiceReplyPace.init) ?? .default
+    }
+
+    static var talkMode: VoiceTalkMode {
+        UserDefaults.standard.string(forKey: talkModeKey).flatMap(VoiceTalkMode.init) ?? .handsFree
     }
 
     /// What the picker shows: his choice, or the service's shipped default.
