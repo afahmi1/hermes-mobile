@@ -20,6 +20,7 @@ struct VoiceSessionTests {
         await serviceGoesAway()
         await feedback()
         await endpointAndReconnect()
+        await naturalPauseRestartsHold()
         await slowMainActorKeepsEveryCaption()
         print("VoiceSession: ok")
     }
@@ -36,7 +37,7 @@ struct VoiceSessionTests {
     }
 
     @MainActor static func fullExchange() async {
-        let rig = Rig()
+        let rig = Rig(pace: .quick)
         await rig.start()
         precondition(rig.recognizer.prepared && rig.progress.contains(0.5), "preparing shows download progress: \(rig.progress)")
         precondition(rig.session.state == .listening && rig.session.voiceSessionID == "vs_test")
@@ -86,7 +87,7 @@ struct VoiceSessionTests {
         precondition(rig.audio.begun.last == "u_r3" && rig.audio.queuedBytes == 480, "audio after flushed plays")
         rig.recognizer.emit(.partial("use the staging database instead"))
         rig.recognizer.willHear("use the staging database instead")
-        rig.quiet(1_536)
+        rig.quiet(2_200)
         await rig.drain()
         precondition(rig.chat.steers == ["Use the staging database instead."], "the barge's words steer the turn")
         precondition(rig.transport.calls("barge").count == 1, "still one barge")
@@ -100,7 +101,7 @@ struct VoiceSessionTests {
                      "stop with nothing playing changes nothing")
         let rig = await speakingRig()
         rig.speak("stop", frames: 1)   // short: ducked, not confirmed until the explicit stop phrase
-        rig.quiet(1_536)
+        rig.quiet(2_200)
         await rig.drain()
         precondition(rig.audio.drops == 1 && rig.transport.calls("barge").count == 1, "the reply stops")
         precondition(rig.chat.sends.count == 1 && rig.chat.steers.isEmpty && rig.chat.stops == 0, "no turn, no steer, no stop")
@@ -133,7 +134,7 @@ struct VoiceSessionTests {
     @MainActor static func echoIsDropped() async {
         let rig = await speakingRig()
         rig.speak("it's in the scroll handler café test", frames: 1)  // the phone hearing itself
-        rig.quiet(1_536)
+        rig.quiet(2_200)
         await rig.drain()
         precondition(rig.chat.sends.count == 1 && rig.chat.steers.isEmpty, "echo never becomes a turn or a steer")
         precondition(rig.transport.calls("barge").isEmpty && rig.audio.playbackGain == 1, "and the reply plays on")
@@ -224,7 +225,7 @@ struct VoiceSessionTests {
     }
 
     @MainActor static func endpointAndReconnect() async {
-        let rig = Rig()
+        let rig = Rig(pace: .quick)
         await rig.start()
         rig.speak("check the logs and")
         rig.quiet(1_280)
@@ -250,6 +251,25 @@ struct VoiceSessionTests {
         rig.clock.advance(by: 1)
         await rig.drain()
         precondition(rig.transport.streamCount == 2 && rig.session.state.isActive, "a new reader replaces the old one")
+    }
+
+    @MainActor static func naturalPauseRestartsHold() async {
+        let rig = Rig()
+        await rig.start()
+        rig.speak("check the logs")
+        rig.quiet(900)
+        precondition(rig.recognizer.finishes == 0 && rig.chat.sends.isEmpty)
+        rig.recognizer.emit(.speechStarted)
+        rig.recognizer.emit(.partial("check the logs for today"))
+        rig.recognizer.willHear("check the logs for today")
+        rig.quiet(1_099)
+        await rig.drain()
+        precondition(rig.recognizer.finishes == 0 && rig.chat.sends.isEmpty, "speech restarts the full hold")
+        rig.quiet(1)
+        await rig.drain()
+        precondition(rig.recognizer.finishes == 1 && rig.chat.sends.map(\.text) == ["Check the logs for today."])
+        rig.session.end()
+        await rig.drain()
     }
 
     /// Playback is paced by the PCM it is given (24 kHz s16le: the ack is 300 ms, the reply 640 ms). Each piece's caption

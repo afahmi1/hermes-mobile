@@ -1,12 +1,34 @@
 import Foundation
 
-/// End-of-turn timing for voice mode, ported from the Hermes desktop app
-/// (apps/desktop/src/lib/voice-endpointing.ts). A turn that reads as finished ends after 600 ms of
-/// silence; one that trails off ("and", "um", "the") or has no words yet waits 1400 ms. No turn runs
-/// past 30 seconds of speech.
+enum VoiceReplyPace: String, CaseIterable, Identifiable, Sendable {
+    case quick, natural, patient
+
+    static let `default`: Self = .natural
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+
+    var detail: String {
+        switch self {
+        case .quick: "Replies after a short pause."
+        case .natural: "Gives you room for a natural pause."
+        case .patient: "Waits longer while you gather your thoughts."
+        }
+    }
+
+    func holdMs(for shape: VoiceEndpointing.Shape) -> Int {
+        switch (self, shape) {
+        case (.quick, .complete): 600
+        case (.quick, .incomplete): 1_400
+        case (.natural, .complete): 1_100
+        case (.natural, .incomplete): 2_200
+        case (.patient, .complete): 1_800
+        case (.patient, .incomplete): 3_500
+        }
+    }
+}
+
+/// End-of-turn timing, based on the Hermes desktop app's distinction between finished and trailing thoughts.
 enum VoiceEndpointing {
-    static let completeHoldMs = 600
-    static let incompleteHoldMs = 1_400
     static let maxUtteranceMs = 30_000
 
     enum Shape: Equatable { case complete, incomplete }
@@ -53,13 +75,10 @@ enum VoiceEndpointing {
     }
 
     /// Silence (ms) that ends the turn, given the latest live transcript. A fixed hold wins.
-    static func holdMs(for transcript: String, fixedMs: Int? = nil,
+    static func holdMs(for transcript: String, pace: VoiceReplyPace = .default, fixedMs: Int? = nil,
                        isStopPhrase: (String) -> Bool = VoiceIntent.isStopCommand) -> Int {
         if let fixedMs { return fixedMs }
-        switch shape(transcript, isStopPhrase: isStopPhrase) {
-        case .complete: return completeHoldMs
-        case .incomplete: return max(completeHoldMs, incompleteHoldMs)
-        }
+        return pace.holdMs(for: shape(transcript, isStopPhrase: isStopPhrase))
     }
 
     private static func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
@@ -70,6 +89,7 @@ enum VoiceEndpointing {
 /// Decides when one spoken utterance is over: the hold from `VoiceEndpointing` after the last voiced
 /// moment, or the 30 second cap from the first. Times are milliseconds on the session clock.
 struct VoiceEndpointTracker: Equatable {
+    var pace: VoiceReplyPace = .default
     private(set) var speechStartedMs: Int?
     private(set) var lastVoiceMs: Int?
     var fixedHoldMs: Int?
@@ -85,7 +105,7 @@ struct VoiceEndpointTracker: Equatable {
     func hasEnded(at nowMs: Int, transcript: String) -> Bool {
         guard let start = speechStartedMs, let last = lastVoiceMs else { return false }
         if nowMs - start >= VoiceEndpointing.maxUtteranceMs { return true }
-        return nowMs - last >= VoiceEndpointing.holdMs(for: transcript, fixedMs: fixedHoldMs)
+        return nowMs - last >= VoiceEndpointing.holdMs(for: transcript, pace: pace, fixedMs: fixedHoldMs)
     }
 
     mutating func reset() {

@@ -22,16 +22,27 @@ struct VoiceLogicTests {
                      "What I want is to", "my favourite colour is", "Stop."] {
             precondition(VoiceEndpointing.shape(text, isStopPhrase: isStop) == .incomplete, "trailing off: \(text)")
         }
-        precondition(VoiceEndpointing.holdMs(for: "What time is it in Tokyo?") == 600)
-        precondition(VoiceEndpointing.holdMs(for: "What time is it in Tokyo and") == 1_400)
-        precondition(VoiceEndpointing.holdMs(for: "") == 1_400)
+        precondition(VoiceReplyPace.default == .natural)
+        precondition(VoiceEndpointing.holdMs(for: "What time is it in Tokyo?") == 1_100)
+        precondition(VoiceEndpointing.holdMs(for: "What time is it in Tokyo and") == 2_200)
+        for (pace, complete, trailing) in [(VoiceReplyPace.quick, 600, 1_400), (.natural, 1_100, 2_200), (.patient, 1_800, 3_500)] {
+            precondition(VoiceEndpointing.holdMs(for: "", pace: pace) == trailing)
+            for (text, hold) in [("What time is it in Tokyo?", complete), ("What time is it in Tokyo and", trailing)] {
+                var timed = VoiceEndpointTracker(pace: pace)
+                timed.voice(at: 0)
+                precondition(!timed.hasEnded(at: hold - 1, transcript: text))
+                timed.voice(at: hold - 1)
+                precondition(!timed.hasEnded(at: 2 * hold - 2, transcript: text))
+                precondition(timed.hasEnded(at: 2 * hold - 1, transcript: text))
+            }
+        }
         precondition(VoiceEndpointing.holdMs(for: "What time is it in Tokyo?", fixedMs: 3_000) == 3_000)
         precondition(VoiceEndpointing.holdMs(for: "and", fixedMs: 3_000) == 3_000)
-        precondition(VoiceEndpointing.holdMs(for: "Stop.") == 1_400, "the default stop matcher holds a bare stop")
+        precondition(VoiceEndpointing.holdMs(for: "Stop.", pace: .quick) == 1_400, "the default stop matcher holds a bare stop")
 
         // The tracker: nothing ends before voice; 600 ms after a finished sentence, 1400 ms after a trailing
         // one, and 30 s from the first voice whatever the words.
-        var tracker = VoiceEndpointTracker()
+        var tracker = VoiceEndpointTracker(pace: .quick)
         precondition(!tracker.hasEnded(at: 99_000, transcript: "Done."), "no voice, no end")
         tracker.voice(at: 1_000)
         tracker.voice(at: 2_000)
@@ -39,7 +50,7 @@ struct VoiceLogicTests {
         precondition(tracker.hasEnded(at: 2_600, transcript: "Can you open the logs"))
         precondition(!tracker.hasEnded(at: 3_399, transcript: "Check the logs and"))
         precondition(tracker.hasEnded(at: 3_400, transcript: "Check the logs and"))
-        var long = VoiceEndpointTracker()
+        var long = VoiceEndpointTracker(pace: .patient)
         for ms in stride(from: 0, through: 29_900, by: 100) { long.voice(at: ms) }
         precondition(!long.hasEnded(at: 29_999, transcript: "and so on and"))
         precondition(long.hasEnded(at: 30_000, transcript: "and so on and"), "30 s cap")

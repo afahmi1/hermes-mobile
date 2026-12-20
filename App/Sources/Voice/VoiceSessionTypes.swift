@@ -117,6 +117,7 @@ struct VoiceSessionDependencies {
     /// service's own default.
     var voice: String? = nil
     var tone: String? = nil
+    var replyPace: VoiceReplyPace = .default
 }
 
 /// Sentences the bridge spoke for a turn, for captions, the echo guard and "say that again".

@@ -84,6 +84,7 @@ extension VoiceSessionDependencies {
             requestMicrophone: { await VoiceAudioEngine.requestMicrophone() })
         deps.voice = VoiceSettings.chosenVoice?.serviceName
         deps.tone = VoiceSettings.chosenTone?.rawValue
+        deps.replyPace = VoiceSettings.replyPace
         return deps
     }
 }

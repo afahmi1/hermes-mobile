@@ -132,11 +132,15 @@ final class Rig {
     var progress: [Double] = []
     var appActive = true
     var micAllowed = true
+    let pace: VoiceReplyPace
+
+    init(pace: VoiceReplyPace = .default) { self.pace = pace }
+
     lazy var session = VoiceSession(chat: chat, dependencies: VoiceSessionDependencies(
         transport: transport, audio: audio, recognizer: recognizer, clock: clock,
         textPass: { VoiceTextPass.apply($0, personalWords: ["Zayd"]) },
         appIsActive: { [unowned self] in self.appActive },
-        requestMicrophone: { [unowned self] in self.micAllowed }))
+        requestMicrophone: { [unowned self] in self.micAllowed }, replyPace: pace))
 
     func start() async {
         session.onTransition = { [unowned self] state in
@@ -179,7 +183,7 @@ final class Rig {
 
     func say(_ text: String) async {
         speak(text)
-        quiet(1_536)
+        quiet(VoiceEndpointing.holdMs(for: text, pace: pace))
         await drain()
     }
 

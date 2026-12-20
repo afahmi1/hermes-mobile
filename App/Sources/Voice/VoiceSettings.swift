@@ -32,6 +32,11 @@ enum VoiceSettings {
 
     static let voiceKey = "hm.voice.voice"
     static let toneKey = "hm.voice.tone"
+    static let replyPaceKey = "hm.voice.replyPace"
+
+    static var replyPace: VoiceReplyPace {
+        UserDefaults.standard.string(forKey: replyPaceKey).flatMap(VoiceReplyPace.init) ?? .default
+    }
 
     /// What the picker shows: his choice, or the service's shipped default.
     static var voice: Voice { chosenVoice ?? .female }

@@ -35,7 +35,7 @@ final class VoiceSession {
     @ObservationIgnored let chat: VoiceChat
     @ObservationIgnored let deps: VoiceSessionDependencies
     @ObservationIgnored var gate = VoiceBargeGate()
-    @ObservationIgnored var tracker = VoiceEndpointTracker()
+    @ObservationIgnored var tracker: VoiceEndpointTracker
     @ObservationIgnored var memory = VoiceSpokenMemory()
     @ObservationIgnored var parser = VoiceFrameParser()
     @ObservationIgnored var partial = ""
@@ -62,6 +62,7 @@ final class VoiceSession {
     init(chat: VoiceChat, dependencies: VoiceSessionDependencies) {
         self.chat = chat
         self.deps = dependencies
+        self.tracker = VoiceEndpointTracker(pace: dependencies.replyPace)
     }
 
     var now: Int { deps.clock.nowMs }
