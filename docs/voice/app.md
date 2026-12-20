@@ -62,7 +62,8 @@ and `enqueue(…spoken:)` pass them on; `BridgeCapabilities.voice` reads `voice_
 - The voice bar takes the input row's place only: questions, the outbox and other trays above it stay, and the
   transcript stays scrollable and keeps updating. Two rows of fixed height so the transcript never jumps while he
   talks: the words (his partial words, the caption being spoken, or one line about the state) and the controls
-  (status with the live level meter, mic switch, "type instead", End). "Say that again" and "Sounded wrong" sit
+  (status with the live level meter, mic switch, "type instead", End). At standard text sizes the caption has up to
+  three lines without increasing the bar height. "Say that again" and "Sounded wrong" sit
   beside the words while a reply plays and until his next words go out. The keyboard goes down at start; the
   keyboard control ends voice mode and brings the message box back with the keyboard up.
 - Failures end voice mode and leave one line above the message box: Settings for the microphone, Try again for the
@@ -89,6 +90,10 @@ line is said 1.5 s into the reply) and `-HMDemoVoiceFirstRun 1` (models count as
 shows). All of these exist only in Debug builds and the host tests (`-D HM_VOICE_DEMO`); a Release build carries none.
 The old voice-recorder screenshot hook, which also used `-HMDemoVoice`, is now `-HMDemoRecorder 1`.
 `Tests/VoiceDemoTests.swift` runs this path on the host.
+
+Sample Mode's server starts over on each app launch and reuses row IDs. The app uses that server for its sample
+transcript instead of reading or writing a disk snapshot that could mix rows from different launches. Real gateway
+transcripts keep the disk cache.
 
 ## What came from Zone
 
@@ -147,3 +152,18 @@ Xcode's first-launch step was pending (CoreSimulator out of date), so no simulat
 generic-simulator builds, `Tests/run-swift.sh` (all suites), VoiceMode, VoiceSteer and VoiceDemo 21 times each,
 `xcodebuild build-for-testing` of the UI tests, and the 60 snapshots. Written, not run: `Tests/UI/Tests/
 HMUIVoiceTests.swift` (five tests). Not rendered: accessibility-size snapshots.
+
+## Simulator follow-up (2026-12-19)
+
+- Xcode 27.3, Prometheus QA, iOS 27.2. Two consecutive `Tests/UI/run-ui.sh <udid>` runs each reported
+  33 tests: 28 passed, 5 scroll-gate scenarios skipped as usual, 0 failed. The keyboard-resize scroll test
+  passed both times, before the voice tests. No changes to those tests or to scroll code.
+- Each of the five voice UI tests passed five consecutive isolated runs (`-only-testing`). Status assertions
+  match the label and value in one accessibility snapshot when the interrupted caption gives way to a brief
+  partial. The service-down case sends once before relaunch and once after the failure, so it also catches
+  a stale sample transcript. The old build crashed on the second send with duplicate row ID `9000`.
+- Debug and Release generic-simulator builds and `Tests/run-swift.sh <udid>` each exited 0. The Swift run included
+  both simulator suites. `strings` found no `HMDemoVoice` flags in the Release executable.
+- Re-rendered all 60 Catalyst snapshots at 375 and 440 pt in both appearances. Dimensions matched the previous
+  renders for every state; the long 375 pt caption fits across three lines. No accessibility-size snapshots
+  or on-device audio behavior were verified in this run.
