@@ -81,14 +81,22 @@ final class HMUIVoiceTests: XCTestCase {
         let headset = app.switches["settings.voiceHeadsetMicrophone"]
         let preview = app.buttons["settings.voiceTestVoice"]
         let result = app.staticTexts["settings.voiceTestResult"]
-        func show(_ control: XCUIElement) {
-            for _ in 0..<8 {
-                if control.exists, control.isHittable { return }
-                app.swipeUp()
+        func show(_ control: XCUIElement, above: Bool = false) {
+            let body = app.frame.insetBy(dx: 0, dy: 145)
+            // An element under the translucent nav bar can still report hittable. Put its center inside
+            // the scroll viewport, especially when moving back up from the preview result to the switches.
+            for _ in 0..<14 {
+                let y = control.exists ? control.frame.midY : nil
+                if let y, body.minY...body.maxY ~= y, control.isHittable { return }
+                let towardTop = y.map { $0 < body.minY } ?? above
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: towardTop ? 0.43 : 0.66))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: towardTop ? 0.66 : 0.43))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.05)
             }
-            XCTAssertTrue(control.isHittable, "voice settings control is reachable")
+            XCTFail("voice settings control is not fully in the viewport: \(control)")
         }
-        func flip(_ toggle: XCUIElement) {
+        func flip(_ toggle: XCUIElement, above: Bool = false) {
+            show(toggle, above: above)
             // SwiftUI exposes the whole row as the switch. The trailing control handles the actual tap.
             toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         }
@@ -118,10 +126,10 @@ final class HMUIVoiceTests: XCTestCase {
             add(screenshot)
         }
         checkPreview(echo: true)
-        flip(echo)
+        flip(echo, above: true)
         XCTAssertEqual(value(echo), "0")
         checkPreview(echo: false)
-        flip(echo)
+        flip(echo, above: true)
         XCTAssertEqual(value(echo), "1")
     }
 
