@@ -3014,7 +3014,8 @@ private struct TranscriptImages: View {
                         .overlay { uploadVeil }
                 }
                 ForEach(files, id: \.digest) { ref in
-                    if ref.kind == "video" || ref.kind == "audio", let session, let request = try? API.shared.mediaRequest(profile: profile, session: session, digest: ref.digest) {
+                    if ref.kind == "video" || ref.kind == "audio", MediaFormats.playsInline(ref.name), let session,
+                       let request = try? API.shared.mediaRequest(profile: profile, session: session, digest: ref.digest) {
                         InlinePlayer(request: request, name: ref.name, video: ref.kind == "video") {
                             try await TranscriptFile.download(ref, profile: profile, session: session)
                         }

@@ -165,4 +165,15 @@ enum MediaFormats {
         if at(4, "moov") || at(4, "wide") || at(4, "mdat") { return .quickTimeMovie }
         return nil
     }
+
+    /// Reply files the inline player can't open, by extension: they get the file card (download, then Quick Look,
+    /// share or save) instead of a player that only fails. Measured on the iOS 27.2 simulator: WebM and Matroska are
+    /// "Cannot Open"; an .ogg's codec decides (Vorbis fails, Opus plays), so .ogg goes to the card. The bridge's
+    /// Tests/test_file_media.py keeps its own list equal to this one.
+    static let quickLookOnly: Set<String> = ["webm", "mkv", "ogg"]
+
+    /// Whether a reply's audio or video file gets the inline player.
+    static func playsInline(_ name: String) -> Bool {
+        !quickLookOnly.contains((name as NSString).pathExtension.lowercased())
+    }
 }

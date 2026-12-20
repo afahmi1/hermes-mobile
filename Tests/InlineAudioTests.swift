@@ -12,7 +12,18 @@ struct InlineAudioTests {
         clipStartedDuringVoice()
         coordinatorPausesAndPerforms()
         words()
+        quickLookOnly()
         print("InlineAudio: ok")
+    }
+
+    /// Containers AVPlayer can't open go to the file card; everything else a reply hands over plays inline.
+    static func quickLookOnly() {
+        for name in ["clip.webm", "clip.MKV", "voice.ogg", "a.b.webm"] {
+            precondition(!MediaFormats.playsInline(name), "\(name) gets the file card")
+        }
+        for name in ["Motion.mp4", "A-7-steps.m4a", "note.opus", "clip.mov", "song.MP3", "take.wav", "old.avi", "noext"] {
+            precondition(MediaFormats.playsInline(name), "\(name) plays inline")
+        }
     }
 
     /// The row's clock, the same time for VoiceOver, and the failure line built from the system's error.
