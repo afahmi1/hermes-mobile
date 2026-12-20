@@ -11,6 +11,7 @@ import threading
 import time
 from collections import deque
 from contextlib import closing
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -121,6 +122,201 @@ class Health:
 
 
 HEALTH = Health()
+
+
+@dataclass(frozen=True)
+class Write:
+    text: str = ""
+    kind: str = "reply"
+    flush: bool = False
+    done: bool = False
+
+
+ACK_DELAY = 0.7
+PROGRESS_AGE = 4.0
+PROGRESS_INTERVAL = 10.0
+WORD_CAP = 60
+CHAT_POINTER = "The rest is in the chat."
+TERMINAL = frozenset({"run.completed", "run.failed", "run.cancelled"})
+SPOKEN_EVENTS = TERMINAL | {"message.delta", "tool.started", "tool.completed", "approval.request", "clarify.request"}
+_CODE_TOOL = re.compile(r"^(terminal|execute_code|process|patch|write_file|read_file|search_files|code|shell|run)")
+_WEB_TOOL = re.compile(r"search|fetch|extract|weather|news|http")
+_SEARCH_TOOL = re.compile(r"^(web_search|search_web|google_search|browser_search|search)")
+_READ_TOOL = re.compile(r"^(web_extract|read_file|search_files|fetch|extract|browser)")
+_TOKENS = re.compile(r"\s+|\S+")
+_WORD = re.compile(r"[^\W_]", re.UNICODE)
+_ABBREVIATIONS = frozenset({"dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "vs.", "e.g.", "i.e."})
+_FENCE = re.compile(r"^(`{3,}|~{3,})")
+_ACK = {"web": "Checking that now.", "code": "Working on it.", "default": "One moment."}
+_PROGRESS = {
+    "code": ("Still on it, working through the details now.", "Still working, putting it all together."),
+    "default": ("Still working on it.", "Still on it, this one takes a little while."),
+    "read": ("Still researching, reading through the details now.", "Still reading, pulling out what matters."),
+    "search": ("Still researching, looking through sources now.", "Still researching, comparing what I found."),
+}
+
+
+def _ack_kind(name):
+    if name.startswith(("web", "browser")):
+        return "web"
+    if _CODE_TOOL.search(name):
+        return "code"
+    return "web" if _WEB_TOOL.search(name) else "default"
+
+
+def _progress_kind(name):
+    if _READ_TOOL.search(name) and not name.startswith("browser_search"):
+        return "read"
+    if _SEARCH_TOOL.search(name):
+        return "search"
+    return "code" if _CODE_TOOL.search(name) else "default"
+
+
+def _sentence_end(token):
+    end = token.rstrip("\"'”’)]}*_~`")
+    return end.lower() not in _ABBREVIATIONS and end.endswith((".", "!", "?", "…", "。", "！", "？", "؟"))
+
+
+def _prompt(name, fields):
+    if name == "approval.request":
+        lead, detail = "Hermes wants approval to", fields.get("description") or fields.get("command") or "continue"
+    else:
+        lead, detail = "Hermes asks", fields.get("question") or "for clarification"
+    detail = " ".join(str(detail).split())[:146].rstrip(" .?!;。！？")
+    detail = re.sub(r"[.!?。！？]+(?=\s)", ",", detail)
+    return f"{lead} {detail}; you can answer on screen."
+
+
+class SpeechPolicy:
+    """Turn events and a clock in, ordered speech writes out. No I/O or threads."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.started = clock()
+        self.tools = {}  # name -> start times, including parallel calls of the same tool
+        self.last_progress_at = float("-inf")
+        self.last_progress = None
+        self.acknowledged = self.has_reply = self.finished = self.capped = False
+        self.dirty = self.in_think = False
+        self.words = 0
+        self.word_tail = self.tag_tail = self.fence = ""
+        self.line_start = True
+
+    def tick(self, now=None):
+        now = self.clock() if now is None else now
+        if self.finished or self.has_reply:
+            return []
+        writes = []
+        tool = min(self.tools, key=lambda name: self.tools[name][0]) if self.tools else ""
+        if not self.acknowledged and (tool or now >= self.started + ACK_DELAY):
+            writes.append(Write(_ACK[_ack_kind(tool)], "ack", flush=True))
+            self.acknowledged = True
+        if (tool and now >= self.tools[tool][0] + PROGRESS_AGE
+                and now >= self.last_progress_at + PROGRESS_INTERVAL):
+            first, second = _PROGRESS[_progress_kind(tool)]
+            self.last_progress = second if self.last_progress == first else first
+            self.last_progress_at = now
+            writes.append(Write(self.last_progress, "progress", flush=True))
+        return writes
+
+    def _visible(self, delta):
+        """Don't leak inline thinking, including a tag split across provider deltas."""
+        todo, self.tag_tail = self.tag_tail + delta, ""
+        visible = []
+        while todo:
+            tag = "</think>" if self.in_think else "<think>"
+            before, found, after = todo.partition(tag)
+            if found:
+                if not self.in_think:
+                    visible.append(before)
+                self.in_think = not self.in_think
+                todo = after
+                continue
+            for size in range(min(len(todo), len(tag) - 1), 0, -1):
+                if todo.endswith(tag[:size]):
+                    self.tag_tail, todo = todo[-size:], todo[:-size]
+                    break
+            if not self.in_think:
+                visible.append(todo)
+            break
+        return "".join(visible)
+
+    def _reply(self, delta="", *, boundary=False, final=False):
+        if self.capped:
+            return []
+        text, self.word_tail = self.word_tail + delta, ""
+        pieces, writes = [], []
+        for token in _TOKENS.finditer(text):
+            word = token[0]
+            if word.isspace():
+                self.line_start |= "\n" in word
+                if not self.fence:
+                    pieces.append(word)
+            elif token.end() == len(text) and not boundary:
+                self.word_tail = word
+                break  # may be in the middle of a word or an abbreviation
+            else:
+                fence = _FENCE.match(word) if self.line_start else None
+                closes = False
+                if self.fence:
+                    if fence and word.startswith(self.fence) and not word.strip(self.fence[0]):
+                        self.fence = ""
+                elif fence:
+                    self.fence = fence[0]
+                    # Use the service's normalizer line here so an approval or flush in the
+                    # middle of a block cannot end up inside the upstream's Markdown fence.
+                    pieces.append("It's on screen. ")
+                    self.words += 3
+                    closes = True
+                else:
+                    pieces.append(word)
+                    self.words += bool(_WORD.search(word))
+                    closes = _sentence_end(word)
+                self.line_start = False
+                if self.words >= WORD_CAP and closes:
+                    self.capped = True
+            if self.capped:
+                break
+        if final and self.words >= WORD_CAP:
+            self.capped = True
+        if pieces:
+            writes.append(Write("".join(pieces)))
+            self.dirty = True
+        if (boundary or self.capped) and self.dirty:
+            writes.append(Write(flush=True))
+            self.dirty = False
+        if self.capped:
+            writes.append(Write(CHAT_POINTER, flush=True))
+        return writes
+
+    def handle(self, name, fields, now=None):
+        if self.finished:
+            return []
+        now = self.clock() if now is None else now
+        if name == "message.delta":
+            delta = self._visible(fields.get("delta") or "")
+            self.has_reply |= bool(delta.strip())
+            return self._reply(delta)
+        if name == "tool.started":
+            tool = str(fields.get("tool_name") or "tool").lower()
+            self.tools.setdefault(tool, deque()).append(now)
+            return self._reply(boundary=True) + self.tick(now)
+        if name == "tool.completed":
+            tool = str(fields.get("tool_name") or "tool").lower()
+            if tool in self.tools:
+                self.tools[tool].popleft()
+                if not self.tools[tool]:
+                    del self.tools[tool]
+            return []
+        if name in ("approval.request", "clarify.request"):
+            writes = self._reply(boundary=True)
+            if not self.capped:
+                writes.append(Write(_prompt(name, fields), "prompt", flush=True))
+            return writes
+        if name in TERMINAL:
+            self.finished = True
+            return self._reply(boundary=True, final=True) + [Write(done=True)]
+        return []
 
 
 class VoiceError(Exception):
