@@ -146,7 +146,8 @@ final class VoiceSession {
         tickTimer = nil
         deps.recognizer.stop()
         deps.audio.onSamples = nil
-        if deps.audio.isRunning { deps.audio.stop() }
+        // `start` can activate the audio session before throwing; an interruption can also leave it held.
+        if voiceSessionID != nil { deps.audio.stop() }
         setMuted(false, reason: "session ended")
         micMuted = false
         inputLevel = 0

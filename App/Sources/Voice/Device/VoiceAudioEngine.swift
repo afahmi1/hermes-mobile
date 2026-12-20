@@ -39,6 +39,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private var tapInstalled = false
     private var observers: [NSObjectProtocol] = []
     private var stallWatch: Task<Void, Never>?
+    private var configurationRetry: Task<Void, Never>?
     /// Pieces scheduled on the player and not played back yet, in order. `epoch` changes whenever the player's queue
     /// is thrown away, so a callback from a dropped buffer is ignored.
     private var pieces: [VoicePlaybackPosition] = []
@@ -59,8 +60,8 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
             engine.attach(player)
             // Voice processing links input and output: the canceller's reference is what this engine plays.
             try engine.inputNode.setVoiceProcessingEnabled(true)
-            engine.connect(player, to: engine.mainMixerNode, format: Self.playbackFormat)
         }
+        connectPlayback()
         try installTap()
         engine.prepare()
         try engine.start()
@@ -78,6 +79,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
 
     func stop() {
         stallWatch?.cancel()
+        configurationRetry?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
         player.stop()
@@ -98,10 +100,10 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     func enqueue(pcm: Data) {
         let samples = decoder.decode(pcm)
         #if DEBUG
-        NSLog("HMVoice PCM decoded bytes=%d samples=%d isRunning=%@ engine=%@", pcm.count, samples.count,
-              String(isRunning), String(engine.isRunning))
+        NSLog("HMVoice PCM decoded bytes=%d samples=%d isRunning=%@ engine=%@ playing=%@ renderFrame=%@", pcm.count,
+              samples.count, String(isRunning), String(engine.isRunning), String(player.isPlaying), String(describing: nowFrame))
         #endif
-        guard isRunning, !samples.isEmpty,
+        guard isRunning, engine.isRunning, !samples.isEmpty,
               let buffer = AVAudioPCMBuffer(pcmFormat: Self.playbackFormat, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = buffer.floatChannelData else { return }
         buffer.frameLength = AVAudioFrameCount(samples.count)
@@ -169,6 +171,17 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
 
     // MARK: session and tap
 
+    private func connectPlayback() {
+        let mixer = engine.mainMixerNode
+        let output = engine.outputNode
+        // A hardware format change stops the engine but can leave its connections on the old format.
+        // Rebuild the playback edges after voice processing is configured and on each restart.
+        engine.disconnectNodeOutput(player)
+        engine.disconnectNodeOutput(mixer)
+        engine.connect(mixer, to: output, format: nil)
+        engine.connect(player, to: mixer, format: Self.playbackFormat)
+    }
+
     private static func configureSession(_ route: VoiceAudioRoute) throws {
         let session = AVAudioSession.sharedInstance()
         // .voiceChat turns on the system's echo cancellation and gain control for this session; HFP lets a
@@ -213,6 +226,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         switch type {
         case .began:
             stallWatch?.cancel()
+            configurationRetry?.cancel()
             isRunning = false
             ledger.clear()
             forgetPieces()
@@ -230,18 +244,23 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         NSLog("HMVoice configuration change attempt=%d isRunning=%@ engine=%@ output=%@", attempt, String(isRunning),
               String(engine.isRunning), AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: ","))
         #endif
-        guard isRunning || attempt > 0, !engine.isRunning else { return }
+        guard isRunning, !engine.isRunning else { return }
+        configurationRetry?.cancel()
         ledger.clear()
         forgetPieces()
         do {
+            connectPlayback()
             try installTap()
             try engine.start()
             player.play()
             isRunning = true
+            #if DEBUG
+            NSLog("HMVoice engine restarted isRunning=%@ engine=%@ playing=%@", String(isRunning), String(engine.isRunning), String(player.isPlaying))
+            #endif
             onEvent?(.routeChanged)
         } catch VoiceAudioError.inputNotReady where attempt < 5 {
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(120))
+            configurationRetry = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
                 self?.handleConfigurationChange(attempt: attempt + 1)
             }
         } catch {
