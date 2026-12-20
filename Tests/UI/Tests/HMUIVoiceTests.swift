@@ -1,0 +1,126 @@
+import XCTest
+
+/// Voice mode inside the chat (docs/voice/app.md, "Screens"), in demo mode: `-HMDemoVoice 1` lists voice_v1 on the
+/// demo bridge and gives the session a scripted recognizer and silent canned audio; `-HMDemoVoiceSlow 4` plays the
+/// audio four times slower so a caption stays up long enough to read. The bar's status element carries the state as
+/// its label and the words (his, or the caption being spoken) as its value.
+final class HMUIVoiceTests: XCTestCase {
+    let bundle = "com.example.hermesmobile"
+    override func setUp() { continueAfterFailure = false }
+
+    private func launch(voice: Bool, _ extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-HMDemo", "1", "-HMNoWhatsNew", "1", "-appTheme", "thermocline",
+                               "-HMOpenChat", "default/demo-thermocline"]
+            + (voice ? ["-HMDemoVoice", "1", "-HMDemoVoiceSlow", "4"] : []) + extra
+        app.launch()
+        return app
+    }
+
+    private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func text(_ app: XCUIApplication, beginning prefix: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+    }
+
+    private func value(_ element: XCUIElement) -> String { (element.value as? String) ?? "" }
+
+    private func waitUntil(_ description: String, timeout: TimeInterval = 15, _ condition: @escaping () -> Bool) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, description)
+    }
+
+    /// Sample mode asks once before anything goes to an AI provider; answers it whenever it shows, until `done`.
+    private func allowing(_ app: XCUIApplication, _ description: String, timeout: TimeInterval = 25, until done: () -> Bool) {
+        let allow = app.buttons["Allow"]
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline, !done() {
+            if allow.exists, allow.isHittable { allow.tap() }
+            usleep(150_000)
+        }
+        XCTAssertTrue(done(), description)
+    }
+
+    /// Opens the chat and starts voice mode; returns the bar's status element.
+    private func startVoice(_ app: XCUIApplication) -> XCUIElement {
+        let control = element(app, "voice-mode")
+        XCTAssertTrue(control.waitForExistence(timeout: 20), "the voice control is in the send slot")
+        control.tap()
+        let status = element(app, "voice-status")
+        XCTAssertTrue(status.waitForExistence(timeout: 10), "the voice bar takes the composer's place")
+        return status
+    }
+
+    func testVoiceControlOnlyWithVoiceCapability() {
+        let plain = launch(voice: false)
+        XCTAssertTrue(plain.buttons["Send message"].waitForExistence(timeout: 20))
+        XCTAssertFalse(element(plain, "voice-mode").exists, "no voice_v1: no voice control")
+        plain.terminate()
+        let app = launch(voice: true)
+        XCTAssertTrue(element(app, "voice-mode").waitForExistence(timeout: 20), "voice_v1 listed: the control shows")
+        XCTAssertFalse(app.buttons["Send message"].exists, "it takes the empty send slot")
+    }
+
+    func testScriptedExchangeShowsWordsThenCaptionAndLandsInChat() {
+        let app = launch(voice: true)
+        let status = startVoice(app)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "the keyboard is down")
+        waitUntil("his words show as he says them") { status.label == "Hearing you" && self.value(status).hasPrefix("Where is") }
+        allowing(app, "the reply's sentence is the caption while it plays") {
+            status.label == "Speaking" && value(status).hasPrefix("I found it")
+        }
+        XCTAssertTrue(text(app, beginning: "Where is the bug in the scroll handler").waitForExistence(timeout: 10),
+                      "his turn is a normal message in the transcript")
+        XCTAssertTrue(text(app, beginning: "This is sample mode").waitForExistence(timeout: 20),
+                      "and the reply is a normal message too")
+        element(app, "voice-end").tap()
+    }
+
+    func testTalkingOverTheReplyDropsTheCaption() {
+        let app = launch(voice: true, ["-HMDemoVoiceBarge", "1"])
+        let status = startVoice(app)
+        allowing(app, "the reply is speaking") { status.label == "Speaking" && value(status).hasPrefix("I found it") }
+        // The script talks 1.5 s into the speech: the caption gives way to his words, then voice mode listens again.
+        waitUntil("his words replace the caption", timeout: 15) {
+            status.label == "Hearing you" && self.value(status).hasPrefix("Wait")
+        }
+        allowing(app, "back to listening", timeout: 40) { status.label == "Listening" }
+        XCTAssertFalse(value(status).contains("I found it"), "the cut-off caption is gone")
+        element(app, "voice-end").tap()
+    }
+
+    func testEndingReturnsTheComposer() {
+        let app = launch(voice: true)
+        let status = startVoice(app)
+        XCTAssertFalse(app.textViews.firstMatch.exists, "no message box while voice mode is on")
+        element(app, "voice-end").tap()
+        waitUntil("the bar goes") { !status.exists }
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5), "the message box is back")
+        XCTAssertTrue(element(app, "voice-mode").exists, "with the voice control in the send slot")
+        // Type instead: one tap from voice mode to the keyboard.
+        _ = startVoice(app)
+        element(app, "voice-keyboard").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the keyboard comes up")
+    }
+
+    func testSpeechServiceDownKeepsTextChat() {
+        let app = launch(voice: true, ["-HMDemoVoiceDown", "1"])
+        let control = element(app, "voice-mode")
+        XCTAssertTrue(control.waitForExistence(timeout: 20))
+        control.tap()
+        let notice = element(app, "voice-notice")
+        XCTAssertTrue(notice.waitForExistence(timeout: 15), "the unavailable notice shows")
+        XCTAssertTrue(notice.label.contains("speech service"), notice.label)
+        XCTAssertFalse(element(app, "voice-status").exists, "voice mode ended")
+        let box = app.textViews.firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 5))
+        box.tap()
+        box.typeText("Is the gateway up?")
+        app.buttons["Send message"].tap()
+        let reply = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@", "This is sample mode", "Is the gateway up?")).firstMatch
+        allowing(app, "a typed message still sends and gets its reply") { reply.exists }
+    }
+}

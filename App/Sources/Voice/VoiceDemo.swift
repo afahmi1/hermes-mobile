@@ -7,13 +7,14 @@ import Foundation
 extension VoiceSession {
     static func demo(chat: VoiceChat, clock: VoiceClock? = nil, transport: VoiceTransport? = nil,
                      lines: [VoiceDemoScript.Line] = VoiceDemoScript.standard,
-                     playbackSpeed: Int = 1) -> VoiceSession {
+                     playbackSpeed: Int = 1, playbackSlowdown: Int = 1) -> VoiceSession {
         let clock = clock ?? SystemVoiceClock()
         let transport = transport ?? API.shared
         let recognizer = ScriptedVoiceRecognizer()
         recognizer.prepareDelayMs = 300  // long enough for a screen to show the download
         let script = VoiceDemoScript(recognizer: recognizer, clock: clock, lines: lines)
-        var deps = VoiceSessionDependencies(transport: transport, audio: DemoVoiceAudio(clock: clock, speed: playbackSpeed),
+        var deps = VoiceSessionDependencies(transport: transport,
+                                            audio: DemoVoiceAudio(clock: clock, speed: playbackSpeed, slowdown: playbackSlowdown),
                                             recognizer: recognizer, clock: clock)
         deps.textPass = VoiceTextPass.make(vocabulary: nil)
         deps.onStart = { session in script.run(session) }
@@ -22,7 +23,8 @@ extension VoiceSession {
 }
 
 /// Silent playback paced like a speaker: queued PCM (24 kHz s16le mono) "plays" over time on the session clock, a
-/// piece taking as long as its samples last divided by `speed` (1 is real time; tests use 20 to stay fast). It
+/// piece taking as long as its samples last divided by `speed` (1 is real time; tests use 20 to stay fast) and times
+/// `slowdown` (UI tests use 4, so a short caption stays up long enough to be seen). It
 /// reports each piece's start and the queue running dry at the moment they come due, in order, so the session
 /// shows every caption even when the main actor is late. Barge-in and played-ms behave as on a phone.
 @MainActor
@@ -34,15 +36,17 @@ final class DemoVoiceAudio: VoiceAudio, VoicePlaybackReporting {
     var isMuted = false
     private let clock: VoiceClock
     private let speed: Int
+    private let slowdown: Int
     private var ledger = VoicePlaybackLedger(sampleRate: 24_000)
     private var oddByte = false
     private var originMs = 0
     private var epoch = 0
     private var lastReported: VoicePlaybackPosition?
 
-    init(clock: VoiceClock, speed: Int = 1) {
+    init(clock: VoiceClock, speed: Int = 1, slowdown: Int = 1) {
         self.clock = clock
         self.speed = max(1, speed)
+        self.slowdown = max(1, slowdown)
     }
 
     func start(route: VoiceAudioRoute) throws {
@@ -83,13 +87,13 @@ final class DemoVoiceAudio: VoiceAudio, VoicePlaybackReporting {
 
     var position: VoicePlaybackPosition? { isRunning ? ledger.position(at: nowFrame) : nil }
 
-    /// Frames of the player's timeline that have played: 24 per millisecond, `speed` times faster.
-    private var nowFrame: Int { (clock.nowMs - originMs) * 24 * speed }
+    /// Frames of the player's timeline that have played: 24 per millisecond, `speed` times faster, `slowdown` slower.
+    private var nowFrame: Int { (clock.nowMs - originMs) * 24 * speed / slowdown }
     private func restartTimeline() { originMs = clock.nowMs }
 
     /// Says what is playing at `frame` when the clock gets there (at once if it already has).
     private func report(at frame: Int) {
-        let due = originMs + frame / (24 * speed)
+        let due = originMs + frame * slowdown / (24 * speed)
         let token = epoch
         clock.schedule(afterMs: max(0, due - clock.nowMs)) { [weak self] in
             guard let self, self.epoch == token, self.isRunning else { return }
@@ -108,11 +112,18 @@ final class VoiceDemoScript {
     struct Line: Equatable, Sendable {
         var text: String
         var afterMs: Int
+        /// Said over the reply, `afterMs` into it (barge-in), instead of `afterMs` into listening.
+        var overReply = false
     }
 
     nonisolated static let standard = [
         Line(text: "Where is the bug in the scroll handler?", afterMs: 1_500),
         Line(text: "Can you also check the tests?", afterMs: 2_000),
+    ]
+    /// The first line, then words said over the reply (`-HMDemoVoiceBarge 1`).
+    nonisolated static let barge = [
+        Line(text: "Where is the bug in the scroll handler?", afterMs: 1_500),
+        Line(text: "Wait, use the staging database instead.", afterMs: 1_500, overReply: true),
     ]
     nonisolated static let frameMs = 256
 
@@ -148,7 +159,7 @@ final class VoiceDemoScript {
             return schedule()
         }
         recognizer.emit(.activity(voiced: false, durationMs: Self.frameMs))
-        if session.state == .listening {
+        if let next = lines.first, next.overReply ? session.state.isSpeaking : session.state == .listening {
             let since = listeningSince ?? clock.nowMs
             listeningSince = since
             if let line = lines.first, clock.nowMs - since >= line.afterMs {

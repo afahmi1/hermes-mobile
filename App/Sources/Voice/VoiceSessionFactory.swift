@@ -9,9 +9,15 @@ extension VoiceSession {
     #if os(iOS) && canImport(FluidAudio)
     /// The device's audio engine and recognizer, or, in Debug builds launched with `-HMDemo 1 -HMDemoVoice 1`,
     /// the demo's scripted recognizer and silent player against the demo bridge's canned fixture stream.
+    /// UI tests add `-HMDemoVoiceSlow N` (play N times slower, so captions stay up) and `-HMDemoVoiceBarge 1`
+    /// (the second line is said over the reply).
     static func make(chat: VoiceChat) -> VoiceSession {
         #if DEBUG
-        if DemoMode.isOn, VoiceDemoBridge.advertised { return demo(chat: chat) }
+        if DemoMode.isOn, VoiceDemoBridge.advertised {
+            let flags = UserDefaults.standard
+            return demo(chat: chat, lines: flags.bool(forKey: "HMDemoVoiceBarge") ? VoiceDemoScript.barge : VoiceDemoScript.standard,
+                        playbackSlowdown: max(1, flags.integer(forKey: "HMDemoVoiceSlow")))
+        }
         #endif
         return VoiceSession(chat: chat, dependencies: .device())
     }

@@ -41,7 +41,35 @@ struct VoiceDemoTests {
         precondition(session.state == .idle, "ended")
         precondition(VoiceDemoBridge.recorded.contains { $0.method == "DELETE" && $0.path.hasPrefix("/m/voice/sessions/vs_") },
                      "ending deletes the voice session")
+        try await bargeOverTheReply()
         print("VoiceDemo: ok (\(seen.count) states)")
+    }
+
+    /// What `-HMDemoVoiceBarge 1 -HMDemoVoiceSlow 4` gives the UI test: the second line is said over the reply, which
+    /// stops it (`barge` on the bridge), his words replace the caption, and voice mode listens again.
+    @MainActor static func bargeOverTheReply() async throws {
+        let chat = DemoAPIChat()
+        let session = VoiceSession.demo(chat: chat, lines: VoiceDemoScript.barge, playbackSlowdown: 4)
+        var seen: [VoiceState] = []
+        session.onTransition = { state in if seen.last != state { seen.append(state) } }
+        func barges() -> Int { VoiceDemoBridge.recorded.filter { $0.method == "POST" && $0.path.hasSuffix("/barge") }.count }
+        let before = barges()
+        await session.start()
+        // Bounded (20 s): the script and the slowed audio run on the wall clock.
+        for _ in 0..<800 where !(barges() > before && chat.sent.count == 2 && session.state == .listening) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        session.end()
+        await session.settle()
+        let caption = VoiceState.speaking(caption: "I found it. It’s in the scroll handler — café test.", utteranceID: "u_r1")
+        guard let shown = seen.firstIndex(of: caption),
+              let heard = seen.firstIndex(where: { if case .hearing(let words) = $0 { return words.hasPrefix("Wait") } else { return false } })
+        else { preconditionFailure("the caption, then his words: \(seen)") }
+        precondition(shown < heard, "the caption is up before he talks over it: \(seen)")
+        precondition(!seen[heard...].contains(caption), "the cut reply never comes back")
+        precondition(barges() == before + 1, "one barge")
+        precondition(seen[heard...].contains(.listening), "voice mode listens again: \(seen)")
+        precondition(chat.sent == ["turn_a", "turn_b"], "his words over the reply went out as the next voice turn: \(chat.sent)")
     }
 }
 

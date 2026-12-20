@@ -78,6 +78,11 @@ enum VoiceState: Equatable, Sendable {
         default: return true
         }
     }
+
+    var isSpeaking: Bool {
+        if case .speaking = self { return true }
+        return false
+    }
 }
 
 /// Why voice mode stopped on a problem, so the screens can offer the one action that helps: Settings for the
