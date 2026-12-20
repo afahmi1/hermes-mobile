@@ -34,8 +34,11 @@ VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceS
   Both players do: the demo's from its PCM timeline, the device engine from `AVAudioPlayerNode`'s played-back
   callbacks, hopped to the main queue in order (part 2; not tested on a device).
 - `VoiceSession.onTransition` is called with every state change, in order; tests use it instead of polling.
-- Barge-in: `VoiceBargeGate` mutes on the first voiced frame during playback, then confirms after 300 ms
-  more voiced audio within 1.5 s: drop the queue, call `barge` once, ignore audio until `flushed`.
+- Barge-in: `VoiceBargeGate` ducks the player to half gain on the first voiced frame during playback. A cut
+  requires another 300 ms of voiced audio within 1.5 s and recognizable words unlike the reply. VAD alone
+  cannot tell speaker bleed from the person speaking, so unconfirmed sound never zeros the player or cuts the queue.
+  On confirmation, drop the queue, call `barge` once and ignore audio until `flushed`. An explicit stop phrase
+  still cuts playback even if it is too short to confirm through the gate.
 - Interruptions: `VoiceAudioEvent`s go through Zone's `InterruptionPolicy`: pause, then resume on iOS's hint
   or when the app comes back (`appBecameActive()`); 30 minutes held ends voice mode.
 - The speech service going away (503 on create, `end` on the stream, 404) ends voice mode with a notice.
@@ -70,7 +73,8 @@ and `enqueue(…spoken:)` pass them on; `BridgeCapabilities.voice` reads `voice_
   models, nothing for a missing speech service ("Typing works as usual."). A call pauses with the reason.
 - Leaving the chat ends voice mode (ChatScreen owns `VoiceMode`, so rows and status changes never reset it).
 - Settings › Voice: voice (female, male) and default tone, sent only once chosen; personal words over Zone's
-  vocabulary file; the speech model's size with Delete; the models' attribution.
+  vocabulary file; the speech model's size with Delete; the models' attribution; local output test and optional
+  Mac diagnostics.
 - Accessibility: one status element (state as label, the words as value, updates frequently); every control has a
   label, value or hint; an announcement when voice mode ends, none while the microphone is open (VoiceOver's own
   speech is not echo-cancelled and could be heard as his words). The words row grows to five lines at the
@@ -95,6 +99,38 @@ Sample Mode's server starts over on each app launch and reuses row IDs. The app 
 transcript instead of reading or writing a disk snapshot that could mix rows from different launches. Real gateway
 transcripts keep the disk cache.
 
+## Real playback check and diagnostics
+
+- **Play test sound** works without a bridge or speech models. It asks for mic permission so it can open the
+  same `.playAndRecord`/`.voiceChat` session with voice processing on, but does not use mic samples. After the
+  playback clock starts moving, it sends a one-second 440 Hz tone through the same 24 kHz PCM decoder and player.
+  It reports the route and volume after the player finishes, or reports that the graph/route did not finish.
+- To verify the real reply path on Prometheus QA, use a scratch bridge with a fake gateway and real
+  PrometheusVoice on OS-assigned loopback ports (the same setup as `Tools/voice/verify_bridge_real.py`). Use only
+  scratch Hermes, phone state and speech data. Launch Debug with the scratch `HMServer` and `HMToken` in the
+  environment, `-HMOpenChat default/<scratch-chat> -HMOpenChatAfter 1200 -HMNoWhatsNew 1` and
+  `-HMVoiceProbeUtterance "Check scratch playback."`. Do not set `-HMDemo`. The hook starts voice when the
+  bridge advertises it and replaces only recognition with one scripted final. Grant simulator microphone access
+  for the real engine. Look for `HMVoice` lines in the app log: stream bytes, frame kinds, decoded PCM, scheduled
+  samples and played-back callbacks, engine state/configuration, routes and gain changes with reasons.
+- On iOS 27.2 QA, the original graph got an I/O configuration change just after voice processing started.
+  The stream returned 200 and all nine PCM buffers decoded and scheduled at full gain, but none had a
+  played-back callback. Reconnecting player → mixer → output after configuration changes yielded nine callbacks
+  for the same reply. The simulator reports Speaker/MicrophoneBuiltIn, not a physical earpiece or real acoustic
+  echo. It proves graph playback, not what was audible on the iPhone or what caused build 94 to be silent there.
+- Turn on **Share voice diagnostics with your Mac** before starting a session. It is off by default. The app
+  posts only to its signed-in bridge, `POST /m/diagnostics/voice`, on background and on session end. A final
+  report replaces the earlier checkpoint with the same random report ID. The bridge stores one JSON line per
+  session in its `diagnostics/voice.jsonl` (0600, bounded retention). The upload is best effort. A Mac with an
+  older bridge may not accept it. Read it with `python3 Bridge/bridge_diagnostics.py --kind voice` or add
+  `--path <scratch-state>/diagnostics/voice.jsonl` for a scratch run.
+- The row has stream bytes, counts by frame kind, received/scheduled/played PCM ms, stopped-engine drops,
+  engine starts/configuration changes/interruptions, fixed error categories, input/output port types at start
+  and the latest route changes, and system output volume. The gate's mute/unmute counts and muted ms measure
+  time at reduced gain, not silence; barges count cut requests. `played_ms` counts live-queue played-back callbacks,
+  not partial progress or explicitly flushed buffers. A callback does not prove the route was audible. No transcripts,
+  audio, device/port names or chat identifiers are sent.
+
 ## What came from Zone
 
 `App/Packages/ZoneCoreVoice` vendors PersonalVocabulary, PersonalWordMatcher, TextStyle (with
@@ -113,7 +149,7 @@ excluded from backup, free-space check). FluidAudio 0.17.7 is the version Zone p
 - Memory with both models loaded.
 - Background and lock-screen behavior (`audio` mode, models on the CPU while locked).
 - Bluetooth routes (HFP headsets, AirPods switching, CarPlay) and route-change restarts.
-- Barge-in timing: mute latency and cough rejection with real VAD output.
+- Barge-in timing: duck/confirmation latency and cough/echo rejection with real VAD output.
 - Microphone permission prompt and denial, media services reset, the stall watch.
 - Audio stream latency over Tailscale.
 - The played-back callbacks' timing on a phone: captions now come from them, not the 100 ms tick.
