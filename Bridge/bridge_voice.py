@@ -136,7 +136,6 @@ class Write:
     done: bool = False
 
 
-ACK_DELAY = 0.7
 PROGRESS_AGE = 4.0
 PROGRESS_INTERVAL = 10.0
 WORD_CAP = 60
@@ -151,21 +150,12 @@ _TOKENS = re.compile(r"\s+|\S+")
 _WORD = re.compile(r"[^\W_]", re.UNICODE)
 _ABBREVIATIONS = frozenset({"dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "vs.", "e.g.", "i.e."})
 _FENCE = re.compile(r"^(`{3,}|~{3,})")
-_ACK = {"web": "Checking that now.", "code": "Working on it.", "default": "One moment."}
 _PROGRESS = {
     "code": ("Still on it, working through the details now.", "Still working, putting it all together."),
     "default": ("Still working on it.", "Still on it, this one takes a little while."),
     "read": ("Still researching, reading through the details now.", "Still reading, pulling out what matters."),
     "search": ("Still researching, looking through sources now.", "Still researching, comparing what I found."),
 }
-
-
-def _ack_kind(name):
-    if name.startswith(("web", "browser")):
-        return "web"
-    if _CODE_TOOL.search(name):
-        return "code"
-    return "web" if _WEB_TOOL.search(name) else "default"
 
 
 def _progress_kind(name):
@@ -200,7 +190,7 @@ class SpeechPolicy:
         self.tools = {}  # name -> start times, including parallel calls of the same tool
         self.last_progress_at = float("-inf")
         self.last_progress = None
-        self.acknowledged = self.has_reply = self.finished = self.capped = False
+        self.has_reply = self.finished = self.capped = False
         self.dirty = self.in_think = False
         self.words = 0
         self.word_tail = self.tag_tail = self.fence = ""
@@ -209,8 +199,6 @@ class SpeechPolicy:
     def deadline(self):
         if self.finished or self.has_reply:
             return float("inf")
-        if not self.acknowledged:
-            return self.started + ACK_DELAY
         if not self.tools:
             return float("inf")
         return max(min(starts[0] for starts in self.tools.values()) + PROGRESS_AGE,
@@ -222,9 +210,6 @@ class SpeechPolicy:
             return []
         writes = []
         tool = min(self.tools, key=lambda name: self.tools[name][0]) if self.tools else ""
-        if not self.acknowledged and (tool or now >= self.started + ACK_DELAY):
-            writes.append(Write(_ACK[_ack_kind(tool)], "ack", flush=True))
-            self.acknowledged = True
         if (tool and now >= self.tools[tool][0] + PROGRESS_AGE
                 and now >= self.last_progress_at + PROGRESS_INTERVAL):
             first, second = _PROGRESS[_progress_kind(tool)]

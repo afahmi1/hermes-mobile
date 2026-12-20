@@ -138,7 +138,7 @@ class VoiceTurns(VoiceHTTPHarness):
         audio = self.audio(path)
         body = {"voice": {"session": session.id}, "submission_id": uuid4().hex}
         turn = self.send_turn(body)
-        for i, (kind, line) in enumerate((("ack", "CHECKING THAT NOW."), ("reply", "CHECKING THAT NOW."),
+        for i, (kind, line) in enumerate((("reply", "CHECKING THAT NOW."),
                                           ("reply", "FOUND IT"), ("prompt", "HERMES WANTS APPROVAL TO READ THE NEXT FILE; YOU CAN ANSWER ON SCREEN."),
                                           ("reply", "SECOND."))):
             self.read_spoken(audio, turn, kind, line, index=i)
