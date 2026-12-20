@@ -88,6 +88,7 @@ import bridge_drafts  # composer drafts mirrored from the phone (stdlib only)
 import bridge_battery
 import bridge_context  # what fills a chat's context window (reads run off request threads)
 import bridge_diagnostics  # scroll diagnostics from the phone, kept on this Mac (stdlib only)
+import bridge_voice
 try:
     import bridge_turns as turns  # needs Hermes's venv (hermes_cli.gateway_client)
     TURNS_ERROR = None
@@ -2629,6 +2630,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(401, {"error": "Sign in again."})
         if path == "/m/capabilities" and self.command == "GET":
             features = ["device_grants", "pair_code", "push_v1", "push_v2", "gateway_battery_v1"]
+            if turns and bridge_voice.HEALTH.available():
+                features.append("voice_v1")
             push_config = bridge_push.Config.from_env()
             if isinstance(push_config, bridge_push.relay.RelayConfig):
                 features.append("push_relay_v1")
