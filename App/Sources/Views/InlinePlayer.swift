@@ -90,7 +90,17 @@ struct InlinePlayer: View {
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.maximumSize = CGSize(width: 600, height: 600)
+        #if DEBUG
+        do {
+            let cg = try await gen.image(at: .zero).image
+            poster = UIImage(cgImage: cg)
+            DebugMediaLog.log.notice("HMMedia poster \(name, privacy: .public) \(cg.width, privacy: .public)x\(cg.height, privacy: .public)")
+        } catch {
+            DebugMediaLog.log.notice("HMMedia poster \(name, privacy: .public) failed \(String(describing: error), privacy: .public)")
+        }
+        #else
         if let cg = try? await gen.image(at: .zero).image { poster = UIImage(cgImage: cg) }
+        #endif
     }
 }
 

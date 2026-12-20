@@ -1,6 +1,7 @@
 import Combine
 import AVFoundation
 import ImageIO
+import os
 import SwiftUI
 
 /// Exact sizes for media in the transcript. A tile whose height depends on what the list proposes (scaledToFit in a
@@ -130,6 +131,9 @@ struct GIFPlayback: View {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in self?.playing = status != .paused }
         player = next
+        #if DEBUG
+        DebugMediaLog.watch(next, tag: String(request.url?.lastPathComponent.prefix(12) ?? "?"))
+        #endif
         next.play()
     }
 
@@ -141,3 +145,34 @@ struct GIFPlayback: View {
         return next
     }
 }
+
+#if DEBUG
+/// Debug builds only: each inline player's item status, error and clock go to the unified log, so a simulator run
+/// against a scratch bridge names the stage that failed. Read with
+/// `xcrun simctl spawn <udid> log stream --predicate 'subsystem == "local.hermes.media"'` (Tests/media_sim_probe.py).
+@MainActor enum DebugMediaLog {
+    static let log = Logger(subsystem: "local.hermes.media", category: "playback")
+    private static var watches: [ObjectIdentifier: NSKeyValueObservation] = [:]
+
+    static func watch(_ player: AVPlayer, tag: String) {
+        guard let item = player.currentItem else { return }
+        watches[ObjectIdentifier(item)] = item.observe(\.status, options: [.initial, .new]) { item, _ in
+            let status = item.status == .readyToPlay ? "readyToPlay" : item.status == .failed ? "failed" : "unknown"
+            let error = item.error.map { error -> String in
+                let e = error as NSError
+                let under = (e.userInfo[NSUnderlyingErrorKey] as? NSError).map { " underlying \($0.domain) \($0.code)" } ?? ""
+                return "\(e.domain) \(e.code) \(e.localizedDescription) | \(e.localizedFailureReason ?? "-")\(under)"
+            } ?? "none"
+            log.notice("HMMedia \(tag, privacy: .public) item \(status, privacy: .public) error \(error, privacy: .public)")
+        }
+        Task { @MainActor [weak player] in
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .seconds(1))
+                guard let player else { return }
+                let size = player.currentItem?.presentationSize ?? .zero
+                log.notice("HMMedia \(tag, privacy: .public) t=\(player.currentTime().seconds, privacy: .public) rate=\(player.rate, privacy: .public) size=\(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public)")
+            }
+        }
+    }
+}
+#endif
