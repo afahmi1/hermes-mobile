@@ -48,6 +48,21 @@ returns its existing receipt, not a second speech job. Voice attachment is not d
   job is lost. Reconnection receives the next job, not reconstructed later pieces of the
   interrupted job. Replacing a still-connected reader can hear later pieces live.
 
+## Speech warm-up
+
+The speech model is slow on the first sentence after idle (about 1 s after a long idle, 0.37 s
+after a minute, 0.16 s when recent). The model that writes the reply takes longer than that, so
+the bridge warms speech early: `POST /v1/warm` with `{}` when a voice session is created, and
+again when a voice turn begins (`begin_send`).
+
+- The call runs on a daemon thread with a 3 s timeout. Nothing waits for it, and no session lock
+  is held while it runs. Every error is swallowed. Create and send behave the same with or without it.
+- Only one warm call is in flight at a time. A turn that starts while one is out shares it.
+- Any error or an HTTP 404 (an older service) stops warm calls for 10 minutes, then the bridge
+  tries again. During that time the turn row says `unavailable`.
+- The service answers `{"ok": bool, "skipped": bool, "ms": float}`. `ok` true and `skipped` false
+  is `warmed`, `skipped` true is `skipped`, anything else is `unavailable`.
+
 ## Latency record
 
 Each voice send (a `voice.session` the bridge knows) gets one row in
@@ -80,8 +95,16 @@ Row fields:
 - `phone_timing`, `speech_end_to_send_ms`, `hold_ms`: the phone may add these two integers to
   the send's `voice` object. Each is copied only if it is an int, at least 0 and under 60000;
   anything else is ignored and the send is unchanged. `phone_timing` is true if either was kept.
-- `model`, `provider`: from `session.usage` on the turn, or the `prompt.submit` receipt. Left out if
-  neither carried them. No extra request is made.
+- `model`, `provider`: the route that answered the turn. Only a live `session.usage` event (sent
+  while the turn runs) counts, because Hermes routes voice turns through `auxiliary.voice_chat`
+  and puts the chat's own model back before `message.complete`. Left out when no live event came
+  (short turns can finish before the gateway's one-second usage tick). Never guessed.
+- `session_model`, `session_provider`: the chat's own setting, from the `prompt.submit` receipt or
+  the usage on `message.complete`. It can differ from `model`. No extra request is made.
+- `speech_warm`, `speech_warm_ms`: the result of this turn's speech warm-up, added only when a
+  warm call was made or skipped for back-off. `speech_warm` is `warmed`, `skipped`, `unavailable`
+  or `pending` (had not returned when the row was written). `speech_warm_ms` is the service's
+  `ms`, rounded, and only appears once the call returned.
 
 Read it: `python3 Bridge/bridge_diagnostics.py --kind voice-latency [--path FILE] [--days N] [--json]`
 prints the last 20 turns as a table (ms since request_received, `-` for a stage that did not

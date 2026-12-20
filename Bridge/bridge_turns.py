@@ -1070,9 +1070,13 @@ def _settle(turn, pl, after=None):
         turn.push("run.failed", error=msg)
     else:
         _record_runtime(turn, pl.get("usage"))
+        if getattr(turn, "latency", None) is not None:
+            turn.latency.usage(pl.get("usage"), False)
         # Native admission receipts report the actual route at the top level.
         if pl.get("model"):
             _record_runtime(turn, {"model": pl["model"], "provider": pl.get("provider")})
+            if getattr(turn, "latency", None) is not None:
+                turn.latency.usage({"model": pl["model"], "provider": pl.get("provider")}, False)
         if turn.ledger0 is not None and after is not None and COST_DELTA and COST_SUMMARY:
             turn.served["cost"] = COST_SUMMARY(COST_DELTA(turn.ledger0, after))
         turn.push("run.completed", output=pl.get("content") or pl.get("text") or "",
@@ -1933,6 +1937,8 @@ async def _drive_connection(turn: Turn):
                 turn.push("clarify.resolved", request_id=pid)
             elif t == "session.usage":
                 _record_runtime(turn, pl.get("usage"))
+                if getattr(turn, "latency", None) is not None:
+                    turn.latency.usage(pl.get("usage"), True)
             elif t == "session.replay_gap":
                 if await _recover_gap(c, turn):
                     return

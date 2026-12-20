@@ -33,7 +33,15 @@ class FakeSpeech:
         self.sessions = {}
         self.deleted = []
         self.feedback = []
+        self.warm_status = 200  # 404 plays an older service
+        self.warm_delay = 0.0
+        self.warm_body = {"ok": True, "skipped": False, "ms": 41.6}
+        self.warm_release = threading.Event()
         self._lock = threading.Lock()
+
+    def warm_count(self):
+        with self._lock:
+            return sum(1 for method, path, _ in self.calls if (method, path) == ("POST", "/v1/warm"))
 
     def stall(self, action):
         self.gates[action] = threading.Event(), threading.Event()
@@ -97,6 +105,10 @@ class FakeSpeech:
                 action = ("delete" if self.command == "DELETE" else path[-1])
                 with fake._lock:
                     fake.calls.append((self.command, self.path, body))
+                if path == ["v1", "warm"] and self.command == "POST":
+                    if fake.warm_delay:
+                        fake.warm_release.wait(fake.warm_delay)
+                    return self.reply(fake.warm_status, fake.warm_body if fake.warm_status == 200 else {"error": "Not found"})
                 fake.wait_on(action)
                 if fake.down:
                     return self.reply(503, {"error": "Test service down"})
@@ -167,6 +179,7 @@ class FakeSpeech:
         return self
 
     def __exit__(self, *_):
+        self.warm_release.set()
         for _, release in self.gates.values():
             release.set()
         self.server.shutdown()

@@ -273,17 +273,25 @@ def _stage_ms(row, stage):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def _warm_cell(row):
+    label = row.get("speech_warm")
+    if label not in ("warmed", "skipped", "unavailable", "pending"):
+        return "-"
+    ms = row.get("speech_warm_ms")
+    return "%s %d" % (label, ms) if isinstance(ms, int) and not isinstance(ms, bool) else label
+
+
 def render_latency(rows):
     """A plain table of the last LATENCY_SHOWN turns, then the median and worst of the main gaps."""
     rows = [r for r in rows if isinstance(r.get("ms"), dict)][-LATENCY_SHOWN:]
     if not rows:
         return "No voice latency rows yet. Send a spoken turn from the phone; the bridge writes one row per turn."
-    head = ["started (UTC)"] + [name for _, name in LATENCY_COLUMNS] + ["tools", "sent_ms", "hold_ms"]
+    head = ["started (UTC)"] + [name for _, name in LATENCY_COLUMNS] + ["warm", "tools", "sent_ms", "hold_ms"]
     table = [head]
     for r in rows:
         start = str(r.get("started_at", "?")).replace("T", " ")[5:19]
         cells = [start] + [("-" if (v := _stage_ms(r, stage)) is None else str(v)) for stage, _ in LATENCY_COLUMNS]
-        cells += [str(r.get("tools", "-")), str(r.get("speech_end_to_send_ms", "-")), str(r.get("hold_ms", "-"))]
+        cells += [_warm_cell(r), str(r.get("tools", "-")), str(r.get("speech_end_to_send_ms", "-")), str(r.get("hold_ms", "-"))]
         table.append(cells)
     widths = [max(len(row[i]) for row in table) for i in range(len(head))]
     out = ["Voice turns, ms since the phone's send arrived (request_received = 0). - means the stage did not happen.", ""]
