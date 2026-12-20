@@ -13,6 +13,7 @@ struct VoiceModeTests {
         await microphoneSwitchAndLevel()
         await feedbackControls()
         barWords()
+        settingsAndWords()
         print("VoiceMode: ok")
     }
 
@@ -175,5 +176,28 @@ struct VoiceModeTests {
         precondition(VoiceBarText.line(VoiceBarModel(state: .waiting, botName: "Mentat"))?.hasPrefix("Mentat is working.") == true)
         precondition(VoiceBarText.line(VoiceBarModel(state: .listening, note: "That didn’t send.")) == "That didn’t send.")
         precondition(VoiceBarText.line(VoiceBarModel(state: .paused))?.contains("a call") == true, "paused says why")
+    }
+
+    /// Settings > Voice: nothing is sent to the speech service until he picks, and the personal words round-trip
+    /// through Zone's vocabulary file.
+    @MainActor static func settingsAndWords() {
+        precondition(VoiceSettings.chosenVoice == nil && VoiceSettings.chosenTone == nil && VoiceSettings.voice == .female)
+        UserDefaults.standard.setVolatileDomain([VoiceSettings.voiceKey: "male", VoiceSettings.toneKey: "thinking"],
+                                                forName: UserDefaults.argumentDomain)
+        precondition(VoiceSettings.chosenVoice?.serviceName == "caramel-2-male" && VoiceSettings.chosenTone == .thinking)
+        UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+        precondition(VoiceSettings.attribution.contains("NVIDIA Open Model License") && VoiceSettings.attribution.contains("Zone (MIT)"))
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("voice-words-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let words = VoiceWords(store: PersonalVocabulary(fileURL: file))
+        precondition(words.words.isEmpty && !words.add("   "), "nothing to add")
+        precondition(words.add(" Zayd ") && words.add("zayd") && words.add("Thermocline"))
+        precondition(words.words == ["Zayd", "Thermocline"], "trimmed, no case duplicates: \(words.words)")
+        words.remove("Zayd")
+        precondition(words.words == ["Thermocline"] && words.problem == nil)
+        precondition(VoiceWords(store: PersonalVocabulary(fileURL: file)).words == ["Thermocline"], "kept on disk")
+        let pass = VoiceTextPass.make(vocabulary: PersonalVocabulary(fileURL: file))
+        precondition(pass("check the thermocline repo") == "Check the Thermocline repo.", pass("check the thermocline repo"))
     }
 }

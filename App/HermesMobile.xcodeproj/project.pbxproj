@@ -128,6 +128,7 @@
 		EB140F10D56AAED77480BAC4 /* VoiceLevel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6597024C4B799155372F59F /* VoiceLevel.swift */; };
 		ED1266216A5741C7D9F1F39B /* StreamRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84E690DA9F04A70286E6A83B /* StreamRecovery.swift */; };
 		EEC89AC641DCF06A776F598D /* DesignReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A65F9AB1D73559C3D9D97606 /* DesignReview.swift */; };
+		EFB7130B2AB287F3739A5B59 /* VoiceSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D314E32837175AC03640AA8 /* VoiceSettingsSection.swift */; };
 		F25287E5F6EA9306198EADD7 /* InboxCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44E6169EEAB809871675DAC1 /* InboxCache.swift */; };
 		F27922B6A818D0439972931F /* WorkspaceEditorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14C8B1B8E8B3163B6AA3C3AC /* WorkspaceEditorViews.swift */; };
 		F4A90195312599E4BB4F297E /* SentPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C44847299EF6C8FBE782705 /* SentPreviews.swift */; };
@@ -243,6 +244,7 @@
 		84E690DA9F04A70286E6A83B /* StreamRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamRecovery.swift; sourceTree = "<group>"; };
 		88150F0A49310BFAA320BF50 /* ChatMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMedia.swift; sourceTree = "<group>"; };
 		8D1BD1BBC66787BAACBBF154 /* HermesMobile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HermesMobile.entitlements; sourceTree = "<group>"; };
+		8D314E32837175AC03640AA8 /* VoiceSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSettingsSection.swift; sourceTree = "<group>"; };
 		8E0CEC74256653C26970ED7B /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 		925E078A2AB1A98FC82CCAAF /* RelayEnvelope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayEnvelope.swift; sourceTree = "<group>"; };
 		9399AD9836DD7D71FA0DE467 /* ShareExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -545,6 +547,7 @@
 				242AD3A8E2D2E77665D82475 /* TranscriptList.swift */,
 				1D05273B13A9B14D3CBBDDB8 /* VoiceBar.swift */,
 				DA00F400833C110E8C5F234B /* VoiceBarParts.swift */,
+				8D314E32837175AC03640AA8 /* VoiceSettingsSection.swift */,
 				66ACD344C8D0AAB1D4095EB2 /* WhatsNew.swift */,
 				14C8B1B8E8B3163B6AA3C3AC /* WorkspaceEditorViews.swift */,
 				D7AC94C0A7E3ECC0AA98E648 /* WorkspaceViews.swift */,
@@ -854,6 +857,7 @@
 				9327A72BA6DC639F402B07B5 /* VoiceSessionPlayback.swift in Sources */,
 				C01B7B14BB0A32D382F098BA /* VoiceSessionTypes.swift in Sources */,
 				7813E15CA2A2556E1C032B89 /* VoiceSettings.swift in Sources */,
+				EFB7130B2AB287F3739A5B59 /* VoiceSettingsSection.swift in Sources */,
 				482564AE7EB3587E51D1112B /* WhatsNew.swift in Sources */,
 				F27922B6A818D0439972931F /* WorkspaceEditorViews.swift in Sources */,
 				0FBF1FA94B0C0D38F486FBDA /* WorkspaceViews.swift in Sources */,

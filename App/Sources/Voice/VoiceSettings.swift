@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ZoneCoreVoice)
+import ZoneCoreVoice
+#endif
 
 /// Voice mode's settings (Settings > Voice): the speech service's voice and default tone. Stored in the app's
 /// defaults and read when a session starts. Nothing is sent until he picks one, so the Mac's own default
@@ -37,4 +40,56 @@ enum VoiceSettings {
     /// His choice, nil until he makes one.
     static var chosenVoice: Voice? { UserDefaults.standard.string(forKey: voiceKey).flatMap(Voice.init) }
     static var chosenTone: Tone? { UserDefaults.standard.string(forKey: toneKey).flatMap(Tone.init) }
+
+    /// Who made what voice mode runs on, for Settings and THIRD_PARTY_NOTICES.md. The recognizer's license is
+    /// NVIDIA's own (read from its model card on 2026-12-19), not CC BY 4.0.
+    static let attribution = """
+        Speech recognition runs on this iPhone: Parakeet Realtime EOU 120M, licensed by NVIDIA Corporation under the \
+        NVIDIA Open Model License, and Silero VAD (MIT), both converted to Core ML by FluidInference and run with \
+        FluidAudio (Apache 2.0). Personal words and interruption handling come from Zone (MIT).
+        """
+}
+
+/// The personal words (Settings > Voice > Personal words): names and terms the vocabulary pass spells his way. Kept
+/// in Zone's `PersonalVocabulary` file, the one `VoiceTextPass` reads when voice mode starts.
+@MainActor @Observable
+final class VoiceWords {
+    private(set) var words: [String] = []
+    /// The last save that failed, in a plain line.
+    var problem: String?
+    @ObservationIgnored private let store: PersonalVocabulary?
+
+    init(store: PersonalVocabulary? = VoiceTextPass.vocabulary()) {
+        self.store = store
+        reload()
+    }
+
+    func reload() {
+        words = (try? store?.words()) ?? []
+    }
+
+    /// Adds one word or name; false when there was nothing to add.
+    @discardableResult
+    func add(_ raw: String) -> Bool {
+        let word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty, let store else { return false }
+        do {
+            words = try store.add([word])
+            problem = nil
+            return true
+        } catch {
+            problem = "That word couldn’t be saved: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func remove(_ word: String) {
+        guard let store else { return }
+        do {
+            words = try store.save(words.filter { $0 != word }, replacing: words)
+            problem = nil
+        } catch {
+            problem = "That word couldn’t be removed: \(error.localizedDescription)"
+        }
+    }
 }
