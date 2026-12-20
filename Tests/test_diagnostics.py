@@ -181,6 +181,17 @@ class HTTPDiagnostics(unittest.TestCase):
         self.assertEqual(playback, {k: new[k] for k in playback})
         self.assertNotIn("Private", path.read_text())
 
+        # Build 99 adds what the recognizer's end-of-utterance did to hands-free turns. An older phone's row has
+        # none of them; a wrong type is refused like any other count.
+        self.assertFalse(any(key.startswith("eou_") for key in new))
+        eou = {"eou_signals": 9, "eou_sends": 3, "eou_cancelled": 1, "eou_resumed": 0}
+        report = {**current, **eou, "id": "6C1D2B7E-5A0F-4E0B-9B0A-3F2E1D0C9B8A", "build": "99"}
+        for bad in ({"eou_sends": True}, {"eou_cancelled": -1}, {"eou_signals": 2.0}, {"eou_resumed": "1"}):
+            self.assertEqual(400, self.req("POST", url, {**report, **bad}, token=self.token)[0])
+        self.assertEqual((200, {"ok": True}), self.req("POST", url, report, token=self.token))
+        stored = diag.read(path)[-1]
+        self.assertEqual(("99", eou), (stored["build"], {k: stored[k] for k in eou}))
+
 
 class DroppedConnections(unittest.TestCase):
     """A phone that hangs up is not a bridge failure: no traceback, no "failed" line, no reply into the void."""
