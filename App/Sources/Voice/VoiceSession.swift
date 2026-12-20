@@ -211,6 +211,7 @@ final class VoiceSession {
     func handle(_ event: VoiceRecognizerEvent) {
         guard state.isActive, heldSince == nil else { return }
         if micMuted, !event.isFailure { return }
+        if !deps.echoCancellation, playbackPosition != nil, !event.isFailure { return }
         if talkMode == .holdToTalk, !event.isFailure {
             if case .final = event { guard awaitingFinal else { return } }
             else { guard isHoldingToTalk else { return } }
@@ -367,6 +368,7 @@ final class VoiceSession {
 
     /// The microphone's samples go to the recognizer and the level meter.
     func connectMicrophone() {
+        guard captureLatch == nil, deps.echoCancellation || playbackPosition == nil else { return }
         let latch = VoiceCaptureLatch()
         captureLatch = latch
         let recognizer = deps.recognizer, meter = levelMeter
@@ -382,6 +384,19 @@ final class VoiceSession {
         captureLatch?.close()
         captureLatch = nil
         deps.audio.onSamples = nil
+    }
+
+    func suspendMicrophoneForPlayback() {
+        guard captureLatch != nil else { return }
+        disconnectMicrophone()
+        resetEndpoint()
+        awaitingFinal = false
+        submittedPartial = ""
+        partial = ""
+        inputLevel = 0
+        activityLevel = 0
+        deps.recognizer.reset()
+        if case .hearing = state { settleState() }
     }
 
     /// Turns the microphone off or back on without ending voice mode. Off drops what he was saying and any barge

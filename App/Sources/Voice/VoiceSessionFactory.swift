@@ -78,12 +78,14 @@ extension VoiceSessionDependencies {
     static func device(route: VoiceAudioRoute = .automatic) -> VoiceSessionDependencies {
         let api = API.shared
         let diagnostics = VoiceDiagnostics.device(api: api)
-        let audio = VoiceAudioEngine(diagnostics: diagnostics)
+        let echoCancellation = VoiceSettings.echoCancellation
+        let audio = VoiceAudioEngine(diagnostics: diagnostics, echoCancellation: echoCancellation)
         #if DEBUG && targetEnvironment(simulator)
         if let text = VoiceSimulatorProbe.utterance {
             let recognizer = ScriptedVoiceRecognizer()
             var deps = VoiceSessionDependencies(transport: api, audio: audio, recognizer: recognizer,
-                                                clock: SystemVoiceClock(), diagnostics: diagnostics, route: route)
+                                                clock: SystemVoiceClock(), diagnostics: diagnostics, route: route,
+                                                echoCancellation: echoCancellation)
             deps.onStart = { session in
                 Task { @MainActor [weak session] in
                     // Let the bridge install its audio reader before submitting the turn.
@@ -125,6 +127,7 @@ extension VoiceSessionDependencies {
         deps.tone = VoiceSettings.chosenTone?.rawValue
         deps.replyPace = VoiceSettings.replyPace
         deps.talkMode = VoiceSettings.talkMode
+        deps.echoCancellation = echoCancellation
         return deps
     }
 }

@@ -40,6 +40,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private var configurationRetry: Task<Void, Never>?
     private let diagnostics: VoiceDiagnostics?
     private let useHeadsetMicrophone: Bool
+    private let echoCancellation: Bool
     private var utteranceID = ""
     private var utteranceOffset = 0
     private var pieces: [VoiceScheduledPCM] = []
@@ -59,9 +60,11 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private var probeTapInstalled = false
     #endif
 
-    init(diagnostics: VoiceDiagnostics? = nil, useHeadsetMicrophone: Bool = VoiceSettings.useHeadsetMicrophone) {
+    init(diagnostics: VoiceDiagnostics? = nil, useHeadsetMicrophone: Bool = VoiceSettings.useHeadsetMicrophone,
+         echoCancellation: Bool = VoiceSettings.echoCancellation) {
         self.diagnostics = diagnostics
         self.useHeadsetMicrophone = useHeadsetMicrophone
+        self.echoCancellation = echoCancellation
     }
 
     /// Asks for the microphone once; false when he said no before (Settings > Privacy > Microphone).
@@ -78,7 +81,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         if !engine.attachedNodes.contains(player) {
             engine.attach(player)
             // Voice processing links input and output: the canceller's reference is what this engine plays.
-            try engine.inputNode.setVoiceProcessingEnabled(true)
+            if echoCancellation { try engine.inputNode.setVoiceProcessingEnabled(true) }
             // Voice I/O can select voiceChat implicitly. It adds HFP even if the app omitted it, so restore
             // the A2DP-only session policy after the voice unit has been created, before rendering starts.
             if !useHeadsetMicrophone, audioSession.mode != .default || audioSession.categoryOptions.contains(.allowBluetoothHFP) {
@@ -89,11 +92,11 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         if !engine.isRunning { try startGraph() }
         else { isRunning = true; scheduleWaiting() }
         #if DEBUG
-        NSLog("HMVoice engine started isRunning=%@ engine=%@ output=%@ input=%@ volume=%.2f mode=%@ a2dp=%@ hfp=%@", String(isRunning),
+        NSLog("HMVoice engine started isRunning=%@ engine=%@ output=%@ input=%@ volume=%.2f mode=%@ a2dp=%@ hfp=%@ processing=%@", String(isRunning),
               String(engine.isRunning), audioSession.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ","),
               audioSession.currentRoute.inputs.map(\.portType.rawValue).joined(separator: ","), audioSession.outputVolume,
               audioSession.mode.rawValue, String(audioSession.categoryOptions.contains(.allowBluetoothA2DP)),
-              String(audioSession.categoryOptions.contains(.allowBluetoothHFP)))
+              String(audioSession.categoryOptions.contains(.allowBluetoothHFP)), String(engine.inputNode.isVoiceProcessingEnabled))
         #endif
         if observers.isEmpty { observe() }
         startStallWatch()
@@ -367,7 +370,8 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
         if useHeadsetMicrophone { options.insert(.allowBluetoothHFP) }
         // voiceChat implicitly enables HFP, so use default mode unless the user opted into it.
-        try session.setCategory(.playAndRecord, mode: useHeadsetMicrophone ? .voiceChat : .default, options: options)
+        try session.setCategory(.playAndRecord, mode: useHeadsetMicrophone && echoCancellation ? .voiceChat : .default,
+                                options: options)
         try? session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true)
         try session.overrideOutputAudioPort(route == .speaker ? .speaker : .none)

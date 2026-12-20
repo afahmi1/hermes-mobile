@@ -1,26 +1,45 @@
 #if os(iOS)
 import AVFoundation
 
-/// A local check of the voice playback graph. No model, chat, network or microphone samples are used, but the
-/// microphone permission is needed to open exactly the same voice-processed input/output session.
+/// Local checks of the live voice playback graph. No model, chat, network or microphone samples are used, but
+/// microphone permission is needed to open the same input/output session as a reply.
 @MainActor
 enum VoiceTestSound {
+    enum Sample: String, CaseIterable {
+        case tone, voice
+
+        var title: String { self == .tone ? "Play test sound" : "Play test voice" }
+        var symbol: String { self == .tone ? "speaker.wave.2" : "waveform" }
+        var identifier: String { self == .tone ? "settings.voiceTestSound" : "settings.voiceTestVoice" }
+    }
+
     enum Problem: LocalizedError {
-        case microphone, noPlayback, routeChanged
+        case microphone, noPlayback, routeChanged, missingClip
 
         var errorDescription: String? {
             switch self {
             case .microphone: "Allow microphone access in Settings to test the same audio route as voice mode."
             case .noPlayback: "The voice engine didn’t finish playing the test sound."
             case .routeChanged: "The audio route changed or was interrupted. Try the test again."
+            case .missingClip: "The bundled test voice is missing or unreadable."
             }
         }
     }
 
-    static func play() async throws -> String {
+    static func play(_ sample: Sample) async throws -> String {
+        let pcm: Data
+        switch sample {
+        case .tone: pcm = tone()
+        case .voice:
+            guard let url = Bundle.main.url(forResource: "VoiceTest", withExtension: "pcm"),
+                  let data = try? Data(contentsOf: url), (144_000...192_000).contains(data.count), data.count.isMultiple(of: 2)
+            else { throw Problem.missingClip }
+            pcm = data
+        }
         guard await VoiceAudioEngine.requestMicrophone() else { throw Problem.microphone }
         try Task.checkCancellation()
-        let audio = VoiceAudioEngine()
+        let echoCancellation = VoiceSettings.echoCancellation
+        let audio = VoiceAudioEngine(echoCancellation: echoCancellation)
         defer { audio.stop() }
         var routeGeneration = 0
         var wasInterrupted = false
@@ -35,8 +54,8 @@ enum VoiceTestSound {
         audio.onPlayback = { if $0 == nil { played = true } }
         try audio.start(route: .automatic)
 
-        // Enabling voice processing can cause an immediate I/O configuration change. Wait for the player
-        // clock to advance across several polls without a restart, or that change could discard the tone.
+        // Enabling voice processing can cause an immediate I/O configuration change. Wait for a stable graph
+        // before taking the route snapshot, so the A/B test compares the intended output.
         let clock = ContinuousClock()
         let startDeadline = clock.now + .seconds(3)
         var previous: Int?
@@ -60,9 +79,10 @@ enum VoiceTestSound {
         let ports = session.currentRoute.outputs
         let volume = VoiceDiagnostics.volume(session)
         let route = ports.map(\.portName).joined(separator: ", ")
-        audio.beginUtterance("local-test-tone")
-        audio.enqueue(pcm: tone())
-        let playbackDeadline = clock.now + .seconds(3)
+        audio.beginUtterance("local-test")
+        audio.enqueue(pcm: pcm)
+        audio.finishUtterance()
+        let playbackDeadline = clock.now + .seconds(6)
         while !played {
             guard !wasInterrupted, routeGeneration == generation else { throw Problem.routeChanged }
             guard clock.now < playbackDeadline else { throw Problem.noPlayback }
@@ -71,10 +91,10 @@ enum VoiceTestSound {
         guard !wasInterrupted, routeGeneration == generation,
               session.currentRoute.outputs.map(\.uid) == ports.map(\.uid) else { throw Problem.routeChanged }
         #if DEBUG
-        NSLog("HMVoice test tone finished samples=24000 frequency=440 output=%@ volume_pct=%d",
-              ports.map(\.portType.rawValue).joined(separator: ","), volume)
+        NSLog("HMVoice local test %@ finished samples=%d output=%@ volume_pct=%d echo_cancellation=%@",
+              sample.rawValue, pcm.count / 2, ports.map(\.portType.rawValue).joined(separator: ","), volume, String(echoCancellation))
         #endif
-        return "Played on \(route.isEmpty ? "an unknown route" : route) (\(volume)% volume)."
+        return "Played on \(route.isEmpty ? "an unknown route" : route) (\(volume)% volume). Echo cancellation \(echoCancellation ? "on" : "off")."
     }
 
     /// Exactly one second of 440 Hz in the bridge's format. The short fade removes clicks without changing length.

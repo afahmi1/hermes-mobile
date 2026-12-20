@@ -184,6 +184,7 @@ extension VoiceSession {
             // After a barge, the next reply can be barged again.
             if gate.tripped { gate.rearm() }
             if let sentence = sentences[position.utteranceID] { memory.started(sentence.text, at: now) }
+            if !deps.echoCancellation, talkMode == .handsFree { suspendMicrophoneForPlayback() }
         } else if position == nil, playingUtterance != nil {
             playbackStopped()
         }
@@ -204,10 +205,12 @@ extension VoiceSession {
     }
 
     func playbackStopped() {
+        let wasPlaying = playingUtterance != nil
         playingUtterance = nil
         reported = nil
         memory.stopped(at: now)
         gate.cancelCandidate()
+        if wasPlaying, !deps.echoCancellation, talkMode == .handsFree, !micMuted, heldSince == nil { connectMicrophone() }
     }
 
     // MARK: barge-in and stopping speech

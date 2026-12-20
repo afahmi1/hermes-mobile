@@ -133,17 +133,20 @@ final class Rig {
     var micAllowed = true
     let pace: VoiceReplyPace
     let talkMode: VoiceTalkMode
+    let echoCancellation: Bool
 
-    init(pace: VoiceReplyPace = .default, talkMode: VoiceTalkMode = .handsFree) {
+    init(pace: VoiceReplyPace = .default, talkMode: VoiceTalkMode = .handsFree, echoCancellation: Bool = true) {
         self.pace = pace
         self.talkMode = talkMode
+        self.echoCancellation = echoCancellation
     }
 
     lazy var session = VoiceSession(chat: chat, dependencies: VoiceSessionDependencies(
         transport: transport, audio: audio, recognizer: recognizer, clock: clock,
         textPass: { VoiceTextPass.apply($0, personalWords: ["Zayd"]) },
         appIsActive: { [unowned self] in self.appActive },
-        requestMicrophone: { [unowned self] in self.micAllowed }, replyPace: pace, talkMode: talkMode))
+        requestMicrophone: { [unowned self] in self.micAllowed }, replyPace: pace, talkMode: talkMode,
+        echoCancellation: echoCancellation))
 
     func start() async {
         session.onTransition = { [unowned self] state in

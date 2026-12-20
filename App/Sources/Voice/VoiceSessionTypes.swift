@@ -119,6 +119,7 @@ struct VoiceSessionDependencies {
     var tone: String? = nil
     var replyPace: VoiceReplyPace = .default
     var talkMode: VoiceTalkMode = .handsFree
+    var echoCancellation = true
 }
 
 enum VoiceTalkMode: String, CaseIterable, Identifiable, Sendable {

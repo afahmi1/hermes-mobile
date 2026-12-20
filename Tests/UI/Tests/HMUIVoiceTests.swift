@@ -73,6 +73,50 @@ final class HMUIVoiceTests: XCTestCase {
         XCTAssertFalse(app.buttons["Send message"].exists, "it takes the empty send slot")
     }
 
+    func testOfflineVoicePreviewReportsRouteWithEchoOnAndOff() {
+        let app = XCUIApplication(bundleIdentifier: bundle)
+        app.launchArguments = ["-HMDemo", "1", "-HMNoWhatsNew", "1", "-HMTab", "4"]
+        app.launch()
+        let echo = app.switches["settings.voiceEchoCancellation"]
+        let headset = app.switches["settings.voiceHeadsetMicrophone"]
+        let preview = app.buttons["settings.voiceTestVoice"]
+        let result = app.staticTexts["settings.voiceTestResult"]
+        func show(_ control: XCUIElement) {
+            for _ in 0..<8 {
+                if control.isHittable { return }
+                app.swipeUp()
+            }
+            XCTAssertTrue(control.isHittable, "voice settings control is reachable")
+        }
+        show(headset)
+        let originalHeadset = value(headset)
+        headset.tap()
+        XCTAssertNotEqual(value(headset), originalHeadset)
+        headset.tap()
+        XCTAssertEqual(value(headset), originalHeadset)
+        show(echo)
+        if value(echo) != "1" { echo.tap() }
+        XCTAssertEqual(value(echo), "1")
+
+        func checkPreview(echo enabled: Bool) {
+            show(preview)
+            XCTAssertTrue(app.buttons["settings.voiceTestSound"].exists, "the tone test is still available")
+            preview.tap()
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let permission = springboard.alerts.containing(NSPredicate(format: "label CONTAINS[c] %@", "microphone")).firstMatch
+            if permission.waitForExistence(timeout: 1) { permission.buttons["Allow"].tap() }
+            XCTAssertTrue(result.waitForExistence(timeout: 12))
+            XCTAssertTrue(result.label.hasPrefix("Played on "), result.label)
+            XCTAssertTrue(result.label.hasSuffix(enabled ? "Echo cancellation on." : "Echo cancellation off."), result.label)
+        }
+        checkPreview(echo: true)
+        echo.tap()
+        XCTAssertEqual(value(echo), "0")
+        checkPreview(echo: false)
+        echo.tap()
+        XCTAssertEqual(value(echo), "1")
+    }
+
     func testScriptedExchangeShowsWordsThenCaptionAndLandsInChat() {
         let app = launch(voice: true)
         let status = startVoice(app)

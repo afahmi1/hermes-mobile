@@ -8,6 +8,7 @@ struct VoiceSettingsSection: View {
     @AppStorage(VoiceSettings.replyPaceKey) private var replyPace = VoiceReplyPace.default.rawValue
     @AppStorage(VoiceSettings.talkModeKey) private var talkMode = VoiceTalkMode.handsFree.rawValue
     @AppStorage(VoiceSettings.headsetMicrophoneKey) private var headsetMicrophone = false
+    @AppStorage(VoiceSettings.echoCancellationKey) private var echoCancellation = true
     @AppStorage(VoiceDiagnostics.sharingKey) private var shareDiagnostics = false
     @State private var words = VoiceWords()
     /// The model is on this iPhone (a quick look); its size is measured once the section shows, off the main thread.
@@ -52,16 +53,13 @@ struct VoiceSettingsSection: View {
                 }
                 if let deleteProblem { Text(deleteProblem).font(.footnote).foregroundStyle(HMDesign.warningText) }
             }
-            Toggle(isOn: $headsetMicrophone) {
-                LabeledContent {
-                    EmptyView()
-                } label: {
-                    Text("Use headset microphone")
-                    Text("On: replies sound like a phone call over Bluetooth.")
-                }
-            }
-            .accessibilityIdentifier("settings.voiceHeadsetMicrophone")
-            VoiceTestSoundRow()
+            audioToggle("Use headset microphone", isOn: $headsetMicrophone,
+                        detail: "On: replies sound like a phone call over Bluetooth.")
+                .accessibilityIdentifier("settings.voiceHeadsetMicrophone")
+            audioToggle("Echo cancellation", isOn: $echoCancellation,
+                        detail: "On: talk over replies. Off: unprocessed playback; tap to interrupt.")
+                .accessibilityIdentifier("settings.voiceEchoCancellation")
+            VoiceTestSoundRows()
             Toggle("Share voice diagnostics with your Mac", isOn: $shareDiagnostics)
         } header: { HMHeader("Voice") } footer: {
             Text("Diagnostics include playback counts, audio routes and errors from new voice sessions. No words or recordings.")
@@ -74,6 +72,17 @@ struct VoiceSettingsSection: View {
             Text("Voice mode asks before downloading it again, about \(VoiceBarText.size(VoiceModelStore.downloadEstimateBytes)).")
         }
         .task { await measure() }
+    }
+
+    private func audioToggle(_ title: String, isOn: Binding<Bool>, detail: String) -> some View {
+        Toggle(isOn: isOn) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                Text(detail).font(.footnote).foregroundStyle(HMDesign.text2)
+            }
+            .accessibilityLabel(title)
+            .accessibilityHint(detail)
+        }
     }
 
     private var modelLabel: String {
@@ -98,31 +107,42 @@ struct VoiceSettingsSection: View {
     }
 }
 
-private struct VoiceTestSoundRow: View {
+private struct VoiceTestSoundRows: View {
     @State private var test: Task<Void, Never>?
+    @State private var playing: VoiceTestSound.Sample?
     @State private var result: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                result = nil
-                test = Task {
-                    defer { test = nil }
-                    do { result = try await VoiceTestSound.play() }
-                    catch is CancellationError { }
-                    catch { result = error.localizedDescription }
-                }
-            } label: {
-                Label(test == nil ? "Play test sound" : "Testing audio…", systemImage: "speaker.wave.2")
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(VoiceTestSound.Sample.allCases, id: \.self) { sample in
+                if sample != .tone { Divider() }
+                Button {
+                    result = nil
+                    playing = sample
+                    test = Task {
+                        defer { test = nil; playing = nil }
+                        do { result = try await VoiceTestSound.play(sample) }
+                        catch is CancellationError { }
+                        catch { result = error.localizedDescription }
+                    }
+                } label: {
+                    HStack {
+                        Label(sample.title, systemImage: sample.symbol)
+                        Spacer(minLength: 8)
+                        if playing == sample { ProgressView().accessibilityLabel("Playing") }
+                    }
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(test != nil)
+                .accessibilityIdentifier(sample.identifier)
             }
-            .buttonStyle(.plain)
-            .disabled(test != nil)
-            .accessibilityIdentifier("settings.voiceTestSound")
             if let result {
-                Text(result).font(.footnote).foregroundStyle(.secondary)
+                Text(result).font(.footnote).foregroundStyle(HMDesign.text2)
+                    .padding(.bottom, 4)
                     .accessibilityAddTraits(.updatesFrequently)
+                    .accessibilityIdentifier("settings.voiceTestResult")
             }
         }
         .onDisappear { test?.cancel() }

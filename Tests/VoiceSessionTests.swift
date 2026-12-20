@@ -16,6 +16,7 @@ struct VoiceSessionTests {
         await spokenSteer()
         await echoIsDropped()
         await continuousEchoKeepsPlaying()
+        await noEchoProcessingIgnoresMicrophoneUntilPlaybackStops()
         await interruptions()
         await serviceGoesAway()
         await feedback()
@@ -29,8 +30,8 @@ struct VoiceSessionTests {
     }
 
     /// Started, asked a question, heard the reply, back to listening.
-    @MainActor static func speakingRig() async -> Rig {
-        let rig = Rig()
+    @MainActor static func speakingRig(echoCancellation: Bool = true) async -> Rig {
+        let rig = Rig(echoCancellation: echoCancellation)
         await rig.start()
         await rig.say("where did zade put the scroll handler")
         await rig.receive(segments.turnA)
@@ -160,6 +161,24 @@ struct VoiceSessionTests {
                      "continuous echo must not cut the reply")
         rig.play(nil)
         precondition(rig.session.gate.candidateAtMs == nil, "drain clears the candidate")
+    }
+
+    @MainActor static func noEchoProcessingIgnoresMicrophoneUntilPlaybackStops() async {
+        let rig = await speakingRig(echoCancellation: false)
+        precondition(rig.session.state.isSpeaking && rig.audio.onSamples == nil)
+        rig.speak("use a different database instead")
+        rig.recognizer.emit(.final("stop"))
+        await rig.drain()
+        precondition(rig.audio.drops == 0 && rig.transport.calls("barge").isEmpty && rig.session.state.isSpeaking)
+        rig.session.stopReplyAndListen()
+        await rig.drain()
+        precondition(rig.audio.drops == 1 && rig.audio.onSamples != nil, "touch cuts the reply and reopens capture")
+
+        let drained = await speakingRig(echoCancellation: false)
+        drained.play(nil)
+        precondition(drained.audio.onSamples != nil, "natural playback drain also reopens capture")
+        await drained.say("stop")
+        precondition(drained.transport.calls("barge").count == 1, "a spoken stop after the clip still reaches an active turn")
     }
 
     @MainActor static func interruptions() async {
