@@ -29,6 +29,7 @@ enum DemoMode {
         #endif
         return sample
     }
+    #if DEBUG
     static var live: Bool { flag("HMDemoLive") }
     static var approval: Bool { flag("HMDemoApproval") }
     static var draft: Bool { flag("HMDemoDraft") }
@@ -36,6 +37,12 @@ enum DemoMode {
         let seconds = UserDefaults.standard.double(forKey: "HMDemoFinishAfter")
         return seconds > 0 ? seconds : nil
     }
+    #else
+    static var live: Bool { false }
+    static var approval: Bool { false }
+    static var draft: Bool { false }
+    static var finishAfter: TimeInterval? { nil }
+    #endif
 
     /// The live reply finished (`-HMDemoFinishAfter`): the Mac no longer lists it, and the transcript has the answer.
     static var finished: Bool {
@@ -45,9 +52,11 @@ enum DemoMode {
     private static let finishedLock = NSLock()
     nonisolated(unsafe) private static var finishedValue = false
 
+    #if DEBUG
     private static func flag(_ key: String) -> Bool {
         UserDefaults.standard.bool(forKey: key) || ProcessInfo.processInfo.environment[key] == "1"
     }
+    #endif
 }
 
 /// Answers every request while demo mode is on. Unknown routes get a 404 like an older bridge would.
