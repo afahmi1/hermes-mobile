@@ -12,16 +12,26 @@ once it passes MAX_BYTES).
 prints a summary per app build: what an improvement to scroll feel should move.
 
 Use --kind voice to read one content-free snapshot per voice session (voice.jsonl).
+
+Use --kind voice-latency to read the bridge's own per-turn timings (voice-latency.jsonl): the last 20 voice turns as
+a table (ms since the phone's send arrived), then the median and worst of the main gaps.
 """
 import argparse
 from collections import deque
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import re
+import statistics
 import sys
 import threading
 import time
+
+try:
+    import fcntl
+except ImportError:  # not on Windows
+    fcntl = None
 
 MOVES = ("land", "settle", "snap", "jump", "restore", "reveal", "rescue")
 COUNTS = ("visits", "gestures", "fights", "jumps")
@@ -30,6 +40,8 @@ MAX_BODY = 4096  # a report is a few hundred bytes
 _ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 MAX_COUNT = 1_000_000
 MAX_BYTES = 512 * 1024
+LATENCY_MAX_BYTES = 256 * 1024  # about 400 rows; older half is dropped past this
+LATENCY_SHOWN = 20
 PATHS = {f"/m/diagnostics/{kind}": kind for kind in ("scroll", "voice")}
 _TEXT = re.compile(r"[A-Za-z0-9 ._,()-]{1,32}")
 _lock = threading.Lock()
@@ -218,6 +230,75 @@ def store(path, report, now=None, *, kind="scroll"):
     return True
 
 
+def append_latency(path, row):
+    """Append one voice-latency row (0600, trimmed to half past LATENCY_MAX_BYTES). True when written."""
+    path = Path(path)
+    line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+    with _lock:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            if fcntl:
+                fcntl.flock(fd, fcntl.LOCK_EX)  # other bridge processes; one write call keeps the line whole
+            os.write(fd, line)
+            if os.fstat(fd).st_size > LATENCY_MAX_BYTES:
+                lines = path.read_bytes().splitlines(keepends=True)
+                tmp = path.with_name(path.name + ".tmp")
+                tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(tfd, "wb") as f:
+                    f.writelines(lines[len(lines) // 2:])
+                os.replace(tmp, path)
+        finally:
+            os.close(fd)  # also drops the lock
+    return True
+
+
+LATENCY_COLUMNS = (
+    ("gateway_connected", "gw_conn"), ("prompt_submitted", "submitted"), ("first_event", "1st_evt"),
+    ("first_reasoning", "reason"), ("first_tool_started", "tool"), ("first_text_delta", "text"),
+    ("first_sentence_ready", "sentence"), ("speech_request_sent", "sp_sent"), ("speech_first_pcm", "sp_pcm"),
+    ("phone_first_pcm_queued", "ph_queued"), ("phone_first_pcm_written", "ph_written"), ("turn_finished", "finished"),
+)
+LATENCY_GAPS = (
+    ("request_received -> first_text_delta", "request_received", "first_text_delta"),
+    ("first_text_delta -> first_sentence_ready", "first_text_delta", "first_sentence_ready"),
+    ("first_sentence_ready -> speech_first_pcm", "first_sentence_ready", "speech_first_pcm"),
+    ("speech_first_pcm -> phone_first_pcm_written", "speech_first_pcm", "phone_first_pcm_written"),
+    ("request_received -> phone_first_pcm_written", "request_received", "phone_first_pcm_written"),
+)
+
+
+def _stage_ms(row, stage):
+    value = (row.get("ms") or {}).get(stage)
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def render_latency(rows):
+    """A plain table of the last LATENCY_SHOWN turns, then the median and worst of the main gaps."""
+    rows = [r for r in rows if isinstance(r.get("ms"), dict)][-LATENCY_SHOWN:]
+    if not rows:
+        return "No voice latency rows yet. Send a spoken turn from the phone; the bridge writes one row per turn."
+    head = ["started (UTC)"] + [name for _, name in LATENCY_COLUMNS] + ["tools", "sent_ms", "hold_ms"]
+    table = [head]
+    for r in rows:
+        start = str(r.get("started_at", "?")).replace("T", " ")[5:19]
+        cells = [start] + [("-" if (v := _stage_ms(r, stage)) is None else str(v)) for stage, _ in LATENCY_COLUMNS]
+        cells += [str(r.get("tools", "-")), str(r.get("speech_end_to_send_ms", "-")), str(r.get("hold_ms", "-"))]
+        table.append(cells)
+    widths = [max(len(row[i]) for row in table) for i in range(len(head))]
+    out = ["Voice turns, ms since the phone's send arrived (request_received = 0). - means the stage did not happen.", ""]
+    out += ["  ".join(c.rjust(w) if i else c.ljust(w) for i, (c, w) in enumerate(zip(row, widths))) for row in table]
+    out += ["", "Gaps over these %d turns (ms):" % len(rows)]
+    label = max(len(name) for name, _, _ in LATENCY_GAPS)
+    for name, a, b in LATENCY_GAPS:
+        gaps = [y - x for r in rows if (x := _stage_ms(r, a)) is not None and (y := _stage_ms(r, b)) is not None]
+        if gaps:
+            out.append("  %s  median %d  worst %d  (n=%d)" % (name.ljust(label), statistics.median(gaps), max(gaps), len(gaps)))
+        else:
+            out.append("  %s  no data" % name.ljust(label))
+    return "\n".join(out)
+
+
 def read(path, since=0.0):
     try:
         lines = Path(path).read_text().splitlines()
@@ -285,6 +366,13 @@ def render(rows):
     return "\n\n".join(out)
 
 
+def _started(row):
+    try:
+        return datetime.fromisoformat(str(row["started_at"]).replace("Z", "+00:00"))
+    except (KeyError, ValueError):
+        return None
+
+
 def default_path(kind="scroll"):
     from hm_project import _state_dir
     return _state_dir() / "diagnostics" / (kind + ".jsonl")
@@ -295,8 +383,14 @@ def main(argv=None):
     parser.add_argument("--days", type=float, default=30)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--path", default=None)
-    parser.add_argument("--kind", choices=("scroll", "voice"), default="scroll")
+    parser.add_argument("--kind", choices=("scroll", "voice", "voice-latency"), default="scroll")
     args = parser.parse_args(argv)
+    if args.kind == "voice-latency":
+        rows = read(args.path or default_path(args.kind))  # rows carry started_at, not a numeric time
+        cutoff = datetime.now(timezone.utc) - timedelta(days=args.days)
+        rows = [r for r in rows if _started(r) is None or _started(r) >= cutoff]
+        print(json.dumps(rows[-LATENCY_SHOWN:], indent=2) if args.json else render_latency(rows))
+        return 0
     entries = read(args.path or default_path(args.kind), time.time() - args.days * 86400)
     if args.kind == "voice":
         if args.json:

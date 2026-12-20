@@ -3745,6 +3745,7 @@ class H(BaseHTTPRequestHandler):
             if pid not in profile_ids():
                 return self.send(404, {"error": "unknown bot"})
             home = profile_home(pid)
+            received = time.monotonic()  # request_received for a voice turn's latency row
             d = self.json_body()
             if m.group(2) == "new":
                 cwd = None
@@ -3793,7 +3794,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "Empty message."})
             if not text:
                 text = "Describe the attached media."
-            prepare_voice = bridge_voice.prepare_send(d, self.device_claims["did"])
+            prepare_voice = bridge_voice.prepare_send(d, self.device_claims["did"], received,
+                                                    STATE_DIR / "diagnostics" / "voice-latency.jsonl")
             if action == "send-once" or "submission_id" in d:
                 turn = turns.start_primary(pid, home, sid, text, d, d.get("submission_id"), d.get("project_context"),
                                            admissions_dir(), lambda: persona_scope(pid, sid, prepare_workspace_turn(pid, sid, d)),

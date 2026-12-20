@@ -1729,11 +1729,18 @@ def _frames_digest(frames):
     return hashlib.sha256(b"".join(bytes.fromhex(digest) + mime.encode() for _, digest, _, mime in frames)).hexdigest() if frames else ""
 
 
+def _lat(turn, stage):
+    lat = getattr(turn, "latency", None)  # only voice turns carry one
+    if lat is not None:
+        lat.mark(stage)
+
+
 async def _drive_connection(turn: Turn):
     if turn.journal and turn.admission is None and time.time() - turn.started >= 3 * 3600:
         turn.push("run.failed", error="The original send expired. Check the saved chat before sending again.")
         return
     async with connect(turn.home) as c:
+        _lat(turn, "gateway_connected")
         backlog = deque()
         if turn.gateway_cursor and turn.admission:
             epoch, seq = turn.gateway_cursor
@@ -1799,6 +1806,9 @@ async def _drive_connection(turn: Turn):
         else:
             params["session_id"] = turn.canonical_sid
             receipt = await _rpc(c, "prompt.submit", **params)
+            _lat(turn, "prompt_submitted")
+            if getattr(turn, "latency", None) is not None:
+                turn.latency.receipt(receipt)
             turn.admission = receipt["admission_id"]
             turn.generation = receipt.get("execution_generation")
             following_queue = receipt.get("status") == "queued"
@@ -1871,7 +1881,10 @@ async def _drive_connection(turn: Turn):
                 continue
             if p.get("execution_generation") is not None:
                 turn.generation = p["execution_generation"]
+            _lat(turn, "first_event")
             t = p.get("type")
+            if t in ("reasoning.delta", "thinking.delta"):
+                _lat(turn, "first_reasoning")
             if t == "message.delta":
                 turn.push("message.delta", _voice_live=live, delta=pl.get("text") or pl.get("delta") or "")
                 if turn.unread_steers:

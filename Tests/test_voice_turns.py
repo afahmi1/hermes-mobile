@@ -276,3 +276,115 @@ class VoiceTurns(VoiceHTTPHarness):
                          ["Hook raised. ", "Upstream failed. "])
         self.assertEqual(self.next_live(audio), (1, {"type": "turn_end", "turn_id": turn.id}))
         self.assertTrue(any(method == "POST" and path.endswith("/text") for method, path, _ in self.fake.calls))
+
+    ORDER = ("request_received", "gateway_connected", "prompt_submitted", "first_event", "first_text_delta",
+             "first_sentence_ready", "speech_request_sent", "speech_first_pcm", "phone_first_pcm_queued",
+             "phone_first_pcm_written")
+
+    def latency_rows(self):
+        path = self.bridge.STATE_DIR / "diagnostics" / "voice-latency.jsonl"
+        try:
+            return [json.loads(line) for line in path.read_text().splitlines()]
+        except OSError:
+            return []
+
+    def one_row(self):
+        self.wait_for(lambda: len(self.latency_rows()) >= 1)
+        rows = self.latency_rows()
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    def test_voice_turn_writes_one_ordered_content_free_row(self):
+        path, session = self.create()
+        audio = self.audio(path)
+        turn = self.send_turn({"voice": {"session": session.id, "speech_end_to_send_ms": 840, "hold_ms": 700}})
+        self.read_spoken(audio, turn, "reply", "Reply.")
+        self.assertEqual(self.next_live(audio), (1, {"type": "turn_end", "turn_id": turn.id}))
+        row = self.one_row()
+        print("sample latency row:", json.dumps(row, separators=(",", ":")))
+        ms = row["ms"]
+        self.assertEqual(ms["request_received"], 0)
+        self.assertTrue(set(self.ORDER) <= set(ms), ms)
+        seen = [ms[k] for k in self.ORDER]
+        self.assertEqual(seen, sorted(seen))
+        self.assertGreaterEqual(ms["turn_finished"], ms["first_text_delta"])
+        self.assertEqual((row["sentences"], row["tools"], row["end"], row["phone_pcm"]), (1, 0, "finished", "written"))
+        self.assertGreater(row["reply_chars"], 0)
+        self.assertEqual((row["speech_end_to_send_ms"], row["hold_ms"], row["phone_timing"]), (840, 700, True))
+        self.assertRegex(row["started_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+        raw = (self.bridge.STATE_DIR / "diagnostics" / "voice-latency.jsonl").read_text()
+        for private in ("Reply", "café", "chat", turn.id, session.id):
+            self.assertNotIn(private, raw)
+        import stat
+        self.assertEqual(stat.S_IMODE((self.bridge.STATE_DIR / "diagnostics" / "voice-latency.jsonl").stat().st_mode), 0o600)
+
+    def test_a_tool_turn_records_the_first_tool_and_the_model(self):
+        self.gateway.events = [gateway_event("tool.started", name="web_search"),
+                               gateway_event("tool.started", name="read_file"),
+                               gateway_event("session.usage", usage={"model": "test-model", "provider": "test-provider"}),
+                               gateway_event("message.delta", text="Done."), complete()]
+        path, session = self.create()
+        audio = self.audio(path)
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.read_spoken(audio, turn, "reply", "Done.")
+        self.assertEqual(self.next_live(audio), (1, {"type": "turn_end", "turn_id": turn.id}))
+        row = self.one_row()
+        self.assertEqual(row["tools"], 2)
+        self.assertLessEqual(row["ms"]["first_tool_started"], row["ms"]["first_text_delta"])
+        self.assertEqual((row["model"], row["provider"]), ("test-model", "test-provider"))
+        self.assertFalse(row["phone_timing"])
+        self.assertNotIn("hold_ms", row)
+
+    def test_a_barged_turn_still_writes_the_stages_it_reached(self):
+        self.gateway.events = [gateway_event("message.delta", text="Cut this one. ")]  # never completes
+        path, session = self.create()
+        audio = self.audio(path)
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.read_spoken(audio, turn, "reply", "Cut this one.")
+        self.assertEqual(self.req("POST", path + "/barge", {})[0], 200)
+        row = self.one_row()
+        self.assertEqual(row["end"], "cut")
+        self.assertNotIn("turn_finished", row["ms"])
+        self.assertIn("speech_first_pcm", row["ms"])
+        self.assertIn("first_sentence_ready", row["ms"])
+
+    def test_a_session_closed_before_audio_still_writes_a_row(self):
+        self.gateway.events = []
+        path, session = self.create()
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.wait_for(lambda: getattr(turn.latency, "marks", {}).get("prompt_submitted"))
+        self.assertEqual(self.req("DELETE", path)[0], 200)
+        row = self.one_row()
+        self.assertEqual((row["end"], row["phone_pcm"], row["sentences"]), ("cut", "none", 0))
+        self.assertEqual(row["ms"]["request_received"], 0)
+        self.assertIn("gateway_connected", row["ms"])
+        self.assertNotIn("first_text_delta", row["ms"])
+
+    def test_phone_fields_are_ignored_unless_small_non_negative_integers(self):
+        path, session = self.create()
+        audio = self.audio(path)
+        for i, bad in enumerate(({"speech_end_to_send_ms": -1, "hold_ms": 60000}, {"speech_end_to_send_ms": True, "hold_ms": "7"},
+                                 {"speech_end_to_send_ms": 1.5, "hold_ms": None}, {"speech_end_to_send_ms": [3], "hold_ms": {}})):
+            turn = self.send_turn({"voice": {"session": session.id, **bad}}, sid="bad%d" % i)
+            self.read_spoken(audio, turn, "reply", "Reply.")
+            self.assertEqual(self.next_live(audio), (1, {"type": "turn_end", "turn_id": turn.id}))
+            self.wait_for(lambda: len(self.latency_rows()) == i + 1)
+        for row in self.latency_rows():
+            self.assertFalse(row["phone_timing"])
+            self.assertNotIn("hold_ms", row)
+            self.assertNotIn("speech_end_to_send_ms", row)
+        turn = self.send_turn({"voice": {"session": session.id, "speech_end_to_send_ms": 0, "hold_ms": 59999}}, sid="edge")
+        self.read_spoken(audio, turn, "reply", "Reply.")
+        self.wait_for(lambda: len(self.latency_rows()) == 5)
+        last = self.latency_rows()[-1]
+        self.assertEqual((last["speech_end_to_send_ms"], last["hold_ms"]), (0, 59999))
+
+    def test_typed_and_unknown_session_sends_leave_no_row_and_no_recorder(self):
+        typed = self.send_turn()
+        self.wait_for(lambda: typed.done)
+        other = self.send_turn({"voice": {"session": "vs_unknown", "hold_ms": 5}}, sid="x")
+        self.wait_for(lambda: other.done)
+        self.assertIsNone(getattr(typed, "latency", None))
+        self.assertIsNone(getattr(other, "latency", None))
+        self.assertEqual(self.latency_rows(), [])
+        self.assertEqual(self.submits()[0], {"session_id": "chat", "submission_id": typed.submission, "text": "Keep café history."})
