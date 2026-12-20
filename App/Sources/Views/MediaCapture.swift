@@ -82,6 +82,8 @@ struct ImportProgressRow: View {
             return false
         }
         do {
+            // A clip playing in the chat stops and hands the session back before the recorder sets it up.
+            InlineAudio.shared.voiceWillStart("recorder")
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
@@ -104,6 +106,7 @@ struct ImportProgressRow: View {
             }
             return true
         } catch {
+            InlineAudio.shared.voiceDidEnd("recorder")
             problem = "The microphone couldn't start. Close other apps using it, then try again."
             return false
         }
@@ -142,6 +145,7 @@ struct ImportProgressRow: View {
         meter = nil
         recorder = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        InlineAudio.shared.voiceDidEnd("recorder")
     }
 
     private func discard() {

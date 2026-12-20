@@ -12,6 +12,7 @@ struct VoiceModeTests {
         await failuresLeaveNotices()
         await microphoneSwitchAndLevel()
         await feedbackControls()
+        await stopsInlineClips()
         barWords()
         settingsAndWords()
         print("VoiceMode: ok")
@@ -25,6 +26,31 @@ struct VoiceModeTests {
     @MainActor static func until(_ what: String, _ done: () -> Bool) async {
         for _ in 0..<5_000 where !done() { await Task.yield() }
         precondition(done(), "timed out waiting for: \(what)")
+    }
+
+    /// Voice mode pauses clips playing in the chat and takes the audio session back before its own setup, leaves the
+    /// session alone while it runs, and hands it back to clips when it ends (InlineAudio).
+    @MainActor static func stopsInlineClips() async {
+        let rig = Rig()
+        let voice = mode(rig, installed: true)
+        var done: [InlineAudioPolicy.Effect] = []
+        let saved = InlineAudio.shared.perform
+        InlineAudio.shared.perform = { done.append($0) }
+        defer { InlineAudio.shared.perform = saved }
+        var paused = false
+        InlineAudio.shared.played("clip") { paused = true }
+        precondition(done == [.takeSession], "\(done)")
+        voice.begin(rig.chat)
+        precondition(paused && done == [.takeSession, .releaseSession], "voice start pauses the clip first: \(done)")
+        InlineAudio.shared.played("clip") {}
+        InlineAudio.shared.stopped("clip")
+        precondition(done.count == 2, "a clip during voice mode never touches the session: \(done)")
+        voice.end()
+        await rig.drain()
+        precondition(!voice.isOn && !InlineAudio.shared.policy.voiceActive, "voice mode's end is reported")
+        InlineAudio.shared.played("clip") {}
+        InlineAudio.shared.stopped("clip")
+        precondition(done == [.takeSession, .releaseSession, .takeSession, .releaseSession], "\(done)")
     }
 
     @MainActor static func startsAndEnds() async {

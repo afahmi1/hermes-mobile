@@ -9,7 +9,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/hermes-swift-suites.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 export CFFIXED_USER_HOME="$out/test-home"
 mkdir -p "$CFFIXED_USER_HOME"
-lib=(App/PushShared/NotificationActions.swift App/AgentShared/AgentSurfaces.swift App/Sources/{AIConsent,API,AppModel,InboxCache,ChatModel,KawaiiFilter,Management,ManagementAPI,Models,Projects,StatusModel,ContextBreakdown,RecentModels,StreamRecovery,Workspaces,MediaStaging,ReplyNotifier,Changelog,SentPreviews,DemoServer,DraftMirror,ChatLanding,ScrollDiagnostics,PasteEdit,BackgroundUploads,MediaFormats,PhotoExtras,SharedInbox,ShareIntake}.swift App/Sources/Voice/{VoiceAPI,VoiceDemoBridge}.swift)
+lib=(App/PushShared/NotificationActions.swift App/AgentShared/AgentSurfaces.swift App/Sources/{AIConsent,API,AppModel,InboxCache,ChatModel,KawaiiFilter,Management,ManagementAPI,Models,Projects,StatusModel,ContextBreakdown,RecentModels,StreamRecovery,Workspaces,MediaStaging,ReplyNotifier,Changelog,SentPreviews,DemoServer,DraftMirror,ChatLanding,ScrollDiagnostics,PasteEdit,BackgroundUploads,MediaFormats,PhotoExtras,SharedInbox,ShareIntake,InlineAudio}.swift App/Sources/Voice/{VoiceAPI,VoiceDemoBridge}.swift)
 # Voice suites also link the rest of the host-testable voice core and the vendored ZoneCore slice. Device-only
 # voice code (audio engine, FluidAudio) lives in App/Sources/Voice/Device and is not compiled here.
 voice=()

@@ -110,31 +110,61 @@ struct GIFPlayback: View {
 }
 
 
+/// One inline player's state. It takes the app's audio session through InlineAudio before it plays (sound through the
+/// silent switch) and hands it back when it pauses, ends, fails or goes away.
 @MainActor final class AttachmentPlayback: ObservableObject {
     @Published private(set) var player: AVPlayer?
     @Published private(set) var playing = false
     private var observation: AnyCancellable?
     private var asset: AVURLAsset?
+    /// This player's key in InlineAudio.
+    private let id = UUID().uuidString
+
+    deinit {
+        let id = self.id
+        Task { @MainActor in InlineAudio.shared.stopped(id) }
+    }
 
     func start(_ request: URLRequest) {
         if let player, player.currentItem?.status != .failed, player.status != .failed {
             if let item = player.currentItem, item.duration.isNumeric, player.currentTime() >= item.duration {
                 player.seek(to: .zero)
             }
+            hold()
             player.play()
             return
         }
         if player != nil { asset = nil }
-        guard let item = asset(for: request) else { return }
-        let next = AVPlayer(playerItem: AVPlayerItem(asset: item))
-        observation = next.publisher(for: \.timeControlStatus)
+        guard let asset = asset(for: request) else { return }
+        let item = AVPlayerItem(asset: asset)
+        let next = AVPlayer(playerItem: item)
+        // A KVO value is stale by the time it reaches the main queue, so each change re-reads the player itself.
+        observation = Publishers.Merge(next.publisher(for: \.timeControlStatus).map { _ in () },
+                                       item.publisher(for: \.status).map { _ in () })
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] status in self?.playing = status != .paused }
+            .sink { [weak self, weak next] in
+                guard let self, let next, self.player === next else { return }
+                self.sync(next)
+            }
         player = next
         #if DEBUG
         DebugMediaLog.watch(next, tag: String(request.url?.lastPathComponent.prefix(12) ?? "?"))
         #endif
+        hold()
         next.play()
+    }
+
+    func pause() { player?.pause() }
+
+    /// Before `play()`: the category is set before any sound starts. Voice mode starting pauses this player.
+    private func hold() {
+        InlineAudio.shared.played(id) { [weak self] in self?.player?.pause() }
+    }
+
+    private func sync(_ player: AVPlayer) {
+        let now = player.timeControlStatus != .paused && player.currentItem?.status != .failed
+        if playing != now { playing = now }
+        if now { hold() } else { InlineAudio.shared.stopped(id) }
     }
 
     func asset(for request: URLRequest) -> AVURLAsset? {

@@ -1,0 +1,85 @@
+import Foundation
+
+/// InlineAudio: who owns the audio session while a reply's clip plays in the chat. The policy's answers for every
+/// order of play, pause, end and voice start or end, and the coordinator that applies them.
+@main
+struct InlineAudioTests {
+    @MainActor static func main() {
+        takesAndReleases()
+        leavesVoiceAlone()
+        voiceStopsClipsFirst()
+        ownersAreCounted()
+        clipStartedDuringVoice()
+        coordinatorPausesAndPerforms()
+        print("InlineAudio: ok")
+    }
+
+    static func takesAndReleases() {
+        var p = InlineAudioPolicy()
+        precondition(p.played("a") == [.takeSession], "the first clip takes the session as .playback")
+        precondition(p.played("a") == [] && p.played("b") == [], "a second report or a second clip changes nothing")
+        precondition(p.stopped("a") == [], "one clip still plays: keep the session")
+        precondition(p.stopped("b") == [.releaseSession], "the last one out releases")
+        precondition(p.stopped("b") == [] && !p.holdsSession, "a late or repeated stop does nothing")
+        precondition(p.stopped("never") == [], "a stop from a clip that never played does nothing")
+        precondition(p.played("c") == [.takeSession], "the next clip takes it again")
+    }
+
+    static func leavesVoiceAlone() {
+        var p = InlineAudioPolicy()
+        precondition(p.voiceWillStart("voice") == [], "nothing playing: nothing to stop or release")
+        precondition(p.played("a") == [] && !p.holdsSession, "during voice a clip does not touch the session")
+        precondition(p.stopped("a") == [], "and never deactivates the voice session when it stops")
+        precondition(p.voiceDidEnd("voice") == [] && !p.voiceActive)
+        precondition(p.played("a") == [.takeSession], "after voice a clip takes the session again")
+    }
+
+    static func voiceStopsClipsFirst() {
+        var p = InlineAudioPolicy()
+        _ = p.played("a")
+        _ = p.played("b")
+        precondition(p.voiceWillStart("voice") == [.pauseAll, .releaseSession], "pause, then hand the session back")
+        precondition(p.playing.isEmpty && !p.holdsSession && p.voiceActive)
+        precondition(p.stopped("a") == [] && p.stopped("b") == [], "the paused players' own stops change nothing")
+        precondition(p.voiceDidEnd("voice") == [], "nothing plays after voice: nothing to take")
+    }
+
+    static func ownersAreCounted() {
+        var p = InlineAudioPolicy()
+        _ = p.voiceWillStart("voice")
+        _ = p.voiceWillStart("recorder")
+        precondition(p.voiceDidEnd("recorder") == [] && p.voiceActive, "voice mode still owns the session")
+        precondition(p.played("a") == [], "so a clip still leaves it alone")
+        precondition(p.voiceDidEnd("voice") == [.takeSession], "voice over, the playing clip takes it")
+        precondition(p.voiceDidEnd("voice") == [], "a repeated end is harmless")
+        precondition(p.stopped("a") == [.releaseSession])
+    }
+
+    static func clipStartedDuringVoice() {
+        var p = InlineAudioPolicy()
+        _ = p.voiceWillStart("voice")
+        _ = p.played("a")
+        precondition(p.voiceDidEnd("voice") == [.takeSession], "voice released its session; the clip needs one")
+        precondition(p.voiceWillStart("voice") == [.pauseAll, .releaseSession], "and voice again stops it first")
+    }
+
+    @MainActor static func coordinatorPausesAndPerforms() {
+        let audio = InlineAudio()
+        var done: [InlineAudioPolicy.Effect] = []
+        audio.perform = { done.append($0) }
+        var paused: [String] = []
+        audio.played("a") { paused.append("a") }
+        audio.played("b") { paused.append("b") }
+        precondition(done == [.takeSession], "\(done)")
+        audio.voiceWillStart("voice")
+        precondition(paused.sorted() == ["a", "b"] && done == [.takeSession, .releaseSession], "\(paused) \(done)")
+        audio.stopped("a")
+        audio.stopped("b")
+        precondition(done.count == 2, "stops after a voice start do nothing")
+        audio.voiceDidEnd("voice")
+        audio.played("c") { paused.append("c") }
+        audio.stopped("c")
+        precondition(done == [.takeSession, .releaseSession, .takeSession, .releaseSession], "\(done)")
+        precondition(paused.count == 2, "a stopped player is not paused again")
+    }
+}

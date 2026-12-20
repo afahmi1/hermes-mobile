@@ -90,6 +90,8 @@ final class VoiceMode {
     }
 
     private func start(_ chat: VoiceChat, downloading: Bool) {
+        // Clips playing in the chat stop and hand the audio session back before the voice session sets it up.
+        InlineAudio.shared.voiceWillStart("voice")
         let session = make(chat)
         self.downloading = downloading
         feedbackUtterance = nil
@@ -125,6 +127,7 @@ final class VoiceMode {
         self.session = nil
         downloading = false
         feedbackUtterance = nil
+        InlineAudio.shared.voiceDidEnd("voice")
     }
 
     /// The line left above the composer: short where the button says the rest.

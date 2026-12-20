@@ -153,9 +153,9 @@ private struct PlaybackStatus: View {
             if failed {
                 Button("Retry", action: restart).buttonStyle(.borderedProminent)
             } else if ended {
+                // Through `start`, which seeks back to the beginning and takes the audio session before it plays.
                 Button("Replay") {
-                    player.seek(to: .zero)
-                    player.play()
+                    restart()
                     ended = false
                 }.buttonStyle(.borderedProminent)
             }

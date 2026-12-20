@@ -1,0 +1,117 @@
+import Foundation
+#if os(iOS)
+import AVFoundation
+#endif
+
+/// Who owns the app's audio session while a reply's audio or video plays in the chat.
+///
+/// An AVPlayer left alone plays under the app's default category, which the ring/silent switch mutes. So while an
+/// inline player plays, the session is `.playback`, and when the last one pauses, ends, fails or leaves the screen
+/// the session is released with `.notifyOthersOnDeactivation`, so music he was playing comes back.
+///
+/// Voice mode and the voice-memo recorder own the session while they run. A clip started then leaves the session as
+/// voice set it up, and starting voice pauses every inline clip and gives the session back first. Pure state, so
+/// the InlineAudio suite runs it on the Mac.
+struct InlineAudioPolicy: Equatable {
+    enum Effect: Equatable {
+        /// Category `.playback`, then active: sound through the silent switch.
+        case takeSession
+        /// Inactive, with `.notifyOthersOnDeactivation`.
+        case releaseSession
+        /// Pause every inline player now: voice is starting.
+        case pauseAll
+    }
+
+    /// Inline players that are playing or waiting to play.
+    private(set) var playing: Set<String> = []
+    /// Inline playback set `.playback` and activated the session, and has not released it.
+    private(set) var holdsSession = false
+    /// Voice mode, the recorder: each owns the session from its start to its end.
+    private(set) var voiceOwners: Set<String> = []
+
+    var voiceActive: Bool { !voiceOwners.isEmpty }
+
+    /// A player started or is about to. The first one outside voice takes the session.
+    mutating func played(_ id: String) -> [Effect] {
+        playing.insert(id)
+        guard !voiceActive, !holdsSession else { return [] }
+        holdsSession = true
+        return [.takeSession]
+    }
+
+    /// A player paused, ended, failed or went away. The last one out releases what inline playback took.
+    mutating func stopped(_ id: String) -> [Effect] {
+        playing.remove(id)
+        guard playing.isEmpty, holdsSession, !voiceActive else { return [] }
+        holdsSession = false
+        return [.releaseSession]
+    }
+
+    /// Voice is about to configure the session: inline clips stop and the session is handed back before it does.
+    mutating func voiceWillStart(_ owner: String) -> [Effect] {
+        voiceOwners.insert(owner)
+        var effects: [Effect] = playing.isEmpty ? [] : [.pauseAll]
+        playing.removeAll()
+        if holdsSession {
+            holdsSession = false
+            effects.append(.releaseSession)
+        }
+        return effects
+    }
+
+    /// Voice ended and released its own session. A clip still playing (started during voice) takes it back.
+    mutating func voiceDidEnd(_ owner: String) -> [Effect] {
+        voiceOwners.remove(owner)
+        guard !voiceActive, !playing.isEmpty, !holdsSession else { return [] }
+        holdsSession = true
+        return [.takeSession]
+    }
+}
+
+/// The app's one policy. Inline players report starting and stopping; voice mode and the recorder report their start
+/// and end. `perform` applies the session effects: AVAudioSession in the app, a recorder in the suite.
+@MainActor final class InlineAudio {
+    static let shared = InlineAudio()
+
+    private(set) var policy = InlineAudioPolicy()
+    var perform: (InlineAudioPolicy.Effect) -> Void = { InlineAudio.system($0) }
+    private var pausers: [String: () -> Void] = [:]
+
+    /// Call before `play()`, so the category is set before any sound starts. `pause` stops this player for voice.
+    func played(_ id: String, pause: @escaping () -> Void) {
+        pausers[id] = pause
+        run(policy.played(id))
+    }
+
+    func stopped(_ id: String) {
+        pausers[id] = nil
+        run(policy.stopped(id))
+    }
+
+    func voiceWillStart(_ owner: String) { run(policy.voiceWillStart(owner)) }
+    func voiceDidEnd(_ owner: String) { run(policy.voiceDidEnd(owner)) }
+
+    private func run(_ effects: [InlineAudioPolicy.Effect]) {
+        for effect in effects {
+            guard effect == .pauseAll else { perform(effect); continue }
+            let all = pausers
+            pausers = [:]
+            for pause in all.values { pause() }
+        }
+    }
+
+    nonisolated static func system(_ effect: InlineAudioPolicy.Effect) {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        switch effect {
+        case .takeSession:
+            try? session.setCategory(.playback, mode: .default)
+            try? session.setActive(true)
+        case .releaseSession:
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        case .pauseAll:
+            break
+        }
+        #endif
+    }
+}
