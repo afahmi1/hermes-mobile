@@ -135,9 +135,14 @@ expected frames. Both halves test against it.
   off; 30 seconds at most. The bar shows the hold draining; speaking again restarts it. A tap
   sends at once. Hold to talk is the other mode: heard only while held, release sends, no timer.
 - A tap on the bar's main control while it speaks stops the spoken reply, not the turn.
-- Barge-in: sound detected during playback lowers it to half, never to silence; once confirmed
-  by recognized words unlike the reply, the phone calls `barge` and drops unplayed audio up to
-  `flushed`. A stop phrase cuts at once.
+- Barge-in (v1.4): sound detected during playback never changes its volume. Once confirmed by
+  300 ms more of voice and recognized words unlike the reply, the phone calls `barge` and drops
+  unplayed audio up to `flushed`. A stop phrase or the touch control cuts at once.
+- Playback (v1.4): an utterance starts once 250 ms of it is queued or it has ended. Audio queued
+  when the engine restarts (route or configuration change, interruption) is kept and resumed.
+  A Bluetooth headset plays replies over A2DP with the phone's microphone listening, unless
+  "Use headset microphone" is on. With "Echo cancellation" off there is no voice processing and
+  the microphone is ignored while a reply plays.
 - What the words become (v1.1, settled from the app core's questions): a stop phrase alone
   ("stop", "cancel") stops the spoken reply and keeps listening; a goodbye ("bye", "that's all",
   "stop listening", "end the conversation") ends voice mode; "stop the task", "cancel that" or
