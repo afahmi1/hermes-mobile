@@ -47,3 +47,48 @@ returns its existing receipt, not a second speech job. Voice attachment is not d
 - If the transport drops and its upstream session is deleted, the rest of that speech
   job is lost. Reconnection receives the next job, not reconstructed later pieces of the
   interrupted job. Replacing a still-connected reader can hear later pieces live.
+
+## Latency record
+
+Each voice send (a `voice.session` the bridge knows) gets one row in
+`<STATE_DIR>/diagnostics/voice-latency.jsonl` (0600, trimmed to its newer half past 256 KB,
+`flock` plus an in-process lock for writers). No transcript, reply text, chat id or device name:
+numbers and fixed labels only. Typed sends and unknown voice sessions record nothing.
+
+The recorder is `Bridge/bridge_latency.py`. On the turn path a stage is one clock read and a
+dict write that never raises. The row is written once, when the turn's speech job ends
+(normal finish, barge, session close or reader disconnect). A failed write is swallowed and
+counted in `write_failures` (cumulative since the bridge started).
+
+Row fields:
+
+- `v`: 1. `started_at`: wall-clock start, ISO 8601 UTC with ms.
+- `ms`: stage name to whole ms since `request_received` (0), only for stages that happened:
+  `request_received` (the send route read the request), `gateway_connected`, `prompt_submitted`
+  (`prompt.submit` returned), `first_event` (first gateway event the bridge loop handled for this
+  turn), `first_reasoning` (first `reasoning.delta` or `thinking.delta`), `first_tool_started`,
+  `first_text_delta` (first visible reply text, not `<think>` text), `first_sentence_ready`
+  (first reply write the policy emitted), `speech_request_sent` (first text sent to the speech
+  service), `speech_first_pcm` (first PCM read back), `phone_first_pcm_queued` (PCM put in the
+  attached reader's queue), `phone_first_pcm_written` (PCM written and flushed to the phone's
+  audio socket), `turn_finished` (terminal gateway event).
+- `tools`: tools started. `reply_chars`: reply characters sent to speech. `sentences`: reply
+  sentences the speech service returned.
+- `phone_pcm`: `written`, `queued` (queued, never written) or `none` (no reader attached, so
+  the bridge dropped the audio; it never replays).
+- `end`: `finished` if the turn finished while its speech job ran, else `cut` (barge, close, error).
+- `phone_timing`, `speech_end_to_send_ms`, `hold_ms`: the phone may add these two integers to
+  the send's `voice` object. Each is copied only if it is an int, at least 0 and under 60000;
+  anything else is ignored and the send is unchanged. `phone_timing` is true if either was kept.
+- `model`, `provider`: from `session.usage` on the turn, or the `prompt.submit` receipt. Left out if
+  neither carried them. No extra request is made.
+
+Read it: `python3 Bridge/bridge_diagnostics.py --kind voice-latency [--path FILE] [--days N] [--json]`
+prints the last 20 turns as a table (ms since request_received, `-` for a stage that did not
+happen), then median and worst for: request to first text, first text to first sentence ready,
+first sentence ready to first PCM from speech, that to the first PCM written to the phone,
+and request to the first PCM written to the phone. Turns missing either end of a gap are skipped for it.
+
+Limits: `first_event` is stamped when the bridge loop handles an event, so it cannot be earlier
+than `prompt_submitted`. `speech_first_pcm` can be a progress line, not the reply. A turn
+attached through `/attach` instead of sent with a voice session has no request time and no row.
