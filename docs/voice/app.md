@@ -21,11 +21,12 @@ VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceS
 ```
 
 - Hands-free (default): the engine's tap sends 16 kHz mono samples to the recognizer. It reports
-  `speechStarted`, one `activity` frame per 256 ms of VAD, and `partial` text. `VoiceEndpointTracker`
-  counts from the last voiced frame. The complete/trailing silence holds are Quick 600/1400 ms,
-  Natural 1100/2200 ms (default), and Patient 1800/3500 ms. Resuming speech restarts the hold; a turn
-  ends at 30 s at most. Send now skips the hold. The session calls `finishUtterance()` and gets
-  `.final(text)`; empty text doesn't send.
+  `speechStarted`, one `activity` frame per 256 ms of VAD, `partial` text and the model's `endOfUtterance`.
+  `VoiceEndpointTracker` counts from the last voiced frame. The complete/trailing silence holds are Quick
+  600/1400 ms, Natural 1100/2200 ms (default), and Patient 1800/3500 ms. Resuming speech restarts the hold; a
+  turn ends at 30 s at most. The model's end-of-utterance can end a turn before the hold ("End of utterance"
+  below). Send now skips the hold. The session calls `finishUtterance()` and gets `.final(text)`; empty text
+  doesn't send.
 - Hold to talk: the shared engine still handles duplex audio, but the recognizer gets mic samples only
   during a press. Release closes that input before requesting a final, with no endpoint timer or acoustic
   talk-over gate. A short press with no words sends nothing. Pressing during playback cuts the audio
@@ -58,9 +59,80 @@ VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceS
   `inputLevel` (RMS from -50 to -10 dBFS on 0...1, set on the tick; voice activity stands in when no samples come),
   `failure` (microphone, speech service, models, other) and the chosen voice and tone (Settings › Voice).
 
-Wire changes outside `Voice/`: `startRun(voiceSession:)` and `followUp(…spoken:)` in API.swift add their
-key only when set; `PendingSend.voiceSession` and `Outgoing.spoken` persist them; `ChatModel.send(…voiceSession:)`
-and `enqueue(…spoken:)` pass them on; `BridgeCapabilities.voice` reads `voice_v1`.
+Wire changes outside `Voice/`: `startRun(voiceSession:voiceTiming:)` and `followUp(…spoken:)` in API.swift add
+their keys only when set; `PendingSend.voiceSession`, `PendingSend.voiceTiming` and `Outgoing.spoken` persist them;
+`ChatModel.send(…voiceSession:voiceTiming:)` and `enqueue(…spoken:)` pass them on; `BridgeCapabilities.voice`
+reads `voice_v1`.
+
+## End of utterance
+
+From build 99. Before it a hands-free turn ended only on the silence hold.
+
+**What the recognizer exposes.** FluidAudio 0.17.7's `StreamingEouAsrManager` decodes the model's
+end-of-utterance token and offers it three ways: `setEouCallback(_:)`, the `eouDetected` property, and the
+`eouDebounceMs` init parameter (how long the token has to stand with no new words before the callback; default
+1280 ms). The app used none of them. `FluidVoiceRecognizer` set only the partial callback, so nothing of the
+model's signal reached `VoiceSession`. Now it sets the callback with `eouDebounceMs: 0` and emits
+`VoiceRecognizerEvent.endOfUtterance`. The signal goes out in audio order with the VAD frames (`VoiceEouOrder`):
+at once if the latest frame was silent, otherwise right after the next frame; a partial that arrives first takes
+it back. It enters the session in `VoiceSession.handle(_:)`, `case .endOfUtterance`. The model and the 160 ms
+chunks are unchanged. FluidAudio reports one end per `reset()`: after a pause he talks through, the rest of
+that utterance gets no second signal and ends on the hold.
+
+**The rule** (`VoiceEndpointTracker.silenceHold`). A hands-free turn ends at the earlier of:
+
+1. the silence hold for his pace and words, or the 30 s cap (both unchanged), and
+2. the model's end-of-utterance, which counts only while his words read complete (`VoiceEndpointing.shape`)
+   and never before a floor of silence since the last voiced frame: Quick 250 ms, Natural 350 ms, Patient 500 ms.
+
+With a signal the deadline is `min(hold, max(signal, last voice + floor))`. Trailing words, a bare stop phrase
+and a fixed hold keep the full hold whatever the model says. A voiced frame takes the signal back, and the full
+hold runs from the new speech. Hold to talk has no timer and ignores the signal. Send now is unchanged. The bar
+drains to the same deadline, so it shortens when the signal arrives. The rule is on for everyone and is not a
+setting. A Debug build launched with `-HMVoiceEOU 0` turns it off (`VoiceSettings.endOfUtteranceAssist`). Off,
+or with no signal, the turn ends on the hold exactly as before.
+
+**What "read complete" means on the phone.** The recognizer's text is lower case with no punctuation, so
+`shape` can call words complete only by their first word (33 openers: "what", "check", "can", "show", ...), and
+never when the last word trails ("and", "in", "the", ...). A plain statement such as "i need to restart the
+gateway" reads incomplete: it waits the trailing hold (2200 ms at Natural), as it did before, and the signal
+does not shorten it (`Tests/VoiceLogicTests.swift`, `endOfUtteranceRule`). `eou_signals` less `eou_sends` and
+`eou_cancelled` is about how many signals the words held back.
+
+**Measured on the Mac.** `Tests/VoiceEouProbe/run.sh [work dir] [debounce ms ...]` runs the same model (CPU,
+160 ms chunks, 100 ms buffers) on speech made with `say`, and prints when the callback fires in audio time. It
+needs no phone or simulator. Run of 2026-12-20; "after" is the signal's position less the end of the speech.
+Positions move in steps of the 100 ms buffers and the speech end is found by level, so read each as within
+about 100 ms.
+
+| Speech (`say`) | Heard as | Debounce 0 (the app) | Debounce 1280 (default) |
+| --- | --- | --- | --- |
+| "what time is it in Tokyo" | what time is it in toti | 240 ms after | 1540 ms after |
+| "check the logs" | check the logs | 270 ms after | 1570 ms after |
+| "I need to restart the gateway" | i need to restart the gateway | 535 ms after | 1835 ms after |
+| "check the logs and" | check the logs in | 415 ms after | 1615 ms after |
+| "check the logs", 700 ms, "for today" | check the logs for today | 170 ms after the first part; none after the second | none in the pause; 2059 ms after the second part |
+| "check the logs", 1500 ms, "for today" | check the logs for today | 170 ms after the first part; none after the second | 1470 ms after the first part |
+| question, 2500 ms, command, no reset | (both, joined) | 240 ms after the question; none after the command | 1540 ms after the question |
+| 6 s of silence; 6 s of noise | (nothing) | none | none |
+
+What this shows: at the default debounce the signal comes later than the Natural hold, so it could never
+shorten a Natural turn. At 0 it came 170 to 535 ms after the speech. The model signals on a trailing "and" and
+before a pause he talks through, so it is not trusted alone: the words and the floor are the guard. It did not
+signal on silence or on noise. Synthetic speech on a Mac CPU is not his voice in a room.
+
+**The cost.** A pause longer than the floor and shorter than the hold, after words that read complete, now
+ends the turn when the model has signalled: "check the logs" (pause of 700 ms) "for today" was one message at
+Natural. Now "check the logs" goes out about 350 ms into the pause, and "for today" follows as a spoken steer on
+that running turn (`Tests/VoiceSessionTests.swift`, `endOfUtteranceResumedIsCounted`). `eou_resumed` counts the
+times he spoke again within 2 s of a turn the rule ended, with no reply playing. If it is high for his voice,
+raise the floors (`VoiceReplyPace.endOfUtteranceFloorMs`).
+
+**Diagnostics.** The voice row counts `eou_signals` (heard in a hands-free turn), `eou_sends` (turns the rule
+ended before the hold), `eou_cancelled` (a signal was waiting when he spoke again) and `eou_resumed`. A voice
+turn's send carries `speech_end_to_send_ms` (last voiced frame to the start of the send) and `hold_ms` (the
+hold for his pace and words; left out in Hold to talk) in its `voice` object, each only as an integer from 0 to
+59999, which is what the bridge's latency row keeps (docs/voice/bridge.md).
 
 ## Screens
 
@@ -76,7 +148,8 @@ and `enqueue(…spoken:)` pass them on; `BridgeCapabilities.voice` reads `voice_
   (status with the live level meter, primary control, mic switch in Hands-free, "type instead", End). The
   primary control sends the current words or stops spoken playback; in Hold to talk it opens the mic for the
   press. During a hands-free pause the status reads "Sending soon" and a thin bar drains towards the current
-  endpoint. Speech clears the drain and the next pause starts fresh. At standard text sizes the caption has up to
+  endpoint: the hold, or the earlier end once the recognizer signals end-of-utterance. Speech clears the drain
+  and the next pause starts fresh. At standard text sizes the caption has up to
   three lines without increasing the bar height. "Say that again" and "Sounded wrong" sit
   beside the words while a reply plays and until his next words go out. The keyboard goes down at start; the
   keyboard control ends voice mode and brings the message box back with the keyboard up.
@@ -105,7 +178,11 @@ after the first voice turn, turn_b's cut-off reply after the second. `VoiceSessi
 `DemoVoiceAudio`, which plays silently, paced by the PCM (24 kHz s16le; `playbackSpeed` speeds it up for tests). `-HMDemoVoiceDown 1` makes create answer 503.
 The UI tests add `-HMDemoVoiceSlow N` (play N times slower so a caption stays up), `-HMDemoVoiceBarge 1` (the second
 line talks over the reply, paced to its slowdown) and `-HMDemoVoiceFirstRun 1` (models count as missing, so the download question
-shows). `-HMDemoVoiceScenario pause|send-now|stop-speaking` runs the voice handoff fixtures. Selecting Hold to talk
+shows). `-HMDemoVoiceScenario pause|send-now|eou|stop-speaking` runs the voice handoff fixtures. The scripted
+recognizer signals end-of-utterance after the first silent frame that follows speech, once per utterance, as
+FluidAudio does. `eou` pauses for 1024 ms after words that read complete ("Check the logs today"), under the
+Patient hold of 1800 ms: with the rule the first part goes out in the pause, and with `-HMVoiceEOU 0` the line is
+one message. `pause` trails off ("Check the logs and"), so its signal ends nothing. Selecting Hold to talk
 in Settings makes the demo say one line only while the control is pressed. These voice flags exist only in Debug
 builds and the host tests (`-D HM_VOICE_DEMO`); a Release build carries none.
 The old voice-recorder screenshot hook, which also used `-HMDemoVoice`, is now `-HMDemoRecorder 1`.
@@ -173,7 +250,9 @@ transcripts keep the disk cache.
   `played_ms` includes confirmed buffers and the rendered checkpoint at a restart. Neither proves audibility.
   `echo_cancellation` is the session setting, `bluetooth_output` is the most recent route (`a2dp`, `hfp`, `none`),
   and `headset_microphone_used` describes the actual input port, not permission to use it. New rows have no duck
-  counters; older rows remain readable. No transcripts, audio, device/port names or chat IDs are sent.
+  counters; older rows remain readable. From build 99 the row also has the four `eou_` counters ("End of
+  utterance" above); the bridge keeps them from the commit that added them to `_VOICE_OPTIONAL_COUNTS`, and an
+  older bridge accepts the row and drops them. No transcripts, audio, device/port names or chat IDs are sent.
 
 ## What came from Zone
 
@@ -187,6 +266,9 @@ excluded from backup, free-space check). FluidAudio 0.17.7 is the version Zone p
 
 - Echo cancellation quality of voice processing on the shared engine (speaker, earpiece, Bluetooth).
 - End-of-speech accuracy: VAD threshold 0.5, 256 ms frames, all three reply paces in real rooms.
+- The recognizer's end-of-utterance on his voice: how soon after his last word it comes on the phone's CPU, how
+  often it comes before a pause he talks through (`eou_resumed`, `eou_cancelled`), and whether the floors of
+  250, 350 and 500 ms cut him off. The Mac probe used synthetic speech; the simulator tests script the signal.
 - Recognition accuracy (Parakeet EOU 120M), and the vocabulary pass with UITextChecker as the dictionary.
 - Model download size and time (500 MB assumed for the space check), resume, first compile and load time.
 - CPU-only inference speed, battery and heat.
@@ -226,6 +308,15 @@ excluded from backup, free-space check). FluidAudio 0.17.7 is the version Zone p
     recorder hook is `-HMDemoRecorder` now.
 11. A Release build carried the `HMDemoVoice` flag names (VoiceDemoBridge read them outside `#if DEBUG`). They are
     behind `DEBUG || HM_VOICE_DEMO` now; Tests/run-swift.sh passes `-D HM_VOICE_DEMO`.
+12. "Endpoint (hands-free)" names only the silence holds. From build 99 the recognizer's end-of-utterance can end
+    a turn sooner, and the send's `voice` object carries two optional integers that the contract's wire section
+    does not list (the bridge's latency rows already read them). Wording proposed, not edited in:
+    - Phone behavior, Endpoint: after "30 seconds at most." add "The recognizer's own end-of-utterance may end
+      the turn sooner, only when the words read as complete and after a floor of silence: Quick 250 ms, Natural
+      350 ms, Patient 500 ms. Speaking again takes it back."
+    - Wire, starting a voice turn: the optional field becomes
+      `"voice": {"session": "vs_<hex>", "speech_end_to_send_ms"?: int, "hold_ms"?: int}`, followed by "The two
+      integers are the phone's own timing, 0 to 59999 each. The bridge records them and ignores anything else."
 
 ## What was run (part 2, 2026-12-19)
 
