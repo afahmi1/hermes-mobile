@@ -3,7 +3,7 @@
 
 Run from a worktree that has the bridge half, under the bridge's Python, with
 HERMES_MOBILE_STATE_DIR and TMPDIR set to scratch dirs and VOICE_PROBE_OUT set to an output dir:
-    python tools/voice/verify_bridge_real.py
+    python Tools/voice/verify_bridge_real.py
 It starts PrometheusVoice on a free port, drives voice turns through the real bridge handler with
 a fake gateway, and checks what reaches the phone's audio stream. Never touches 9131 or 9145.
 """

@@ -39,7 +39,7 @@ speech service, behaves exactly as today.
   `Bridge/bridge_turns.py` and `Bridge/hermes_mobile_bridge.py`, `Tests/test_voice_*.py`,
   `docs/voice/bridge.md`.
 - App half: everything under `App/`, `Tests/*.swift`, `Tests/UI/`, `docs/voice/app.md`.
-- Planner: this file, `docs/voice/fixtures/`, `tools/voice/`. Neither half edits these or
+- Planner: this file, `docs/voice/fixtures/`, `Tools/voice/`. Neither half edits these or
   `README.md`.
 
 ## Wire: capability
