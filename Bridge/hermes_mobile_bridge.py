@@ -2534,7 +2534,7 @@ class H(BaseHTTPRequestHandler):
         auth = path in ("/m/pair", "/m/login") or path.startswith("/m/devices")
         scoped = auth or path.startswith(("/m/workspace", "/m/manage", "/m/autoprojects", "/m/local/"))
         cap = 4096 if auth else WS_MAX_BODY if scoped else MAX_BODY
-        if path == "/m/diagnostics/scroll":
+        if path in bridge_diagnostics.PATHS:
             cap = bridge_diagnostics.MAX_BODY
             scoped = True
         if n < 0 or n > cap:
@@ -2678,16 +2678,18 @@ class H(BaseHTTPRequestHandler):
             return self.device_route(path)
         if path == "/m/push" or path.startswith("/m/push/"):
             return self.push_route(path)
-        if path == "/m/diagnostics/scroll" and self.command == "POST":
-            # Counts of how the chat list moved on the phone (bridge_diagnostics): no chat content.
+        if path in bridge_diagnostics.PATHS and self.command == "POST":
+            # Phone measurements only: no chat content.
+            kind = bridge_diagnostics.PATHS[path]
+            problem = {"error": "Not a %s diagnostics report." % kind}
             try:
                 size = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 size = -1
             if not 0 < size <= bridge_diagnostics.MAX_BODY:
-                return self.send(413, {"error": "Not a scroll diagnostics report."}, close=True)
-            if not bridge_diagnostics.store(STATE_DIR / "diagnostics" / "scroll.jsonl", self.json_body()):
-                return self.send(400, {"error": "Not a scroll diagnostics report."})
+                return self.send(413, problem, close=True)
+            if not bridge_diagnostics.store(STATE_DIR / "diagnostics" / (kind + ".jsonl"), self.json_body(), kind=kind):
+                return self.send(400, problem)
             return self.send(200, {"ok": True})
         if path == "/m/projects":
             return self.projects_route(u)
