@@ -2,13 +2,16 @@
 
 import http.client
 import json
+import math
 import os
+import queue
 import re
 import select
 import socket
 import struct
 import threading
 import time
+import weakref
 from collections import deque
 from contextlib import closing
 from dataclasses import dataclass
@@ -29,6 +32,7 @@ POLL_SECONDS = 0.1
 MAX_READER_BYTES = 1024 * 1024
 MAX_SESSIONS = 64
 MAX_JOBS = 8
+MAX_TURN_EVENTS = 256
 SIGNALS = frozenset({"interrupted", "repeat", "thumbs_up", "thumbs_down", "misheard"})
 SESSIONS_PATH = "/m/voice/sessions"
 SESSION_PATH = re.compile(SESSIONS_PATH + r"/(vs_[0-9a-f]+)(?:/(audio|attach|barge|say|feedback))?")
@@ -202,6 +206,16 @@ class SpeechPolicy:
         self.word_tail = self.tag_tail = self.fence = ""
         self.line_start = True
 
+    def deadline(self):
+        if self.finished or self.has_reply:
+            return float("inf")
+        if not self.acknowledged:
+            return self.started + ACK_DELAY
+        if not self.tools:
+            return float("inf")
+        return max(min(starts[0] for starts in self.tools.values()) + PROGRESS_AGE,
+                   self.last_progress_at + PROGRESS_INTERVAL)
+
     def tick(self, now=None):
         now = self.clock() if now is None else now
         if self.finished or self.has_reply:
@@ -371,22 +385,26 @@ class VoiceSession:
         self.jobs = deque()
         self.idle_timer = None
         self.utterances = {}  # utterance ID -> upstream session ID, for feedback
+        self.attached = weakref.WeakSet()
+        self.interrupted = False
 
-    def close(self, *, idle_only=False, reader=None):
+    def _cancel_jobs(self):
+        for job in self.jobs:
+            job.stop()
+        self.jobs.clear()
+        self.cond.notify_all()
+
+    def close(self, *, idle_only=False):
         with self.cond:
-            if (self.closed or (reader is not None and self.reader is not reader)
-                    or (idle_only and (self.reader is not None or self.clock() < self.expires))):
+            if self.closed or (idle_only and (self.reader is not None or self.clock() < self.expires)):
                 return False
             self.closed = True
             if self.idle_timer:
                 self.idle_timer.cancel()
-            for job in self.jobs:
-                job.stop()
-            self.jobs.clear()
+            self._cancel_jobs()
             if self.reader:
                 self.reader.clear()
                 self.reader.put(event("end"))
-            self.cond.notify_all()
             return True
 
     def _launch(self, job):
@@ -416,6 +434,67 @@ class VoiceSession:
     def say(self, text, kind):
         with self.cond:
             self._launch(SpeechJob(self, text, kind))
+
+    def attach(self, turn, *, sending=False):
+        # The tap also runs under turn.cond, so attach has a precise live-event boundary.
+        with turn.cond, self.cond:
+            if self.closed or turn.restored or turn.done or turn._terminal:
+                raise VoiceError(404, "That reply is no longer running.")
+            if turn in self.attached:
+                return  # retries (including after barge) do not restart speech
+            if getattr(turn, "_voice_job", None) is not None:
+                raise VoiceError(409, "That reply already has a voice session.")
+            job = TurnSpeech(self, turn)
+            self._launch(job)
+            turn._voice_job = job
+            self.attached.add(turn)
+            if sending:
+                turn.voice_params = {"voice_turn": True}
+                if self.interrupted:
+                    turn.voice_params["interrupted"] = True
+                    self.interrupted = False
+
+    def begin_send(self, turn):
+        try:
+            self.attach(turn, sending=True)
+        except Exception:
+            pass  # a voice session may close between send validation and admission
+
+    def barge(self, body):
+        fields = {"signal": "interrupted"}
+        if "utterance_id" in body:
+            uid = body["utterance_id"]
+            if uid is not None and not isinstance(uid, str):
+                raise VoiceError(400, "Invalid utterance_id.")
+            fields["utterance_id"] = uid
+        if "heard_ms" in body:
+            heard = body["heard_ms"]
+            if heard is not None and (type(heard) not in (int, float) or heard < 0
+                                      or (type(heard) is float and not math.isfinite(heard))):
+                raise VoiceError(400, "Invalid heard_ms.")
+            fields["heard_ms"] = heard
+        with self.cond:
+            if self.closed:
+                raise VoiceError(404, "Unknown voice session.")
+            self.interrupted = True
+            upstream_id = self.utterances.get(fields.get("utterance_id"))
+            if not upstream_id and self.jobs:
+                upstream_id = self.jobs[0].upstream_id
+            if not upstream_id and self.utterances:
+                upstream_id = self.utterances[next(reversed(self.utterances))]
+            if self.reader:
+                self.reader.clear()
+                self.reader.put(event("flushed"))
+                for job in self.jobs:
+                    if job.turn_id:
+                        self.reader.put(event("turn_end", turn_id=job.turn_id))
+            self._cancel_jobs()
+        if upstream_id:
+            fields["session_id"] = upstream_id
+        try:
+            self.service.call("POST", "/v1/feedback", fields)
+        except Exception:
+            pass  # the flush has already happened, even if its feedback couldn't be recorded
 
     def deliver(self, job, wire, *, uid=None, pcm=False):
         with self.cond:
@@ -610,11 +689,70 @@ class SpeechJob:
             session._finish(self)
 
 
+class TurnSpeech(SpeechJob):
+    def __init__(self, session, turn):
+        super().__init__(session, "", "reply")
+        self.turn, self.turn_id = turn, turn.id
+        self.inbox = queue.Queue(maxsize=MAX_TURN_EVENTS)
+        self.overflow = threading.Event()
+        self.policy = SpeechPolicy()
+
+    def enqueue(self, name, fields):
+        if not self.stopped.is_set():
+            try:
+                self.inbox.put_nowait((name, fields, time.monotonic()))
+            except queue.Full:
+                self.overflow.set()
+
+    def produce(self, path):
+        while not self.stopped.is_set() and not self.audio_done.is_set():
+            if self.overflow.is_set():
+                raise OSError("Voice turn event queue overflow")
+            self.check_audio()
+            wait = min(POLL_SECONDS, max(0.0, self.policy.deadline() - time.monotonic()))
+            try:
+                name, fields, at = self.inbox.get(timeout=wait)
+            except queue.Empty:
+                if self.turn.done and self.inbox.empty():
+                    writes = self.policy.handle("run.completed", {})
+                else:
+                    writes = self.policy.tick()
+            else:
+                writes = self.policy.handle(name, fields, at)
+            for item in writes:
+                self.send_text(path, item.text, kind=item.kind, flush=item.flush, done=item.done)
+            if self.policy.finished:
+                return
+
+    def run(self):
+        try:
+            super().run()
+        finally:
+            with self.turn.cond:
+                if getattr(self.turn, "_voice_job", None) is self:
+                    del self.turn._voice_job
+
+
+def tap(turn, name, fields):
+    """Only live pushes; no service call, thread start, or session lock on the turn path."""
+    job = getattr(turn, "_voice_job", None)
+    if job is not None and name in SPOKEN_EVENTS:
+        job.enqueue(name, fields)
+
+
 class Sessions:
     def __init__(self, clock=time.monotonic):
         self.clock = clock
         self.lock = threading.Lock()
         self.live = {}
+
+    def _arm_idle(self, session):
+        session.expires = self.clock() + IDLE_SECONDS
+        timer = threading.Timer(IDLE_SECONDS, self.close, args=(session,), kwargs={"idle_only": True})
+        timer.daemon = True
+        timer.name = "voice-idle"
+        session.idle_timer = timer
+        timer.start()
 
     def create(self, owner, body):
         options = {"rate": RATE}
@@ -632,12 +770,8 @@ class Sessions:
         with self.lock:
             if len(self.live) >= MAX_SESSIONS:
                 raise VoiceError(503, "Too many voice sessions.")
-            timer = threading.Timer(IDLE_SECONDS, self.close, args=(session,), kwargs={"idle_only": True})
-            timer.daemon = True
-            timer.name = "voice-idle"
-            session.idle_timer = timer
+            self._arm_idle(session)
             self.live[session.id] = session
-            timer.start()
         return session
 
     def get(self, owner, session_id):
@@ -650,13 +784,29 @@ class Sessions:
         self.close(session, idle_only=True)
         return None if session.closed else session
 
-    def close(self, session, *, idle_only=False, reader=None):
-        if session.close(idle_only=idle_only, reader=reader):
+    def close(self, session, *, idle_only=False):
+        if session.close(idle_only=idle_only):
             with self.lock:
                 self.live.pop(session.id, None)
 
+    def disconnect(self, session, reader):
+        with session.cond:
+            if not session.closed and session.reader is reader:
+                session.reader = None
+                session._cancel_jobs()
+                self._arm_idle(session)
+
 
 SESSIONS = Sessions()
+
+
+def prepare_send(request, owner):
+    voice = request.get("voice")
+    if isinstance(voice, dict):
+        session = SESSIONS.get(owner, voice.get("session"))
+        if session:
+            return session.begin_send
+    return None
 
 
 def stream(handler, session, streams):
@@ -672,7 +822,7 @@ def stream(handler, session, streams):
             try:
                 _write_stream(handler, session, reader)
             finally:
-                SESSIONS.close(session, reader=reader)
+                SESSIONS.disconnect(session, reader)
     except OSError:
         pass  # the peer is gone (including a revoked grant or replaced reader)
 
@@ -707,7 +857,7 @@ def _write_stream(handler, session, reader):
         deadline = time.monotonic() + KEEPALIVE_SECONDS
 
 
-def route(handler, path, streams):
+def route(handler, path, streams, get_turn):
     owner = handler.device_claims["did"]
     method = handler.command
     try:
@@ -725,6 +875,14 @@ def route(handler, path, streams):
             return stream(handler, session, streams)
         if action is None and method == "DELETE":
             SESSIONS.close(session)
+        elif action == "attach" and method == "POST":
+            turn_id = handler.json_body().get("turn_id")
+            turn = get_turn(turn_id) if get_turn and isinstance(turn_id, str) else None
+            if turn is None:
+                raise VoiceError(404, "That reply is no longer running.")
+            session.attach(turn)
+        elif action == "barge" and method == "POST":
+            session.barge(handler.json_body())
         elif action == "feedback" and method == "POST":
             session.feedback(handler.json_body())
         elif action == "say" and method == "POST":

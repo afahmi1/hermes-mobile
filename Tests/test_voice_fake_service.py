@@ -39,13 +39,20 @@ class FakeSpeech:
         self.gates[action] = threading.Event(), threading.Event()
         return self.gates[action]
 
+    def wait_on(self, action):
+        gate = self.gates.get(action)
+        if gate:
+            entered, release = gate
+            entered.set()
+            release.wait(8)
+
     def __enter__(self):
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
-            def log_message(self, *args):
+            def log_message(self, format, *args):
                 pass
 
             def reply(self, status, body):
@@ -74,6 +81,7 @@ class FakeSpeech:
                     # Chunk and frame boundaries deliberately differ.
                     self.chunk(msg[:3])
                     self.chunk(msg[3:])
+                    fake.wait_on("pcm")
                     if fake.truncate_audio:
                         self.chunk(framed(2, PCM)[:-1])
                         return
@@ -89,10 +97,7 @@ class FakeSpeech:
                 action = ("delete" if self.command == "DELETE" else path[-1])
                 with fake._lock:
                     fake.calls.append((self.command, self.path, body))
-                if action in fake.gates:
-                    entered, release = fake.gates[action]
-                    entered.set()
-                    release.wait(8)
+                fake.wait_on(action)
                 if fake.down:
                     return self.reply(503, {"error": "Test service down"})
                 if path == ["health"] and self.command == "GET":

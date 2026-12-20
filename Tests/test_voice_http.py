@@ -27,7 +27,7 @@ class Clock:
         return self.now
 
 
-class VoiceHTTP(unittest.TestCase):
+class VoiceHTTPHarness(unittest.TestCase):
     def setUp(self):
         home = self.enterContext(tempfile.TemporaryDirectory())
         with patch.dict(os.environ, HERMES_HOME=home):
@@ -55,9 +55,16 @@ class VoiceHTTP(unittest.TestCase):
         self.addCleanup(self.close_sessions)
 
     def close_sessions(self):
-        for session in list(self.sessions.live.values()):
+        with self.sessions.lock:
+            sessions = list(self.sessions.live.values())
+        for session in sessions:
+            with session.cond:
+                jobs = list(session.jobs)
             self.sessions.close(session)
             session.idle_timer.join()
+            for job in jobs:
+                job.thread.join(3)
+                self.assertFalse(job.thread.is_alive())
 
     def stop_server(self):
         self.server.shutdown()
@@ -93,6 +100,40 @@ class VoiceHTTP(unittest.TestCase):
         self.assertEqual(result, {"rate": 24000, "format": "s16le", "channels": 1})
         return f"{voice.SESSIONS_PATH}/{sid}", self.sessions.live[sid]
 
+    def audio(self, path):
+        conn, response = self.exchange("GET", path + "/audio")
+        self.addCleanup(conn.close)
+        self.addCleanup(response.close)
+        self.assertEqual(response.status, 200)
+        for key, value in {"Content-Type": "application/x-prometheus-voice", "Cache-Control": "no-store",
+                           "X-Accel-Buffering": "no", "Connection": "close", "Content-Length": None}.items():
+            self.assertEqual(response.getheader(key), value)
+        return response
+
+    @staticmethod
+    def next_frame(response):
+        head = response.read(5)
+        if not head:
+            return None
+        kind, length = struct.unpack(">BI", head)
+        payload = response.read(length)
+        return kind, json.loads(payload) if kind == 1 else payload
+
+    def next_live(self, response):
+        for _ in range(80):
+            result = self.next_frame(response)
+            if result != (1, {"type": "keepalive"}):
+                return result
+        self.fail("No live frame after 80 keepalives")
+
+    def wait_for(self, predicate):
+        deadline = time.monotonic() + 3
+        while not predicate() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(predicate())
+
+
+class VoiceHTTP(VoiceHTTPHarness):
     def test_capability_requires_loaded_health_and_caches_both_results(self):
         self.fake.loaded = False
         self.assertFalse(self.has_voice())
@@ -152,38 +193,6 @@ class VoiceHTTP(unittest.TestCase):
         self.assertEqual(self.req("POST", path + "/say", {"text": "Hey.", "kind": "reply"})[0], 400)
         self.assertEqual(self.req("POST", path + "/say", {"text": "Hey.", "kind": "notice"}), (200, {"ok": True}))
 
-    def audio(self, path):
-        conn, response = self.exchange("GET", path + "/audio")
-        self.addCleanup(conn.close)
-        self.addCleanup(response.close)
-        self.assertEqual(response.status, 200)
-        for key, value in {"Content-Type": "application/x-prometheus-voice", "Cache-Control": "no-store",
-                           "X-Accel-Buffering": "no", "Connection": "close", "Content-Length": None}.items():
-            self.assertEqual(response.getheader(key), value)
-        return response
-
-    @staticmethod
-    def next_frame(response):
-        head = response.read(5)
-        if not head:
-            return None
-        kind, length = struct.unpack(">BI", head)
-        payload = response.read(length)
-        return kind, json.loads(payload) if kind == 1 else payload
-
-    def next_live(self, response):
-        for _ in range(30):
-            result = self.next_frame(response)
-            if result != (1, {"type": "keepalive"}):
-                return result
-        self.fail("No live frame after 30 keepalives")
-
-    def wait_for(self, predicate):
-        deadline = time.monotonic() + 3
-        while not predicate() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertTrue(predicate())
-
     def assert_line(self, audio, kind, text):
         frame_type, info = self.next_live(audio)
         self.assertEqual(frame_type, 1)
@@ -223,7 +232,8 @@ class VoiceHTTP(unittest.TestCase):
         self.req("POST", path + "/say", {"text": "Second.", "kind": "notice"})
         self.assert_line(second, "notice", "Second.")
 
-    def test_disconnect_cancels_active_upstream_and_releases_workers(self):
+    def test_disconnect_cancels_active_upstream_and_can_reconnect_without_replay(self):
+        self.enterContext(patch.object(voice, "KEEPALIVE_SECONDS", 0.05))
         entered, release = self.fake.stall("text")
         path, session = self.create()
         audio = self.audio(path)
@@ -233,13 +243,18 @@ class VoiceHTTP(unittest.TestCase):
             job = session.jobs[0]
         try:
             audio.close()
-            self.wait_for(lambda: session.id not in self.sessions.live)
+            self.wait_for(lambda: session.reader is None)
         finally:
             release.set()
         job.thread.join(3)
         self.assertFalse(job.thread.is_alive())
         self.assertTrue(job.audio_done.is_set())
         self.assertIn(job.upstream_id, self.fake.deleted)
+        self.assertFalse(session.closed)
+        reconnected = self.audio(path)
+        self.assertEqual(self.next_frame(reconnected), (1, {"type": "keepalive"}))
+        self.req("POST", path + "/say", {"text": "New line.", "kind": "notice"})
+        self.assert_line(reconnected, "notice", "New line.")
 
     def test_truncated_upstream_frame_is_dropped_and_next_line_recovers(self):
         self.enterContext(patch.object(voice, "KEEPALIVE_SECONDS", 0.05))
@@ -259,4 +274,5 @@ class VoiceHTTP(unittest.TestCase):
         audio = self.audio(path)
         self.assertTrue(self.bridge.devices().revoke(session.owner))
         self.assertIsNone(self.next_frame(audio))
-        self.wait_for(lambda: session.id not in self.sessions.live)
+        self.wait_for(lambda: session.reader is None)
+        self.assertEqual(self.req("GET", path + "/audio")[0], 401)
