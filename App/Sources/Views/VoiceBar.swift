@@ -14,6 +14,7 @@ struct VoiceBar: View {
         VoiceBarContent(model: VoiceBarModel(session: session, voice: voice, botName: botName),
                         actions: VoiceBarActions(end: { voice.end() }, typeInstead: typeInstead,
                                                  toggleMic: { voice.toggleMicrophone() },
+                                                 sendNow: { session.sendNow() },
                                                  sayAgain: { voice.sayAgain() },
                                                  soundedWrong: { voice.soundedWrong() }), nowMs: { session.now }) {
             LiveVoiceMeter(session: session)
@@ -25,6 +26,7 @@ struct VoiceBarActions {
     var end: () -> Void = {}
     var typeInstead: () -> Void = {}
     var toggleMic: () -> Void = {}
+    var sendNow: () -> Void = {}
     var sayAgain: () -> Void = {}
     var soundedWrong: () -> Void = {}
 }
@@ -101,6 +103,7 @@ struct VoiceBarContent<Meter: View>: View {
 
     @ViewBuilder private var controls: some View {
         if model.preparing == nil, model.state != .paused {
+            mainControl
             VoiceIconButton(symbol: model.micMuted ? "mic.slash.fill" : "mic.fill",
                             label: "Microphone", value: model.micMuted ? "Off" : "On",
                             hint: model.micMuted ? "Turns the microphone back on." : "Turns the microphone off. Replies still play.",
@@ -122,5 +125,14 @@ struct VoiceBarContent<Meter: View>: View {
         .accessibilityLabel(model.preparing == nil ? "End voice mode" : "Cancel the download")
         .accessibilityHint("The chat and any running reply carry on.")
         .accessibilityIdentifier("voice-end")
+    }
+
+    @ViewBuilder private var mainControl: some View {
+        if case .hearing = model.state, !model.micMuted {
+            VoiceIconButton(symbol: "arrow.up", label: "Send now", hint: "Sends what you’ve said so far.",
+                            id: "voice-main", prominent: true, action: actions.sendNow)
+        } else {
+            Color.clear.frame(width: HMDesign.touch, height: HMDesign.touch).accessibilityHidden(true)
+        }
     }
 }

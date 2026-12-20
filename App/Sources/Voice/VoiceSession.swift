@@ -43,6 +43,7 @@ final class VoiceSession {
     @ObservationIgnored var partial = ""
     @ObservationIgnored var utteranceStartMs = 0
     @ObservationIgnored var awaitingFinal = false
+    @ObservationIgnored var submittedPartial = ""
     /// After a barge or a stop: audio and sentences are ignored until the bridge says `flushed`.
     @ObservationIgnored var dropUntilFlushed = false
     @ObservationIgnored var sentences: [String: VoiceSpokenSentence] = [:]
@@ -167,6 +168,7 @@ final class VoiceSession {
         parser.reset()
         partial = ""
         awaitingFinal = false
+        submittedPartial = ""
         dropUntilFlushed = false
         playingUtterance = nil
         reported = nil
@@ -203,6 +205,12 @@ final class VoiceSession {
     func handle(_ event: VoiceRecognizerEvent) {
         guard state.isActive, heldSince == nil else { return }
         if micMuted, !event.isFailure { return }
+        if awaitingFinal {
+            switch event {
+            case .activity, .speechStarted, .partial: return
+            case .final, .failed: break
+            }
+        }
         switch event {
         case .speechStarted:
             if !tracker.isHearing { utteranceStartMs = now; partial = "" }
@@ -230,7 +238,9 @@ final class VoiceSession {
             if silenceHold != nil { updateSilenceHold(); checkEndpoint() }
         case .final(let text):
             awaitingFinal = false
-            finished(text)
+            let result = VoiceEndpointing.words(text).isEmpty ? submittedPartial : text
+            submittedPartial = ""
+            finished(result)
         case .failed(let message):
             let id = voiceSessionID
             deps.diagnostics?.problem(.recognizer)
@@ -241,6 +251,17 @@ final class VoiceSession {
 
     func checkEndpoint() {
         guard tracker.isHearing, !awaitingFinal, tracker.hasEnded(at: now, transcript: partial) else { return }
+        requestFinal()
+    }
+
+    /// Finalize the words already said without waiting through silence. An empty final sends nothing.
+    func sendNow() {
+        guard case .hearing = state, !micMuted, tracker.isHearing, !awaitingFinal else { return }
+        requestFinal(fallback: partial)
+    }
+
+    func requestFinal(fallback: String = "") {
+        submittedPartial = fallback
         awaitingFinal = true
         resetEndpoint()
         deps.recognizer.finishUtterance()
@@ -352,6 +373,7 @@ final class VoiceSession {
         deps.audio.onSamples = nil
         resetEndpoint()
         awaitingFinal = false
+        submittedPartial = ""
         partial = ""
         deps.recognizer.reset()
         setDucked(false, reason: "microphone off")

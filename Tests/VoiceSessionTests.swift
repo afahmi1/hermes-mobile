@@ -21,6 +21,7 @@ struct VoiceSessionTests {
         await feedback()
         await endpointAndReconnect()
         await naturalPauseRestartsHold()
+        await sendNow()
         await slowMainActorKeepsEveryCaption()
         print("VoiceSession: ok")
     }
@@ -277,6 +278,27 @@ struct VoiceSessionTests {
         await rig.drain()
         precondition(rig.recognizer.finishes == 1 && rig.chat.sends.map(\.text) == ["Check the logs for today."])
         precondition(rig.session.silenceHold == nil)
+        rig.session.end()
+        await rig.drain()
+    }
+
+    @MainActor static func sendNow() async {
+        let rig = Rig(pace: .patient)
+        await rig.start()
+        rig.session.sendNow()
+        precondition(rig.recognizer.finishes == 0)
+        rig.recognizer.emit(.activity(voiced: true, durationMs: 256))
+        rig.session.sendNow()
+        await rig.drain()
+        precondition(rig.recognizer.finishes == 1 && rig.chat.sends.isEmpty, "no words means no send")
+        rig.speak("check the logs and", frames: 1)
+        rig.recognizer.willHear("")  // An empty final must not discard the visible partial on a manual send.
+        rig.session.sendNow()
+        rig.session.sendNow()
+        await rig.drain()
+        precondition(rig.recognizer.finishes == 2 && rig.chat.sends.map(\.text) == ["Check the logs and."], "send now uses words so far")
+        rig.quiet(3_500)
+        precondition(rig.recognizer.finishes == 2, "the old hold doesn’t also send")
         rig.session.end()
         await rig.drain()
     }

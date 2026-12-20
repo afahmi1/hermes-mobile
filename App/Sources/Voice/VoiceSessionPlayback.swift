@@ -251,6 +251,7 @@ extension VoiceSession {
             heldSince = Date()
             resetEndpoint()
             awaitingFinal = false
+            submittedPartial = ""
             deps.recognizer.reset()
             state = .paused
         case .interruptionEnded(let shouldResume):

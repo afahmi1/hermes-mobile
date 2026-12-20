@@ -136,15 +136,26 @@ struct VoiceIconButton: View {
     var hint: String = ""
     let id: String
     var selected = false
+    var prominent = false
     let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.body.weight(.medium))
-                .foregroundStyle(selected ? HMDesign.ink : HMDesign.text2)
+                .foregroundStyle(prominent && HMTheme.isThermocline ? HMDesign.bubbleText
+                                 : prominent || selected ? HMDesign.ink : HMDesign.text2)
                 .frame(width: 36, height: 36)
-                .background { if selected { Circle().fill(HMDesign.selectedFill) } }
+                .background {
+                    if prominent && HMTheme.isThermocline {
+                        Circle().fill(HMDesign.accentFill)
+                            .shadow(color: HMDesign.accent.opacity(scheme == .dark ? HMGlow.coreOpacity : 0),
+                                    radius: HMGlow.coreRadius)
+                    }
+                    else if prominent { Circle().fill(HMDesign.selectedFill) }
+                    else if selected { Circle().fill(HMDesign.selectedFill) }
+                }
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .frame(minWidth: HMDesign.touch, minHeight: HMDesign.touch)
                 .contentShape(Rectangle())
