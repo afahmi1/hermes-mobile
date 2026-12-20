@@ -14,17 +14,30 @@ struct HMVoiceGlyph: View {
     }
 }
 
-/// The bar's top row: what he is saying, the sentence being spoken, or one short line about the state. Two lines
-/// tall whatever it holds.
+/// The bar's top row: what he is saying, the sentence being spoken, or one short line about the state.
 struct VoiceBarLine: View {
     let model: VoiceBarModel
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let text = VoiceBarText.line(model) ?? ""
-        // Two lines, always reserved, so the bar's height holds still. At the accessibility sizes legibility wins:
-        // up to five lines and the bar grows (the whole reply is in the transcript too).
         let large = typeSize.isAccessibilitySize
+        let caption = model.state.isSpeaking
+        ZStack(alignment: .topLeading) {
+            // Reserve the same space whether or not a caption is playing. Use the row's padding
+            // for the third caption line instead of taking any more room from the chat.
+            if !large {
+                Text(" \n \n ").font(.subheadline).lineSpacing(-1.5).hidden()
+            }
+            line(large: large, caption: caption)
+                .padding(.top, large || !caption ? HMDesign.small : 0)
+        }
+        // VoiceOver reads these words as the status's value (VoiceBarContent), so once is enough.
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func line(large: Bool, caption: Bool) -> some View {
+        let text = VoiceBarText.line(model) ?? ""
         if let progress = model.preparing {
             ZStack(alignment: .topLeading) {
                 Text(" ").font(.callout).lineLimit(2, reservesSpace: true).hidden()
@@ -33,17 +46,15 @@ struct VoiceBarLine: View {
                     VoiceProgressBar(fraction: progress)
                 }
             }
-            .accessibilityHidden(true)
         } else {
             Text(text)
-                .font(.callout)
+                .font(!large && caption ? .subheadline : .callout)
+                .lineSpacing(!large && caption ? -1.5 : 0)
                 .foregroundStyle(model.note != nil && VoiceBarText.showsNote(model.state) ? HMDesign.warningText
                                  : VoiceBarText.isWords(model.state) ? HMDesign.ink : HMDesign.text2)
-                .lineLimit(large ? 5 : 2, reservesSpace: !large)
+                .lineLimit(large ? 5 : caption ? 3 : 2)
                 .truncationMode(VoiceBarText.isPartial(model.state) ? .head : .tail)
                 .fixedSize(horizontal: false, vertical: large)
-                // VoiceOver reads these words as the status's value (VoiceBarContent), so once is enough.
-                .accessibilityHidden(true)
         }
     }
 }

@@ -36,10 +36,9 @@ struct VoiceBarContent<Meter: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(alignment: .leading, spacing: HMDesign.micro) {
+        VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? HMDesign.micro : 0) {
             HStack(alignment: .top, spacing: 0) {
                 VoiceBarLine(model: model)
-                    .padding(.top, HMDesign.small)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if model.canGiveFeedback { feedback }
             }
@@ -49,7 +48,7 @@ struct VoiceBarContent<Meter: View>: View {
             }
         }
         .padding(.leading, HMDesign.gutter).padding(.trailing, HMDesign.small)
-        .padding(.bottom, HMDesign.micro)
+        .padding(.bottom, typeSize.isAccessibilitySize ? HMDesign.micro : 0)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Voice mode")
         .accessibilityIdentifier("voice-bar")
