@@ -78,6 +78,8 @@ final class ScriptedVoiceRecognizer: VoiceRecognizer {
     private(set) var resets = 0
     var prepareError: Error?
     var prepareSteps: [Double] = [0, 0.5, 1]
+    /// A pause between progress steps, so a screen can show the download (the demo uses 300 ms).
+    var prepareDelayMs = 0
     private var pendingText: String?
 
     init() {}
@@ -86,6 +88,7 @@ final class ScriptedVoiceRecognizer: VoiceRecognizer {
         for value in prepareSteps {
             progress(value)
             await Task.yield()  // lets a screen (or a test) see each step
+            if prepareDelayMs > 0, value < 1 { try? await Task.sleep(for: .milliseconds(prepareDelayMs)) }
         }
         if let prepareError { throw prepareError }
         prepared = true

@@ -91,6 +91,7 @@ final class VoiceSession {
         scheduleTick()
         // Started during a running turn: speak the rest of its reply.
         if let turn = chat.runningTurnID { attach(turn) }
+        deps.onStart?(self)
     }
 
     /// Ends voice mode (the end control, a goodbye). The chat and any running turn carry on.

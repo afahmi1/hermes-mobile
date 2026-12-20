@@ -89,6 +89,8 @@ struct VoiceSessionDependencies {
     /// Whether the app is on screen, for the interruption policy.
     var appIsActive: () -> Bool = { true }
     var route: VoiceAudioRoute = .automatic
+    /// Runs once the session listens (the simulator demo starts its script here).
+    var onStart: ((VoiceSession) -> Void)? = nil
 }
 
 /// Sentences the bridge spoke for a turn, for captions, the echo guard and "say that again".
