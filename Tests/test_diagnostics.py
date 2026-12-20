@@ -162,6 +162,25 @@ class HTTPDiagnostics(unittest.TestCase):
         self.assertEqual((2, True, 1000), (stored["revision"], stored["ended"], stored["played_ms"]))
         self.assertFalse((path.parent / "scroll.jsonl").exists())
 
+        current = {k: v for k, v in body.items() if k not in ("gate_mutes", "gate_unmutes", "gate_muted_ms")}
+        playback = {"underruns": 1, "rescheduled_ms": 700, "restarts_mid_reply": 1,
+                    "echo_cancellation": False, "bluetooth_output": "a2dp", "headset_microphone_used": False}
+        current.update(playback, id="9F4010CF-D729-4C64-91A5-44B6A58D3F7C", build="97")
+        self.assertEqual(401, self.req("POST", url, current)[0])
+        for bad in ({"underruns": True}, {"rescheduled_ms": -1}, {"restarts_mid_reply": 1.0},
+                    {"echo_cancellation": 0}, {"bluetooth_output": "Private port"}, {"headset_microphone_used": "yes"}):
+            self.assertEqual(400, self.req("POST", url, {**current, **bad}, token=self.token)[0])
+        self.assertEqual((200, {"ok": True}), self.req("POST", url, current, token=self.token))
+        from contextlib import redirect_stdout
+        from io import StringIO
+        with redirect_stdout(StringIO()) as output:
+            self.assertEqual(0, diag.main(["--kind", "voice", "--path", str(path), "--json"]))
+        old, new = json.loads(output.getvalue())
+        self.assertEqual(120, old["gate_muted_ms"])
+        self.assertNotIn("gate_muted_ms", new)
+        self.assertEqual(playback, {k: new[k] for k in playback})
+        self.assertNotIn("Private", path.read_text())
+
 
 class DroppedConnections(unittest.TestCase):
     """A phone that hangs up is not a bridge failure: no traceback, no "failed" line, no reply into the void."""

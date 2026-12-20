@@ -77,8 +77,8 @@ extension VoiceSessionDependencies {
     @MainActor
     static func device(route: VoiceAudioRoute = .automatic) -> VoiceSessionDependencies {
         let api = API.shared
-        let diagnostics = VoiceDiagnostics.device(api: api)
         let echoCancellation = VoiceSettings.echoCancellation
+        let diagnostics = VoiceDiagnostics.device(api: api, echoCancellation: echoCancellation)
         let audio = VoiceAudioEngine(diagnostics: diagnostics, echoCancellation: echoCancellation)
         #if DEBUG && targetEnvironment(simulator)
         if let text = VoiceSimulatorProbe.utterance {

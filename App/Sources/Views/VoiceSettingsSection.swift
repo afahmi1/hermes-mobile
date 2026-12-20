@@ -9,7 +9,7 @@ struct VoiceSettingsSection: View {
     @AppStorage(VoiceSettings.talkModeKey) private var talkMode = VoiceTalkMode.handsFree.rawValue
     @AppStorage(VoiceSettings.headsetMicrophoneKey) private var headsetMicrophone = false
     @AppStorage(VoiceSettings.echoCancellationKey) private var echoCancellation = true
-    @AppStorage(VoiceDiagnostics.sharingKey) private var shareDiagnostics = false
+    @AppStorage(VoiceDiagnostics.sharingKey) private var shareDiagnostics = VoiceDiagnostics.sharingDefault
     @State private var words = VoiceWords()
     /// The model is on this iPhone (a quick look); its size is measured once the section shows, off the main thread.
     @State private var installed = VoiceModelStore.isInstalled()

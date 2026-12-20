@@ -158,7 +158,7 @@ final class VoiceSession {
         deps.recognizer.stop()
         // `start` can activate the audio session before throwing; an interruption can also leave it held.
         if voiceSessionID != nil {
-            deps.diagnostics?.flush(now: now, ended: true)
+            deps.diagnostics?.flush(ended: true)
             deps.audio.stop()
         }
         micMuted = false
@@ -184,7 +184,7 @@ final class VoiceSession {
 
     func appEnteredBackground() {
         cancelTalkHold()
-        if voiceSessionID != nil { deps.diagnostics?.flush(now: now, ended: false) }
+        if voiceSessionID != nil { deps.diagnostics?.flush(ended: false) }
     }
 
     /// Deletes the voice session on the bridge, best effort.

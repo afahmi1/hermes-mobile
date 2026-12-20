@@ -5,13 +5,18 @@ import Foundation
 @MainActor
 final class VoiceDiagnostics {
     static let sharingKey = "hm.voiceDiagnostics"
-    static var sharing: Bool { UserDefaults.standard.bool(forKey: sharingKey) }
+    static let sharingDefault = true
+    static var sharing: Bool { isSharing(in: .standard) }
+
+    static func isSharing(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: sharingKey) == nil ? sharingDefault : defaults.bool(forKey: sharingKey)
+    }
 
     enum Frame: String, CaseIterable {
         case pcm, sentenceStart = "sentence_start", turnEnd = "turn_end", flushed, keepalive, end, unknownEvent = "unknown_event", unknownWire = "unknown_wire"
     }
     enum Counter: String, CaseIterable {
-        case streamBytes = "stream_bytes", gateMutes = "gate_mutes", gateUnmutes = "gate_unmutes", gateBarges = "gate_barges"
+        case streamBytes = "stream_bytes", gateBarges = "gate_barges"
         case engineStarts = "engine_starts", configurationChanges = "configuration_changes", interruptions
         case enqueueDroppedNotRunning = "enqueue_dropped_not_running", routeChanges = "route_changes"
     }
@@ -28,6 +33,7 @@ final class VoiceDiagnostics {
 
     private let send: ([String: Any]) -> Void
     private let outputVolume: () -> Int?
+    private let echoCancellation: Bool
     private var id = UUID()
     private var revision = 0
     private var frames: [Frame: Int] = [:]
@@ -39,11 +45,13 @@ final class VoiceDiagnostics {
     var rescheduledFrames = 0
     var restartsMidReply = 0
     var underruns = 0
-    private var duckedAt: Int?
-    private var duckedMs = 0
+    private var bluetoothOutput = "none"
+    private var headsetMicrophoneUsed = false
     private var routes: [[String: Any]] = []
 
-    init(outputVolume: @escaping () -> Int? = { nil }, send: @escaping ([String: Any]) -> Void) {
+    init(echoCancellation: Bool = true, outputVolume: @escaping () -> Int? = { nil },
+         send: @escaping ([String: Any]) -> Void) {
+        self.echoCancellation = echoCancellation
         self.outputVolume = outputVolume
         self.send = send
     }
@@ -60,8 +68,8 @@ final class VoiceDiagnostics {
         rescheduledFrames = 0
         restartsMidReply = 0
         underruns = 0
-        duckedAt = nil
-        duckedMs = 0
+        bluetoothOutput = "none"
+        headsetMicrophoneUsed = false
         routes = []
     }
 
@@ -70,36 +78,29 @@ final class VoiceDiagnostics {
     func frame(_ kind: Frame, by n: Int = 1) { frames[kind, default: 0] += n }
     func pcm(bytes: Int) { frame(.pcm); receivedBytes += bytes }
 
-    func duck(_ on: Bool, now: Int) {
-        if on {
-            count(.gateMutes)
-            duckedAt = now
-        } else if let start = duckedAt {
-            count(.gateUnmutes)
-            duckedMs += max(0, now - start)
-            duckedAt = nil
-        }
-    }
-
     func route(input: [Port], output: [Port], volume: Int, initial: Bool) {
         if !initial { count(.routeChanges) }
+        bluetoothOutput = output.contains(.bluetoothHFP) ? "hfp" : output.contains(.bluetoothA2DP) ? "a2dp" : "none"
+        headsetMicrophoneUsed = input.contains(.headsetMic) || input.contains(.bluetoothHFP)
         // Keep the starting route and the latest changes, even in a long-running session.
         if routes.count == 12 { routes.remove(at: 1) }
         routes.append(["at": initial ? "start" : "change", "input": input.prefix(8).map(\.rawValue),
                        "output": output.prefix(8).map(\.rawValue), "volume_pct": volume])
     }
 
-    func flush(now: Int, ended: Bool) {
+    func flush(ended: Bool) {
         revision += 1
         let info = Bundle.main.infoDictionary
-        let liveDuckedMs = duckedAt.map { max(0, now - $0) } ?? 0
         var body: [String: Any] = ["v": 1, "id": id.uuidString, "revision": revision, "ended": ended,
                                   "version": info?["CFBundleShortVersionString"] as? String ?? "unknown",
                                   "build": info?["CFBundleVersion"] as? String ?? "unknown",
                                   "frames": Dictionary(uniqueKeysWithValues: Frame.allCases.map { ($0.rawValue, frames[$0, default: 0]) }),
                                   "errors": Dictionary(uniqueKeysWithValues: errors.map { ($0.key.rawValue, $0.value) }),
                                   "pcm_received_ms": receivedBytes / 48, "scheduled_ms": scheduledFrames / 24,
-                                  "played_ms": playedFrames / 24, "gate_muted_ms": duckedMs + liveDuckedMs, "routes": routes]
+                                  "played_ms": playedFrames / 24, "routes": routes,
+                                  "underruns": underruns, "rescheduled_ms": rescheduledFrames / 24,
+                                  "restarts_mid_reply": restartsMidReply, "echo_cancellation": echoCancellation,
+                                  "bluetooth_output": bluetoothOutput, "headset_microphone_used": headsetMicrophoneUsed]
         body["output_volume_pct"] = outputVolume()
         for counter in Counter.allCases { body[counter.rawValue] = counters[counter, default: 0] }
         send(body)
@@ -111,9 +112,9 @@ import UIKit
 import AVFoundation
 
 extension VoiceDiagnostics {
-    static func device(api: API) -> VoiceDiagnostics? {
-        guard sharing, !DemoMode.isOn else { return nil }
-        return VoiceDiagnostics(outputVolume: { volume(AVAudioSession.sharedInstance()) }) { body in
+    static func device(api: API, echoCancellation: Bool) -> VoiceDiagnostics? {
+        guard sharing, !DemoMode.isOn, api.isSignedIn else { return nil }
+        return VoiceDiagnostics(echoCancellation: echoCancellation, outputVolume: { volume(AVAudioSession.sharedInstance()) }) { body in
             guard sharing else { return }
             let application = UIApplication.shared
             var allowance = UIBackgroundTaskIdentifier.invalid
