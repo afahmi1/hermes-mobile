@@ -34,6 +34,9 @@ enum VoiceSettings {
     static let toneKey = "hm.voice.tone"
     static let replyPaceKey = "hm.voice.replyPace"
     static let talkModeKey = "hm.voice.talkMode"
+    static let headsetMicrophoneKey = "hm.voice.headsetMicrophone"
+
+    static var useHeadsetMicrophone: Bool { UserDefaults.standard.bool(forKey: headsetMicrophoneKey) }
 
     static var replyPace: VoiceReplyPace {
         UserDefaults.standard.string(forKey: replyPaceKey).flatMap(VoiceReplyPace.init) ?? .default

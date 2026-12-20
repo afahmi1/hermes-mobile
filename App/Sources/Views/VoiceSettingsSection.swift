@@ -7,6 +7,7 @@ struct VoiceSettingsSection: View {
     @AppStorage(VoiceSettings.toneKey) private var tone = VoiceSettings.Tone.normal.rawValue
     @AppStorage(VoiceSettings.replyPaceKey) private var replyPace = VoiceReplyPace.default.rawValue
     @AppStorage(VoiceSettings.talkModeKey) private var talkMode = VoiceTalkMode.handsFree.rawValue
+    @AppStorage(VoiceSettings.headsetMicrophoneKey) private var headsetMicrophone = false
     @AppStorage(VoiceDiagnostics.sharingKey) private var shareDiagnostics = false
     @State private var words = VoiceWords()
     /// The model is on this iPhone (a quick look); its size is measured once the section shows, off the main thread.
@@ -51,6 +52,15 @@ struct VoiceSettingsSection: View {
                 }
                 if let deleteProblem { Text(deleteProblem).font(.footnote).foregroundStyle(HMDesign.warningText) }
             }
+            Toggle(isOn: $headsetMicrophone) {
+                LabeledContent {
+                    EmptyView()
+                } label: {
+                    Text("Use headset microphone")
+                    Text("On: replies sound like a phone call over Bluetooth.")
+                }
+            }
+            .accessibilityIdentifier("settings.voiceHeadsetMicrophone")
             VoiceTestSoundRow()
             Toggle("Share voice diagnostics with your Mac", isOn: $shareDiagnostics)
         } header: { HMHeader("Voice") } footer: {
