@@ -23,6 +23,7 @@ struct VoiceSessionTests {
         await endpointAndReconnect()
         await naturalPauseRestartsHold()
         await endOfUtteranceAssist()
+        await endOfUtteranceResumedIsCounted()
         await endOfUtteranceKeepsTheOtherPaths()
         await sendNow()
         await touchStopsOnlySpeech()
@@ -335,6 +336,8 @@ struct VoiceSessionTests {
         precondition(rig.session.silenceHold == nil)
         await rig.drain()
         precondition(rig.chat.sends.count == 1 && rig.chat.sends[0].text.hasPrefix("What time is it in"), "\(rig.chat.sends)")
+        precondition(rig.chat.timings == [VoiceSendTiming(speechEndToSendMs: 400, holdMs: 1_100)],
+                     "the send says it went 400 ms after his last word, against a 1100 ms hold: \(rig.chat.timings)")
         rig.quiet(1_100)
         precondition(rig.recognizer.finishes == 1, "the old hold doesn't also send")
 
@@ -349,6 +352,8 @@ struct VoiceSessionTests {
         precondition(trailing.recognizer.finishes == 0 && trailing.chat.sends.isEmpty, "a trailing \"and\" is never cut by the model")
         trailing.quiet(1)
         precondition(trailing.recognizer.finishes == 1)
+        await trailing.drain()
+        precondition(trailing.chat.timings == [VoiceSendTiming(speechEndToSendMs: 2_200, holdMs: 2_200)], "\(trailing.chat.timings)")
 
         // Speech resuming after the signal takes it back: one message, after the full hold from the new words.
         let resumed = Rig()
@@ -366,6 +371,7 @@ struct VoiceSessionTests {
         resumed.quiet(1)
         await resumed.drain()
         precondition(resumed.recognizer.finishes == 1 && resumed.chat.sends.map(\.text) == ["Check the logs for today."])
+        precondition(resumed.chat.timings == [VoiceSendTiming(speechEndToSendMs: 1_100, holdMs: 1_100)], "\(resumed.chat.timings)")
 
         // Each pace has its floor: Quick 250 ms, Natural 350 ms, Patient 500 ms.
         for pace in VoiceReplyPace.allCases {
@@ -378,6 +384,8 @@ struct VoiceSessionTests {
             paced.quiet(1)
             precondition(paced.recognizer.finishes == 1, "\(pace): ends at its floor")
             await paced.drain()
+            precondition(paced.chat.timings == [VoiceSendTiming(speechEndToSendMs: pace.endOfUtteranceFloorMs,
+                                                                holdMs: pace.holdMs(for: .complete))], "\(pace)")
             paced.session.end()
             await paced.drain()
         }
@@ -385,6 +393,52 @@ struct VoiceSessionTests {
             done.session.end()
             await done.drain()
         }
+        // What the phone reports to the Mac for each of the three (VoiceDiagnostics): signals heard in a turn,
+        // turns the rule ended, and signals he talked through.
+        func counts(_ rig: Rig) -> [Int?] { ["eou_signals", "eou_sends", "eou_cancelled", "eou_resumed"].map { rig.report[$0] as? Int } }
+        precondition(counts(rig) == [1, 1, 0, 0], "ended by the rule: \(counts(rig))")
+        precondition(counts(trailing) == [1, 0, 0, 0], "held back by the words, ended by the hold: \(counts(trailing))")
+        precondition(counts(resumed) == [1, 0, 1, 0], "he talked through the signal: \(counts(resumed))")
+    }
+
+    /// Words soon after a turn the rule ended, with nothing playing, are counted: the rule probably cut him off.
+    @MainActor static func endOfUtteranceResumedIsCounted() async {
+        func endedByTheRule() async -> Rig {
+            let rig = Rig()
+            await rig.start()
+            rig.speak("check the logs")
+            rig.recognizer.emit(.endOfUtterance)
+            rig.quiet(350)
+            await rig.drain()
+            precondition(rig.chat.sends.map(\.text) == ["Check the logs."] && rig.session.endedEarlyAtMs != nil)
+            return rig
+        }
+        func resumedCount(_ rig: Rig) async -> Int? {
+            await rig.drain()
+            rig.session.end()
+            await rig.drain()
+            precondition(rig.report["eou_sends"] as? Int == 1)
+            return rig.report["eou_resumed"] as? Int
+        }
+        let cut = await endedByTheRule()
+        cut.quiet(2_000)
+        cut.speak("for today")
+        precondition(cut.session.endedEarlyAtMs == nil, "asked once")
+        let cutCount = await resumedCount(cut)
+        precondition(cutCount == 1, "2 s after the early end, nothing playing")
+
+        let later = await endedByTheRule()
+        later.quiet(2_001)
+        later.speak("thanks")
+        let laterCount = await resumedCount(later)
+        precondition(laterCount == 0, "later than 2 s is a new thought")
+
+        let over = await endedByTheRule()
+        await over.receive(segments.turnA)
+        over.play("u_r1", ms: 100)
+        over.speak("wait use staging")
+        let overCount = await resumedCount(over)
+        precondition(overCount == 0, "words over the reply are talk-over, not a cut-off")
     }
 
     /// With the signal ignored or absent the hold is exactly what it was; Hold to talk, the stop phrase and the
@@ -427,6 +481,8 @@ struct VoiceSessionTests {
         hold.session.releaseTalkHold()
         await hold.drain()
         precondition(hold.recognizer.finishes == 1 && hold.chat.sends.count == 1)
+        precondition(hold.chat.timings == [VoiceSendTiming(speechEndToSendMs: 4_256, holdMs: nil)],
+                     "a held turn reports no hold: \(hold.chat.timings)")
 
         // A bare stop phrase reads incomplete on purpose, so the signal does not cut "Stop. Actually, ..." short.
         let stop = await speakingRig()
@@ -457,6 +513,12 @@ struct VoiceSessionTests {
             done.session.end()
             await done.drain()
         }
+        precondition(off.chat.timings == [VoiceSendTiming(speechEndToSendMs: 1_100, holdMs: 1_100)], "\(off.chat.timings)")
+        for (name, rig) in [("off", off), ("early", early), ("hold", hold), ("stop", stop), ("long", long)] {
+            precondition(rig.report["eou_sends"] as? Int == 0 && rig.report["eou_cancelled"] as? Int == 0, "\(name): \(rig.report)")
+        }
+        precondition(off.report["eou_signals"] as? Int == 0 && early.report["eou_signals"] as? Int == 0
+                     && hold.report["eou_signals"] as? Int == 0, "a signal that is ignored is not counted")
     }
 
     @MainActor static func sendNow() async {

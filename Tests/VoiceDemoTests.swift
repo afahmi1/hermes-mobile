@@ -72,6 +72,15 @@ struct VoiceDemoTests {
             precondition(sent == [expected], "assist \(assist): \(sent)")
             precondition(!heardAfter, "assist \(assist): nothing more is said once the turn has gone out")
             precondition(chat.sent.count == 1, "one voice turn reached the demo bridge: \(chat.sent)")
+            // The send the demo bridge got carries the phone's clock facts, as the real bridge's latency row reads
+            // them. With the assist the turn left inside the pause, under the 1800 ms hold; without it, after.
+            guard let request = VoiceDemoBridge.recorded.last(where: { $0.path.hasSuffix("/send-once") }),
+                  let body = try JSONSerialization.jsonObject(with: request.body) as? [String: Any],
+                  let voice = body["voice"] as? [String: Any], let waited = voice["speech_end_to_send_ms"] as? Int
+            else { preconditionFailure("assist \(assist): the voice turn carries its timing") }
+            precondition(voice["hold_ms"] as? Int == 1_800, "the Patient hold for complete words: \(voice)")
+            precondition(assist ? (500..<1_800).contains(waited) : (1_800..<60_000).contains(waited),
+                         "assist \(assist): sent \(waited) ms after the last word")
         }
     }
 
@@ -108,9 +117,10 @@ struct VoiceDemoTests {
 final class DemoAPIChat: VoiceChat {
     var runningTurnID: String?
     var sent: [String] = []
-    func sendVoiceTurn(_ text: String, voiceSession: String) async -> Bool {
+    func sendVoiceTurn(_ text: String, voiceSession: String, timing: VoiceSendTiming?) async -> Bool {
         guard let turn = try? await API.shared.startRun(profile: "default", session: DemoMode.chatID, text: text,
-                                                       choice: .botDefault, submission: UUID(), voiceSession: voiceSession)
+                                                       choice: .botDefault, submission: UUID(), voiceSession: voiceSession,
+                                                       voiceTiming: timing)
         else { return false }
         sent.append(turn)
         return true

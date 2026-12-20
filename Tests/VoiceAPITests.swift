@@ -55,7 +55,36 @@ struct VoiceAPITests {
         precondition(turn == "turn_a", "demo voice turn id: \(turn)")
         let voiceSend = object(lastRequest(suffix: "/send-once").body)
         precondition((voiceSend["voice"] as? [String: Any])?["session"] as? String == info.id, "voice field on send")
+        precondition(canonical(voiceSend["voice"] as? [String: Any] ?? [:]) == canonical(["session": info.id]),
+                     "with no timing the voice object is {session}, as it was")
         precondition(voiceSend["text"] as? String == "Where is the bug?")
+
+        // The phone's clock facts ride in the same object as two integers; the bridge keeps each only from 0 to
+        // 59999, so anything else is left out. (An unknown session keeps the demo from speaking a second reply.)
+        _ = try await api.startRun(profile: "default", session: DemoMode.chatID, text: "Timed", choice: .botDefault,
+                                   submission: UUID(), voiceSession: "vs_unknown",
+                                   voiceTiming: VoiceSendTiming(speechEndToSendMs: 412, holdMs: 1_100))
+        let timed = object(lastRequest(suffix: "/send-once").body)["voice"] as? [String: Any] ?? [:]
+        precondition(canonical(timed) == canonical(["session": "vs_unknown", "speech_end_to_send_ms": 412, "hold_ms": 1_100]),
+                     "timing on send: \(timed)")
+        precondition(timed["speech_end_to_send_ms"] is Int && !(timed["speech_end_to_send_ms"] is Bool), "an integer on the wire")
+        _ = try await api.startRun(profile: "default", session: DemoMode.chatID, text: "Timed", choice: .botDefault,
+                                   submission: UUID(), voiceTiming: VoiceSendTiming(speechEndToSendMs: 412, holdMs: 1_100))
+        precondition(object(lastRequest(suffix: "/send-once").body)["voice"] == nil, "timing alone never makes a voice turn")
+        precondition(VoiceSendTiming(speechEndToSendMs: 0, holdMs: 59_999).fields == ["speech_end_to_send_ms": 0, "hold_ms": 59_999])
+        precondition(VoiceSendTiming(speechEndToSendMs: -1, holdMs: 60_000).fields.isEmpty, "out of the bridge's range")
+        precondition(VoiceSendTiming(speechEndToSendMs: 61_000, holdMs: 700).fields == ["hold_ms": 700], "each on its own")
+        precondition(VoiceSendTiming(speechEndToSendMs: 350, holdMs: nil).fields == ["speech_end_to_send_ms": 350], "Hold to talk has no hold")
+        // A staged send keeps its timing for a retry, and a send staged by an older build still reads.
+        let staged = PendingSend(id: UUID(), text: "Timed", choice: .botDefault, project: nil, attachments: nil,
+                                 voiceSession: info.id, voiceTiming: VoiceSendTiming(speechEndToSendMs: 412, holdMs: 1_100))
+        let stagedData = try JSONEncoder().encode(staged)
+        let restaged = try JSONDecoder().decode(PendingSend.self, from: stagedData)
+        precondition(restaged.voiceTiming == staged.voiceTiming, "the timing survives a relaunch")
+        var older = object(stagedData)
+        older["voiceTiming"] = nil
+        let read = try JSONDecoder().decode(PendingSend.self, from: JSONSerialization.data(withJSONObject: older))
+        precondition(read.voiceTiming == nil && read.voiceSession == info.id, "a send staged before this build")
         try await reader.wait { $0.count >= 9 }
         var parser = VoiceFrameParser()
         let turnAFrames = try parser.feed(segments.turnA)

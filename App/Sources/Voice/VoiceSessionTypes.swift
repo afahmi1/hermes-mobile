@@ -43,8 +43,9 @@ final class SystemVoiceClock: VoiceClock {
 protocol VoiceChat: AnyObject {
     /// The turn running in this chat, nil when none runs.
     var runningTurnID: String? { get }
-    /// Sends a voice turn (`voice: {session}` on the send). False when it did not go out.
-    func sendVoiceTurn(_ text: String, voiceSession: String) async -> Bool
+    /// Sends a voice turn (`voice: {session}` on the send). False when it did not go out. `timing` is how long
+    /// after his last word it went, for the bridge's latency rows; nil when the session does not know.
+    func sendVoiceTurn(_ text: String, voiceSession: String, timing: VoiceSendTiming?) async -> Bool
     /// Steers the running turn with words said out loud (`spoken: true`). False when it did not go out. When the
     /// turn ends before the steer reaches it, the words go as a new voice turn on `voiceSession`, so the reply to
     /// them is spoken too (contract v1.1).
@@ -130,6 +131,14 @@ enum VoiceTalkMode: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
     var label: String { self == .handsFree ? "Hands-free" : "Hold to talk" }
+}
+
+/// What the endpoint knew at the moment an utterance ended: when he was last heard, the hold he would have waited
+/// (nil in Hold to talk, which has no timer), and whether the recognizer's end-of-utterance ended it early.
+struct VoiceUtteranceEnd: Equatable, Sendable {
+    var lastVoiceMs: Int?
+    var holdMs: Int?
+    var endedEarly = false
 }
 
 /// Sentences the bridge spoke for a turn, for captions, the echo guard and "say that again".

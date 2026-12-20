@@ -14,10 +14,10 @@ extension ChatModel: VoiceChat {
         return nil
     }
 
-    func sendVoiceTurn(_ text: String, voiceSession: String) async -> Bool {
+    func sendVoiceTurn(_ text: String, voiceSession: String, timing: VoiceSendTiming?) async -> Bool {
         // A turn still starting has no run id yet: the words guide it instead of being refused.
         if isRunning { return await steerSpoken(text, voiceSession: voiceSession) }
-        await send(text, voiceSession: voiceSession)
+        await send(text, voiceSession: voiceSession, voiceTiming: timing)
         return error == nil
     }
 

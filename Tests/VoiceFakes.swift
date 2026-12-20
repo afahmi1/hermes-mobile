@@ -65,13 +65,16 @@ final class FakeAudio: VoiceAudio {
 final class FakeChat: VoiceChat {
     var runningTurnID: String?
     var sends: [(text: String, session: String)] = []
+    /// What the session knew about each voice turn's timing, in the order of `sends`.
+    var timings: [VoiceSendTiming?] = []
     var steers: [String] = []
     /// The voice session each spoken steer named, so a steer whose turn ended can go as a voice turn.
     var steerSessions: [String?] = []
     var stops = 0
     var nextTurn = "turn_a"
-    func sendVoiceTurn(_ text: String, voiceSession: String) async -> Bool {
+    func sendVoiceTurn(_ text: String, voiceSession: String, timing: VoiceSendTiming?) async -> Bool {
         sends.append((text, voiceSession))
+        timings.append(timing)
         runningTurnID = nextTurn
         return true
     }

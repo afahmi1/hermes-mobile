@@ -1379,7 +1379,8 @@ final class ChatModel {
     }
 
     func send(_ raw: String, projectContext: String? = nil, attachments: [SendAttachment] = [], shown: String? = nil,
-              id: UUID = UUID(), fromQueue: Bool = false, voiceSession: String? = nil) async {
+              id: UUID = UUID(), fromQueue: Bool = false, voiceSession: String? = nil,
+              voiceTiming: VoiceSendTiming? = nil) async {
         flushDraft()
         if needsDraftRestore && !fromQueue {
             retryDraftStorage()
@@ -1406,7 +1407,7 @@ final class ChatModel {
             if picked && sessionId != nil { await refreshServed() }
             let sid = try await ensureSession(account: account)
             guard let key = sendKey else { throw APIError.notSignedIn }
-            let send = PendingSend(id: id, text: text, choice: picked ? choice : .botDefault, project: projectContext, attachments: attachments.isEmpty ? nil : attachments, composerText: authoredText, composerPastes: authoredPastes, voiceSession: voiceSession)
+            let send = PendingSend(id: id, text: text, choice: picked ? choice : .botDefault, project: projectContext, attachments: attachments.isEmpty ? nil : attachments, composerText: authoredText, composerPastes: authoredPastes, voiceSession: voiceSession, voiceTiming: voiceTiming)
             try await InboxDisk.shared.stage(send, key: key)
             guard key == sendKey else { throw APIError.notSignedIn }
             pendingSend = send
@@ -1512,7 +1513,8 @@ final class ChatModel {
                 run = try await api.startRun(profile: profile, session: session, text: send.text,
                                                     choice: send.choice, projectContext: send.project, submission: send.id,
                                                     attachments: send.attachments ?? [], recovering: !allowLegacy,
-                                                    voiceSession: send.voiceSession, progress: uploadProgress)
+                                                    voiceSession: send.voiceSession, voiceTiming: send.voiceTiming,
+                                                    progress: uploadProgress)
             } catch APIError.http(404, _) where allowLegacy && send.attachments == nil {
                 // Legacy sends cannot be repeated safely. Keep the authored data recoverable
                 // across a crash, but turn off automatic delivery before the single legacy POST.

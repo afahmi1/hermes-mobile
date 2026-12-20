@@ -23,8 +23,17 @@ struct VoiceDiagnosticsTests {
         diagnostics.underruns = 2
         diagnostics.problem(.streamIO)
         diagnostics.playedFrames = 24_000
+        diagnostics.count(.endOfUtteranceSignals, by: 5)
+        diagnostics.count(.endOfUtteranceSends, by: 2)
+        diagnostics.count(.endOfUtteranceCancelled)
+        diagnostics.count(.endOfUtteranceResumed)
         diagnostics.flush(ended: true)
 
+        precondition(reports[0]["eou_signals"] as? Int == 0 && reports[0]["eou_sends"] as? Int == 0
+                     && reports[0]["eou_cancelled"] as? Int == 0 && reports[0]["eou_resumed"] as? Int == 0,
+                     "the end-of-utterance counters are always in the row, at zero until something happens")
+        precondition(reports[1]["eou_signals"] as? Int == 5 && reports[1]["eou_sends"] as? Int == 2
+                     && reports[1]["eou_cancelled"] as? Int == 1 && reports[1]["eou_resumed"] as? Int == 1)
         precondition(reports.map { $0["revision"] as! Int } == [1, 2])
         precondition(reports.map { $0["ended"] as! Bool } == [false, true])
         precondition(reports[0]["id"] as? String == reports[1]["id"] as? String)
@@ -48,6 +57,7 @@ struct VoiceDiagnosticsTests {
         precondition(reports[2]["id"] as? String != final["id"] as? String)
         precondition(reports[2]["played_ms"] as? Int == 0)
         precondition(reports[2]["underruns"] as? Int == 0 && reports[2]["rescheduled_ms"] as? Int == 0)
+        precondition(reports[2]["eou_sends"] as? Int == 0 && reports[2]["eou_cancelled"] as? Int == 0, "a new session starts at zero")
         print("VoiceDiagnostics: ok")
     }
 }

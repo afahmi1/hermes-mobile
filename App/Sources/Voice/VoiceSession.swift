@@ -11,6 +11,8 @@ import ZoneCoreVoice
 @MainActor @Observable
 final class VoiceSession {
     static let tickMs = 100
+    /// Voice this soon after the end-of-utterance rule ended a turn counts as "he was not done" (diagnostics only).
+    static let resumedWindowMs = 2_000
 
     /// Read by the screens. Set only by the session.
     var state: VoiceState = .idle {
@@ -44,6 +46,10 @@ final class VoiceSession {
     @ObservationIgnored var partial = ""
     @ObservationIgnored var utteranceStartMs = 0
     @ObservationIgnored var submittedPartial = ""
+    /// What the endpoint noted when it asked the recognizer for a final, kept until that final arrives.
+    @ObservationIgnored var ending: VoiceUtteranceEnd?
+    /// When the end-of-utterance rule last ended a turn whose words went out, until the next voice is heard.
+    @ObservationIgnored var endedEarlyAtMs: Int?
     @ObservationIgnored var captureLatch: VoiceCaptureLatch?
     /// After a barge or a stop: audio and sentences are ignored until the bridge says `flushed`.
     @ObservationIgnored var dropUntilFlushed = false
@@ -174,6 +180,8 @@ final class VoiceSession {
         partial = ""
         awaitingFinal = false
         submittedPartial = ""
+        ending = nil
+        endedEarlyAtMs = nil
         dropUntilFlushed = false
         playingUtterance = nil
         reported = nil
@@ -224,14 +232,10 @@ final class VoiceSession {
         }
         switch event {
         case .speechStarted:
-            if !tracker.isHearing, !isHoldingToTalk { utteranceStartMs = now; partial = "" }
-            tracker.voice(at: now)
-            silenceHold = nil
+            heardVoice()
         case .activity(let voiced, let ms):
             if voiced {
-                if !tracker.isHearing, !isHoldingToTalk { utteranceStartMs = now; partial = "" }
-                tracker.voice(at: now)
-                silenceHold = nil
+                heardVoice()
                 activityLevel = 0.55 + Double((now / 256) % 5) * 0.08
             }
             if talkMode == .handsFree {
@@ -253,14 +257,18 @@ final class VoiceSession {
             // The model's hint, for hands-free only: Hold to talk has no timer to shorten. The tracker decides
             // what it is worth (complete words, the pace's floor of silence) and a voiced frame takes it back.
             guard deps.endOfUtteranceAssist, talkMode == .handsFree, tracker.isHearing else { return }
+            deps.diagnostics?.count(.endOfUtteranceSignals)
             tracker.endOfUtterance(at: now)
             updateSilenceHold()
             checkEndpoint()
         case .final(let text):
+            // What the endpoint noted belongs to the final it asked for, not to one that comes unasked.
+            let ending = awaitingFinal ? self.ending : nil
+            self.ending = nil
             awaitingFinal = false
             let result = VoiceEndpointing.words(text).isEmpty ? submittedPartial : text
             submittedPartial = ""
-            finished(result)
+            finished(result, ending: ending)
         case .failed(let message):
             let id = voiceSessionID
             deps.diagnostics?.problem(.recognizer)
@@ -272,7 +280,25 @@ final class VoiceSession {
     func checkEndpoint() {
         guard talkMode == .handsFree, tracker.isHearing, !awaitingFinal,
               tracker.hasEnded(at: now, transcript: partial) else { return }
-        requestFinal()
+        requestFinal(endedEarly: tracker.endedEarly(at: now, transcript: partial))
+    }
+
+    /// A voiced frame: it starts an utterance or carries one on, restarts the hold and takes back an
+    /// end-of-utterance signal that was waiting.
+    func heardVoice() {
+        if !tracker.isHearing {
+            if !isHoldingToTalk { utteranceStartMs = now; partial = "" }
+            // New words right after the end-of-utterance rule ended a turn, with no reply playing: he was
+            // probably not done. Counted so the floor can be judged from the Mac.
+            if let ended = endedEarlyAtMs, now - ended <= Self.resumedWindowMs, playbackPosition == nil {
+                deps.diagnostics?.count(.endOfUtteranceResumed)
+            }
+            endedEarlyAtMs = nil
+        } else if tracker.endOfUtteranceMs != nil {
+            deps.diagnostics?.count(.endOfUtteranceCancelled)
+        }
+        tracker.voice(at: now)
+        silenceHold = nil
     }
 
     /// Finalize the words already said without waiting through silence. An empty final sends nothing.
@@ -281,7 +307,13 @@ final class VoiceSession {
         requestFinal(fallback: partial)
     }
 
-    func requestFinal(fallback: String = "") {
+    /// `endedEarly`: the recognizer's end-of-utterance ended this utterance before the silence hold would have.
+    func requestFinal(fallback: String = "", endedEarly: Bool = false) {
+        ending = VoiceUtteranceEnd(
+            lastVoiceMs: tracker.lastVoiceMs,
+            holdMs: talkMode == .handsFree
+                ? VoiceEndpointing.holdMs(for: partial, pace: tracker.pace, fixedMs: tracker.fixedHoldMs) : nil,
+            endedEarly: endedEarly)
         submittedPartial = fallback
         awaitingFinal = true
         resetEndpoint()
@@ -299,8 +331,9 @@ final class VoiceSession {
         silenceHold = nil
     }
 
-    /// A finished utterance: the vocabulary pass, the echo guard, then what the words become.
-    func finished(_ raw: String) {
+    /// A finished utterance: the vocabulary pass, the echo guard, then what the words become. `ending` is what the
+    /// endpoint noted when it asked for this final: the timing for the bridge and whether the end was early.
+    func finished(_ raw: String, ending: VoiceUtteranceEnd? = nil) {
         let text = deps.textPass(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         let spoken = memory.text(forUtteranceStartingAt: utteranceStartMs)
         defer { partial = "" }
@@ -311,6 +344,15 @@ final class VoiceSession {
         let intent = VoiceIntent.classify(text, turnRunning: chat.runningTurnID != nil)
         if let position = deps.audio.position { confirmTalkOver(text, position: position) }
         gate.cancelCandidate()
+        switch intent {
+        case .steer, .newTurn:
+            if ending?.endedEarly == true {
+                deps.diagnostics?.count(.endOfUtteranceSends)
+                endedEarlyAtMs = now
+            }
+        default:
+            break
+        }
         switch intent {
         case .ignore:
             settleState()
@@ -338,8 +380,10 @@ final class VoiceSession {
         case .newTurn(let words):
             guard let id = voiceSessionID else { return }
             state = .sending(text: words)
+            // The send starts here: how long after his last voiced frame, and the hold he would have waited.
+            let timing = ending.map { VoiceSendTiming(speechEndToSendMs: $0.lastVoiceMs.map { now - $0 }, holdMs: $0.holdMs) }
             run { [weak self, chat] in
-                let sent = await chat.sendVoiceTurn(words, voiceSession: id)
+                let sent = await chat.sendVoiceTurn(words, voiceSession: id, timing: timing)
                 guard let self, case .sending = self.state else { return }
                 if !sent {
                     self.deps.diagnostics?.problem(.send)

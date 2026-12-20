@@ -19,6 +19,13 @@ final class VoiceDiagnostics {
         case streamBytes = "stream_bytes", gateBarges = "gate_barges"
         case engineStarts = "engine_starts", configurationChanges = "configuration_changes", interruptions
         case enqueueDroppedNotRunning = "enqueue_dropped_not_running", routeChanges = "route_changes"
+        /// The recognizer's end-of-utterance in hands-free turns. Signals: heard while he had the turn. Sends: turns
+        /// the rule ended before the silence hold. Cancelled: a signal was waiting (under the floor, or his words
+        /// read incomplete) when he spoke again. Resumed: he spoke within 2 s of a turn the rule ended, with no
+        /// reply playing, so it likely cut him off. Signals less sends and cancelled: the words held the turn back
+        /// and the hold ended it.
+        case endOfUtteranceSignals = "eou_signals", endOfUtteranceSends = "eou_sends"
+        case endOfUtteranceCancelled = "eou_cancelled", endOfUtteranceResumed = "eou_resumed"
     }
     enum Problem: String, CaseIterable {
         case audioStart = "audio_start", audioRestart = "audio_restart"

@@ -11,6 +11,26 @@ struct VoiceSessionInfo: Equatable, Sendable {
 /// `say` kinds the bridge accepts (docs/voice/CONTRACT.md).
 enum VoiceSayKind: String, Sendable { case status, notice }
 
+/// The phone's own clock facts about a voice turn, for the bridge's latency rows (docs/voice/bridge.md). They ride
+/// in the send's `voice` object beside the session. The bridge copies each one only if it is an integer from 0 to
+/// 59999, so anything else is left out here and the object is `{"session"}` as before.
+struct VoiceSendTiming: Codable, Equatable, Sendable {
+    static let limitMs = 60_000
+
+    /// From the last voiced frame to the moment the send starts.
+    var speechEndToSendMs: Int?
+    /// The silence hold for his pace and these words: what the turn would have waited without the recognizer's
+    /// end-of-utterance. Nil in Hold to talk, which has no timer.
+    var holdMs: Int?
+
+    var fields: [String: Int] {
+        var out: [String: Int] = [:]
+        if let speechEndToSendMs, (0..<Self.limitMs).contains(speechEndToSendMs) { out["speech_end_to_send_ms"] = speechEndToSendMs }
+        if let holdMs, (0..<Self.limitMs).contains(holdMs) { out["hold_ms"] = holdMs }
+        return out
+    }
+}
+
 /// Feedback signals, the speech service's names relayed unchanged.
 enum VoiceFeedbackSignal: String, Sendable, CaseIterable {
     case interrupted, `repeat`, thumbsUp = "thumbs_up", thumbsDown = "thumbs_down", misheard

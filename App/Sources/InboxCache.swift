@@ -224,6 +224,8 @@ struct PendingSend: Codable {
     var returningToComposer: Bool?
     /// A voice turn: the voice session that speaks its reply (nil for every text send).
     var voiceSession: String? = nil
+    /// A voice turn's clock facts (how long after his last word it went out), kept so a retry sends the same ones.
+    var voiceTiming: VoiceSendTiming? = nil
 }
 
 /// A message written while Hermes was busy (Send next) or meant to steer the running reply. It is saved
