@@ -250,10 +250,15 @@ struct VoiceSessionTests {
         rig.session.feedback(.misheard)
         rig.session.repeatLast()
         await rig.drain()
-        precondition(rig.transport.calls("feedback") == [.init(name: "feedback", args: ["misheard", "u_r1"]),
-                                                         .init(name: "feedback", args: ["repeat", "u_r1"])], "\(rig.transport.calls)")
+        // Two taps are two separate requests, and the bridge may get them in either order. Inside "say that again"
+        // the order is fixed: `repeat` goes first, then the reply is spoken again.
+        let calls = rig.transport.calls, feedback = rig.transport.calls("feedback")
+        let misheard = FakeTransport.Call(name: "feedback", args: ["misheard", "u_r1"])
+        let again = FakeTransport.Call(name: "feedback", args: ["repeat", "u_r1"])
+        precondition(feedback.count == 2 && feedback.contains(misheard) && feedback.contains(again), "\(calls)")
         precondition(rig.transport.calls("say") == [.init(name: "say", args: ["I found it. It’s in the scroll handler — café test.", "notice"])],
                      "say that again re-speaks the reply")
+        precondition(calls.firstIndex(of: again)! < calls.firstIndex { $0.name == "say" }!, "repeat is sent before the reply is re-spoken: \(calls)")
     }
 
     @MainActor static func endpointAndReconnect() async {
