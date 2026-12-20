@@ -2628,6 +2628,8 @@ class H(BaseHTTPRequestHandler):
             if self.registry_busy:
                 return self.send(503, {"error": "Your Mac is busy for a moment. Trying again.", "retry": True})
             return self.send(401, {"error": "Sign in again."})
+        if path.startswith("/m/voice/"):
+            return bridge_voice.route(self, path)
         if path == "/m/capabilities" and self.command == "GET":
             features = ["device_grants", "pair_code", "push_v1", "push_v2", "gateway_battery_v1"]
             if turns and bridge_voice.HEALTH.available():
