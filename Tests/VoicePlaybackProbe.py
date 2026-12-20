@@ -6,6 +6,7 @@ The wire WAV is written from the bytes the handler flushes to the app, not a sec
 """
 import argparse
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -79,6 +80,7 @@ class Wire:
         self.pcm, self.events, self.frames = bytearray(), [], []
         self.split, self.stalled = 320 * 48, False
         self.piece = 0
+        self.output: io.BufferedIOBase
 
     def wrap(self, write_stream):
         def wrapped(handler, session, reader):
@@ -134,7 +136,7 @@ def require_idle():
         raise RuntimeError("Simulator is busy or could not check for another test runner")
 
 
-def run_case(out, udid, bundle, scenario, url):
+def run_case(out, udid, bundle, scenario, url, launch_args):
     from unittest.mock import AsyncMock, patch
     from test_voice_turns import VoiceTurns, complete, gateway_event, voice
 
@@ -151,6 +153,7 @@ def run_case(out, udid, bundle, scenario, url):
         bridge.gateway.events = [gateway_event("message.delta", text=REPLY), complete()]
         bridge.enterContext(patch.object(bridge.turns, "session_activity", AsyncMock(
             return_value={"epoch": "epoch", "events": [], "latest_seq": 0})))
+        bridge.enterContext(patch.object(bridge.bridge, "_SCHEDULE", None))
         bridge.enterContext(patch.dict(os.environ, PVOICE_URL=url))
         bridge.enterContext(patch.object(voice, "_write_stream", wire.wrap(voice._write_stream)))
         assert bridge.has_voice(), "Scratch bridge did not advertise voice_v1"
@@ -167,7 +170,7 @@ def run_case(out, udid, bundle, scenario, url):
                    "-HMNoWhatsNew", "1", "-HMOpenChat", "default/" + chat, "-HMOpenChatAfter", "1200",
                    "-HMVoiceProbeUtterance", "Check scratch playback.", "-HMVoiceProbeMixer", "1",
                    "-HMVoiceProbeScenario", scenario, "-hm.dataConsent", "YES",
-                   "-hm.aiConsent.providers", '("?")', "-hm.voiceDiagnostics", "YES"]
+                   "-hm.aiConsent.providers", '("?")', *launch_args]
         log = out / "app.log"
         with log.open("w") as handle:
             proc = subprocess.Popen(command, env=launch_env, stdout=handle, stderr=subprocess.STDOUT)
@@ -219,6 +222,8 @@ def main():
     p.add_argument("--bundle")
     p.add_argument("--clip", type=Path, help="Generate the offline clip from the same real speech service instead")
     p.add_argument("--case", action="append", choices=("clean", "echo", "configuration", "bursty"))
+    p.add_argument("--echo-off", action="store_true")
+    p.add_argument("--headset-mic", action="store_true")
     args = p.parse_args()
     args.out = args.out.resolve()
     scratch = Path.home() / ".hermes/cache/scratch/voice-app-tmp"
@@ -240,8 +245,13 @@ def main():
             args.clip.write_bytes(pcm)
             print(f"{args.clip}: {len(pcm)} bytes, {len(pcm)/48000:.3f} s, 24000 Hz s16le")
         else:
+            launch_args = []
+            if args.echo_off:
+                launch_args += ["-hm.voice.echoCancellation", "NO"]
+            if args.headset_mic:
+                launch_args += ["-hm.voice.headsetMicrophone", "YES"]
             for case in args.case or ("clean", "echo", "configuration", "bursty"):
-                run_case(args.out / case, args.udid, args.bundle, case, url)
+                run_case(args.out / case, args.udid, args.bundle, case, url, launch_args)
 
 
 if __name__ == "__main__":

@@ -83,19 +83,23 @@ final class HMUIVoiceTests: XCTestCase {
         let result = app.staticTexts["settings.voiceTestResult"]
         func show(_ control: XCUIElement) {
             for _ in 0..<8 {
-                if control.isHittable { return }
+                if control.exists, control.isHittable { return }
                 app.swipeUp()
             }
             XCTAssertTrue(control.isHittable, "voice settings control is reachable")
         }
+        func flip(_ toggle: XCUIElement) {
+            // SwiftUI exposes the whole row as the switch. The trailing control handles the actual tap.
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        }
         show(headset)
         let originalHeadset = value(headset)
-        headset.tap()
+        flip(headset)
         XCTAssertNotEqual(value(headset), originalHeadset)
-        headset.tap()
+        flip(headset)
         XCTAssertEqual(value(headset), originalHeadset)
         show(echo)
-        if value(echo) != "1" { echo.tap() }
+        if value(echo) != "1" { flip(echo) }
         XCTAssertEqual(value(echo), "1")
 
         func checkPreview(echo enabled: Bool) {
@@ -104,16 +108,20 @@ final class HMUIVoiceTests: XCTestCase {
             preview.tap()
             let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
             let permission = springboard.alerts.containing(NSPredicate(format: "label CONTAINS[c] %@", "microphone")).firstMatch
-            if permission.waitForExistence(timeout: 1) { permission.buttons["Allow"].tap() }
+            if permission.waitForExistence(timeout: 1) { permission.buttons["Allow"].firstMatch.tap() }
             XCTAssertTrue(result.waitForExistence(timeout: 12))
             XCTAssertTrue(result.label.hasPrefix("Played on "), result.label)
             XCTAssertTrue(result.label.hasSuffix(enabled ? "Echo cancellation on." : "Echo cancellation off."), result.label)
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = enabled ? "Voice settings, echo on" : "Voice settings, echo off"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
         }
         checkPreview(echo: true)
-        echo.tap()
+        flip(echo)
         XCTAssertEqual(value(echo), "0")
         checkPreview(echo: false)
-        echo.tap()
+        flip(echo)
         XCTAssertEqual(value(echo), "1")
     }
 

@@ -2,13 +2,13 @@
 """Measure a simulator main-mixer WAV against the delivered PCM (requires NumPy and SciPy).
 
 Updates the alignment using 20 ms speech-bearing windows, not an absolute silence threshold in
- the recording. An offset jump locates audio added/lost by the player, not pauses from the voice.
+the recording. An offset jump locates audio added/lost by the player, not pauses from the voice.
 Very short changes and changes spanning source silence are limited by the alignment resolution.
 """
+import argparse
 import json
 from math import gcd
 from pathlib import Path
-import sys
 
 import numpy as np
 from scipy.io import wavfile
@@ -27,6 +27,30 @@ def read(path):
     if rate != RATE:
         pcm = resample_poly(pcm, RATE // divisor, rate // divisor)
     return pcm
+
+
+def echo_parity(clean, echo):
+    """Strip only the differing idle time. Compare every native mixer sample across the rendered speech."""
+    source_identical = (clean / "wire.wav").read_bytes() == (echo / "wire.wav").read_bytes()
+    rate, a = wavfile.read(clean / "mixer.wav")
+    other_rate, b = wavfile.read(echo / "mixer.wav")
+    if rate != other_rate or a.shape[1:] != b.shape[1:]:
+        raise ValueError("Mixer formats differ")
+    a = a.reshape(len(a), -1).astype(np.int32)
+    b = b.reshape(len(b), -1).astype(np.int32)
+    best = np.argmax(fftconvolve(b[:, 0], a[::-1, 0]))
+    shift = int(best) - len(a) + 1
+    start, end = max(0, -shift), min(len(a), len(b) - shift)
+    a = a[start:end]
+    b = b[start + shift:end + shift]
+    active = np.flatnonzero(np.any((np.abs(a) > 8) | (np.abs(b) > 8), axis=1))
+    if not len(active):
+        raise ValueError("No rendered speech to compare")
+    active = slice(active[0], active[-1] + 1)
+    delta = a[active] - b[active]
+    return {"source_identical": source_identical, "native_rate": rate, "channels": a.shape[1],
+            "compared_samples": delta.size, "different_samples": int(np.count_nonzero(delta)),
+            "max_difference_lsb": int(np.max(np.abs(delta))), "rmse_lsb": float(np.sqrt(np.mean(delta.astype(float) ** 2)))}
 
 
 def measure(case):
@@ -87,4 +111,11 @@ def measure(case):
 
 
 if __name__ == "__main__":
-    print(json.dumps({str(path): measure(path) for path in map(Path, sys.argv[1:])}, indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compare-echo", type=Path, nargs=2, metavar=("CLEAN", "ECHO"))
+    parser.add_argument("paths", type=Path, nargs="*")
+    args = parser.parse_args()
+    result = {str(path): measure(path) for path in args.paths}
+    if args.compare_echo:
+        result["echo_parity"] = echo_parity(*args.compare_echo)
+    print(json.dumps(result, indent=2))

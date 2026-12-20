@@ -447,7 +447,7 @@ extension VoiceSession {
     func beginTalkHold() {
         guard canStartTalkHold else { return }
         // Drop the reply first. The capture callback isn't connected until this is done.
-        if state.isSpeaking || deps.audio.position != nil { stopReplyAndListen() }
+        if state.isSpeaking || deps.audio.hasQueuedAudio { stopReplyAndListen() }
         deps.recognizer.reset()
         resetEndpoint()
         utteranceStartMs = now
