@@ -9,10 +9,14 @@ import ZoneCoreVoice
 /// `AudioCaptureEngine` (tap, 16 kHz conversion, interruption and route-change handling, the stall watch with
 /// `InterruptionPolicy.inputStallThreshold`), plus a player for the bridge's 24 kHz s16le replies.
 ///
-/// Not tested on a device yet: echo cancellation quality, Bluetooth routes and lock-screen behavior
-/// (docs/voice/app.md, "Not tested on a device").
+/// It reports playback as it happens (`VoicePlaybackReporting`): each piece's start and the queue running dry, from
+/// the player's played-back callbacks, in order, on the main actor, so a stalled main thread or a very short piece
+/// cannot skip a caption.
+///
+/// Not tested on a device yet: echo cancellation quality, Bluetooth routes, lock-screen behavior and the played-back
+/// callbacks' timing (docs/voice/app.md, "Not tested on a device").
 @MainActor
-final class VoiceAudioEngine: VoiceAudio {
+final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     nonisolated static let captureFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
                                                          channels: 1, interleaved: false)!
     private static let playbackFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000,
@@ -22,6 +26,7 @@ final class VoiceAudioEngine: VoiceAudio {
         didSet { capture.sink = onSamples }
     }
     var onEvent: ((VoiceAudioEvent) -> Void)?
+    var onPlayback: ((VoicePlaybackPosition?) -> Void)?
     private(set) var isRunning = false
     var isMuted = false { didSet { player.volume = isMuted ? 0 : 1 } }
 
@@ -34,6 +39,11 @@ final class VoiceAudioEngine: VoiceAudio {
     private var tapInstalled = false
     private var observers: [NSObjectProtocol] = []
     private var stallWatch: Task<Void, Never>?
+    /// Pieces scheduled on the player and not played back yet, in order. `epoch` changes whenever the player's queue
+    /// is thrown away, so a callback from a dropped buffer is ignored.
+    private var pieces: [VoicePlaybackPosition] = []
+    private var epoch = 0
+    private var lastReported: VoicePlaybackPosition?
 
     init() {}
 
@@ -69,6 +79,7 @@ final class VoiceAudioEngine: VoiceAudio {
         engine.stop()
         ledger.clear()
         decoder.reset()
+        forgetPieces()
         isRunning = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -86,11 +97,42 @@ final class VoiceAudioEngine: VoiceAudio {
         buffer.frameLength = AVAudioFrameCount(samples.count)
         samples.withUnsafeBufferPointer { channel[0].update(from: $0.baseAddress!, count: samples.count) }
         ledger.append(frames: samples.count, nowFrame: nowFrame ?? ledger.queueEnd)
-        player.scheduleBuffer(buffer)
+        guard let segment = ledger.segments.last else { return player.scheduleBuffer(buffer) }
+        let piece = VoicePlaybackPosition(utteranceID: segment.utteranceID, playedMs: segment.offset * 1_000 / 24_000)
+        let startsNow = pieces.isEmpty
+        pieces.append(piece)
+        let token = epoch
+        // Called on an audio thread once the buffer has been heard (or the player stopped); main-queue hops keep order.
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.playedBack(token) } }
+        }
+        if startsNow { report(piece) }
+    }
+
+    /// One buffer finished: the next piece starts (reported when it begins another utterance), or the queue ran dry.
+    private func playedBack(_ token: Int) {
+        guard token == epoch, !pieces.isEmpty else { return }
+        pieces.removeFirst()
+        report(pieces.first)
+    }
+
+    private func report(_ position: VoicePlaybackPosition?) {
+        guard position?.utteranceID != lastReported?.utteranceID else { return }
+        lastReported = position
+        onPlayback?(position)
+    }
+
+    /// The player's queue is gone (dropped, stopped, interrupted, restarted): forget it without a report; the session
+    /// already knows playback stopped.
+    private func forgetPieces() {
+        epoch += 1
+        pieces.removeAll()
+        lastReported = nil
     }
 
     func dropQueued() {
         // Stopping the player node drops every scheduled buffer at once and restarts its timeline.
+        forgetPieces()
         player.stop()
         ledger.clear()
         decoder.reset()
@@ -157,6 +199,7 @@ final class VoiceAudioEngine: VoiceAudio {
             stallWatch?.cancel()
             isRunning = false
             ledger.clear()
+            forgetPieces()
             onEvent?(.interruptionBegan)
         case .ended:
             onEvent?(.interruptionEnded(shouldResume: shouldResume))
@@ -169,6 +212,7 @@ final class VoiceAudioEngine: VoiceAudio {
     private func handleConfigurationChange(attempt: Int) {
         guard isRunning || attempt > 0, !engine.isRunning else { return }
         ledger.clear()
+        forgetPieces()
         do {
             try installTap()
             try engine.start()
