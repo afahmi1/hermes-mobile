@@ -489,6 +489,11 @@ struct ChatScreen: View {
         .onChange(of: scenePhase) { _, phase in if phase == .active { voice.session?.appBecameActive() } }
         .onDisappear { voice.end() }
         .modifier(VoiceModeAlerts(voice: voice))
+        // VoiceOver hears that voice mode ended, and why. Nothing is announced while it runs: the microphone is open
+        // then, and VoiceOver's own speech is not echo-cancelled, so it could be taken for his words.
+        .onChange(of: voice.isOn) { _, on in
+            if !on { AccessibilityNotification.Announcement(voice.notice?.text ?? "Voice mode ended").post() }
+        }
     }
 
     /// The pickers, camera and video consent dialog. Kept out of `body`: one long modifier chain is more

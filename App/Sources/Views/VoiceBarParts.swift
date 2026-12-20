@@ -30,9 +30,10 @@ struct VoiceBarLine: View {
                 Text(" ").font(.callout).lineLimit(2, reservesSpace: true).hidden()
                 VStack(alignment: .leading, spacing: HMDesign.small) {
                     Text(text).font(.callout).foregroundStyle(HMDesign.text2).lineLimit(large ? 4 : 1).minimumScaleFactor(0.8)
-                    VoiceProgressBar(fraction: progress).accessibilityHidden(true)
+                    VoiceProgressBar(fraction: progress)
                 }
             }
+            .accessibilityHidden(true)
         } else {
             Text(text)
                 .font(.callout)
@@ -41,7 +42,8 @@ struct VoiceBarLine: View {
                 .lineLimit(large ? 5 : 2, reservesSpace: !large)
                 .truncationMode(VoiceBarText.isPartial(model.state) ? .head : .tail)
                 .fixedSize(horizontal: false, vertical: large)
-                .accessibilityIdentifier("voice-line")
+                // VoiceOver reads these words as the status's value (VoiceBarContent), so once is enough.
+                .accessibilityHidden(true)
         }
     }
 }
