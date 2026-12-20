@@ -33,7 +33,10 @@ def _mime(path):
     extras = {".heic": "image/heic", ".heif": "image/heif", ".heics": "image/heic-sequence", ".avif": "image/avif",
               ".tif": "image/tiff", ".dng": "image/x-adobe-dng", ".caf": "audio/x-caf", ".webm": "video/webm",
               ".mkv": "video/x-matroska", ".stl": "model/stl", ".3mf": "model/3mf", ".glb": "model/gltf-binary",
-              ".usdz": "model/vnd.usdz+zip", ".gcode": "text/x-gcode"}
+              ".usdz": "model/vnd.usdz+zip", ".gcode": "text/x-gcode",
+              # The phone's player (AVPlayer) answers "Cannot Open" to Python's defaults for these: audio/mp4a-latm,
+              # audio/x-flac and application/octet-stream. Measured against AVFoundation with the bridge's headers.
+              ".m4a": "audio/mp4", ".m4b": "audio/mp4", ".flac": "audio/flac", ".amr": "audio/amr"}
     for ext, mime in extras.items():
         mimetypes.add_type(mime, ext)
     return mimetypes.guess_type(str(path))[0] or "application/octet-stream"

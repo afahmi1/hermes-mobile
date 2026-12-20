@@ -89,6 +89,17 @@ class FileAttachmentTests(unittest.TestCase):
         self.assertFalse(Path(staged[0]["path"]).exists())
         self.assertTrue(Path(staged[1]["path"]).exists())
 
+    def test_playable_media_gets_a_type_the_phone_player_opens(self):
+        # AVPlayer refuses audio/mp4a-latm, audio/x-flac and application/octet-stream ("Cannot Open").
+        from bridge_transcript import _mime
+        expected = {"a.m4a": "audio/mp4", "a.M4A": "audio/mp4", "a.m4b": "audio/mp4", "a.flac": "audio/flac",
+                    "a.amr": "audio/amr", "a.mp3": "audio/mpeg", "a.mp4": "video/mp4", "a.mov": "video/quicktime"}
+        for name, mime in expected.items():
+            self.assertEqual(_mime(name), mime, name)
+        refused = {"audio/mp4a-latm", "audio/x-flac", "application/octet-stream"}
+        for name in ("a.m4a", "a.m4b", "a.flac", "a.amr", "a.aac", "a.wav", "a.aiff", "a.caf", "a.mp4", "a.m4v", "a.mov"):
+            self.assertNotIn(_mime(name), refused, name)
+
     def test_image_mime_still_uses_the_native_image_path(self):
         # A JPEG body is validated for the inline adapter, not staged as a generic file.
         from io import BytesIO
