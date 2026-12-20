@@ -30,7 +30,7 @@ for source in Tests/*Tests.swift; do
   [[ -z "$suite_filter" || "$suite_filter" == "$suite" ]] || continue
   [[ "$suite" == MediaImport || "$suite" == PixelSprites ]] && continue
   extra=()
-  [[ "$suite" == Voice* ]] && extra=("${voice[@]}")
+  [[ "$suite" == Voice* ]] && extra=("${voice[@]}" Tests/VoiceFakes.swift)
   swiftc -parse-as-library -D HM_VOICE_DEMO "${lib[@]}" ${extra[@]+"${extra[@]}"} "$source" -o "$out/$suite"
   if [[ "$suite" == ComposerDraft ]]; then "$out/$suite" --write; fi
   "$out/$suite"

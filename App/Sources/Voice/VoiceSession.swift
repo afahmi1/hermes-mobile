@@ -81,6 +81,11 @@ final class VoiceSession {
         deps.recognizer.onEvent = { [weak self] event in self?.handle(event) }
         deps.audio.onEvent = { [weak self] event in self?.handle(event) }
         (deps.audio as? VoicePlaybackReporting)?.onPlayback = { [weak self] position in self?.playbackChanged(position) }
+        // The microphone first: a no costs nothing, while the models can be a long download.
+        guard await deps.requestMicrophone() else {
+            return fail("Voice mode needs the microphone. Allow it in Settings > Privacy & Security > Microphone.", .microphone)
+        }
+        guard case .preparing = state else { return }  // ended while iOS asked
         do {
             try await deps.recognizer.prepare { [weak self] fraction in
                 guard let self, case .preparing = self.state else { return }
@@ -91,10 +96,6 @@ final class VoiceSession {
             return fail("The speech models could not load: \(error.localizedDescription)", .models)
         }
         guard case .preparing = state else { return }  // ended while preparing
-        guard await deps.requestMicrophone() else {
-            return fail("Voice mode needs the microphone. Allow it in Settings > Privacy & Security > Microphone.", .microphone)
-        }
-        guard case .preparing = state else { return }  // ended while iOS asked
         let info: VoiceSessionInfo
         do {
             info = try await deps.transport.createVoiceSession(voice: deps.voice, tone: deps.tone)

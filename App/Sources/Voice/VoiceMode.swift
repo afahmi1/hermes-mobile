@@ -121,17 +121,19 @@ final class VoiceMode {
 
     private func finish(_ session: VoiceSession) {
         starting = nil
-        if let text = session.notice { notice = Notice(text: text, action: Self.action(for: session.failure)) }
+        if let text = session.notice { notice = Self.notice(text, failure: session.failure) }
         self.session = nil
         downloading = false
         feedbackUtterance = nil
     }
 
-    static func action(for failure: VoiceFailure?) -> Notice.Action? {
+    /// The line left above the composer: short where the button says the rest.
+    static func notice(_ text: String, failure: VoiceFailure?) -> Notice {
         switch failure {
-        case .microphone: return .openSettings
-        case .models, .other: return .tryAgain
-        case .speechService, nil: return nil
+        case .microphone: return Notice(text: "Voice mode needs the microphone.", action: .openSettings)
+        case .speechService: return Notice(text: text + " Typing works as usual.", action: nil)
+        case .models, .other: return Notice(text: text, action: .tryAgain)
+        case nil: return Notice(text: text, action: nil)
         }
     }
 }

@@ -105,6 +105,11 @@ enum VoiceBarText {
         return false
     }
 
+    /// The states whose line gives way to a note the session left (a send that did not go out).
+    static func showsNote(_ state: VoiceState) -> Bool {
+        state == .listening || state == .waiting
+    }
+
     static func isPreparing(_ state: VoiceState) -> Bool {
         if case .preparing = state { return true }
         return false

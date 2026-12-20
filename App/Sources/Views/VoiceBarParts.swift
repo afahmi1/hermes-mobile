@@ -18,26 +18,47 @@ struct HMVoiceGlyph: View {
 /// tall whatever it holds.
 struct VoiceBarLine: View {
     let model: VoiceBarModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let text = VoiceBarText.line(model) ?? ""
+        // Two lines, always reserved, so the bar's height holds still. At the accessibility sizes legibility wins:
+        // up to five lines and the bar grows (the whole reply is in the transcript too).
+        let large = typeSize.isAccessibilitySize
         if let progress = model.preparing {
             ZStack(alignment: .topLeading) {
                 Text(" ").font(.callout).lineLimit(2, reservesSpace: true).hidden()
                 VStack(alignment: .leading, spacing: HMDesign.small) {
-                    Text(text).font(.callout).foregroundStyle(HMDesign.text2).lineLimit(1).minimumScaleFactor(0.8)
-                    ProgressView(value: min(1, max(0, progress))).tint(HMDesign.accent)
-                        .accessibilityHidden(true)
+                    Text(text).font(.callout).foregroundStyle(HMDesign.text2).lineLimit(large ? 4 : 1).minimumScaleFactor(0.8)
+                    VoiceProgressBar(fraction: progress).accessibilityHidden(true)
                 }
             }
         } else {
             Text(text)
                 .font(.callout)
-                .foregroundStyle(VoiceBarText.isWords(model.state) ? HMDesign.ink : HMDesign.text2)
-                .lineLimit(2, reservesSpace: true)
+                .foregroundStyle(model.note != nil && VoiceBarText.showsNote(model.state) ? HMDesign.warningText
+                                 : VoiceBarText.isWords(model.state) ? HMDesign.ink : HMDesign.text2)
+                .lineLimit(large ? 5 : 2, reservesSpace: !large)
                 .truncationMode(VoiceBarText.isPartial(model.state) ? .head : .tail)
+                .fixedSize(horizontal: false, vertical: large)
                 .accessibilityIdentifier("voice-line")
         }
+    }
+}
+
+/// The model download's progress: a 3 pt track with the accent filling it. Drawn, not a platform control, so it
+/// looks the same in Thermocline and Classic and renders in snapshots.
+struct VoiceProgressBar: View {
+    let fraction: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(HMDesign.separator)
+                Capsule().fill(HMDesign.accent).frame(width: max(3, geo.size.width * min(1, max(0, fraction))))
+            }
+        }
+        .frame(height: 3)
     }
 }
 
@@ -130,27 +151,50 @@ struct VoiceNoticeRow: View {
     let notice: VoiceMode.Notice
     var dismiss: () -> Void
     var act: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .center, spacing: HMDesign.small) {
-            Image(systemName: "waveform.slash").foregroundStyle(HMDesign.text2).accessibilityHidden(true)
-            Text(notice.text).font(HMDesign.metadata).foregroundStyle(HMDesign.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("voice-notice")
-            if let action = notice.action {
-                Button(action == .openSettings ? "Settings" : "Try again", action: act)
-                    .font(.footnote.weight(.semibold))
-                    .frame(minHeight: HMDesign.touch)
-                    .accessibilityHint(action == .openSettings ? "Opens Settings to allow the microphone." : "Starts voice mode again.")
+        // Side by side normally; at the accessibility sizes the buttons go under the line instead of squeezing it.
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: HMDesign.micro) {
+                    line
+                    HStack(spacing: HMDesign.small) { actionButton; Spacer(minLength: 0); dismissButton }
+                }
+            } else {
+                HStack(alignment: .center, spacing: HMDesign.small) {
+                    Image(systemName: "waveform.slash").foregroundStyle(HMDesign.text2).accessibilityHidden(true)
+                    line
+                    actionButton
+                    dismissButton
+                }
             }
-            Button(action: dismiss) { Image(systemName: "xmark").font(.footnote).hmTouchTarget() }
-                .foregroundStyle(HMDesign.text2)
-                .accessibilityLabel("Dismiss")
         }
         .buttonStyle(.borderless)
         .padding(.leading, HMDesign.gutter).padding(.trailing, HMDesign.micro)
         .accessibilityElement(children: .contain)
+    }
+
+    private var line: some View {
+        Text(notice.text).font(HMDesign.metadata).foregroundStyle(HMDesign.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("voice-notice")
+    }
+
+    @ViewBuilder private var actionButton: some View {
+        if let action = notice.action {
+            Button(action == .openSettings ? "Settings" : "Try again", action: act)
+                .font(.footnote.weight(.semibold))
+                .frame(minHeight: HMDesign.touch)
+                .accessibilityHint(action == .openSettings ? "Opens Settings to allow the microphone." : "Starts voice mode again.")
+        }
+    }
+
+    private var dismissButton: some View {
+        Button(action: dismiss) { Image(systemName: "xmark").font(.footnote).hmTouchTarget() }
+            .foregroundStyle(HMDesign.text2)
+            .accessibilityLabel("Dismiss")
     }
 }
 
