@@ -32,7 +32,6 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private var engine = AVAudioEngine()
     private var player = AVAudioPlayerNode()
     private let capture = VoiceCaptureTap(target: VoiceAudioEngine.captureFormat)
-    private var ledger = VoicePlaybackLedger(sampleRate: 24_000)
     private var decoder = VoicePCMDecoder()
     private var route: VoiceAudioRoute = .automatic
     private var tapInstalled = false
@@ -40,10 +39,16 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private var stallWatch: Task<Void, Never>?
     private var configurationRetry: Task<Void, Never>?
     private let diagnostics: VoiceDiagnostics?
-    /// Pieces scheduled on the player and not played back yet, in order. `epoch` changes whenever the player's queue
-    /// is thrown away, so a callback from a dropped buffer is ignored.
-    private var pieces: [VoicePlaybackPosition] = []
+    private var utteranceID = ""
+    private var utteranceOffset = 0
+    private var pieces: [VoiceScheduledPCM] = []
+    private var retained: [VoiceQueuedPCM] = []
+    private var waiting: [VoiceQueuedPCM] = []
+    private var recoveringReply = false
+    /// AVAudioPlayerNode also calls completions for discarded buffers. Invalidate before stopping it.
     private var epoch = 0
+    private var checkpointFrame = 0
+    private var checkpointTask: Task<Void, Never>?
     private var lastReported: VoicePlaybackPosition?
     #if DEBUG && targetEnvironment(simulator)
     private var probeFile: AVAudioFile?
@@ -58,6 +63,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     }
 
     func start(route: VoiceAudioRoute) throws {
+        guard !isRunning || !engine.isRunning else { return }
         self.route = route
         try Self.configureSession(route)
         let initial = observers.isEmpty
@@ -67,13 +73,8 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
             // Voice processing links input and output: the canceller's reference is what this engine plays.
             try engine.inputNode.setVoiceProcessingEnabled(true)
         }
-        connectPlayback()
-        try installTap()
-        engine.prepare()
-        try engine.start()
-        player.play()
-        isRunning = true
-        diagnostics?.count(.engineStarts)
+        if !engine.isRunning { try startGraph() }
+        else { isRunning = true; scheduleWaiting() }
         #if DEBUG
         let audioSession = AVAudioSession.sharedInstance()
         NSLog("HMVoice engine started isRunning=%@ engine=%@ output=%@ input=%@ volume=%.2f", String(isRunning),
@@ -85,74 +86,103 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     }
 
     func stop() {
+        clearPlayback()
+        stopGraph()
+        #if DEBUG && targetEnvironment(simulator)
+        probeFile = nil
+        #endif
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func stopGraph() {
         stallWatch?.cancel()
         configurationRetry?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
-        player.stop()
         #if DEBUG && targetEnvironment(simulator)
         removeProbeTap()
-        probeFile = nil
         #endif
         if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
         engine.stop()
-        ledger.clear()
-        decoder.reset()
-        forgetPieces()
         isRunning = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     func beginUtterance(_ id: String) {
-        ledger.begin(id)
+        utteranceID = id
+        utteranceOffset = 0
         decoder.reset()
     }
 
     func enqueue(pcm: Data) {
-        guard isRunning, engine.isRunning else {
-            diagnostics?.count(.enqueueDroppedNotRunning)
-            #if DEBUG
-            NSLog("HMVoice enqueue dropped bytes=%d isRunning=%@ engine=%@", pcm.count, String(isRunning), String(engine.isRunning))
-            #endif
-            return
-        }
         let samples = decoder.decode(pcm)
-        #if DEBUG
-        NSLog("HMVoice PCM decoded bytes=%d samples=%d isRunning=%@ engine=%@ playing=%@ renderFrame=%@", pcm.count,
-              samples.count, String(isRunning), String(engine.isRunning), String(player.isPlaying), String(describing: nowFrame))
-        #endif
-        let frameCount = samples.count
-        guard frameCount > 0 else { return }
+        guard !samples.isEmpty else { return }
+        waiting.append(VoiceQueuedPCM(utteranceID: utteranceID, offset: utteranceOffset, samples: samples[...]))
+        utteranceOffset += samples.count
+        scheduleWaiting()
+    }
+
+    private func startGraph() throws {
+        connectPlayback()
+        try installTap()
+        engine.prepare()
+        try engine.start()
+        isRunning = true
+        diagnostics?.count(.engineStarts)
+        if recoveringReply { diagnostics?.restartsMidReply += 1; recoveringReply = false }
+        scheduleWaiting()
+    }
+
+    private func scheduleWaiting() {
+        guard isRunning, engine.isRunning else { return }
+        for pcm in retained {
+            if schedule(pcm) { diagnostics?.rescheduledFrames += pcm.samples.count }
+        }
+        retained.removeAll(keepingCapacity: true)
+        for pcm in waiting { _ = schedule(pcm) }
+        waiting.removeAll(keepingCapacity: true)
+        guard let first = pieces.first, !player.isPlaying else { return }
+        player.play()
+        report(first.pcm.position(after: 0))
+        checkpointTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+                guard let self, self.isRunning, self.engine.isRunning else { return }
+                self.checkpoint()
+            }
+        }
+    }
+
+    @discardableResult private func schedule(_ pcm: VoiceQueuedPCM) -> Bool {
+        let frameCount = pcm.samples.count
         guard let buffer = AVAudioPCMBuffer(pcmFormat: Self.playbackFormat, frameCapacity: AVAudioFrameCount(frameCount)),
-              let channel = buffer.floatChannelData else { diagnostics?.problem(.audioBuffer); return }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        samples.withUnsafeBufferPointer { channel[0].update(from: $0.baseAddress!, count: samples.count) }
-        ledger.append(frames: samples.count, nowFrame: nowFrame ?? ledger.queueEnd)
-        guard let segment = ledger.segments.last else { return }
-        let piece = VoicePlaybackPosition(utteranceID: segment.utteranceID, playedMs: segment.offset * 1_000 / 24_000)
-        let startsNow = pieces.isEmpty
+              let channel = buffer.floatChannelData else { diagnostics?.problem(.audioBuffer); return false }
+        buffer.frameLength = AVAudioFrameCount(frameCount)
+        pcm.samples.withUnsafeBufferPointer { channel[0].update(from: $0.baseAddress!, count: frameCount) }
+        let piece = VoiceScheduledPCM(pcm: pcm, start: max(pieces.last?.end ?? 0, nowFrame ?? 0))
         pieces.append(piece)
         let token = epoch
         diagnostics?.scheduledFrames += frameCount
-        // Called on an audio thread once the buffer has been heard (or the player stopped); main-queue hops keep order.
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.playedBack(token, frames: frameCount) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.playedBack(token, through: piece.end) } }
         }
         #if DEBUG
-        NSLog("HMVoice buffer scheduled samples=%d", samples.count)
+        NSLog("HMVoice buffer scheduled samples=%d frame=%d", frameCount, piece.start)
         #endif
-        if startsNow { report(piece) }
+        return true
     }
 
-    /// One buffer finished: the next piece starts (reported when it begins another utterance), or the queue ran dry.
-    private func playedBack(_ token: Int, frames: Int) {
-        guard token == epoch, !pieces.isEmpty else { return }
+    private func playedBack(_ token: Int, through frame: Int) {
+        guard token == epoch, isRunning, engine.isRunning else { return }
+        let completed = pieces.prefix { $0.end <= frame }
+        let frames = completed.reduce(0) { $0 + $1.pcm.samples.count }
+        guard !completed.isEmpty else { return }
+        pieces.removeFirst(completed.count)
         diagnostics?.playedFrames += frames
         #if DEBUG
-        NSLog("HMVoice played-back callback samples=%d isRunning=%@ engine=%@", frames, String(isRunning), String(engine.isRunning))
+        NSLog("HMVoice played-back callback samples=%d", frames)
         #endif
-        pieces.removeFirst()
-        report(pieces.first)
+        if pieces.isEmpty { resetPlayer() }
+        report(pieces.first?.pcm.position(after: 0))
     }
 
     private func report(_ position: VoicePlaybackPosition?) {
@@ -161,30 +191,56 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         onPlayback?(position)
     }
 
-    /// The player's queue is gone (dropped, stopped, interrupted, restarted): forget it without a report; the session
-    /// already knows playback stopped.
-    private func forgetPieces() {
+    private func resetPlayer() {
         epoch += 1
-        pieces.removeAll()
-        lastReported = nil
+        checkpointTask?.cancel()
+        checkpointFrame = 0
+        player.stop()
     }
 
-    func dropQueued() {
-        // Stopping the player node drops every scheduled buffer at once and restarts its timeline.
-        forgetPieces()
-        player.stop()
-        ledger.clear()
+    private func clearPlayback() {
+        resetPlayer()
+        pieces.removeAll()
+        waiting.removeAll()
+        retained.removeAll()
+        recoveringReply = false
+        lastReported = nil
+        utteranceID = ""
+        utteranceOffset = 0
         decoder.reset()
-        if isRunning { player.play() }
     }
+
+    func dropQueued() { clearPlayback() }
+
+    private func checkpoint() {
+        if let nowFrame, let end = pieces.last?.end { checkpointFrame = min(end, max(checkpointFrame, nowFrame)) }
+    }
+
+    private func preservePlayback() {
+        guard !pieces.isEmpty else { return }
+        checkpoint()
+        let rendered = pieces.reduce(0) { $0 + $1.rendered(at: checkpointFrame) }
+        diagnostics?.playedFrames += rendered
+        retained = pieces.compactMap { $0.remainder(at: checkpointFrame) } + retained
+        recoveringReply = true
+        #if DEBUG
+        NSLog("HMVoice playback checkpoint frame=%d remaining_frames=%d", checkpointFrame,
+              retained.reduce(0) { $0 + $1.samples.count })
+        #endif
+        pieces.removeAll()
+        resetPlayer()
+        if retained.isEmpty { report(nil) }
+    }
+
+    var hasQueuedAudio: Bool { !pieces.isEmpty || !retained.isEmpty || !waiting.isEmpty }
 
     var position: VoicePlaybackPosition? {
-        guard let now = nowFrame else { return nil }
-        return ledger.position(at: now)
+        guard let now = nowFrame, let piece = pieces.first(where: { now < $0.end }) else { return nil }
+        return piece.pcm.position(after: piece.rendered(at: now))
     }
 
     /// The local output check waits for the live graph, not just for `start()` to return.
-    var renderFrame: Int? { engine.isRunning ? nowFrame : nil }
+    var renderFrame: Int? { engine.isRunning ? engine.outputNode.lastRenderTime.map { Int($0.sampleTime) } : nil }
 
     /// Frames the player has rendered since it last started; nil while it is not running.
     private var nowFrame: Int? {
@@ -248,6 +304,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     func injectPlaybackConfigurationChange() {
         guard engine.isRunning else { return }
         NSLog("HMVoice probe injecting a stopped-engine configuration change")
+        checkpoint()
         engine.pause()
         NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
     }
@@ -317,9 +374,8 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         case .began:
             stallWatch?.cancel()
             configurationRetry?.cancel()
+            preservePlayback()
             isRunning = false
-            ledger.clear()
-            forgetPieces()
             onEvent?(.interruptionBegan)
         case .ended:
             onEvent?(.interruptionEnded(shouldResume: shouldResume))
@@ -336,15 +392,9 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         #endif
         guard isRunning, !engine.isRunning else { return }
         configurationRetry?.cancel()
-        ledger.clear()
-        forgetPieces()
+        preservePlayback()
         do {
-            connectPlayback()
-            try installTap()
-            try engine.start()
-            player.play()
-            isRunning = true
-            diagnostics?.count(.engineStarts)
+            try startGraph()
             #if DEBUG
             NSLog("HMVoice engine restarted isRunning=%@ engine=%@ playing=%@", String(isRunning), String(engine.isRunning), String(player.isPlaying))
             #endif
@@ -362,9 +412,12 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
 
     /// After a media services reset every engine object is invalid: build new ones and start again.
     private func handleMediaReset() {
-        stop()
+        let wasRunning = isRunning
+        preservePlayback()
+        stopGraph()
         engine = AVAudioEngine()
         player = AVAudioPlayerNode()
+        if !wasRunning { observe(); return }
         do { try start(route: route); onEvent?(.routeChanged) }
         catch { onEvent?(.failed("Audio restarted and the microphone did not come back: \(error.localizedDescription)")) }
     }
@@ -385,6 +438,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
                     return
                 }
                 restarted = true
+                self.checkpoint()
                 self.engine.stop()
                 self.handleConfigurationChange(attempt: 1)
             }

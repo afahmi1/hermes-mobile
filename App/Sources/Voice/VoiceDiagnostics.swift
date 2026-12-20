@@ -36,6 +36,8 @@ final class VoiceDiagnostics {
     private var receivedBytes = 0
     var scheduledFrames = 0
     var playedFrames = 0
+    var rescheduledFrames = 0
+    var restartsMidReply = 0
     private var duckedAt: Int?
     private var duckedMs = 0
     private var routes: [[String: Any]] = []
@@ -54,6 +56,8 @@ final class VoiceDiagnostics {
         receivedBytes = 0
         scheduledFrames = 0
         playedFrames = 0
+        rescheduledFrames = 0
+        restartsMidReply = 0
         duckedAt = nil
         duckedMs = 0
         routes = []

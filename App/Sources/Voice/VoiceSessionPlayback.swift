@@ -64,7 +64,7 @@ extension VoiceSession {
         let delay = Self.reconnectDelaysMs[reconnects]
         reconnects += 1
         // Whatever was queued belongs to the old connection.
-        if deps.audio.position != nil { deps.audio.dropQueued() }
+        if deps.audio.hasQueuedAudio { deps.audio.dropQueued(); playbackStopped() }
         deps.clock.schedule(afterMs: delay) { [weak self] in
             guard let self, self.state.isActive, self.voiceSessionID != nil else { return }
             self.openStream()
@@ -78,7 +78,7 @@ extension VoiceSession {
             #if DEBUG
             NSLog("HMVoice frame pcm bytes=%d", data.count)
             #endif
-            guard !dropUntilFlushed, heldSince == nil, !isHoldingToTalk else { return }
+            guard !dropUntilFlushed, !isHoldingToTalk else { return }
             deps.audio.enqueue(pcm: data)
         case .event(let json):
             handle(VoiceStreamEvent.decode(json))
@@ -101,7 +101,7 @@ extension VoiceSession {
         #endif
         switch event {
         case .sentenceStart(let start):
-            guard !dropUntilFlushed, heldSince == nil else { return }
+            guard !dropUntilFlushed else { return }
             // A reply may arrive after the press, before any speaker audio has started.
             if isHoldingToTalk { return barge(whileHearing: false) }
             let sentence = VoiceSpokenSentence(utteranceID: start.utteranceID, turnID: start.turnID,
@@ -116,7 +116,7 @@ extension VoiceSession {
             endedTurns.insert(turn)
         case .flushed:
             // Everything before it that is still unplayed is dropped; new audio is wanted again.
-            if !dropUntilFlushed, deps.audio.position != nil { deps.audio.dropQueued() }
+            if !dropUntilFlushed, deps.audio.hasQueuedAudio { deps.audio.dropQueued() }
             dropUntilFlushed = false
             playbackStopped()
             if reportsPlayback, case .speaking = state, !tracker.isHearing { settleState() }
@@ -215,7 +215,7 @@ extension VoiceSession {
     /// running whose reply it would go on speaking.
     func stopSpeaking() {
         gate.cancelCandidate()
-        guard deps.audio.position != nil || playingUtterance != nil || chat.runningTurnID != nil else { return }
+        guard deps.audio.hasQueuedAudio || playingUtterance != nil || chat.runningTurnID != nil else { return }
         if !dropUntilFlushed { barge(whileHearing: false) }
     }
 
@@ -234,8 +234,8 @@ extension VoiceSession {
         case .interruptionBegan:
             guard InterruptionPolicy.began(heldSince == nil ? .recording : .held) == .hold else { return }
             deps.diagnostics?.count(.interruptions)
-            stopSpeaking()
             heldSince = Date()
+            gate.cancelCandidate()
             disconnectMicrophone()
             isHoldingToTalk = false
             resetEndpoint()
@@ -250,8 +250,8 @@ extension VoiceSession {
                                                     appActive: deps.appIsActive())
             if decision == .resume { resume() }
         case .routeChanged:
-            // The engine restarted for the new route; anything it was playing is gone.
-            if playingUtterance != nil { playbackStopped() }
+            // The player keeps its queue and reports the resumed caption itself.
+            break
         case .failed(let message):
             let id = voiceSessionID
             deps.diagnostics?.problem(.audioRestart)
@@ -281,6 +281,7 @@ extension VoiceSession {
         heldSince = nil
         deps.recognizer.start()
         if talkMode == .handsFree, !micMuted { connectMicrophone() }
+        observePlayback(playbackPosition)
         state = .listening
         settleState()
     }

@@ -9,7 +9,20 @@ struct VoiceLogicTests {
         intents()
         echo()
         bargeGate()
+        playbackRemainder()
         print("VoiceLogic: ok")
+    }
+
+    static func playbackRemainder() {
+        let pcm = VoiceQueuedPCM(utteranceID: "reply", offset: 480, samples: (0..<480).map { Float($0) }[...])
+        let scheduled = VoiceScheduledPCM(pcm: pcm, start: 1_440)
+        precondition(scheduled.remainder(at: 1_000)?.samples == pcm.samples)
+        let tail = scheduled.remainder(at: 1_680)!
+        precondition(tail.samples.count == 240 && tail.samples.first == 240 && tail.samples.last == 479)
+        precondition(tail.position(after: 0) == .init(utteranceID: "reply", playedMs: 30))
+        precondition(scheduled.remainder(at: 1_920) == nil)
+        let resumed = VoiceScheduledPCM(pcm: tail, start: 0)
+        precondition(resumed.remainder(at: 120)?.position(after: 0).playedMs == 35, "subsequent restart is relative to the new clock")
     }
 
     static func endpointing() {

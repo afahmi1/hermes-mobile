@@ -181,6 +181,17 @@ struct VoiceSessionTests {
         precondition(rig.session.state == .listening && rig.audio.starts == 3, "and resumes when the app is back")
         await rig.say("what time is it in Tokyo?")
         precondition(rig.chat.sends.count == 1, "and hears again")
+
+        let speaking = await speakingRig()
+        let bytes = speaking.audio.queuedBytes
+        speaking.audio.onEvent?(.interruptionBegan)
+        await speaking.receive(VoiceDemoStream.frame(type: 2, payload: Data(count: 480)))
+        precondition(speaking.session.state == .paused && speaking.audio.queuedBytes == bytes + 480)
+        speaking.audio.onEvent?(.interruptionEnded(shouldResume: true))
+        speaking.audio.onEvent?(.routeChanged)
+        await speaking.drain()
+        precondition(speaking.audio.drops == 0 && speaking.transport.calls("barge").isEmpty)
+        precondition(speaking.session.state.isSpeaking, "a system interruption resumes the same reply without a barge")
     }
 
     @MainActor static func serviceGoesAway() async {

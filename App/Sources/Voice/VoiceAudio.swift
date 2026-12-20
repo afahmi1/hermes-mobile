@@ -47,6 +47,42 @@ protocol VoiceAudio: AnyObject {
     func dropQueued()
     /// Nil when nothing is playing.
     var position: VoicePlaybackPosition? { get }
+    /// Includes audio waiting for the engine to resume, not just what is playing now.
+    var hasQueuedAudio: Bool { get }
+}
+
+extension VoiceAudio {
+    var hasQueuedAudio: Bool { position != nil }
+}
+
+/// A decoded chunk and its source offset, unchanged by a new engine's player timeline.
+struct VoiceQueuedPCM {
+    let utteranceID: String
+    var offset: Int
+    var samples: ArraySlice<Float>
+
+    func position(after frames: Int) -> VoicePlaybackPosition {
+        VoicePlaybackPosition(utteranceID: utteranceID, playedMs: (offset + frames) / 24)
+    }
+}
+
+/// Retains source audio until the player acknowledges it. A restart slices only the rendered prefix; untouched
+/// buffers keep their full data and utterance offsets. Start and end are in this generation's player timeline.
+struct VoiceScheduledPCM {
+    let pcm: VoiceQueuedPCM
+    let start: Int
+    var end: Int { start + pcm.samples.count }
+
+    func rendered(at frame: Int) -> Int { min(max(0, frame - start), pcm.samples.count) }
+
+    func remainder(at frame: Int) -> VoiceQueuedPCM? {
+        let played = rendered(at: frame)
+        guard played < pcm.samples.count else { return nil }
+        var tail = pcm
+        tail.offset += played
+        tail.samples = pcm.samples.dropFirst(played)
+        return tail
+    }
 }
 
 /// A tap can retain the previous callback for one more block. Closing this take before queuing `finish`
