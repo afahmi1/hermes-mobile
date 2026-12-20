@@ -1,0 +1,172 @@
+"""A loopback, chunked-HTTP stand-in for PrometheusVoice (no model or dependencies)."""
+import _isolation  # noqa: F401
+import json
+import queue
+import re
+import struct
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from uuid import uuid4
+
+
+PCM = b"\x17\x00\x00\x00\xe9\xff"
+_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+
+
+def framed(kind, payload):
+    return struct.pack(">BI", kind, len(payload)) + payload
+
+
+def wire_event(kind, **data):
+    return framed(1, json.dumps({"type": kind, **data}, ensure_ascii=False).encode())
+
+
+class FakeSpeech:
+    def __init__(self):
+        self.loaded = True
+        self.down = False
+        self.truncate_audio = False
+        self.fail_text = False
+        self.transform = lambda text: text
+        self.gates = {}  # path action -> (entered, release); used for deterministic stalls
+        self.calls = []
+        self.sessions = {}
+        self.deleted = []
+        self.feedback = []
+        self._lock = threading.Lock()
+
+    def stall(self, action):
+        self.gates[action] = threading.Event(), threading.Event()
+        return self.gates[action]
+
+    def __enter__(self):
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, body):
+                payload = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(payload)
+                self.close_connection = True
+
+            def chunk(self, wire):
+                self.wfile.write(f"{len(wire):x}\r\n".encode() + wire + b"\r\n")
+                self.wfile.flush()
+
+            def audio(self, state):
+                self.close_connection = True
+                self.send_response(200)
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                index = 0
+                while (raw := state["pending"].get()) is not None:
+                    msg = wire_event("sentence_start", index=index, utterance_id=f'{state["id"]}:{index}',
+                                     raw=raw, spoken=fake.transform(raw))
+                    # Chunk and frame boundaries deliberately differ.
+                    self.chunk(msg[:3])
+                    self.chunk(msg[3:])
+                    if fake.truncate_audio:
+                        self.chunk(framed(2, PCM)[:-1])
+                        return
+                    self.chunk(framed(2, PCM))
+                    index += 1
+                self.chunk(wire_event("end"))
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+
+            def route(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+                path = self.path.split("/")[1:]
+                action = ("delete" if self.command == "DELETE" else path[-1])
+                with fake._lock:
+                    fake.calls.append((self.command, self.path, body))
+                if action in fake.gates:
+                    entered, release = fake.gates[action]
+                    entered.set()
+                    release.wait(8)
+                if fake.down:
+                    return self.reply(503, {"error": "Test service down"})
+                if path == ["health"] and self.command == "GET":
+                    return self.reply(200, {"ok": True, "model_loaded": fake.loaded})
+                if path == ["v1", "feedback"] and self.command == "POST":
+                    fake.feedback.append(body)
+                    return self.reply(200, {"ok": True})
+                if path == ["v1", "sessions"] and self.command == "POST":
+                    if not fake.loaded:
+                        return self.reply(503, {"error": "Loading"})
+                    sid = uuid4().hex
+                    with fake._lock:
+                        fake.sessions[sid] = {"id": sid, "pending": queue.Queue(), "text": "", "closed": False,
+                                              "claimed": False}
+                    return self.reply(200, {"session_id": sid})
+                with fake._lock:
+                    state = fake.sessions.get(path[2]) if len(path) >= 3 and path[:2] == ["v1", "sessions"] else None
+                if state is None:
+                    return self.reply(404, {"error": "Unknown session"})
+                if len(path) == 3 and self.command == "DELETE":
+                    with fake._lock:
+                        fake.deleted.append(state["id"])
+                        state["closed"] = True
+                        while not state["pending"].empty():
+                            try:
+                                state["pending"].get_nowait()
+                            except queue.Empty:
+                                break
+                        state["pending"].put_nowait(None)
+                    return self.reply(200, {"sent_sentences": 0})
+                if action == "audio" and self.command == "GET":
+                    with fake._lock:
+                        claimed, state["claimed"] = state["claimed"], True
+                    return self.reply(409, {"error": "Already claimed"}) if claimed else self.audio(state)
+                if action == "text" and self.command == "POST":
+                    if fake.fail_text:
+                        return self.reply(500, {"error": "Test synthesis failure"})
+                    with fake._lock:
+                        if state["closed"]:
+                            return self.reply(409, {"error": "Text closed"})
+                        pieces = _BOUNDARY.split(state["text"] + body.get("delta", ""))
+                        done = body.get("done", False)
+                        state["text"] = "" if done or body.get("flush") else pieces.pop()
+                        pieces = [part.strip() for part in pieces if part.strip()]
+                        for part in pieces:
+                            state["pending"].put_nowait(part)
+                        if done:
+                            state["closed"] = True
+                            state["pending"].put_nowait(None)
+                    return self.reply(200, {"queued": len(pieces)})
+                return self.reply(404, {"error": "Unknown route"})
+
+            def handle_request(self):
+                try:
+                    self.route()
+                except OSError:
+                    self.close_connection = True
+
+            do_POST = do_GET = do_DELETE = handle_request
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = False
+        self.url = "http://127.0.0.1:%s" % self.server.server_port
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01},
+                                       name="test-fake-speech")
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        for _, release in self.gates.values():
+            release.set()
+        self.server.shutdown()
+        with self._lock:
+            for state in self.sessions.values():
+                state["pending"].put_nowait(None)
+        self.server.server_close()
+        self.thread.join()
