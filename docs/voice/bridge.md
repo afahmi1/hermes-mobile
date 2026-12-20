@@ -35,6 +35,9 @@ returns its existing receipt, not a second speech job. Voice attachment is not d
   Feedback relay failure returns 503, except barge still succeeds once local audio is cut.
 - `voice_turn: true` uses Hermes's existing spoken-reply route. Hermes can pick
   `auxiliary.voice_chat` for that turn; the bridge does not choose or change models.
+- No acknowledgement: the bridge never speaks a line like "One moment." at the start of a
+  turn, so the phone never receives a `kind: ack` piece. A turn with no reply text stays silent
+  until a tool has run 4 seconds, then speaks a progress line, repeating every 10 seconds.
 
 ## Contract questions
 
