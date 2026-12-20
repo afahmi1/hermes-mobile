@@ -286,18 +286,21 @@ final class VoiceSession {
     /// A voiced frame: it starts an utterance or carries one on, restarts the hold and takes back an
     /// end-of-utterance signal that was waiting.
     func heardVoice() {
-        if !tracker.isHearing {
-            if !isHoldingToTalk { utteranceStartMs = now; partial = "" }
+        let time = now
+        if let lastVoice = tracker.lastVoiceMs {
+            if tracker.endOfUtteranceMs != nil, time - lastVoice < tracker.pace.endOfUtteranceFloorMs {
+                deps.diagnostics?.count(.endOfUtteranceCancelled)
+            }
+        } else {
+            if !isHoldingToTalk { utteranceStartMs = time; partial = "" }
             // New words right after the end-of-utterance rule ended a turn, with no reply playing: he was
             // probably not done. Counted so the floor can be judged from the Mac.
-            if let ended = endedEarlyAtMs, now - ended <= Self.resumedWindowMs, playbackPosition == nil {
+            if let ended = endedEarlyAtMs, time - ended <= Self.resumedWindowMs, playbackPosition == nil {
                 deps.diagnostics?.count(.endOfUtteranceResumed)
             }
             endedEarlyAtMs = nil
-        } else if tracker.endOfUtteranceMs != nil {
-            deps.diagnostics?.count(.endOfUtteranceCancelled)
         }
-        tracker.voice(at: now)
+        tracker.voice(at: time)
         silenceHold = nil
     }
 

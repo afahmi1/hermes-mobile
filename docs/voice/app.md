@@ -96,8 +96,7 @@ or with no signal, the turn ends on the hold exactly as before.
 `shape` can call words complete only by their first word (33 openers: "what", "check", "can", "show", ...), and
 never when the last word trails ("and", "in", "the", ...). A plain statement such as "i need to restart the
 gateway" reads incomplete: it waits the trailing hold (2200 ms at Natural), as it did before, and the signal
-does not shorten it (`Tests/VoiceLogicTests.swift`, `endOfUtteranceRule`). `eou_signals` less `eou_sends` and
-`eou_cancelled` is about how many signals the words held back.
+does not shorten it (`Tests/VoiceLogicTests.swift`, `endOfUtteranceRule`).
 
 **Measured on the Mac.** `Tests/VoiceEouProbe/run.sh [work dir] [debounce ms ...]` runs the same model (CPU,
 160 ms chunks, 100 ms buffers) on speech made with `say`, and prints when the callback fires in audio time. It
@@ -129,7 +128,7 @@ times he spoke again within 2 s of a turn the rule ended, with no reply playing.
 raise the floors (`VoiceReplyPace.endOfUtteranceFloorMs`).
 
 **Diagnostics.** The voice row counts `eou_signals` (heard in a hands-free turn), `eou_sends` (turns the rule
-ended before the hold), `eou_cancelled` (a signal was waiting when he spoke again) and `eou_resumed`. A voice
+ended before the hold), `eou_cancelled` (speech resumed before the floor after a signal) and `eou_resumed`. A voice
 turn's send carries `speech_end_to_send_ms` (last voiced frame to the start of the send) and `hold_ms` (the
 hold for his pace and words; left out in Hold to talk) in its `voice` object, each only as an integer from 0 to
 59999, which is what the bridge's latency row keeps (docs/voice/bridge.md).

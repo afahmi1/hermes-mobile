@@ -106,7 +106,7 @@ _VOICE_COUNTS = ("stream_bytes", "pcm_received_ms", "scheduled_ms", "played_ms",
 # Older phones still post duck counters; newer phones send recovery and stream starvation metrics instead.
 # From build 99 the phone also counts what the recognizer's end-of-utterance did to hands-free turns:
 # eou_signals (heard in a turn), eou_sends (turns it ended before the silence hold), eou_cancelled (he spoke
-# again while one was waiting) and eou_resumed (he spoke within 2 s of a turn it ended: a likely cut-off).
+# again before the floor after a signal) and eou_resumed (he spoke within 2 s of a turn it ended, without playback).
 _VOICE_OPTIONAL_COUNTS = ("gate_mutes", "gate_unmutes", "gate_muted_ms", "underruns", "rescheduled_ms", "restarts_mid_reply",
                           "eou_signals", "eou_sends", "eou_cancelled", "eou_resumed")
 _VOICE_FLAGS = ("echo_cancellation", "headset_microphone_used")

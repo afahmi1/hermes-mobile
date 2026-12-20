@@ -389,16 +389,27 @@ struct VoiceSessionTests {
             paced.session.end()
             await paced.drain()
         }
-        for done in [rig, trailing, resumed] {
+        // Trailing words can keep a signal pending even at the floor. Speech still clears it, but that is not
+        // an eou_cancelled: that counter is only for resuming before the floor.
+        let atFloor = Rig()
+        await atFloor.start()
+        atFloor.speak("check the logs and")
+        atFloor.quiet(256)
+        atFloor.recognizer.emit(.endOfUtterance)
+        atFloor.quiet(94)
+        precondition(atFloor.session.tracker.endOfUtteranceMs != nil && atFloor.recognizer.finishes == 0)
+        atFloor.recognizer.emit(.activity(voiced: true, durationMs: 256))
+        precondition(atFloor.session.tracker.endOfUtteranceMs == nil)
+
+        for done in [rig, trailing, resumed, atFloor] {
             done.session.end()
             await done.drain()
         }
-        // What the phone reports to the Mac for each of the three (VoiceDiagnostics): signals heard in a turn,
-        // turns the rule ended, and signals he talked through.
         func counts(_ rig: Rig) -> [Int?] { ["eou_signals", "eou_sends", "eou_cancelled", "eou_resumed"].map { rig.report[$0] as? Int } }
         precondition(counts(rig) == [1, 1, 0, 0], "ended by the rule: \(counts(rig))")
         precondition(counts(trailing) == [1, 0, 0, 0], "held back by the words, ended by the hold: \(counts(trailing))")
-        precondition(counts(resumed) == [1, 0, 1, 0], "he talked through the signal: \(counts(resumed))")
+        precondition(counts(resumed) == [1, 0, 1, 0], "he resumed before the floor: \(counts(resumed))")
+        precondition(counts(atFloor) == [1, 0, 0, 0], "resuming at the floor is not counted: \(counts(atFloor))")
     }
 
     /// Words soon after a turn the rule ended, with nothing playing, are counted: the rule probably cut him off.
