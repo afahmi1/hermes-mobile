@@ -296,8 +296,7 @@ final class VoiceSession {
         case .ignore:
             settleState()
         case .stopSpeaking:
-            stopSpeaking()
-            state = .listening
+            stopReplyAndListen()
         case .endVoice:
             stopSpeaking()
             end()

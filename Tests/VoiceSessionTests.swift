@@ -22,6 +22,7 @@ struct VoiceSessionTests {
         await endpointAndReconnect()
         await naturalPauseRestartsHold()
         await sendNow()
+        await touchStopsOnlySpeech()
         await slowMainActorKeepsEveryCaption()
         print("VoiceSession: ok")
     }
@@ -299,6 +300,19 @@ struct VoiceSessionTests {
         precondition(rig.recognizer.finishes == 2 && rig.chat.sends.map(\.text) == ["Check the logs and."], "send now uses words so far")
         rig.quiet(3_500)
         precondition(rig.recognizer.finishes == 2, "the old hold doesn’t also send")
+        rig.session.end()
+        await rig.drain()
+    }
+
+    @MainActor static func touchStopsOnlySpeech() async {
+        let rig = await speakingRig()
+        rig.session.stopReplyAndListen()
+        precondition(rig.session.state == .listening && rig.audio.queuedBytes == 0)
+        await rig.drain()
+        precondition(rig.audio.drops == 1 && rig.transport.calls("barge").count == 1)
+        precondition(rig.chat.runningTurnID == "turn_a" && rig.chat.stops == 0, "touch only stops speech")
+        await rig.say("check the staging logs")
+        precondition(rig.chat.steers == ["Check the staging logs."], "the microphone still hears a follow-up")
         rig.session.end()
         await rig.drain()
     }

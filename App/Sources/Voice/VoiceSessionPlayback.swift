@@ -215,14 +215,14 @@ extension VoiceSession {
     }
 
     /// Confirmed speech over the reply: drop what is left of it, tell the bridge once, and listen.
-    func barge() {
+    func barge(whileHearing: Bool = true) {
         let heard = deps.audio.position
         deps.diagnostics?.count(.gateBarges)
         deps.audio.dropQueued()
         setDucked(false, reason: "barge")
         playbackStopped()
         dropUntilFlushed = true
-        state = .hearing(partial: partial)
+        if whileHearing { state = .hearing(partial: partial) }
         guard let id = voiceSessionID else { return }
         run { [weak self, transport = deps.transport] in
             do { try await transport.bargeVoice(session: id, utteranceID: heard?.utteranceID, heardMs: heard?.playedMs) }
@@ -236,7 +236,14 @@ extension VoiceSession {
         gate.cancelCandidate()
         setDucked(false, reason: "speech stopped")
         guard deps.audio.position != nil || playingUtterance != nil || chat.runningTurnID != nil else { return }
-        if !dropUntilFlushed { barge() }
+        if !dropUntilFlushed { barge(whileHearing: false) }
+    }
+
+    /// The stop phrase and the bar's stop button share this path. Neither cancels the chat turn.
+    func stopReplyAndListen() {
+        guard state.isActive, heldSince == nil else { return }
+        stopSpeaking()
+        state = tracker.isHearing ? .hearing(partial: partial) : .listening
     }
 
     // MARK: interruptions (Zone's InterruptionPolicy)

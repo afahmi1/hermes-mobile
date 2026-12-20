@@ -15,6 +15,7 @@ struct VoiceBar: View {
                         actions: VoiceBarActions(end: { voice.end() }, typeInstead: typeInstead,
                                                  toggleMic: { voice.toggleMicrophone() },
                                                  sendNow: { session.sendNow() },
+                                                 stopSpeaking: { session.stopReplyAndListen() },
                                                  sayAgain: { voice.sayAgain() },
                                                  soundedWrong: { voice.soundedWrong() }), nowMs: { session.now }) {
             LiveVoiceMeter(session: session)
@@ -27,6 +28,7 @@ struct VoiceBarActions {
     var typeInstead: () -> Void = {}
     var toggleMic: () -> Void = {}
     var sendNow: () -> Void = {}
+    var stopSpeaking: () -> Void = {}
     var sayAgain: () -> Void = {}
     var soundedWrong: () -> Void = {}
 }
@@ -128,7 +130,10 @@ struct VoiceBarContent<Meter: View>: View {
     }
 
     @ViewBuilder private var mainControl: some View {
-        if case .hearing = model.state, !model.micMuted {
+        if model.state.isSpeaking {
+            VoiceIconButton(symbol: "stop.fill", label: "Stop speaking", hint: "Stops the audio. The reply continues in chat.",
+                            id: "voice-main", prominent: true, action: actions.stopSpeaking)
+        } else if case .hearing = model.state, !model.micMuted {
             VoiceIconButton(symbol: "arrow.up", label: "Send now", hint: "Sends what you’ve said so far.",
                             id: "voice-main", prominent: true, action: actions.sendNow)
         } else {
