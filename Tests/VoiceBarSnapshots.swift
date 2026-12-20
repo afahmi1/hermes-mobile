@@ -2,7 +2,8 @@ import SwiftUI
 import UIKit
 
 // Renders the voice bar in every state, light and dark, at a small (375 pt) and a large (440 pt) phone width, to PNGs.
-// Tests/voice-snapshots.sh [output-dir] builds this for Mac Catalyst, so it needs no simulator.
+// Tests/UI/voice-snapshots.sh [output-dir] builds this for Mac Catalyst, so it needs no simulator. (Tests/render-snapshots.sh,
+// the repo's other renderer, needs a booted simulator.)
 
 private let widths: [(name: String, points: CGFloat)] = [("375", 375), ("440", 440)]
 

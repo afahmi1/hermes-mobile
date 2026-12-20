@@ -74,7 +74,7 @@ and `enqueue(…spoken:)` pass them on; `BridgeCapabilities.voice` reads `voice_
   label, value or hint; an announcement when voice mode ends, none while the microphone is open (VoiceOver's own
   speech is not echo-cancelled and could be heard as his words). The words row grows to five lines at the
   accessibility sizes and the controls stack; Reduce Motion stills the meter.
-- Snapshots: `Tests/voice-snapshots.sh [dir]` renders every bar state and the failure lines, light and dark, at
+- Snapshots: `Tests/UI/voice-snapshots.sh [dir]` renders every bar state and the failure lines, light and dark, at
   375 and 440 pt, on Mac Catalyst (no simulator). Catalyst ignores Dynamic Type, so it renders no AX sizes.
 
 ## Simulator demo

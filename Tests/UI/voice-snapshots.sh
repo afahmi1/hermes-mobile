@@ -1,9 +1,9 @@
 #!/bin/bash
 # Render the voice bar in every state (light, dark, 375 and 440 pt, plus the largest text sizes) to PNGs.
 # Builds for Mac Catalyst and runs on this Mac, so it needs no simulator.
-# Usage: Tests/voice-snapshots.sh [output-dir]   (default: $TMPDIR/voice-snapshots)
+# Usage: Tests/UI/voice-snapshots.sh [output-dir]   (default: $TMPDIR/voice-snapshots)
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 dest="${1:-${TMPDIR:-/tmp}/voice-snapshots}"
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd)"
