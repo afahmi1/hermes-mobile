@@ -88,6 +88,7 @@ import bridge_drafts  # composer drafts mirrored from the phone (stdlib only)
 import bridge_battery
 import bridge_context  # what fills a chat's context window (reads run off request threads)
 import bridge_diagnostics  # scroll diagnostics from the phone, kept on this Mac (stdlib only)
+import bridge_voice
 try:
     import bridge_turns as turns  # needs Hermes's venv (hermes_cli.gateway_client)
     TURNS_ERROR = None
@@ -560,6 +561,7 @@ if turns:
     turns.RUNTIME_NOTIFY = _notify_switch
     turns.EVENT_HOOK = _turn_event
     turns.ACTIVITY_HOOK = lambda turn, name, fields: live_activities().on_event(turn, name, fields)
+    turns.VOICE_HOOK = bridge_voice.tap
     # The phone-turn marker names the phone that sent the turn (bridge_phone_context).
     turns.phone_context.DEVICE_NAME = lambda did: next((d["name"] for d in devices().active() if d["id"] == did), None)
 
@@ -2627,8 +2629,12 @@ class H(BaseHTTPRequestHandler):
             if self.registry_busy:
                 return self.send(503, {"error": "Your Mac is busy for a moment. Trying again.", "retry": True})
             return self.send(401, {"error": "Sign in again."})
+        if path.startswith("/m/voice/"):
+            return bridge_voice.route(self, path, STREAMS, turns.get_turn if turns else None)
         if path == "/m/capabilities" and self.command == "GET":
             features = ["device_grants", "pair_code", "push_v1", "push_v2", "gateway_battery_v1"]
+            if turns and bridge_voice.HEALTH.available():
+                features.append("voice_v1")
             push_config = bridge_push.Config.from_env()
             if isinstance(push_config, bridge_push.relay.RelayConfig):
                 features.append("push_relay_v1")
@@ -3785,17 +3791,18 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "Empty message."})
             if not text:
                 text = "Describe the attached media."
+            prepare_voice = bridge_voice.prepare_send(d, self.device_claims["did"])
             if action == "send-once" or "submission_id" in d:
                 turn = turns.start_primary(pid, home, sid, text, d, d.get("submission_id"), d.get("project_context"),
                                            admissions_dir(), lambda: persona_scope(pid, sid, prepare_workspace_turn(pid, sid, d)),
                                            restore_send_workspace, d.get("attachments"), d.get("video_analysis_consent") is True,
-                                           device_id=self.device_claims["did"])
+                                           device_id=self.device_claims["did"], prepare_voice=prepare_voice)
                 turn.device_id = turn.device_id or self.device_claims["did"]
                 return self.send(202, turn.summary())
             workspace = persona_scope(pid, sid, prepare_workspace_turn(pid, sid, d))
             try:
                 turn = turns.start_turn(pid, home, sid, text, {k: d.get(k) for k in ("provider", "model", "effort", "reset_model", "reset_effort")},
-                                        workspace=workspace, device_id=self.device_claims["did"])
+                                        workspace=workspace, device_id=self.device_claims["did"], prepare_voice=prepare_voice)
             except BaseException:
                 if workspace:
                     try:

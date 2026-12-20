@@ -770,6 +770,7 @@ _SSE_ENCODER = json.JSONEncoder(separators=(",", ":"))
 # (bridge_push.TURN_EVENTS: outcomes, approvals and Hermes's questions, which wait on the person too).
 PUSH_EVENTS = ("run.completed", "run.failed", "approval.request", "clarify.request")
 EVENT_HOOK = None
+VOICE_HOOK = None  # enqueue-only, distinct from the shared notification pool
 # The hook reads bot names, chat titles and the device registry from disk. Turn.push runs on the turn loop,
 # which every chat's gateway work shares: a hook that blocked there once froze the loop right after
 # `run.completed`, so the turn never finished, every stop/queue/steer timed out, and phones kept following a
@@ -886,7 +887,7 @@ class Turn:
             _, (_, wire) = self._frames.popitem(last=False)
             self._wire_bytes -= len(wire)
 
-    def push(self, name, **fields):
+    def push(self, name, *, _voice_live=True, **fields):
         with self.cond:
             ev = {**fields, "event": name, "seq": self._head, "turn_id": self.id,
                   "session_id": self.sid, "timestamp": time.time()}
@@ -910,6 +911,11 @@ class Turn:
                 self._terminal = {"event": name, "error": str(fields.get("error", ""))[:2000]}
                 self._approval_frames.clear()
                 self._question_frames.clear()
+            if _voice_live and VOICE_HOOK:
+                try:
+                    VOICE_HOOK(self, name, fields)  # preserve the same order as the SSE sequence
+                except Exception:
+                    pass
             self.cond.notify_all()
         if name in PUSH_EVENTS and EVENT_HOOK:
             try:
@@ -1764,6 +1770,7 @@ async def _drive_connection(turn: Turn):
         if images:
             params["attachments"] = [{"path": m["path"], "mime": m["mime"]} for m in images]
         params.update(turn.runtime if turn.runtime is not None else _admission_runtime(turn.choice))
+        params.update(getattr(turn, "voice_params", {}))
         # Before the submit (or while a queued one waits): Hermes reads this at the turn's start to know it's
         # writing for a phone. Under every id the turn may run as.
         await asyncio.to_thread(phone_context.mark, turn, turn.sid, canonical, snapshot.get("stored_session_id"))
@@ -1777,7 +1784,7 @@ async def _drive_connection(turn: Turn):
                 if (prompt.get("kind") == "clarify" and prompt.get("prompt_id") and turn.generation is not None
                         and prompt.get("execution_generation") == turn.generation):
                     turn.clarify[prompt["prompt_id"]] = turn.generation
-                    turn.push("clarify.request", request_id=prompt["prompt_id"], execution_generation=turn.generation,
+                    turn.push("clarify.request", _voice_live=False, request_id=prompt["prompt_id"], execution_generation=turn.generation,
                               question=str(prompt.get("question") or "")[:2000],
                               choices=[str(c)[:300] for c in (prompt.get("choices") or [])][:12],
                               multi_select=bool(prompt.get("multi_select")))
@@ -1786,7 +1793,7 @@ async def _drive_connection(turn: Turn):
                         and prompt.get("execution_generation") == turn.generation):
                     pid = prompt["prompt_id"]
                     turn.prompts[pid] = turn.generation
-                    turn.push("approval.request", request_id=pid, execution_generation=turn.generation,
+                    turn.push("approval.request", _voice_live=False, request_id=pid, execution_generation=turn.generation,
                               command=prompt.get("command") or "", description=prompt.get("description") or "",
                               choices=prompt.get("choices") or ["once", "deny"])
         else:
@@ -1810,6 +1817,7 @@ async def _drive_connection(turn: Turn):
         while time.time() < deadline:
             if turn.retired:
                 return  # cancelled or replaced from the phone: whoever retired it already told the phone
+            live = not backlog
             try:
                 if backlog:
                     frame = backlog.popleft()
@@ -1865,7 +1873,7 @@ async def _drive_connection(turn: Turn):
                 turn.generation = p["execution_generation"]
             t = p.get("type")
             if t == "message.delta":
-                turn.push("message.delta", delta=pl.get("text") or pl.get("delta") or "")
+                turn.push("message.delta", _voice_live=live, delta=pl.get("text") or pl.get("delta") or "")
                 if turn.unread_steers:
                     await asyncio.to_thread(check_steers, turn)
             elif t == "reasoning.delta":
@@ -1873,11 +1881,11 @@ async def _drive_connection(turn: Turn):
             elif t == "thinking.delta" and pl.get("text"):
                 turn.push("status", text=pl.get("text"))
             elif t in ("tool.start", "tool.started"):
-                turn.push("tool.started", tool_name=_tool_name(pl), preview=_live_preview(pl)[:200])
+                turn.push("tool.started", _voice_live=live, tool_name=_tool_name(pl), preview=_live_preview(pl)[:200])
                 await asyncio.to_thread(check_steers, turn)  # a new step began: guidance sent earlier was read
             elif t in ("tool.complete", "tool.completed"):
                 preview = pl.get("preview") if isinstance(pl.get("preview"), str) else ""
-                turn.push("tool.completed", tool_name=_tool_name(pl),
+                turn.push("tool.completed", _voice_live=live, tool_name=_tool_name(pl),
                           ok=not pl.get("is_error") and not pl.get("error"),
                           preview="" if _tool_name(pl) in ("skill_manage", "skill_view") else " ".join(preview.split())[:160])
             elif isinstance(t, str) and t.startswith("subagent."):
@@ -1890,7 +1898,7 @@ async def _drive_connection(turn: Turn):
                 pid, gen = pl.get("prompt_id"), pl.get("execution_generation", turn.generation)
                 if pid:
                     turn.prompts[pid] = gen
-                turn.push("approval.request", request_id=pid, execution_generation=gen,
+                turn.push("approval.request", _voice_live=live, request_id=pid, execution_generation=gen,
                           command=pl.get("command") or "", description=pl.get("description") or "",
                           choices=pl.get("choices") or ["once", "deny"])
             elif t in ("approval.responded", "approval.resolved"):
@@ -1902,7 +1910,7 @@ async def _drive_connection(turn: Turn):
                 pid, gen = pl.get("prompt_id"), pl.get("execution_generation", turn.generation)
                 if pid:
                     turn.clarify[pid] = gen
-                    turn.push("clarify.request", request_id=pid, execution_generation=gen,
+                    turn.push("clarify.request", _voice_live=live, request_id=pid, execution_generation=gen,
                               question=str(pl.get("question") or "")[:2000],
                               choices=[str(c)[:300] for c in (pl.get("choices") or [])][:12],
                               multi_select=bool(pl.get("multi_select")))
@@ -2005,7 +2013,7 @@ def _admission_lock(key):
         return lock
 
 
-def start_turn(profile, home, sid, text, choice, workspace=None, device_id=None) -> Turn:
+def start_turn(profile, home, sid, text, choice, workspace=None, device_id=None, *, prepare_voice=None) -> Turn:
     purge()
     with _admission_lock((profile, sid)), TURNS_LOCK:
         busy = [t for t in TURNS.values() if t.sid == sid and t.profile == profile and not t.done]
@@ -2013,6 +2021,8 @@ def start_turn(profile, home, sid, text, choice, workspace=None, device_id=None)
             raise TurnError("This chat is still working on the last message.", 409)
         turn = Turn(profile, home, sid, text, clean_choice(choice), workspace)
         turn.device_id = device_id  # before it runs: the phone-turn marker names the phone that sent it
+        if prepare_voice:
+            prepare_voice(turn)
         TURNS[turn.id] = turn
     asyncio.run_coroutine_threadsafe(_drive(turn), LOOP)
     return turn
@@ -2077,7 +2087,7 @@ def match_receipt(profile, sid, text, request, directory):
 
 
 def start_primary(profile, home, sid, text, choice, submission, project, directory, prepare, restore_workspace,
-                  attachments=None, video_consent=False, device_id=None, *, allow_queue=False):
+                  attachments=None, video_consent=False, device_id=None, *, allow_queue=False, prepare_voice=None):
     try:
         id = "turn_" + uuid.UUID(str(submission)).hex
     except (TypeError, ValueError):
@@ -2126,6 +2136,8 @@ def start_primary(profile, home, sid, text, choice, submission, project, directo
             if ws:
                 ws["store"].discard_output(ws["output_dir"])
             raise
+        if prepare_voice:
+            prepare_voice(turn)
         with TURNS_LOCK:
             TURNS[id] = turn
         asyncio.run_coroutine_threadsafe(_drive(turn), LOOP)
@@ -2232,6 +2244,8 @@ _DELIVERED = ("completed", "steered", "steering")
 async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
     frames = list(frames or [])
     media_key = _frames_digest(frames)
+    spoken = mode == "steer" and (choice or {}).get("spoken") is True
+    steer_match = (text, media_key, True) if spoken else (text, media_key)
     choice = clean_choice(choice) if mode == "queue" else {}
     if choice.get("effort") and not choice.get("model"):
         raise TurnError("Select a model to set an effort for this queued message.")
@@ -2258,7 +2272,7 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
             raise TurnError("Invalid steer submission ID.")
         prior = turn.steer_receipts.get(steer_id)
         if prior:
-            if prior[0] != (text, media_key):
+            if prior[0] != steer_match:
                 raise TurnError("Submission ID already used for another steer.", 409)
             return await asyncio.shield(prior[1])
     client = turn.client
@@ -2278,9 +2292,10 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
             staged = await asyncio.to_thread(lambda: transcribe_media(_video_files(bridge_media.stage(frames, turn.home)), turn.home)) if frames else []
             staged, caps = await _prepare_follow_up(turn, staged, None, 15)
             try:
+                aside = {"voice_aside": {"spoken": True, "mode": "chained"}} if spoken else {}
                 result = await _rpc(client, "session.steer", session_id=turn.canonical_sid,
                                     text=(text + _media_notes(staged, images_by_path=True, caps=caps)).strip(),
-                                    execution_generation=generation)
+                                    execution_generation=generation, **aside)
             except BaseException:
                 await asyncio.to_thread(bridge_media.discard, staged)
                 raise
@@ -2296,7 +2311,7 @@ async def _follow_up(turn, mode, text, submission, choice=None, frames=()):
         if steer_id is None:
             return await steer(turn.generation)
         delivery = asyncio.create_task(steer(turn.generation))
-        turn.steer_receipts[steer_id] = ((text, media_key), delivery)
+        turn.steer_receipts[steer_id] = (steer_match, delivery)
 
         def forget_failure(task, key=steer_id):
             # Only a delivered guide is a receipt; a failed one stays retryable under the same id.
