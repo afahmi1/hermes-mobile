@@ -17,7 +17,7 @@ replies in it as normal messages, and the agent's work (tools, code) carried on 
    `http://127.0.0.1:9145`, its own repo and contract) and relays the audio to the phone.
 4. The phone plays it. If he talks over it, playback stops at once and the new words become a
    stop, a steer of the running turn, or a new turn.
-5. While tools run with no reply text, the bridge speaks a short acknowledgement and progress lines.
+5. While tools run with no reply text, the bridge speaks progress lines. It speaks no acknowledgement.
 
 Nothing about how text turns work changes. A phone without voice mode, or a bridge without the
 speech service, behaves exactly as today.
@@ -107,9 +107,8 @@ expected frames. Both halves test against it.
 - A tool starting flushes the text gathered so far as one piece.
 - Reply cap: after 60 spoken words in one turn, finish the current sentence, speak "The rest is
   in the chat.", and speak nothing more for that turn.
-- Acknowledgement: if a voice turn has produced no reply text 700 ms after it started, or a tool
-  starts first, speak one short line once ("Checking that now.", "Working on it.", "One moment.",
-  chosen by tool kind as the Hermes desktop does).
+- Acknowledgement: none (v1.3, his order 2026-12-20: "it doesn't need to say one moment as it
+  processes"). The `ack` kind stays in the wire format and is never sent.
 - Progress: while a tool has been running 4 seconds or more with no reply text, speak one short
   progress line, at most one every 10 seconds, never the same line twice in a row, and none once
   reply text begins.
