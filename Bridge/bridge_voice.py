@@ -510,7 +510,10 @@ class VoiceSession:
                     turn.voice_params["interrupted"] = True
                     self.interrupted = False
 
-    def begin_send(self, turn, latency=None):
+    def begin_send(self, turn, latency=None, draft=None):
+        # Contract v1.4 drafts: the send ends this voice session's open draft, and may use the one it names
+        # (`voice.draft`). bridge_lane.begin reads this when the turn starts.
+        turn.voice_draft = (self.id, self.owner, draft if isinstance(draft, str) else None)
         try:
             if self.warm is not None:
                 call = self.warm.fire(self.service)
@@ -902,7 +905,7 @@ def prepare_send(request, owner, received=None, sink=None):
                 latency = bridge_latency.Latency(received, sink, bridge_latency.phone_fields(voice))
             except Exception:
                 latency = None  # a recorder fault never blocks the send
-            return functools.partial(session.begin_send, latency=latency)
+            return functools.partial(session.begin_send, latency=latency, draft=voice.get("draft"))
     return None
 
 

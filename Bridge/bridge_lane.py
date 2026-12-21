@@ -336,6 +336,10 @@ class LaneStream:
         self.cancel.set()
         self.items.put(("stopped", None))
 
+    def wake(self):
+        """Wake the reader with an empty delta, so it takes its next deadline now (a voice draft just adopted)."""
+        self.items.put(("delta", ""))
+
 
 # ---- decision ----
 # A lean reply has no tools, so a reply that says it did something, or is about to, is a lane error that hands off.
@@ -469,24 +473,50 @@ def skip_reason(turn, media=False):
 def begin(turn, *, media=False, drive):
     """start_primary calls this instead of scheduling the agent drive itself. The turn is always driven exactly once:
     by `drive()` here, or by the lane when it answers (`on`). A lane fault never reaches the turn: the agent drive
-    comes first, and the shadow call starts after it on its own thread."""
-    cfg, shadow = None, False
+    comes first, and the shadow call starts after it on its own thread. Every send ends the open voice drafts in its
+    chat and voice session; in `on`, the draft it names may answer it instead (bridge_lane_drafts.use)."""
+    cfg, shadow, draft = None, False, None
     try:
+        draft = _take_draft(turn)
         cfg = settings()
         if cfg.mode != "off":
             reason = skip_reason(turn, media)
             if reason != "not_voice":
                 chat = _chat(turn)
                 if cfg.mode == "on" and _sink_ready(chat, getattr(turn, "submission", None)):
+                    if draft is not None and DRAFTS is not None and DRAFTS.use(draft, turn, chat, reason, drive):
+                        return  # the draft's lean reply answers it, or its handoff already drove the agent turn
                     if _start_on(turn, cfg, chat, reason, drive):
                         return  # the lane answers, or drives this same turn itself on a handoff
                 else:
                     shadow = reason is None  # `on` without a sink that can record behaves as `shadow`
     except Exception:
         shadow = False
+    finally:
+        _drop_draft(draft)  # unused: dropped as if it never existed (a no-op once this turn adopted it)
     drive()
     if shadow:
         _start_shadow(turn, cfg)
+
+
+def _take_draft(turn):
+    try:
+        return DRAFTS.take(turn) if DRAFTS is not None else None
+    except Exception:
+        return None
+
+
+def _drop_draft(draft):
+    if draft is not None:
+        try:
+            draft.cancel()
+        except Exception:
+            pass
+
+
+def end_drafts(turn):
+    """A turn that does not start through begin (bridge_turns.start_turn) still ends the open drafts in its chat."""
+    _drop_draft(_take_draft(turn))
 
 
 # ---- shadow ----

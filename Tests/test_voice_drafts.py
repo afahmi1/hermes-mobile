@@ -1,5 +1,6 @@
 """Voice drafts (contract v1.4, "Drafts") on the real bridge handler: fake gateway, fake speech, fake lean models."""
 import _isolation  # noqa: F401
+import json
 import os
 import queue
 import threading
@@ -241,6 +242,182 @@ class DraftRoutes(DraftHarness):
         self.wait_for(lambda: self.model.ready())  # the refused draft warmed the client for the next one
         self.assertEqual(self.post_draft()[0], 202)
         self.assertEqual(self.model.warms, 1)
+
+
+def about(words):
+    """A reply that names its words, so a draft's text for other words is easy to spot."""
+    return ["About %s: " % words.rstrip("?.! "), "go for something warm."]
+
+
+class DraftAdoption(DraftHarness):
+    WORDS = "What should I have for dinner?"
+
+    def confirm(self, did=None, text=WORDS, *, sid="chat", **extra):
+        voice = {"session": self.session.id, **({"draft": did} if did else {})}
+        return self.send_turn({"text": text, "voice": voice, **extra}, sid=sid)
+
+    def spoken_until_end(self, turn):
+        """Every sentence spoken for `turn` on the phone's audio stream, until its turn_end."""
+        spoken = []
+        while True:
+            kind, info = self.next_live(self.audio_stream)
+            if kind == 1 and info["type"] == "turn_end":
+                self.assertEqual(info["turn_id"], turn.id)
+                break
+            if kind == 1 and info["type"] == "sentence_start":
+                self.assertEqual(info["turn_id"], turn.id)
+                spoken.append(info["spoken"])
+        self.wait_for(lambda: turn.done)
+        return spoken
+
+    def answered_once(self, turn, text):
+        """One run.started (fast), the reply's deltas with no gap and no repeat, one run.completed, recorded once."""
+        events = self.events(turn)
+        self.assertEqual([e["event"] for e in events if e["event"] != "message.delta"], ["run.started", "run.completed"])
+        self.assertEqual(events[0]["lane"], "fast")
+        self.assertEqual("".join(e["delta"] for e in events if e["event"] == "message.delta"), text)
+        self.assertEqual(events[-1]["output"], text)
+        self.assertEqual(self.sink.calls, [(lane.ctx.Chat("default", turn.home, "chat"), turn.submission, turn.text,
+                                            text, "fake-lane")])
+        row = turn.journal.get(turn.id)
+        self.assertEqual((row["lane"], json.loads(row["terminal"])["event"]), ("fast", "run.completed"))
+        self.assertEqual(self.gateway.calls, [])
+        self.assertEqual(self.store.drafts, {})
+        return events
+
+    def test_a_finished_draft_is_adopted_and_answered_at_once(self):
+        did, run = self.open_draft()
+        self.wait_for(lambda: run.decision() == "fast")
+        turn = self.confirm(did, "what should I have for dinner")  # the same words, folded
+        self.assertEqual(self.spoken_until_end(turn), [fx.FAST_TEXT])
+        self.answered_once(turn, fx.FAST_TEXT)
+        self.assertEqual(len(self.model.calls), 1)  # the draft's call answered: no second lean call
+
+    def test_a_draft_mid_stream_pushes_what_it_produced_first_then_the_rest_in_order(self):
+        self.model = StepModel()
+        did, run = self.open_draft()
+        self.wait_for(lambda: len(self.model.calls) == 1)
+        call = self.model.call()
+        for delta in ("Okay so first, ", "rest a bit. "):
+            call.feed.put(delta)
+        self.wait_for(lambda: run.held == [("start", None), ("text", "Okay so first, rest a bit. ")])
+        turn = self.confirm(did)
+        self.wait_for(lambda: len(turn.events) == 2)  # pushed at once, before any new text
+        for delta in ("Then eat. ", "Then sleep.", None):
+            call.feed.put(delta)
+        spoken = self.spoken_until_end(turn)
+        self.assertEqual(" ".join(spoken), "Okay so first, rest a bit. Then eat. Then sleep.")
+        events = self.answered_once(turn, "Okay so first, rest a bit. Then eat. Then sleep.")
+        self.assertEqual([e["delta"] for e in events if e["event"] == "message.delta"],
+                         ["Okay so first, rest a bit. ", "Then eat. ", "Then sleep."])
+        self.assertEqual(len(self.model.calls), 1)
+
+    def test_a_pending_draft_is_adopted_as_is_and_the_send_waits_for_nothing(self):
+        self.model = StepModel()
+        did, run = self.open_draft()
+        self.wait_for(lambda: len(self.model.calls) == 1)
+        start = time.monotonic()
+        turn = self.confirm(did)
+        self.assertLess(time.monotonic() - start, 0.5)
+        self.assertIs(turn.lane_run, run)
+        self.assertEqual(turn.events, [])
+        for delta in ("Sure, sounds good to me.", None):
+            self.model.call().feed.put(delta)
+        self.assertEqual(self.spoken_until_end(turn), ["Sure, sounds good to me."])
+        self.answered_once(turn, "Sure, sounds good to me.")
+        self.assertEqual(len(self.model.calls), 1)
+
+    def handed_off(self, deltas, error):
+        self.model.deltas = list(deltas)
+        did, run = self.open_draft()
+        self.wait_for(lambda: run.decision() in ("handoff", "error"))
+        turn = self.confirm(did)
+        self.assertEqual(self.spoken_until_end(turn), ["Reply."])
+        events = self.events(turn)
+        self.assertEqual([(e["event"], e.get("lane")) for e in events if e["event"] == "run.started"],
+                         [("run.started", "agent")])
+        self.assertEqual(self.submits(), [{"session_id": "chat", "submission_id": turn.submission,
+                                           "text": self.WORDS, "voice_turn": True}])
+        self.assertEqual((len(self.model.calls), self.sink.calls), (1, []))  # no second lean call, nothing recorded
+        self.assertEqual(turn.journal.get(turn.id)["lane"], "handoff")
+        self.assertNotIn("AGENT", json.dumps(events) + json.dumps(self.spoken_text()))
+        self.assertEqual(turn.latency.lane_fields, ("handoff", error))
+
+    def test_a_handoff_draft_drives_the_agent_turn_at_once_with_one_submit(self):
+        self.handed_off(fx.SENTINEL, None)
+
+    def test_a_lane_error_draft_also_goes_straight_to_the_agent(self):
+        self.handed_off(fx.EARLY_CLAIM, "action_claim")
+
+    def test_different_words_discard_the_draft_and_its_text_is_never_shown_or_spoken(self):
+        self.model = StepModel(reply=about)
+        did, run = self.open_draft()
+        self.wait_for(lambda: run.decision() == "fast")
+        turn = self.confirm(did, "What should I have for lunch?")
+        self.assertEqual(self.spoken_until_end(turn), ["About What should I have for lunch: go for something warm."])
+        shown = json.dumps(self.events(turn)) + json.dumps(self.spoken_text())
+        self.assertNotIn("dinner", shown)
+        self.assertEqual([call.words for call in self.model.calls], [self.WORDS, "What should I have for lunch?"])
+        self.assertEqual([call[3] for call in self.sink.calls], ["About What should I have for lunch: go for "
+                                                                 "something warm."])
+        self.assertEqual((run.decision(), self.store.drafts), ("gone", {}))
+
+    def test_an_expired_draft_is_discarded_and_the_send_runs_as_without_one(self):
+        self.enterContext(patch.object(drafts, "TTL", 0.3))
+        did, run = self.open_draft()
+        self.wait_for(lambda: run.decision() == "fast")
+        time.sleep(0.35)
+        turn = self.confirm(did)
+        self.assertEqual(self.spoken_until_end(turn), [fx.FAST_TEXT])
+        self.answered_once(turn, fx.FAST_TEXT)
+        self.assertEqual(len(self.model.calls), 2)  # the send made its own lean call
+        self.assertEqual(run.decision(), "gone")
+
+    def test_a_draft_for_another_chat_or_an_unknown_id_is_not_used(self):
+        self.model = StepModel(reply=about)
+        did, run = self.open_draft(sid="other")
+        self.wait_for(lambda: run.decision() == "fast")
+        turn = self.confirm(did)  # same voice session, other chat
+        self.spoken_until_end(turn)
+        self.assertEqual((run.decision(), len(self.model.calls)), ("gone", 2))
+        turn = self.confirm(draft_id(), sid="chat-2")
+        self.spoken_until_end(turn)
+        self.assertEqual(len(self.model.calls), 3)
+
+    def test_a_send_that_names_no_draft_ends_the_open_one_in_its_chat(self):
+        self.model = StepModel(reply=about)
+        _, run = self.open_draft()
+        self.wait_for(lambda: run.decision() == "fast")
+        turn = self.confirm()
+        self.spoken_until_end(turn)
+        self.assertEqual((run.decision(), len(self.model.calls), self.store.drafts), ("gone", 2, {}))
+        typed_draft = self.open_draft(sid="typed")[1]
+        typed = self.send_turn({"text": self.WORDS}, sid="typed")  # a typed send ends it too
+        self.wait_for(lambda: typed.done)
+        self.assertEqual(typed_draft.decision(), "gone")
+
+    def test_no_adoption_when_the_sink_cannot_record_or_the_lane_skips_the_send(self):
+        did, run = self.open_draft()
+        self.wait_for(lambda: run.decision() == "fast")
+        with patch.object(self.sink, "can_record", return_value=False):  # Hermes runs a turn there: `on` = shadow
+            turn = self.confirm(did)
+            self.assertEqual(self.spoken_until_end(turn), ["Reply."])
+        self.assertEqual((run.decision(), len(self.submits()), self.sink.calls), ("gone", 1, []))
+        fake = SimpleNamespace(profile="default", sid="chat", text=self.WORDS)
+        for reason in ("attachments", "project"):
+            self.assertFalse(drafts.matches(run, fake, reason))
+        self.assertTrue(drafts.matches(run, fake))
+
+    def test_a_retried_send_returns_the_same_turn_and_answers_once(self):
+        did, run = self.open_draft()
+        self.wait_for(lambda: run.decision() == "fast")
+        submission = uuid4().hex
+        turn = self.confirm(did, submission_id=submission)
+        self.assertIs(self.confirm(did, submission_id=submission), turn)
+        self.spoken_until_end(turn)
+        self.assertIs(self.confirm(did, submission_id=submission), turn)
+        self.answered_once(turn, fx.FAST_TEXT)
+        self.assertEqual(len(self.model.calls), 1)
 
 
 if __name__ == "__main__":

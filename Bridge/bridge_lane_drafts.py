@@ -183,9 +183,9 @@ class DraftRun(lane.LaneRun):
     def adopt(self, turn, chat, drive):
         """The send's turn takes the lean run over. "adopted": what it released so far is pushed to the turn now, in
         order, and the rest streams as it arrives (a reply that already ended is answered on a thread of its own).
-        ("handoff", label): it decided the words need the agent. None: it is gone."""
+        ("handoff", label): it decided the words need the agent. None: it is gone (or too old)."""
         with self.lock:
-            if self.turn is not None or self.state == "stopped":
+            if self.turn is not None or self.state == "stopped" or self.age() >= TTL:
                 return None
             if self.state == "agent":
                 return ("handoff", self.label)
@@ -203,6 +203,8 @@ class DraftRun(lane.LaneRun):
                 except Exception:
                     pass
             finish = self.complete
+            if self.stream is not None and not finish:
+                self.stream.wake()  # its reader drops the draft's TTL deadline at once
         if finish:
             threading.Thread(target=self._finish, daemon=True, name="voice-draft-finish").start()
         return "adopted"
@@ -347,3 +349,62 @@ class Store:
 
 
 STORE = Store()
+
+
+def take(turn):
+    """bridge_lane.begin, for every send: ends the open drafts in the send's chat and voice session, and returns the
+    one it named while that is still open (for `use`; begin cancels it when it is not used)."""
+    ref = getattr(turn, "voice_draft", None)  # (voice session id, owner, named draft id), set by bridge_voice
+    session_id, owner, named = ref if isinstance(ref, tuple) and len(ref) == 3 else (None, None, None)
+    return STORE.take((turn.profile, turn.sid), session_id, owner, named if isinstance(named, str) else None)
+
+
+def matches(run, turn, reason=None):
+    """The contract's rule, beside what start_primary and begin already hold (same voice session; the chat idle: no
+    bridge turn running, and the sink can record): same chat, the same words when folded, under TTL old, and none of
+    the lane's deterministic agent cases (attachments, a project or persona turn)."""
+    return (reason is None and run.key == (turn.profile, turn.sid) and run.folded == fold(turn.text)
+            and run.age() < TTL)
+
+
+def _journal(turn, value):
+    try:
+        if turn.journal is not None:
+            turn.journal.lane(turn, value)
+        return True
+    except Exception:
+        return False
+
+
+def use(run, turn, chat, reason, drive):
+    """bridge_lane.begin, mode `on` with a sink that can record, for the draft the send named. True: the draft answers
+    the send (its lean run is adopted), or its handoff decision drove the agent turn here with no second lean call.
+    False: not used; begin drops it and the send runs as if it never existed. Never raises once it drove the turn."""
+    try:
+        if not matches(run, turn, reason):
+            return False
+        turn.lane_label = "agent"  # run.started for an agent-driven spoken turn in `on`, as _start_on sets it
+        if not _journal(turn, "fast"):  # as _start_on: a restart never re-drives a lean reply as an agent turn
+            return False
+        result = run.adopt(turn, chat, drive)
+    except Exception:
+        return False
+    if result is None:
+        _journal(turn, None)
+        return False
+    if result == "adopted":
+        return True
+    lat = getattr(turn, "latency", None)
+    try:
+        _journal(turn, "handoff")  # a restart re-drives it, as the agent turn it now is
+        lane._result(lat, "handoff", result[1])
+        if lat is not None and run.first_text is not None:
+            lat.mark("lane_first_text", run.first_text)
+    except Exception:
+        pass
+    drive()
+    try:  # as after any lane handoff: the agent's exchange goes into the lean history when the turn ends
+        threading.Thread(target=lane._watch, args=(turn, chat), daemon=True, name="voice-draft-watch").start()
+    except Exception:
+        pass
+    return True
