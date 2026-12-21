@@ -97,7 +97,10 @@ def session_db(home, **kw):
 
 
 def seed(home, sid):
-    """The chat as the gateway leaves it: a session row and one earlier exchange."""
+    """The chat as the gateway leaves it: a session row and one earlier exchange. The scratch home also gets a
+    placeholder API key, so the bridge serves the phone's transcript pages from this state.db (a request it cannot
+    serve there goes to HERMES_API_PORT, which nothing listens on)."""
+    (Path(home) / ".env").write_text("API_SERVER_KEY=scratch-probe-placeholder\n")
     db = session_db(home)
     try:
         db.create_session(sid, source="cli")

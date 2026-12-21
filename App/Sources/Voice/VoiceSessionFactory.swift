@@ -9,6 +9,24 @@ enum VoiceSimulatorProbe {
         guard !DemoMode.isOn, let text = UserDefaults.standard.string(forKey: "HMVoiceProbeUtterance"), !text.isEmpty else { return nil }
         return text
     }
+
+    /// `HMVoiceProbeSpeech` (JSON, in the launch environment: an argument would be read as a property list) beside
+    /// `-HMVoiceProbeUtterance`: a scripted turn spoken frame by frame through the real session, transport and player
+    /// (Tests/VoiceDraftProbe.py; VoiceProbeSpeaker at the end of this file).
+    static var speech: VoiceProbeSpeech? {
+        guard utterance != nil, let json = ProcessInfo.processInfo.environment["HMVoiceProbeSpeech"] else { return nil }
+        return try? JSONDecoder().decode(VoiceProbeSpeech.self, from: Data(json.utf8))
+    }
+}
+
+/// One scripted turn for Tests/VoiceDraftProbe.py. `segments`: words said over that many 256 ms voiced frames, or ""
+/// for that many silent frames (a pause). `final`: what the recognizer's final reports instead of the words heard.
+struct VoiceProbeSpeech: Decodable {
+    struct Segment: Decodable { let words: String; let frames: Int }
+    let segments: [Segment]
+    let final: String?
+    let startMs: Int?
+    let tailMs: Int?
 }
 #endif
 
@@ -51,6 +69,9 @@ extension VoiceSession {
                         replyPace: VoiceSettings.replyPace, talkMode: mode,
                         endOfUtteranceAssist: VoiceSettings.endOfUtteranceAssist, drafts: drafts)
         }
+        #endif
+        #if DEBUG && targetEnvironment(simulator)
+        if let speech = VoiceSimulatorProbe.speech { return VoiceProbeSpeaker.session(chat: chat, drafts: drafts, speech: speech) }
         #endif
         return VoiceSession(chat: chat, dependencies: .device(drafts: drafts))
     }
@@ -136,6 +157,165 @@ extension VoiceSessionDependencies {
         deps.endOfUtteranceAssist = VoiceSettings.endOfUtteranceAssist
         deps.drafts = drafts
         return deps
+    }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator) && os(iOS) && canImport(FluidAudio)
+/// Speaks a `VoiceProbeSpeech` into the real session the way the device recognizer reports speech: one VAD frame
+/// per 256 ms, partials while words come, the model's end-of-utterance after the first silent frame (once per
+/// utterance, as FluidAudio), the final on the session's request. Session, API transport, chat and audio engine are
+/// the real ones; the transport and chat are wrapped only to log. Every step is a `HMVoiceProbe {json}` line, epoch ms.
+@MainActor
+final class VoiceProbeSpeaker {
+    private let speech: VoiceProbeSpeech
+    private let recognizer: ScriptedVoiceRecognizer
+    private let chat: ProbeVoiceChat
+    private var voicedIn: Int?
+    private var signalledIn: Int?
+    private var utterance: Int { recognizer.finishes + recognizer.resets }
+
+    init(speech: VoiceProbeSpeech, recognizer: ScriptedVoiceRecognizer, chat: ProbeVoiceChat) {
+        (self.speech, self.recognizer, self.chat) = (speech, recognizer, chat)
+    }
+
+    nonisolated static func log(_ event: String, _ fields: [String: Any] = [:]) {
+        var line = fields
+        (line["e"], line["t"]) = (event, (Date().timeIntervalSince1970 * 1000).rounded())
+        let data = (try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys])) ?? Data()
+        NSLog("HMVoiceProbe %@", String(decoding: data, as: UTF8.self))
+    }
+
+    static func session(chat: VoiceChat, drafts: Bool, speech: VoiceProbeSpeech) -> VoiceSession {
+        let api = API.shared, echo = VoiceSettings.echoCancellation
+        let diagnostics = VoiceDiagnostics.device(api: api, echoCancellation: echo)
+        let recognizer = ScriptedVoiceRecognizer(), probeChat = ProbeVoiceChat(chat)
+        var deps = VoiceSessionDependencies(
+            transport: ProbeVoiceTransport(api), audio: VoiceAudioEngine(diagnostics: diagnostics, echoCancellation: echo),
+            recognizer: recognizer, clock: SystemVoiceClock(), diagnostics: diagnostics, textPass: VoiceTextPass.make(vocabulary: nil))
+        (deps.replyPace, deps.talkMode, deps.echoCancellation) = (VoiceSettings.replyPace, VoiceSettings.talkMode, echo)
+        (deps.endOfUtteranceAssist, deps.drafts) = (VoiceSettings.endOfUtteranceAssist, drafts)
+        let speaker = VoiceProbeSpeaker(speech: speech, recognizer: recognizer, chat: probeChat)
+        deps.onStart = { session in Task { @MainActor in await speaker.run(session) } }
+        log("session", ["drafts": drafts, "talk_mode": deps.talkMode.rawValue, "pace": deps.replyPace.rawValue,
+                        "eou_assist": deps.endOfUtteranceAssist])
+        return VoiceSession(chat: probeChat, dependencies: deps)
+    }
+
+    func run(_ session: VoiceSession) async {
+        let previous = session.onTransition
+        var last = ""
+        session.onTransition = { state in
+            let now = String(describing: state)
+            if now != last { Self.log("state", ["s": now]) }
+            last = now
+            previous?(state)
+        }
+        try? await Task.sleep(for: .milliseconds(speech.startMs ?? 1_000))
+        let hold = session.talkMode == .holdToTalk
+        if hold { session.beginTalkHold() }
+        var said: [Substring] = []
+        for segment in speech.segments {
+            let words = segment.words.split(separator: " "), frames = max(1, segment.frames)
+            for frame in 1...frames {
+                if words.isEmpty { silent() } else {
+                    if voicedIn != utterance { recognizer.emit(.speechStarted) }
+                    voicedIn = utterance
+                    recognizer.emit(.activity(voiced: true, durationMs: 256))
+                    let text = (said + words.prefix(words.count * frame / frames)).joined(separator: " ")
+                    Self.log("voiced", ["partial": text])
+                    recognizer.willHear(text)
+                    recognizer.emit(.partial(text))
+                }
+                try? await Task.sleep(for: .milliseconds(256))
+            }
+            said += words
+        }
+        if let final = speech.final { recognizer.willHear(final) }
+        if hold { session.releaseTalkHold() }
+        // Silence frame by frame until the reply has played and the chat is idle for 1.5 s, or the tail runs out.
+        let deadline = Date().addingTimeInterval(Double(speech.tailMs ?? 12_000) / 1000)
+        var idle = 0
+        while Date() < deadline, session.state.isActive, idle < 6 {
+            silent()
+            try? await Task.sleep(for: .milliseconds(256))
+            let done = chat.sends > 0 && session.state == .listening && chat.runningTurnID == nil && session.playbackPosition == nil
+            idle = done ? idle + 1 : 0
+        }
+        Self.log("items", ["phase": "live", "items": chat.items()])
+        await chat.reload()
+        Self.log("items", ["phase": "reloaded", "items": chat.items()])
+        session.end()
+        try? await Task.sleep(for: .milliseconds(1_500))  // the session's diagnostics report reaches the bridge
+        NSLog("HMVoice probe complete")
+    }
+
+    private func silent() {
+        recognizer.emit(.activity(voiced: false, durationMs: 256))
+        guard voicedIn == utterance, signalledIn != utterance else { return }
+        signalledIn = utterance
+        recognizer.emit(.endOfUtterance)
+        Self.log("eou")
+    }
+}
+
+/// The real chat, with each voice send logged (its words and the draft it names).
+@MainActor
+final class ProbeVoiceChat: VoiceChat {
+    let base: VoiceChat
+    private(set) var sends = 0
+    init(_ base: VoiceChat) { self.base = base }
+    var runningTurnID: String? { base.runningTurnID }
+    var draftChat: (profile: String, session: String)? { base.draftChat }
+    func steerSpoken(_ text: String, voiceSession: String?) async -> Bool {
+        VoiceProbeSpeaker.log("steer", ["text": text])
+        return await base.steerSpoken(text, voiceSession: voiceSession)
+    }
+    func stopTurn() async { await base.stopTurn() }
+    func sendVoiceTurn(_ text: String, voiceSession: String, timing: VoiceSendTiming?) async -> Bool {
+        sends += 1
+        VoiceProbeSpeaker.log("send", ["text": text, "draft": timing?.draft ?? "", "speech_end_to_send_ms": timing?.speechEndToSendMs ?? -1,
+                                       "hold_ms": timing?.holdMs ?? -1])
+        let sent = await base.sendVoiceTurn(text, voiceSession: voiceSession, timing: timing)
+        VoiceProbeSpeaker.log("sent", ["ok": sent])
+        return sent
+    }
+    func items() -> [[String: String]] { (base as? ChatModel)?.items.map { ["kind": "\($0.kind)", "text": $0.text] } ?? [] }
+    func reload() async { await (base as? ChatModel)?.load(quiet: true, resumeLive: false) }
+}
+
+/// The real API transport, with each draft call logged.
+final class ProbeVoiceTransport: VoiceTransport, @unchecked Sendable {
+    let base: VoiceTransport
+    init(_ base: VoiceTransport) { self.base = base }
+    func createVoiceSession(voice: String?, tone: String?) async throws -> VoiceSessionInfo {
+        try await base.createVoiceSession(voice: voice, tone: tone)
+    }
+    func voiceAudio(session: String) -> AsyncThrowingStream<Data, Error> { base.voiceAudio(session: session) }
+    func attachVoice(session: String, turnID: String) async throws { try await base.attachVoice(session: session, turnID: turnID) }
+    func bargeVoice(session: String, utteranceID: String?, heardMs: Int?) async throws {
+        try await base.bargeVoice(session: session, utteranceID: utteranceID, heardMs: heardMs)
+    }
+    func sayVoice(session: String, text: String, kind: VoiceSayKind) async throws {
+        try await base.sayVoice(session: session, text: text, kind: kind)
+    }
+    func voiceFeedback(session: String, signal: VoiceFeedbackSignal, utteranceID: String?, note: String?) async throws {
+        try await base.voiceFeedback(session: session, signal: signal, utteranceID: utteranceID, note: note)
+    }
+    func deleteVoiceSession(session: String) async throws { try await base.deleteVoiceSession(session: session) }
+    func openVoiceDraft(session: String, draft: VoiceDraft) async throws {
+        VoiceProbeSpeaker.log("draft_post", ["draft": draft.id, "text": draft.text])
+        do {
+            try await base.openVoiceDraft(session: session, draft: draft)
+            VoiceProbeSpeaker.log("draft_posted", ["draft": draft.id])
+        } catch {
+            VoiceProbeSpeaker.log("draft_refused", ["draft": draft.id, "error": String(describing: error)])
+            throw error
+        }
+    }
+    func cancelVoiceDraft(session: String, draftID: String) async throws {
+        VoiceProbeSpeaker.log("draft_delete", ["draft": draftID])
+        try await base.cancelVoiceDraft(session: session, draftID: draftID)
     }
 }
 #endif
