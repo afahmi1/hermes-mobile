@@ -141,6 +141,13 @@ final class VoiceDemoScript {
     nonisolated static let endOfUtterance = [
         Line(text: "Check the logs today and look for warnings.", afterMs: 1_000, pauseAfterFrame: 2, pauseFrames: 5),
     ]
+    /// Drafts (`-HMDemoVoiceScenario draft-resume`): two silent frames after words that read complete ("Check the logs
+    /// today"), so the next voiced frame comes 768 ms after the last: past the 350 ms that sends a draft, short of the
+    /// Natural floor (950 ms) and hold. The draft of the first part is cancelled when he goes on, and the whole line
+    /// goes as one message.
+    nonisolated static let draftResumed = [
+        Line(text: "Check the logs today and look for warnings.", afterMs: 1_000, pauseAfterFrame: 2, pauseFrames: 2),
+    ]
     nonisolated static let holdToTalk = [Line(text: "Check the microphone.", afterMs: 256)]
     nonisolated static let frameMs = 256
 

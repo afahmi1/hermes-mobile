@@ -43,7 +43,49 @@ struct VoiceDemoTests {
                      "ending deletes the voice session")
         try await bargeOverTheReply()
         try await endOfUtteranceInThePause()
+        try await draftsThroughTheDemo()
         print("VoiceDemo: ok (\(seen.count) states)")
+    }
+
+    /// What `-HMDemoVoiceScenario draft-resume` gives the UI test: the demo bridge lists voice_draft_v1; a draft of
+    /// "Check the logs today" goes out in the pause and is cancelled when he goes on, the whole line gets a draft of its
+    /// own and the send names it, so the bridge uses it. Without drafts the same client sends no draft call and no
+    /// `draft` field: build 99's requests.
+    @MainActor static func draftsThroughTheDemo() async throws {
+        let caps = try await API.shared.capabilities()
+        precondition(caps.voiceDrafts, "the demo lists voice_draft_v1 with voice_v1")
+        for drafts in [true, false] {
+            let chat = DemoAPIChat()
+            let session = VoiceSession.demo(chat: chat, lines: VoiceDemoScript.draftResumed, playbackSpeed: 20, drafts: drafts)
+            var sent: [String] = []
+            session.onTransition = { state in if case .sending(let text) = state { sent.append(text) } }
+            await session.start()
+            guard let vs = session.voiceSessionID else { preconditionFailure("drafts \(drafts): a voice session") }
+            for _ in 0..<600 where sent.isEmpty || session.state != .listening { try await Task.sleep(for: .milliseconds(25)) }
+            session.end()
+            await session.settle()
+            await session.settleDrafts()
+            precondition(sent == ["Check the logs today and look for warnings."], "drafts \(drafts): one message: \(sent)")
+            // This voice session's requests only: the demo keeps the last 64 of every kind.
+            func voiceObject(_ request: VoiceDemoBridge.Request) -> [String: Any]? {
+                ((try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any])?["voice"] as? [String: Any]
+            }
+            guard let send = VoiceDemoBridge.recorded.last(where: { $0.path.hasSuffix("/send-once") && voiceObject($0)?["session"] as? String == vs }),
+                  let voice = voiceObject(send) else { preconditionFailure("drafts \(drafts): the voice turn") }
+            let calls = VoiceDemoBridge.recorded.filter { $0.path.hasPrefix("/m/voice/sessions/\(vs)/draft") }
+            guard drafts else {
+                precondition(calls.isEmpty && voice["draft"] == nil, "no drafts: \(calls.map(\.path)) \(voice)")
+                continue
+            }
+            let posted = calls.filter { $0.method == "POST" }.compactMap { try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any] }
+            let opened = posted.compactMap { $0["draft_id"] as? String }
+            precondition(posted.compactMap { ($0["text"] as? String).map(VoiceDraft.fold) } == ["check the logs today", "check the logs today and look for warnings"]
+                         && opened.count == 2, "each draft holds the words so far: \(posted)")
+            let log = VoiceDemoBridge.draftEvents.filter { event in opened.contains { event.hasSuffix(" " + $0) } }
+            precondition(log == ["open " + opened[0], "cancel " + opened[0], "open " + opened[1], "used " + opened[1]],
+                         "the first part's draft cancelled, the whole line's used: \(log)")
+            precondition(voice["draft"] as? String == opened[1], "the send names the second draft: \(voice)")
+        }
     }
 
     /// What `-HMDemoVoiceScenario eou` gives the UI test, at the Patient pace: complete words, then a pause of

@@ -42,6 +42,8 @@ extension VoiceSession {
                 case "send-now": lines = VoiceDemoScript.sendNow
                 case "eou": lines = VoiceDemoScript.endOfUtterance
                 case "stop-speaking": lines = Array(VoiceDemoScript.standard.prefix(1))
+                case "draft": lines = Array(VoiceDemoScript.standard.prefix(1))
+                case "draft-resume": lines = VoiceDemoScript.draftResumed
                 default: lines = VoiceDemoScript.standard
                 }
             }

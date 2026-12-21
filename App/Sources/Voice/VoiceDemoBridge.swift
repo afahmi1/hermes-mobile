@@ -61,6 +61,8 @@ enum VoiceDemoBridge {
     /// One open draft per voice session (contract v1.4 "Drafts"), and what became of each, in order.
     nonisolated(unsafe) private static var drafts: [String: (id: String, text: String)] = [:]
     nonisolated(unsafe) private static var draftLog: [String] = []
+    /// Drafts each voice session cancelled since its last send.
+    nonisolated(unsafe) private static var cancelledSinceSend: [String: Int] = [:]
 
     /// `-HMDemoVoice 1` and `-HMDemoVoiceDown 1` exist only in Debug builds and in the host tests (`-D HM_VOICE_DEMO`
     /// in Tests/run-swift.sh): a Release build, sample mode included, never lists voice_v1 and carries neither name.
@@ -90,6 +92,13 @@ enum VoiceDemoBridge {
     /// Appended to the sample reply of a voice turn that used its draft, so a screen test can see the bridge's verdict.
     static let draftUsedNote = " (Started from your draft.)"
 
+    /// What the demo bridge says about drafts at the end of a voice turn's sample reply: whether the send used its
+    /// draft, and how many drafts the phone cancelled since the last send. Empty when no draft was involved.
+    static func replyNote(for turn: VoiceTurn?) -> String {
+        guard let turn else { return "" }
+        return (turn.usedDraft ? draftUsedNote : "") + (turn.cancelledDrafts > 0 ? " (Drafts cancelled: \(turn.cancelledDrafts).)" : "")
+    }
+
     static func record(method: String, path: String, body: Data) {
         lock.withLock {
             log.append(Request(method: method, path: path, body: body))
@@ -102,8 +111,9 @@ enum VoiceDemoBridge {
         if draftLog.count > 64 { draftLog.removeFirst(draftLog.count - 64) }
     }
 
-    /// A voice turn the demo answers: the fixture's turn id, and whether the send confirmed the open draft.
-    struct VoiceTurn: Equatable, Sendable { let id: String; let usedDraft: Bool }
+    /// A voice turn the demo answers: the fixture's turn id, whether the send confirmed the open draft, and how many
+    /// drafts the phone cancelled on this voice session since its previous send.
+    struct VoiceTurn: Equatable, Sendable { let id: String; let usedDraft: Bool; var cancelledDrafts = 0 }
 
     /// A send carrying `voice`: the demo answers as the bridge would, speaking the next canned reply on that voice
     /// session. A send uses the session's open draft only when it names it and its words fold to the draft's; either
@@ -112,18 +122,18 @@ enum VoiceDemoBridge {
         guard let voice = body["voice"] as? [String: Any], let session = voice["session"] as? String else { return nil }
         let named = voice["draft"] as? String
         let words = body["text"] as? String ?? ""
-        let (known, turn, reader, used) = lock.withLock { () -> (Bool, Int, VoiceDemoReader?, Bool) in
-            guard sessions.contains(session) else { return (false, 0, nil, false) }
+        let (known, turn, reader, used, cancelled) = lock.withLock { () -> (Bool, Int, VoiceDemoReader?, Bool, Int) in
+            guard sessions.contains(session) else { return (false, 0, nil, false, 0) }
             voiceTurns += 1
             let open = drafts.removeValue(forKey: session)
             let used = named != nil && open?.id == named && VoiceDraft.fold(open?.text ?? "") == VoiceDraft.fold(words)
             noteDraft(named.map { (used ? "used " : "mismatch ") + $0 } ?? "none")
-            return (true, voiceTurns, readers[session], used)
+            return (true, voiceTurns, readers[session], used, cancelledSinceSend.removeValue(forKey: session) ?? 0)
         }
         guard known else { return nil }  // an unknown session: the turn runs as text
         let segments = VoiceDemoStream.segments
         reader?.push(turn % 2 == 1 ? segments.turnA : segments.turnB, after: 0.5)
-        return VoiceTurn(id: turn % 2 == 1 ? "turn_a" : "turn_b", usedDraft: used)
+        return VoiceTurn(id: turn % 2 == 1 ? "turn_a" : "turn_b", usedDraft: used, cancelledDrafts: cancelled)
     }
 
     /// Answers `/m/voice/...`; false for any other path.
@@ -192,6 +202,7 @@ enum VoiceDemoBridge {
         case ("DELETE", "draft", 2):
             lock.withLock {
                 if drafts[session]?.id == tail[1] { drafts[session] = nil }
+                cancelledSinceSend[session, default: 0] += 1
                 noteDraft("cancel " + tail[1])
             }
             proto.respond(200, ["ok": true])
@@ -199,6 +210,7 @@ enum VoiceDemoBridge {
             let reader = lock.withLock { () -> VoiceDemoReader? in
                 sessions.remove(session)
                 drafts[session] = nil
+                cancelledSinceSend[session] = nil
                 return readers.removeValue(forKey: session)
             }
             reader?.push(VoiceDemoStream.segments.end, after: 0, thenFinish: true)

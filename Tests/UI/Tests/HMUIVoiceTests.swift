@@ -232,6 +232,58 @@ final class HMUIVoiceTests: XCTestCase {
         element(control, "voice-end").tap()
     }
 
+    /// Drafts (contract v1.4). The demo bridge lists voice_draft_v1 and ends a voice turn's sample reply with its verdict:
+    /// "Started from your draft." when the send confirmed its draft, "Drafts cancelled: N." for drafts the phone took
+    /// back since the last send. First launch: one line and a pause; the draft goes out at 350 ms and the send uses it.
+    /// Second launch: a pause after "Check the logs today", then the rest; that draft is cancelled when he goes on and
+    /// the whole line goes as one message with a draft of its own. Each reply shows once, and the bar shows only its
+    /// usual states, ending on Listening.
+    func testDraftUsedAndDraftCancelled() {
+        let usual: Set<String> = ["Getting ready", "Listening", "Hearing you", "Sending soon", "Sending", "Working", "Speaking"]
+        func exchange(_ scenario: String, said: String, reply notes: [String], absent: [String]) {
+            let app = launch(voice: true, ["-HMDemoVoiceScenario", scenario], chat: "default/demo-new-\(UUID().uuidString)")
+            let status = startVoice(app)
+            var seen: [String] = []
+            func replies() -> Set<String> { rows(app) { label in label.contains(said) && notes.allSatisfy(label.contains) } }
+            allowing(app, "\(scenario): the reply comes back and the bar listens again", timeout: 45) {
+                let label = status.label
+                if seen.last != label { seen.append(label) }
+                return label == "Listening" && !replies().isEmpty && seen.contains("Speaking")
+            }
+            XCTAssertEqual(replies().count, 1, "\(scenario): the reply shows once\n\(app.debugDescription)")
+            XCTAssertEqual(rows(app) { $0 == said + "." || $0 == said }.count, 1, "\(scenario): his words are one message")
+            for text in absent {
+                XCTAssertTrue(rows(app) { $0.contains(text) }.isEmpty, "\(scenario): no \"\(text)\" anywhere")
+            }
+            XCTAssertTrue(Set(seen).isSubset(of: usual), "\(scenario): only the usual bar states: \(seen)")
+            let hearing = seen.firstIndex(of: "Hearing you"), speaking = seen.lastIndex(of: "Speaking")
+            XCTAssertTrue(hearing != nil && speaking != nil && hearing! < speaking!, "\(scenario): hearing, then speaking: \(seen)")
+            element(app, "voice-end").tap()
+            app.terminate()
+        }
+        exchange("draft", said: "Where is the bug in the scroll handler?", reply: ["Started from your draft."],
+                 absent: ["Drafts cancelled"])
+        exchange("draft-resume", said: "Check the logs today and look for warnings",
+                 reply: ["Started from your draft.", "Drafts cancelled: 1."], absent: ["Check the logs today."])
+    }
+
+    /// Transcript rows, by item ID, holding an element whose label passes `test`. One snapshot; a row's nested
+    /// elements that repeat its text count once, and the same words in two rows count twice.
+    private func rows(_ app: XCUIApplication, _ test: (String) -> Bool) -> Set<String> {
+        guard let root = try? app.snapshot() else { return [] }
+        var out: Set<String> = []
+        func holds(_ s: XCUIElementSnapshot) -> Bool { test(s.label) || s.children.contains(where: holds) }
+        func walk(_ s: XCUIElementSnapshot) {
+            for prefix in ["timeline-eager-", "timeline-"] where s.identifier.hasPrefix(prefix) {
+                if holds(s) { out.insert(String(s.identifier.dropFirst(prefix.count))) }
+                return
+            }
+            s.children.forEach(walk)
+        }
+        walk(root)
+        return out
+    }
+
     func testStopSpeakingByTouchKeepsTextReply() {
         let app = launch(voice: true, ["-HMDemoVoiceScenario", "stop-speaking"])
         let status = startVoice(app)
