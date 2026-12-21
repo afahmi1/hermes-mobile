@@ -22,6 +22,7 @@ import concurrent.futures
 import hashlib
 import inspect
 import functools
+import bridge_lane
 import bridge_model_guard
 import bridge_receipts
 import bridge_media
@@ -2159,8 +2160,14 @@ def start_primary(profile, home, sid, text, choice, submission, project, directo
             prepare_voice(turn)
         with TURNS_LOCK:
             TURNS[id] = turn
-        asyncio.run_coroutine_threadsafe(_drive(turn), LOOP)
+        # Mode `off` (the default) drives at once, as before. The fast voice lane (bridge_lane) may answer a spoken
+        # turn itself and drives the same turn only when the words need the agent.
+        bridge_lane.begin(turn, media=bool(frames), drive=functools.partial(_schedule_drive, turn))
         return turn
+
+
+def _schedule_drive(turn):
+    asyncio.run_coroutine_threadsafe(_drive(turn), LOOP)
 
 
 def recover_primary(directory, profile_home, restore_workspace):
