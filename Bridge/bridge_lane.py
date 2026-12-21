@@ -64,17 +64,33 @@ class LaneModel:
         Return early once `cancel` (a threading.Event) is set. Raise on any failure."""
         raise NotImplementedError
 
+    def ready(self):
+        """True when a call can start at once (no client to build first)."""
+        return True
+
+    def warm(self):
+        """Build whatever the first call needs. Raises on failure."""
+
 
 class HermesLaneModel(LaneModel):
     """The real lean call, built the way the latency probe built it (voice-native-measure/measure.py): Hermes's own
     credentialed client from `agent.auxiliary_client.resolve_provider_client`, streamed here because Hermes's
-    `call_llm` does not stream. Imported lazily: nothing is imported or resolved until the first lean call."""
+    `call_llm` does not stream. Imported lazily: nothing is imported or resolved until the lane is used. A cold import
+    took 1.8 s on his Mac, so the bridge warms it at start (prewarm) rather than on a voice turn."""
 
     def __init__(self, provider, model, *, max_tokens=MAX_TOKENS, timeout=LEAN_TIMEOUT):
         self.provider, self.model = provider, model
         self.max_tokens, self.timeout = max_tokens, timeout
         self._client = None
         self._lock = threading.Lock()
+
+    def ready(self):
+        return self._client is not None
+
+    def warm(self):
+        self.client()
+        if self.provider == "anthropic":
+            from agent.anthropic_adapter import build_anthropic_kwargs  # noqa: F401
 
     def client(self):
         with self._lock:
@@ -144,14 +160,26 @@ class HermesLaneModel(LaneModel):
 
 
 class FakeLaneModel(LaneModel):
-    """For tests: replies with `deltas` (`gap` seconds apart), or raises `error`, or hangs until cancelled."""
+    """For tests: replies with `deltas` (`gap` seconds apart), or raises `error`, or hangs until cancelled. `cold`:
+    not ready until `warm()` runs (which raises `warm_error` if set)."""
 
-    def __init__(self, deltas=(), *, gap=0.0, error=None, hang=False, provider="fake", model="fake-lane"):
+    def __init__(self, deltas=(), *, gap=0.0, error=None, hang=False, provider="fake", model="fake-lane", cold=False,
+                 warm_error=None):
         self.deltas, self.gap, self.error, self.hang = list(deltas), gap, error, hang
         self.provider, self.model = provider, model
+        self.cold, self.warm_error, self.warms = cold, warm_error, 0
         self.calls = []
         self.started = threading.Event()
         self.cancelled = threading.Event()
+
+    def ready(self):
+        return not self.cold
+
+    def warm(self):
+        self.warms += 1
+        if self.warm_error is not None:
+            raise self.warm_error
+        self.cold = False
 
     def stream(self, system, messages, cancel):
         self.calls.append((system, [dict(m) for m in messages]))
@@ -208,6 +236,46 @@ def model_failed(model):
         getattr(model, "reset", lambda: None)()
     except Exception:
         pass
+
+
+_WARMING = set()
+_WARMING_LOCK = threading.Lock()
+
+
+def prewarm(cfg=None):
+    """Build the lean client on a daemon thread so the first voice turn does not pay for it. Does nothing in mode
+    `off`, without a route, or while the lane is paused. A failure pauses the lane like any model failure."""
+    try:
+        cfg = cfg or settings()
+        if not cfg.ready or not BACKOFF.open():
+            return None
+        model = lane_model(cfg)
+        if model.ready():
+            return None
+        with _WARMING_LOCK:
+            if id(model) in _WARMING:
+                return None
+            _WARMING.add(id(model))
+        thread = threading.Thread(target=_warm, args=(model,), daemon=True, name="voice-lane-warm")
+        try:
+            thread.start()
+        except Exception:
+            with _WARMING_LOCK:
+                _WARMING.discard(id(model))
+            return None
+        return thread
+    except Exception:
+        return None
+
+
+def _warm(model):
+    try:
+        model.warm()
+    except Exception:
+        model_failed(model)
+    finally:
+        with _WARMING_LOCK:
+            _WARMING.discard(id(model))
 
 
 class LaneTimeout(Exception):
@@ -517,6 +585,14 @@ def _shadow(turn, cfg, chat):
 
 def _shadow_call(cfg, chat, words, lat, out):
     model = lane_model(cfg)
+    if not model.ready():
+        try:
+            model.warm()  # off the turn's path; the timings below start once the client exists
+            out["cold"] = True
+        except Exception:
+            out["decision"], out["error"] = "handoff", "model_error"
+            model_failed(model)
+            return
     stream = None
     try:
         stream = LaneStream(model, ctx.system_prompt(SENTINEL), ctx.HISTORY.messages(chat, words))
@@ -583,7 +659,7 @@ def _shadow_line(cfg, words, lat, started, out, agent):
         "words": words, "decision": out["decision"], "lane_error": out["error"], "reply": out["raw"][:200],
         "lean_first_text_ms": _ms(lat, out["first"], started), "lean_total_ms": _ms(lat, out["total"], started),
         "agent_first_text_ms": agent["first"], "agent_tools": agent["tools"], "agent_end": agent["end"],
-        "provider": cfg.provider, "model": cfg.model})
+        "cold": bool(out.get("cold")), "provider": cfg.provider, "model": cfg.model})
 
 
 # ---- on ----
@@ -622,6 +698,9 @@ def _start_on(turn, cfg, chat, reason, drive):
     error = None if cfg.ready else "unconfigured"
     if error is None and not BACKOFF.open():
         error = "unavailable"
+    if error is None and not lane_model(cfg).ready():
+        prewarm(cfg)
+        error = "cold"  # building the client would cost this turn more than the agent takes: warm it for the next
     key = (chat.profile, chat.sid)
     if error is None and not SLOTS.take(key):
         error = "busy"

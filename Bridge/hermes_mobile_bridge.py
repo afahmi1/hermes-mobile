@@ -4183,6 +4183,8 @@ if __name__ == "__main__":
             bridge_uploads.ON_COMPLETE = _digest_upload
             threading.Thread(target=turns.bridge_digest.prune, name="digest-prune", daemon=True).start()
         turns.recover_primary(admissions_dir(), profile_home, restore_send_workspace)
+        # The fast voice lane builds its lean client now (a cold import takes about 2 s), never on a voice turn.
+        turns.bridge_lane.prewarm()
         for pid in profile_ids():
             turns.bridge_media.prune_clips(profile_home(pid))
     # Restore phone-owned turns first so the watcher doesn't race them for the same finished reply.

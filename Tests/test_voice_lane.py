@@ -508,6 +508,15 @@ class LaneShadow(LaneHarness):
                                          {"role": "user", "content": "What should I have for dinner?"}])
         self.assertNotIn("chicken", json.dumps(messages))
 
+    def test_a_cold_client_is_built_in_the_shadow_thread_and_marked(self):
+        self.model.cold = True
+        path, session = self.create()
+        audio = self.audio(path)
+        self.spoken_turn(audio, session)
+        self.wait_for(lambda: len(self.shadow_lines()) == 1)
+        line = self.shadow_lines()[0]
+        self.assertEqual((line["cold"], line["decision"], self.model.warms), (True, "fast", 1))
+
 
 class ShadowFile(unittest.TestCase):
     def test_the_shadow_file_keeps_its_newest_200_lines_and_mode_600(self):
@@ -715,8 +724,40 @@ class LaneOn(LaneHarness):
         with patch.object(lane, "MODEL_FACTORY", lambda provider, model: real), \
                 patch.object(lane.HermesLaneModel, "client", side_effect=ImportError("no agent.auxiliary_client")), \
                 patch.object(lane.HermesLaneModel, "reset", lambda self: resets.append(1)):
-            self.handed_off([], "model_error")
-        self.assertEqual(resets, [1])
+            turn = self.lane_turn(fx.FAST)  # not built yet: this turn runs as agent and the build starts beside it
+            self.finish(turn, "Reply.")
+            self.assertEqual(self.latency_rows()[-1].get("lane_error"), "cold")
+            self.wait_for(lambda: resets == [1])
+        self.assertFalse(lane.BACKOFF.open())
+        turn = self.lane_turn(fx.FAST, sid="next")
+        self.finish(turn, "Reply.")
+        self.assertEqual(self.latency_rows()[-1].get("lane_error"), "unavailable")
+        self.assertEqual((len(self.submits()), self.model.calls), (2, []))
+
+    def test_a_cold_client_runs_the_turn_as_agent_and_warms_for_the_next(self):
+        self.model.cold = True
+        turn = self.lane_turn(fx.FAST)
+        events = self.finish(turn, "Reply.")
+        self.assertEqual([e["lane"] for e in events if e["event"] == "run.started"], ["agent"])
+        self.assertEqual(self.latency_rows()[-1].get("lane_error"), "cold")
+        self.wait_for(lambda: self.model.warms == 1 and not self.model.cold)
+        self.assertTrue(lane.BACKOFF.open())  # cold is not a failure
+        turn = self.lane_turn(fx.FAST, sid="warm")
+        events = self.finish(turn, fx.FAST_TEXT)
+        self.assertEqual([e.get("lane") for e in events if e["event"] == "run.started"], ["fast"])
+        self.assertEqual(len(self.submits()), 1)
+
+    def test_prewarm_builds_the_client_once_and_only_when_the_lane_is_on(self):
+        self.model.cold = True
+        with patch.dict(os.environ, {lane.MODE_ENV: "off"}):
+            self.assertIsNone(lane.prewarm())
+        self.assertEqual(self.model.warms, 0)
+        thread = lane.prewarm()
+        thread.join(2)
+        self.assertEqual((self.model.warms, self.model.ready(), lane.prewarm()), (1, True, None))
+        broken = lane.FakeLaneModel(cold=True, warm_error=OSError("no credentials"))
+        with patch.object(lane, "lane_model", lambda cfg: broken):
+            lane.prewarm().join(2)
         self.assertFalse(lane.BACKOFF.open())
 
     def test_must_never_two_replies_a_shown_sentinel_or_lost_words(self):
