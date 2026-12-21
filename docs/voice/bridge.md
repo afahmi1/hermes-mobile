@@ -13,6 +13,8 @@ returns its existing receipt, not a second speech job. Voice attachment is not d
   for explicit `spoken: true`; replay and restored turns never trigger speech.
 - `Bridge/bridge_lane.py`, `Bridge/bridge_lane_context.py`: the fast voice lane (contract v1.4): mode,
   lean model, decision, `shadow` and `on` runners; the spoken-style prompt and per-chat history.
+- `Bridge/bridge_lane_sink.py`: records a fast reply's exchange in the chat's Hermes transcript (`on`, only
+  with `HERMES_MOBILE_VOICE_LANE_RECORD=1`), and lists or takes one out by hand.
 - `Bridge/hermes_mobile_bridge.py`: capability and authenticated route dispatch, reuse
   of the SSE device-grant watcher, and the optional send hook.
 - `Tests/test_voice_*.py`: shared binary fixture, fake chunked speech service, HTTP and
@@ -107,8 +109,8 @@ Row fields:
   warm call was made or skipped for back-off. `speech_warm` is `warmed`, `skipped`, `unavailable`
   or `pending` (had not returned when the row was written). `speech_warm_ms` is the service's
   `ms`, rounded, and only appears once the call returned.
-- `lane`, `lane_error`, stage `lane_first_text`: the fast voice lane, only when its mode is not `off`.
-  See "Fast voice lane" below.
+- `lane`, `lane_error`, `lane_recorded`, stage `lane_first_text`: the fast voice lane, only when its mode
+  is not `off`. See "Fast voice lane" below.
 
 Read it: `python3 Bridge/bridge_diagnostics.py --kind voice-latency [--path FILE] [--days N] [--json]`
 prints the last 20 turns as a table (ms since request_received, `-` for a stage that did not
@@ -124,7 +126,8 @@ attached through `/attach` instead of sent with a voice session has no request t
 
 Contract: `docs/voice/CONTRACT.md`, "v1.4: fast lane and drafts". A conversational voice turn gets a
 lean, tool-free, streaming reply instead of a full agent turn; a task hands off to the agent in the
-same turn. Code: `Bridge/bridge_lane.py`, `Bridge/bridge_lane_context.py`. Tests: `Tests/test_voice_lane.py`.
+same turn. Code: `Bridge/bridge_lane.py`, `Bridge/bridge_lane_context.py`, `Bridge/bridge_lane_sink.py`.
+Tests: `Tests/test_voice_lane.py`, `Tests/test_voice_lane_sink.py`.
 
 ### Turning it on and off
 
@@ -182,6 +185,52 @@ Four service settings. `Bridge/install.sh` carries them like every `HERMES_MOBIL
   drives it as an agent turn), `handoff` once the agent owns it (a restart re-drives it like any
   send). A finished fast reply is journaled `run.completed`; a retry returns the same turn.
 
+### Recording a fast reply in the chat
+
+`HERMES_MOBILE_VOICE_LANE_RECORD=1` installs `bridge_lane_sink.SessionExchangeSink` when the bridge starts.
+Code: `Bridge/bridge_lane_sink.py`. Tests: `Tests/test_voice_lane_sink.py`, on a temp state.db made
+through Hermes's own `SessionDB`. They skip, saying why, when Hermes cannot be imported, so run them with
+Hermes's interpreter (`source Bridge/hermes-python.sh && hermes_python`).
+
+- When: a finished fast reply only, once, just before its `run.completed`. A reply cut short after
+  sentences went out (a 4 s stall, a model error, a fault) ends there and records what was said. A
+  handoff (also a failure before any sentence went out), an action claim, a Stop and every `shadow` turn
+  record nothing; an agent turn writes its own rows.
+- What: in the chat's state.db (the profile's Hermes home), the user row (his words) then the assistant
+  row (the reply he heard), in one transaction through Hermes's storage interface, never SQL. Both carry
+  `display_metadata` `{"voice_lane": "fast", "model": <lane model>}` and `message_uid`
+  `voice-lane-<submission_id>-user` and `-reply`. Nothing else: no tool rows, usage, cost, title, event
+  or gateway call.
+- Who sees it: Hermes reloads the transcript at the start of every agent turn, so the next turn's model
+  request holds the pair in order, also with a cached agent. The phone's and the desktop's pages show both
+  rows once on their next read; no live event announces them. Search finds them.
+- Busy chats: `can_record` (before the lean call) and `record` (again, before writing) say no when the
+  chat is missing, the bridge runs another turn in it (`bridge_turns.lane_chat_busy`), or Hermes has an
+  agent turn queued or running there (a pending admission or a live turn lease in state.db). `record`
+  writes only while it holds the chat's turn lease, the lock every agent turn holds from its transcript
+  load to its flush, so a turn that starts during the write waits a few milliseconds and then sees the
+  pair. When `can_record` says no, that turn runs as in `shadow`.
+- Retries: Hermes does not deduplicate on `message_uid`, so `record` first looks for the send's two uids
+  among the chat's newest 64 rows; a retry finds them and writes nothing.
+- Failure: `record` returns false and writes nothing; it never raises into the turn. The reply is still
+  spoken and stays in the lane's own history. The latency row says `lane_recorded: no`.
+- Off again: `HERMES_MOBILE_VOICE_LANE_RECORD= Bridge/install.sh`; `on` then behaves as `shadow`. Pairs
+  already recorded stay in their chats.
+
+Take a pair out by hand (Hermes's interpreter; `--home` is the profile's Hermes home, by default
+`HERMES_HOME`, else `~/.hermes`; another profile's is `~/.hermes/profiles/<name>`):
+
+    source Bridge/hermes-python.sh && hermes_python
+    "$PY" Bridge/bridge_lane_sink.py list <session_id>
+    "$PY" Bridge/bridge_lane_sink.py remove <session_id> <submission_id>
+
+`list` prints each recorded pair's submission id, words and reply. `remove` marks both rows rewound
+(Hermes's `messages.deactivate_message`; nothing is deleted) under the same turn lease, and exits 1 without
+a change while an agent turn is queued or running. After it, the next agent turn, the phone, the desktop
+and search no longer see the pair; the session's `message_count` still counts it. When the pair is the
+newest exchange, `/undo` in the chat does the same through Hermes. A pair already folded into a compaction
+summary cannot be taken out on its own.
+
 ### Row fields and the shadow file
 
 - `lane`: `fast`, `handoff` or `agent` (`on`); `shadow_fast` or `shadow_handoff` (`shadow`).
@@ -189,6 +238,8 @@ Four service settings. `Bridge/install.sh` carries them like every `HERMES_MOBIL
   `fault`, `busy`, `unavailable` (paused), `cold`, `unconfigured`, `pending` (no shadow decision yet
   when the row was written).
 - `ms.lane_first_text`: the lean model's first text, ms since `request_received`.
+- `lane_recorded`: `yes` or `no`, only on a fast reply's row (`lane: fast`): whether its exchange went into
+  the chat ("Recording a fast reply in the chat" above). With the default sink no row is `fast`.
 
 `<STATE_DIR>/voice-lane-shadow.jsonl` (`~/.hermes/mobile/` by default, 0600, newest 200 lines) is kept
 out of `diagnostics/` because it holds his words and the lean reply. One line per voice turn, written

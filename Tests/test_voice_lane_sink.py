@@ -317,6 +317,26 @@ class LaneOnRecording(LaneHarness):
         self.assertEqual((self.sink.records, self.submits()), ([], []))
         self.assertEqual(stored(self.home), self.before)
 
+    def test_a_stall_after_a_spoken_sentence_ends_there_and_records_what_was_said(self):
+        class Stalls(lane.FakeLaneModel):
+            def stream(self, system, messages, cancel):
+                self.started.set()
+                yield "Okay so first, rest a bit. "
+                yield "Then eat"
+                cancel.wait(5)  # no more text and no end: a stall
+
+        self.model = Stalls()
+        self.enterContext(patch.object(lane, "STALL_TIMEOUT", 0.3))
+        turn = self.lane_turn([])
+        events = self.finish(turn, "Okay so first, rest a bit.")
+        self.assertEqual(events[-1]["event"], "run.completed")
+        said = events[-1]["output"]
+        self.assertEqual(said.strip(), "Okay so first, rest a bit.")
+        self.assertEqual(self.sink.records, [("chat", turn.submission, WORDS, said)])
+        self.assertEqual([row[:2] for row in stored(self.home)][-2:], [("user", WORDS), ("assistant", said.strip())])
+        self.assertEqual({k: self.one_row().get(k) for k in ("lane", "lane_error", "lane_recorded")},
+                         {"lane": "fast", "lane_error": "timeout", "lane_recorded": "yes"})
+
     def test_with_the_setting_unset_the_bridge_kept_the_default_sink(self):
         if sinks.enabled():
             self.skipTest("HERMES_MOBILE_VOICE_LANE_RECORD=1 is set in this environment")
