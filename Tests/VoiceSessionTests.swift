@@ -22,6 +22,7 @@ struct VoiceSessionTests {
         await feedback()
         await endpointAndReconnect()
         await naturalPauseRestartsHold()
+        await continuationAfterAnEndHint()
         await endOfUtteranceAssist()
         await endOfUtteranceResumedIsCounted()
         await endOfUtteranceKeepsTheOtherPaths()
@@ -319,6 +320,43 @@ struct VoiceSessionTests {
         await rig.drain()
     }
 
+    /// An early hint on a complete-sounding prefix must not flush the recognizer before the next words.
+    /// A steer after a prefix send is not equivalent: resetting mid-phrase can lose the first word.
+    @MainActor static func continuationAfterAnEndHint() async {
+        let complete = "check the logs for today"
+        for (pace, prefix, pause, full) in [
+            (VoiceReplyPace.quick, "check the logs", 250, complete),
+            (.natural, "check the logs", 250, complete),
+            (.natural, "check the logs", 700, complete),
+            (.natural, "check the logs", 825, complete),  // observed gap between VAD frames for a 700 ms pause
+            (.natural, "check the logs and", 1_024, "check the logs and look for warnings"),
+            (.patient, "check the logs", 1_024, complete),
+        ] {
+            let rig = Rig(pace: pace)
+            await rig.start()
+            rig.speak(prefix)
+            rig.recognizer.emit(.endOfUtterance)
+            rig.quiet(pause)
+            await rig.drain()
+            precondition(rig.recognizer.finishes == 0 && rig.chat.sends.isEmpty && rig.chat.steers.isEmpty,
+                         "premature final during a \(pause) ms pause after \(prefix)")
+            rig.recognizer.emit(.speechStarted)
+            rig.recognizer.emit(.activity(voiced: true, durationMs: 256))
+            rig.recognizer.emit(.partial(full))
+            rig.recognizer.willHear(full)
+            rig.quiet(pace.holdMs(for: .complete) - 1)
+            precondition(rig.recognizer.finishes == 0, "the old hint cannot end the continuation")
+            rig.quiet(1)
+            await rig.drain()
+            let expected = full.prefix(1).uppercased() + full.dropFirst() + "."
+            precondition(rig.recognizer.finishes == 1 && rig.chat.sends.map(\.text) == [expected]
+                         && rig.chat.steers.isEmpty, "\(pause) ms: \(rig.chat.sends), \(rig.chat.steers)")
+            rig.session.end()
+            await rig.drain()
+            precondition(rig.report["eou_sends"] as? Int == 0 && rig.report["eou_resumed"] as? Int == 0)
+        }
+    }
+
     /// The recognizer's own end-of-utterance ends the turn sooner than the hold, but only with complete words and
     /// the pace's floor of silence. The words are as the recognizer gives them: lower case, no punctuation.
     @MainActor static func endOfUtteranceAssist() async {
@@ -328,16 +366,16 @@ struct VoiceSessionTests {
         rig.quiet(256)
         precondition(rig.session.silenceHold?.deadlineMs == rig.clock.nowMs + 844, "the hold alone: 1100 ms")
         rig.recognizer.emit(.endOfUtterance)
-        precondition(rig.session.silenceHold?.deadlineMs == rig.clock.nowMs + 94, "the bar now drains to the 350 ms floor")
-        rig.quiet(93)
-        precondition(rig.recognizer.finishes == 0, "349 ms of silence is under the Natural floor")
-        rig.quiet(51)
-        precondition(rig.recognizer.finishes == 1, "complete words, the signal and 400 ms of silence end the turn")
+        precondition(rig.session.silenceHold?.deadlineMs == rig.clock.nowMs + 694, "the bar now drains to the 950 ms floor")
+        rig.quiet(693)
+        precondition(rig.recognizer.finishes == 0, "949 ms of silence is under the Natural floor")
+        rig.quiet(1)
+        precondition(rig.recognizer.finishes == 1, "complete words, the signal and 950 ms of silence end the turn")
         precondition(rig.session.silenceHold == nil)
         await rig.drain()
         precondition(rig.chat.sends.count == 1 && rig.chat.sends[0].text.hasPrefix("What time is it in"), "\(rig.chat.sends)")
-        precondition(rig.chat.timings == [VoiceSendTiming(speechEndToSendMs: 400, holdMs: 1_100)],
-                     "the send says it went 400 ms after his last word, against a 1100 ms hold: \(rig.chat.timings)")
+        precondition(rig.chat.timings == [VoiceSendTiming(speechEndToSendMs: 950, holdMs: 1_100)],
+                     "the send says it went 950 ms after his last word, against a 1100 ms hold: \(rig.chat.timings)")
         rig.quiet(1_100)
         precondition(rig.recognizer.finishes == 1, "the old hold doesn't also send")
 
@@ -373,7 +411,7 @@ struct VoiceSessionTests {
         precondition(resumed.recognizer.finishes == 1 && resumed.chat.sends.map(\.text) == ["Check the logs for today."])
         precondition(resumed.chat.timings == [VoiceSendTiming(speechEndToSendMs: 1_100, holdMs: 1_100)], "\(resumed.chat.timings)")
 
-        // Each pace has its floor: Quick 250 ms, Natural 350 ms, Patient 500 ms.
+        // Each pace ends exactly at its own floor, never a millisecond earlier.
         for pace in VoiceReplyPace.allCases {
             let paced = Rig(pace: pace)
             await paced.start()
@@ -396,7 +434,7 @@ struct VoiceSessionTests {
         atFloor.speak("check the logs and")
         atFloor.quiet(256)
         atFloor.recognizer.emit(.endOfUtterance)
-        atFloor.quiet(94)
+        atFloor.quiet(694)
         precondition(atFloor.session.tracker.endOfUtteranceMs != nil && atFloor.recognizer.finishes == 0)
         atFloor.recognizer.emit(.activity(voiced: true, durationMs: 256))
         precondition(atFloor.session.tracker.endOfUtteranceMs == nil)
@@ -419,7 +457,7 @@ struct VoiceSessionTests {
             await rig.start()
             rig.speak("check the logs")
             rig.recognizer.emit(.endOfUtterance)
-            rig.quiet(350)
+            rig.quiet(950)
             await rig.drain()
             precondition(rig.chat.sends.map(\.text) == ["Check the logs."] && rig.session.endedEarlyAtMs != nil)
             return rig
@@ -547,6 +585,7 @@ struct VoiceSessionTests {
         await rig.drain()
         precondition(rig.recognizer.finishes == 1 && rig.chat.sends.isEmpty, "no words means no send")
         rig.speak("check the logs and", frames: 1)
+        rig.recognizer.emit(.endOfUtterance)  // A pending hint must not interfere with Send now.
         rig.recognizer.willHear("")  // An empty final must not discard the visible partial on a manual send.
         rig.session.sendNow()
         rig.session.sendNow()

@@ -83,7 +83,7 @@ that utterance gets no second signal and ends on the hold.
 
 1. the silence hold for his pace and words, or the 30 s cap (both unchanged), and
 2. the model's end-of-utterance, which counts only while his words read complete (`VoiceEndpointing.shape`)
-   and never before a floor of silence since the last voiced frame: Quick 250 ms, Natural 350 ms, Patient 500 ms.
+   and never before a floor of silence since the last voiced frame: Quick 500 ms, Natural 950 ms, Patient 1200 ms.
 
 With a signal the deadline is `min(hold, max(signal, last voice + floor))`. Trailing words, a bare stop phrase
 and a fixed hold keep the full hold whatever the model says. A voiced frame takes the signal back, and the full
@@ -120,12 +120,23 @@ shorten a Natural turn. At 0 it came 170 to 535 ms after the speech. The model s
 before a pause he talks through, so it is not trusted alone: the words and the floor are the guard. It did not
 signal on silence or on noise. Synthetic speech on a Mac CPU is not his voice in a room.
 
-**The cost.** A pause longer than the floor and shorter than the hold, after words that read complete, now
-ends the turn when the model has signalled: "check the logs" (pause of 700 ms) "for today" was one message at
-Natural. Now "check the logs" goes out about 350 ms into the pause, and "for today" follows as a spoken steer on
-that running turn (`Tests/VoiceSessionTests.swift`, `endOfUtteranceResumedIsCounted`). `eou_resumed` counts the
-times he spoke again within 2 s of a turn the rule ended, with no reply playing. If it is high for his voice,
-raise the floors (`VoiceReplyPace.endOfUtteranceFloorMs`).
+**Why Natural waits 950 ms.** A command and the first half of a longer command can sound identical. The
+callback alone cannot tell them apart. We fed the same clips at wall-clock pace through FluidAudio, Silero VAD
+and `VoiceSession` on the Mac, with a fake chat and no microphone or network. We varied the initial silence
+(1000, 1080, 1160 ms) to move the words relative to the audio frames and kept feeding audio after a send.
+With the old 350 ms floor, "check the logs" (700 ms pause) "for today" split on all three runs. The steer
+lost "for" twice. The gap between voiced frames reached 825 ms, longer than the acoustic pause. At 950 ms
+the next voiced frame cancelled the hint in all three runs, giving one "check the logs for today", no steer.
+The 250 ms pause also stayed together. After a trailing word and a 1024 ms pause the recognizer still heard
+"and" as "in", but kept "look for warnings" in the same turn, just as with assist off.
+
+For completed speech, median last-voiced-frame to send start (assist off → on) was 1156 → 1015 ms for
+"check the logs" and 1162 → 1009 ms for "what time is it in Tokyo". These are three paired observations per
+clip, not iPhone or end-to-end times. A longer pause or late voice detection can still split a complete-sounding
+phrase. Quick intentionally gives less time (its ordinary hold is only 600 ms); Patient gives more than
+Natural's full hold. `eou_resumed` counts speech within 2 s of an early end without intervening playback.
+It flags possible cutoffs, not proof that any lost words were recovered. The deterministic session test is
+`Tests/VoiceSessionTests.swift`, `continuationAfterAnEndHint`.
 
 **Diagnostics.** The voice row counts `eou_signals` (heard in a hands-free turn), `eou_sends` (turns the rule
 ended before the hold), `eou_cancelled` (speech resumed before the floor after a signal) and `eou_resumed`. A voice
@@ -179,7 +190,7 @@ The UI tests add `-HMDemoVoiceSlow N` (play N times slower so a caption stays up
 line talks over the reply, paced to its slowdown) and `-HMDemoVoiceFirstRun 1` (models count as missing, so the download question
 shows). `-HMDemoVoiceScenario pause|send-now|eou|stop-speaking` runs the voice handoff fixtures. The scripted
 recognizer signals end-of-utterance after the first silent frame that follows speech, once per utterance, as
-FluidAudio does. `eou` pauses for 1024 ms after words that read complete ("Check the logs today"), under the
+FluidAudio does. `eou` pauses for 1280 ms after words that read complete ("Check the logs today"), under the
 Patient hold of 1800 ms: with the rule the first part goes out in the pause, and with `-HMVoiceEOU 0` the line is
 one message. `pause` trails off ("Check the logs and"), so its signal ends nothing. Selecting Hold to talk
 in Settings makes the demo say one line only while the control is pressed. These voice flags exist only in Debug
@@ -267,7 +278,7 @@ excluded from backup, free-space check). FluidAudio 0.17.7 is the version Zone p
 - End-of-speech accuracy: VAD threshold 0.5, 256 ms frames, all three reply paces in real rooms.
 - The recognizer's end-of-utterance on his voice: how soon after his last word it comes on the phone's CPU, how
   often it comes before a pause he talks through (`eou_resumed`, `eou_cancelled`), and whether the floors of
-  250, 350 and 500 ms cut him off. The Mac probe used synthetic speech; the simulator tests script the signal.
+  500, 950 and 1200 ms cut him off. The Mac probe used synthetic speech; the simulator tests script the signal.
 - Recognition accuracy (Parakeet EOU 120M), and the vocabulary pass with UITextChecker as the dictionary.
 - Model download size and time (500 MB assumed for the space check), resume, first compile and load time.
 - CPU-only inference speed, battery and heat.
@@ -311,8 +322,8 @@ excluded from backup, free-space check). FluidAudio 0.17.7 is the version Zone p
     a turn sooner, and the send's `voice` object carries two optional integers that the contract's wire section
     does not list (the bridge's latency rows already read them). Wording proposed, not edited in:
     - Phone behavior, Endpoint: after "30 seconds at most." add "The recognizer's own end-of-utterance may end
-      the turn sooner, only when the words read as complete and after a floor of silence: Quick 250 ms, Natural
-      350 ms, Patient 500 ms. Speaking again takes it back."
+      the turn sooner, only when the words read as complete and after a floor of silence: Quick 500 ms, Natural
+      950 ms, Patient 1200 ms. Speaking again before the deadline takes it back."
     - Wire, starting a voice turn: the optional field becomes
       `"voice": {"session": "vs_<hex>", "speech_end_to_send_ms"?: int, "hold_ms"?: int}`, followed by "The two
       integers are the phone's own timing, 0 to 59999 each. The bridge records them and ignores anything else."

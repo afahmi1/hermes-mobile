@@ -202,9 +202,9 @@ final class HMUIVoiceTests: XCTestCase {
         element(app, "voice-end").tap()
     }
 
-    /// The recognizer's end-of-utterance ends the turn before the hold. The scripted line pauses for 1024 ms after
+    /// The recognizer's end-of-utterance ends the turn before the hold. The scripted line pauses for 1280 ms after
     /// words that read complete, less than the Patient hold of 1800 ms, and the demo's model signals in that pause
-    /// as the real one does. A send inside the pause, with no tap, can only be the end-of-utterance rule (500 ms
+    /// as the real one does. A send inside the pause, with no tap, can only be the end-of-utterance rule (1200 ms
     /// floor): the hold would still be running when the words go on. The second launch is the control,
     /// `-HMVoiceEOU 0`: the same line is then one message, as it was before.
     func testEndOfUtteranceSendsBeforeTheHold() {

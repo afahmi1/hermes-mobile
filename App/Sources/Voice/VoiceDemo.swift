@@ -134,11 +134,11 @@ final class VoiceDemoScript {
     nonisolated static let sendNow = [
         Line(text: "Check the logs and look for warnings.", afterMs: 1_000, pauseAfterFrame: 2, pauseFrames: 11),
     ]
-    /// A pause after words that read complete ("Check the logs today"), 1024 ms: shorter than the Patient hold of
-    /// 1800 ms the tests run it at, longer than the 500 ms floor. Only the recognizer's end-of-utterance can end
+    /// A pause after words that read complete ("Check the logs today"), 1280 ms: shorter than the Patient hold of
+    /// 1800 ms the tests run it at, longer than the 1200 ms floor. Only the recognizer's end-of-utterance can end
     /// the turn inside it; without it the hold restarts when the words go on and the whole line is one message.
     nonisolated static let endOfUtterance = [
-        Line(text: "Check the logs today and look for warnings.", afterMs: 1_000, pauseAfterFrame: 2, pauseFrames: 4),
+        Line(text: "Check the logs today and look for warnings.", afterMs: 1_000, pauseAfterFrame: 2, pauseFrames: 5),
     ]
     nonisolated static let holdToTalk = [Line(text: "Check the microphone.", afterMs: 256)]
     nonisolated static let frameMs = 256

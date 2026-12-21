@@ -47,7 +47,7 @@ struct VoiceDemoTests {
     }
 
     /// What `-HMDemoVoiceScenario eou` gives the UI test, at the Patient pace: complete words, then a pause of
-    /// 1024 ms, shorter than the 1800 ms hold. The demo's model signals end-of-utterance in the pause. With the
+    /// 1280 ms, shorter than the 1800 ms hold. The demo's model signals end-of-utterance in the pause. With the
     /// assist the first part goes out there and the rest is never said; with `-HMVoiceEOU 0` the hold restarts when
     /// the words go on, and the line is one message.
     @MainActor static func endOfUtteranceInThePause() async throws {
@@ -79,7 +79,7 @@ struct VoiceDemoTests {
                   let voice = body["voice"] as? [String: Any], let waited = voice["speech_end_to_send_ms"] as? Int
             else { preconditionFailure("assist \(assist): the voice turn carries its timing") }
             precondition(voice["hold_ms"] as? Int == 1_800, "the Patient hold for complete words: \(voice)")
-            precondition(assist ? (500..<1_800).contains(waited) : (1_800..<60_000).contains(waited),
+            precondition(assist ? (1_200..<1_800).contains(waited) : (1_800..<60_000).contains(waited),
                          "assist \(assist): sent \(waited) ms after the last word")
         }
     }

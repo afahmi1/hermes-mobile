@@ -27,12 +27,13 @@ enum VoiceReplyPace: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Silence since the last voiced frame before the recognizer's own end-of-utterance may end a turn whose
-    /// words read complete. Shorter than any hold, never zero: the model's signal alone is not trusted.
+    /// words read complete. A 700 ms pause produced up to 825 ms between voiced frames in the Mac probe.
+    /// Leave room for the next frame at Natural; keep Quick short and Patient above Natural's full hold.
     var endOfUtteranceFloorMs: Int {
         switch self {
-        case .quick: 250
-        case .natural: 350
-        case .patient: 500
+        case .quick: 500
+        case .natural: 950
+        case .patient: 1_200
         }
     }
 }

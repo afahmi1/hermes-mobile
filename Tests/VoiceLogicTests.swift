@@ -21,15 +21,15 @@ struct VoiceLogicTests {
     static func endOfUtteranceRule() {
         // What the recognizer really gives: lower case, no punctuation.
         let question = "what time is it in tokyo", trailing = "what time is it in tokyo and"
-        precondition(VoiceReplyPace.allCases.map(\.endOfUtteranceFloorMs) == [250, 350, 500], "Quick, Natural, Patient")
+        precondition(VoiceReplyPace.allCases.map(\.endOfUtteranceFloorMs) == [500, 950, 1_200], "Quick, Natural, Patient")
 
         var tracker = VoiceEndpointTracker()
         tracker.voice(at: 1_000)
         tracker.endOfUtterance(at: 1_200)
-        precondition(!tracker.hasEnded(at: 1_349, transcript: question), "the signal before the 350 ms floor ends nothing")
-        precondition(tracker.hasEnded(at: 1_350, transcript: question) && tracker.endedEarly(at: 1_350, transcript: question))
-        precondition(tracker.hasEnded(at: 1_400, transcript: question), "complete words and 400 ms of silence end a Natural turn")
-        precondition(tracker.silenceHold(transcript: question) == VoiceSilenceHold(startMs: 1_000, deadlineMs: 1_350),
+        precondition(!tracker.hasEnded(at: 1_949, transcript: question), "the signal before the 950 ms floor ends nothing")
+        precondition(tracker.hasEnded(at: 1_950, transcript: question) && tracker.endedEarly(at: 1_950, transcript: question))
+        precondition(!tracker.hasEnded(at: 1_700, transcript: question), "a Natural turn survives a 700 ms pause")
+        precondition(tracker.silenceHold(transcript: question) == VoiceSilenceHold(startMs: 1_000, deadlineMs: 1_950),
                      "the bar drains to the earlier end")
         precondition(!tracker.hasEnded(at: 3_199, transcript: trailing) && tracker.hasEnded(at: 3_200, transcript: trailing),
                      "trailing words keep their 2200 ms hold whatever the model says")
@@ -43,7 +43,7 @@ struct VoiceLogicTests {
             precondition(tracker.silenceHold(transcript: heard) == VoiceSilenceHold(startMs: 1_000, deadlineMs: 3_200), heard)
         }
         for heard in ["check the logs", "what time is it in toti"] {
-            precondition(tracker.silenceHold(transcript: heard) == VoiceSilenceHold(startMs: 1_000, deadlineMs: 1_350), heard)
+            precondition(tracker.silenceHold(transcript: heard) == VoiceSilenceHold(startMs: 1_000, deadlineMs: 1_950), heard)
         }
 
         // Speech resuming takes the signal back: the full hold runs from the new voiced frame.
@@ -58,9 +58,9 @@ struct VoiceLogicTests {
         // A signal that comes after the floor ends the turn when it comes.
         var late = VoiceEndpointTracker()
         late.voice(at: 0)
-        precondition(!late.hasEnded(at: 700, transcript: question))
-        late.endOfUtterance(at: 700)
-        precondition(late.hasEnded(at: 700, transcript: question) && late.silenceHold(transcript: question)?.deadlineMs == 700)
+        precondition(!late.hasEnded(at: 1_000, transcript: question))
+        late.endOfUtterance(at: 1_000)
+        precondition(late.hasEnded(at: 1_000, transcript: question) && late.silenceHold(transcript: question)?.deadlineMs == 1_000)
 
         // No signal is today's hold exactly; with one, only complete words move, to the pace's floor.
         for pace in VoiceReplyPace.allCases {
