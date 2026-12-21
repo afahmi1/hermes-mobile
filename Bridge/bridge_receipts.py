@@ -54,6 +54,10 @@ class Journal:
             if "runtime" not in {row[1] for row in db.execute("PRAGMA table_info(receipts)")}:
                 # The admission's model_override as first submitted: a recovered send repeats it exactly.
                 db.execute("ALTER TABLE receipts ADD COLUMN runtime TEXT")
+            if "lane" not in {row[1] for row in db.execute("PRAGMA table_info(receipts)")}:
+                # The fast voice lane (bridge_lane): "fast" while a lean reply owns the send, "handoff" once the agent
+                # does. A restart never re-drives a "fast" send as an agent turn.
+                db.execute("ALTER TABLE receipts ADD COLUMN lane TEXT")
             db.execute("CREATE TABLE IF NOT EXISTS mobile_origins(profile TEXT, sid TEXT, PRIMARY KEY(profile, sid)) WITHOUT ROWID")
             db.execute("CREATE INDEX IF NOT EXISTS pending_sends ON receipts(started) WHERE terminal IS NULL")
 
@@ -106,6 +110,10 @@ class Journal:
     def suppress_capture(self, turn):
         with closing(self.open()) as db, db:
             db.execute("UPDATE receipts SET steered=1 WHERE id=?", (turn.id,))
+
+    def lane(self, turn, lane):
+        with closing(self.open()) as db, db:
+            db.execute("UPDATE receipts SET lane=? WHERE id=?", (lane, turn.id))
 
     def terminal(self, turn, event):
         # Completed text and usage remain in the canonical Hermes transcript.

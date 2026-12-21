@@ -148,6 +148,72 @@ expected frames. Both halves test against it.
 - Feedback: a control on a spoken reply for "sounded wrong" sends `misheard`; "say that again"
   sends `repeat` and re-speaks through `say`.
 
+## v1.4: fast lane and drafts (2026-12-20)
+
+His words: "I want it to feel like if I were to turn on voice mode in the Claude app. Basically
+instantaneous recognition of speech responses no processing time no lag no delay. I want it to feel
+seamless." And earlier: "if it's just a chat it's a lot quicker but if I'm needing you to actually do
+a task then there's some thinking." No spoken filler (v1.3 stands).
+
+Measured before this change (his turn on build 99): 2.3 s from end of speech to send, 3.3 s from the
+bridge request to first reply text on the full agent turn, first audio at 4.0 s. About 6.3 s in all.
+Target: about 1 s for a conversational turn.
+
+Two parts. Either can ship without the other, and everything here is inert for a phone or a bridge
+that does not have it.
+
+### Fast lane (bridge only)
+- Bridge setting `HERMES_MOBILE_VOICE_LANE` = `off` (default) | `shadow` | `on`, with
+  `HERMES_MOBILE_VOICE_LANE_PROVIDER` and `HERMES_MOBILE_VOICE_LANE_MODEL`. The bridge never reads or
+  changes the chat's own model, effort or pick for the lane. `auxiliary.voice_chat` is not used.
+- `off`: behaviour is exactly v1.3.
+- `shadow`: every voice turn runs as v1.3. Beside it the bridge makes one lean call (small spoken-style
+  prompt, recent turns of the chat, no tools, streaming) that is never pushed to the turn, never
+  spoken and never written to the chat. Only its lane decision and timings are recorded.
+- `on`: a conversational voice turn is answered by the lean call. Its text goes through the same turn
+  events and the same speech path as an agent reply. When the request needs real work the lean model
+  answers with the sentinel `<<AGENT>>` and nothing else; the bridge holds the first 16 characters of
+  every lean reply so the sentinel is never pushed or spoken, then runs the normal agent turn with the
+  original words in the same turn object. The turn id the phone holds does not change. He hears no
+  filler; the 4 s tool progress line stands.
+- Deterministic agent cases, no lean call: attachments, a turn already running in the chat (steer path
+  unchanged), an approval or a clarify open, a send without `voice`.
+- A lean reply that claims a finished action is a lane error: stop it before the first speech flush
+  when possible and hand off.
+- `on` is allowed only when the bridge can record the exchange (the user words and the lean reply) in
+  the chat so the next agent turn and every client see it. Without that the bridge behaves as `shadow`.
+- `run.started` gains optional `lane`: `"fast"` or `"agent"`. A handoff emits no new event. The phone
+  must ignore unknown fields and unknown event names.
+- Latency row (numbers and fixed labels only): `lane` (`fast` | `agent` | `handoff` | `shadow_fast` |
+  `shadow_handoff`), stage `lane_first_text`, `lane_error` (fixed labels), `draft` (`used` |
+  `mismatch` | `none`).
+
+### Drafts: start answering before the turn is confirmed (phone and bridge)
+- Capability `voice_draft_v1` in `/m/capabilities`, advertised only while the lane is `on`. A phone
+  that does not see it sends no drafts.
+- `POST /m/voice/sessions/<vs>/draft` body `{"draft_id": "vd_<16 hex>", "profile", "session", "text"}`
+  returns 202 `{"draft_id"}`; 409 `{"error"}` when the chat has a turn running; 404 for an unknown voice
+  session. `DELETE /m/voice/sessions/<vs>/draft/<draft_id>` returns `{"ok": true}` whether or not the
+  draft still exists.
+- The send's `voice` object gains optional `"draft": "vd_<16 hex>"`. Absent means v1.3 behaviour.
+- Phone: in hands-free mode only, when silence since the last voiced frame reaches 350 ms, the words
+  so far read complete, no turn is running in the chat and no draft is open for these words, send one
+  draft. Cancel it (DELETE, fire and forget) the moment he speaks again, mutes, ends voice mode, or the
+  final words classify as anything but a new turn. The send itself is unchanged: the same holds, the
+  same durable outbox, plus `draft` when one is open. One draft per voice session at a time. Hold to
+  talk and Send now send no drafts.
+- Bridge: a draft runs the lean lane in memory only. A draft is used by a send only if all hold: same
+  voice session and chat, the final words equal the draft words after folding case, punctuation and
+  whitespace, the draft is under 10 s old, and the chat is idle. Used means the turn adopts what the
+  draft already produced. Anything else discards the draft and the send runs as if it never existed. A
+  new draft replaces the old one. A draft whose lane decision was a handoff makes the confirmed send
+  skip the lean call.
+- Must never happen: a cancelled or unused draft leaving a chat row, a gateway submission, a tool call,
+  a journal row, a turn event, or a PCM frame on the phone's audio stream; draft audio played for words
+  he then changed; two replies to one send.
+- Not in v1.4: synthesizing draft audio before the confirm, a shorter confirm when a draft is ready, a
+  Hermes gateway method for appending an exchange.
+
 ## Out of scope for v1
 Live Activity, CarPlay, Watch, on-device speech output when the Mac is unreachable, speaker
 labels, languages other than English.
