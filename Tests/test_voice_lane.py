@@ -1,9 +1,15 @@
 """Fast voice lane (contract v1.4) on the real bridge handler, with the fake gateway, fake speech and a fake model."""
 import _isolation  # noqa: F401
+import asyncio
 import json
 import os
+import re
+import stat
+import tempfile
+import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -42,7 +48,12 @@ class LaneHarness(VoiceHTTPHarness):
 
         self.enterContext(patch.object(lane, "MODEL_FACTORY", factory))
         self.enterContext(patch.object(lane, "_MODELS", {}))
-        self.enterContext(patch.object(lane, "BACKOFF", lane.Backoff()))
+        self.enterContext(patch.object(lane, "BACKOFF", lane.Backoff(self.clock)))
+        self.enterContext(patch.object(lane, "SLOTS", lane.Slots()))
+        self.enterContext(patch.object(lane, "WATCH_POLL", 0.01))
+        self.transcript = []
+        self.history = ctx.History(lambda *_: list(self.transcript))
+        self.enterContext(patch.object(ctx, "HISTORY", self.history))
         env = {key: "" for key in LANE_ENV}
         env.update({lane.MODE_ENV: self.mode, lane.PROVIDER_ENV: "fake", lane.MODEL_ENV: "fake-lane"})
         self.enterContext(patch.dict(os.environ, env))
@@ -325,3 +336,185 @@ class LaneDecision(unittest.TestCase):
                          "attachments")
         self.assertEqual(lane.skip_reason(NS(voice_params=spoken, media=[], workspace={"project": "p"})), "project")
         self.assertIsNone(lane.skip_reason(NS(voice_params=spoken, media=[], workspace=None)))
+
+
+class HeldGateway(Gateway):
+    """The fake gateway, but the turn's final event waits for `release`: the test decides when the turn ends."""
+
+    def __init__(self):
+        super().__init__()
+        self.release = threading.Event()
+
+    async def rpc(self, client, method, **params):
+        if method != "prompt.submit":
+            return await super().rpc(client, method, **params)
+        self.calls.append((method, params))
+        *first, last = self.events
+        for item in first:
+            client.events.put_nowait({"method": "event", "params": item})
+
+        async def later():
+            await asyncio.to_thread(self.release.wait, 5)
+            client.events.put_nowait({"method": "event", "params": last})
+
+        asyncio.get_running_loop().create_task(later())
+        return {"admission_id": "a", "status": "started", "execution_generation": 7}
+
+
+def normalized_events(events):
+    drop = ("seq", "timestamp", "turn_id", "session_id")
+    return [{k: v for k, v in e.items() if k not in drop} for e in events]
+
+
+class LaneShadow(LaneHarness):
+    mode = "shadow"
+
+    def setUp(self):
+        super().setUp()
+        self.shadow_path = self.bridge.STATE_DIR / lane.SHADOW_NAME
+
+    def shadow_lines(self):
+        try:
+            return [json.loads(line) for line in self.shadow_path.read_text().splitlines()]
+        except OSError:
+            return []
+
+    def spoken_turn(self, audio, session, *, sid="chat", text="Reply."):
+        turn = self.send_turn({"voice": {"session": session.id}}, sid=sid)
+        self.read_spoken(audio, turn, "reply", text)
+        self.assertEqual(self.next_live(audio), (1, {"type": "turn_end", "turn_id": turn.id}))
+        self.wait_for(lambda: turn.done)
+        return turn
+
+    def test_shadow_leaves_events_speech_and_gateway_params_identical(self):
+        path, session = self.create()
+        audio = self.audio(path)
+        runs = {}
+        for mode in ("off", "shadow"):
+            with patch.dict(os.environ, {lane.MODE_ENV: mode}):
+                before = len(self.fake.calls)
+                turn = self.spoken_turn(audio, session, sid="chat-" + mode)
+                self.wait_for(lambda: len(self.latency_rows()) == (1 if mode == "off" else 2))
+                speech = [(m, re.sub(r"[0-9a-f]{32}", "<id>", p), b) for m, p, b in self.fake.calls[before:]
+                          if "/warm" not in p]
+                submit = dict(self.submits()[-1])
+                for key in ("submission_id", "session_id"):
+                    submit.pop(key)
+                runs[mode] = (normalized_events(self.events(turn)), speech, submit)
+        self.wait_for(lambda: len(self.shadow_lines()) == 1)
+        self.assertEqual(runs["off"], runs["shadow"])
+        self.assertEqual(len(self.model.calls), 1)  # the shadow turn's lean call, and only that one
+        self.assertEqual(self.model.calls[0][1][-1], {"role": "user", "content": "What should I have for dinner?"})
+        for text in ("Sure", "chicken"):
+            self.assertNotIn(text, json.dumps(runs["shadow"]))
+
+    def test_a_hanging_lean_call_never_delays_the_send(self):
+        self.model.hang = True
+        self.enterContext(patch.object(lane, "LEAN_TIMEOUT", 0.4))
+        path, session = self.create()
+        audio = self.audio(path)
+        start = time.monotonic()
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.assertLess(time.monotonic() - start, 0.5)
+        self.read_spoken(audio, turn, "reply", "Reply.")
+        self.wait_for(lambda: turn.done)
+        self.assertTrue(self.model.started.wait(2))
+        self.wait_for(lambda: len(self.shadow_lines()) == 1)
+        line = self.shadow_lines()[0]
+        self.assertEqual((line["decision"], line["lane_error"], line["reply"]), ("handoff", "timeout", ""))
+        self.assertTrue(self.model.cancelled.wait(2))  # the stream was closed, not left running
+        self.assertFalse(lane.BACKOFF.open())
+        self.assertEqual(len(self.submits()), 1)
+
+    def test_the_row_and_the_shadow_file_carry_the_lane_fields(self):
+        self.gateway = HeldGateway()
+        self.enterContext(patch.object(self.turns, "_rpc", self.gateway.rpc))
+        self.gateway.events = [gateway_event("tool.started", name="web_search"),
+                               gateway_event("message.delta", text="Reply. "), complete()]  # spoken before the end
+        path, session = self.create()
+        audio = self.audio(path)
+        turn = self.send_turn({"voice": {"session": session.id}})
+        self.read_spoken(audio, turn, "reply", "Reply.")
+        self.wait_for(lambda: turn.latency.lane_fields == ("shadow_fast", None))
+        self.gateway.release.set()
+        self.wait_for(lambda: turn.done)
+        row = self.one_row()
+        self.assertEqual(row["lane"], "shadow_fast")
+        self.assertNotIn("lane_error", row)
+        self.assertIsInstance(row["ms"]["lane_first_text"], int)
+        self.wait_for(lambda: len(self.shadow_lines()) == 1)
+        line = self.shadow_lines()[0]
+        self.assertEqual({k: line[k] for k in ("words", "decision", "lane_error", "reply", "agent_tools", "agent_end",
+                                                 "provider", "model")},
+                         {"words": "What should I have for dinner?", "decision": "fast", "lane_error": None,
+                          "reply": "Sure, chicken and rice sounds great tonight.", "agent_tools": 1,
+                          "agent_end": "run.completed", "provider": "fake", "model": "fake-lane"})
+        self.assertEqual(line["lean_first_text_ms"], row["ms"]["lane_first_text"])
+        self.assertIsInstance(line["agent_first_text_ms"], int)
+        self.assertRegex(line["t"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+        self.assertEqual(stat.S_IMODE(self.shadow_path.stat().st_mode), 0o600)
+        raw = (self.bridge.STATE_DIR / "diagnostics" / "voice-latency.jsonl").read_text()
+        self.assertNotIn("dinner", raw)  # the latency row stays content-free
+
+    def test_sentinel_and_action_claims_are_shadow_handoffs(self):
+        for n, (deltas, error) in enumerate(((["<<AG", "ENT>>"], None), (["Done, I've added it."], "action_claim"))):
+            self.model.deltas = deltas
+            self.gateway.events = [gateway_event("message.delta", text="Reply."), complete()]
+            path, session = self.create()
+            audio = self.audio(path)
+            self.spoken_turn(audio, session, sid="c%d" % n)
+            self.wait_for(lambda: len(self.shadow_lines()) == n + 1)
+            line = self.shadow_lines()[-1]
+            self.assertEqual((line["decision"], line["lane_error"]), ("handoff", error))
+        self.assertEqual(self.shadow_lines()[0]["reply"], "<<AGENT>>")
+
+    def test_one_lean_call_per_chat_and_a_failure_pauses_the_lane(self):
+        path, session = self.create()
+        audio = self.audio(path)
+        self.assertTrue(lane.SLOTS.take(("default", "busy")))
+        self.spoken_turn(audio, session, sid="busy")
+        self.wait_for(lambda: len(self.shadow_lines()) == 1)
+        self.assertEqual(self.shadow_lines()[0]["lane_error"], "busy")
+        self.assertEqual(self.model.calls, [])
+        self.model.error = RuntimeError("401 from the provider")
+        self.spoken_turn(audio, session, sid="fails")
+        self.wait_for(lambda: len(self.shadow_lines()) == 2)
+        self.assertEqual(self.shadow_lines()[1]["lane_error"], "model_error")
+        self.spoken_turn(audio, session, sid="paused")
+        self.wait_for(lambda: len(self.shadow_lines()) == 3)
+        self.assertEqual(self.shadow_lines()[2]["lane_error"], "unavailable")
+        self.assertEqual(len(self.model.calls), 1)
+        self.clock.now += lane.FAIL_BACKOFF + 1
+        self.model.error = None
+        self.spoken_turn(audio, session, sid="back")
+        self.wait_for(lambda: len(self.shadow_lines()) == 4)
+        self.assertEqual(self.shadow_lines()[3]["decision"], "fast")
+        self.assertEqual(len(self.model.calls), 2)
+
+    def test_history_learns_the_agent_exchange_never_the_shadow_reply(self):
+        self.transcript = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Hey."}]
+        path, session = self.create()
+        audio = self.audio(path)
+        self.spoken_turn(audio, session)
+        self.wait_for(lambda: len(self.shadow_lines()) == 1)
+        self.wait_for(lambda: len(self.history.chats[("default", "chat")][0]) == 2)
+        self.assertEqual(self.history.chats[("default", "chat")][0][-1],
+                         ctx.Exchange("What should I have for dinner?", "Terminal copy, not a delta.", ()))
+        self.spoken_turn(audio, session)
+        self.wait_for(lambda: len(self.model.calls) == 2)
+        messages = self.model.calls[1][1]
+        self.assertEqual(messages[-2:], [{"role": "assistant", "content": "Terminal copy, not a delta."},
+                                         {"role": "user", "content": "What should I have for dinner?"}])
+        self.assertNotIn("chicken", json.dumps(messages))
+
+
+class ShadowFile(unittest.TestCase):
+    def test_the_shadow_file_keeps_its_newest_200_lines_and_mode_600(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / lane.SHADOW_NAME
+            for n in range(205):
+                lane.append_shadow(path, {"n": n, "words": "café"})
+            lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual((len(lines), lines[0]["n"], lines[-1]["n"], lines[0]["words"]), (200, 5, 204, "café"))
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), [lane.SHADOW_NAME])

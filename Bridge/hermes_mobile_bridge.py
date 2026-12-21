@@ -565,6 +565,8 @@ if turns:
     turns.VOICE_HOOK = bridge_voice.tap
     # The fast voice lane seeds a chat's recent turns read-only, the way the phone's transcript pages are read.
     bridge_lane_context.HISTORY.reader = lambda pid, home, sid: lane_history_rows(pid, home, sid)
+    # `shadow` keeps its decisions beside the bridge's other state (user words: never in diagnostics/).
+    turns.bridge_lane.SHADOW_PATH = lambda: STATE_DIR / turns.bridge_lane.SHADOW_NAME
     # The phone-turn marker names the phone that sent the turn (bridge_phone_context).
     turns.phone_context.DEVICE_NAME = lambda did: next((d["name"] for d in devices().active() if d["id"] == did), None)
 

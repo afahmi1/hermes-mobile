@@ -11,12 +11,16 @@
 `HERMES_MOBILE_VOICE_LANE_PROVIDER` and `HERMES_MOBILE_VOICE_LANE_MODEL` name the lean route. Both are required: the
 lane never reads or changes the chat's own model, effort or pick.
 """
+import json
 import os
 import queue
 import re
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+
+import bridge_lane_context as ctx
 
 MODE_ENV = "HERMES_MOBILE_VOICE_LANE"
 PROVIDER_ENV = "HERMES_MOBILE_VOICE_LANE_PROVIDER"
@@ -391,5 +395,185 @@ def skip_reason(turn, media=False):
 
 def begin(turn, *, media=False, drive):
     """start_primary calls this instead of scheduling the agent drive itself. The turn is always driven exactly once:
-    by `drive()` here, or by the lane when it answers (`on`). A lane fault never reaches the turn."""
+    by `drive()` here, or by the lane when it answers (`on`). A lane fault never reaches the turn: the agent drive
+    comes first, and the shadow call starts after it on its own thread."""
+    cfg = reason = None
+    try:
+        cfg = settings()
+        if cfg.mode != "off":
+            reason = skip_reason(turn, media)
+    except Exception:
+        cfg = None
     drive()
+    if cfg is not None and cfg.mode != "off" and reason is None:
+        _start_shadow(turn, cfg)
+
+
+# ---- shadow ----
+SHADOW_NAME = "voice-lane-shadow.jsonl"
+SHADOW_KEEP = 200
+SHADOW_PATH = None        # set by the bridge: () -> the shadow file's path in its state directory
+WATCH_SECONDS = 3 * 3600  # a turn's own deadline
+WATCH_POLL = 0.25         # the watcher polls `turn.done`; it never takes the turn's lock while the turn runs
+_SHADOW_LOCK = threading.Lock()
+
+
+class Slots:
+    """At most one lean call in flight per chat."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.busy = set()
+
+    def take(self, key):
+        with self.lock:
+            if key in self.busy:
+                return False
+            self.busy.add(key)
+            return True
+
+    def give(self, key):
+        with self.lock:
+            self.busy.discard(key)
+
+
+SLOTS = Slots()
+
+
+def _chat(turn):
+    return ctx.Chat(turn.profile, turn.home, turn.sid)
+
+
+def _ms(lat, at, base=None):
+    origin = lat.t0 if lat is not None else base
+    return None if origin is None or at is None else max(0, round((at - origin) * 1000))
+
+
+def _result(lat, lane=None, error=None):
+    if lat is not None:
+        lat.lane_result(lane, error)
+
+
+def append_shadow(path, record, keep=SHADOW_KEEP):
+    """One JSON line. The file keeps its newest `keep` lines and is readable by this user only (0600)."""
+    line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+    with _SHADOW_LOCK:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            lines = []
+        lines = (lines + [line])[-keep:]
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+
+
+def _start_shadow(turn, cfg):
+    try:
+        if not cfg.ready:
+            _result(getattr(turn, "latency", None), None, "unconfigured")
+            return
+        threading.Thread(target=_shadow, args=(turn, cfg, _chat(turn)), daemon=True, name="voice-lane-shadow").start()
+    except Exception:
+        pass
+
+
+def _shadow(turn, cfg, chat):
+    """The lean call beside the real turn, with the same words. It pushes nothing and speaks nothing; it records
+    its decision in the latency row and, once the turn ends, one line in the shadow file."""
+    lat = getattr(turn, "latency", None)
+    words, started = turn.text, time.monotonic()
+    out = {"decision": None, "error": None, "raw": "", "first": None, "total": None}
+    try:
+        _result(lat, None, "pending")
+        key = (chat.profile, chat.sid)
+        if not BACKOFF.open():
+            out["error"] = "unavailable"
+        elif not SLOTS.take(key):
+            out["error"] = "busy"
+        else:
+            try:
+                _shadow_call(cfg, chat, words, lat, out)
+            finally:
+                SLOTS.give(key)
+        _result(lat, {"fast": "shadow_fast", "handoff": "shadow_handoff"}.get(out["decision"]), out["error"])
+    except Exception:
+        _result(lat, None, "fault")
+    try:
+        _watch(turn, chat, lambda agent: _shadow_line(cfg, words, lat, started, out, agent))
+    except Exception:
+        pass
+
+
+def _shadow_call(cfg, chat, words, lat, out):
+    model = lane_model(cfg)
+    stream = None
+    try:
+        stream = LaneStream(model, ctx.system_prompt(SENTINEL), ctx.HISTORY.messages(chat, words))
+        decider, deadline = Decider(), time.monotonic() + LEAN_TIMEOUT
+        while not decider.over:
+            delta = stream.get(deadline)
+            if delta:
+                if out["first"] is None and delta.strip():
+                    out["first"] = time.monotonic()
+                    if lat is not None:
+                        lat.mark("lane_first_text", out["first"])
+                out["raw"] += delta
+            for step, value in decider.feed(delta or "", delta is None):
+                if step == "handoff":
+                    out["decision"], out["error"] = "handoff", value
+                elif step == "end":
+                    out["decision"] = "fast"
+    except (LaneTimeout, LaneFailure) as exc:
+        out["decision"], out["error"] = "handoff", "timeout" if isinstance(exc, LaneTimeout) else "model_error"
+        model_failed(model)
+    finally:
+        if stream is not None:
+            stream.close()
+        out["total"] = time.monotonic()
+
+
+def _agent_outcome(turn):
+    events = turn.events
+    lat = getattr(turn, "latency", None)
+    names = [str(e.get("tool_name") or "tool") for e in events if e.get("event") == "tool.started"]
+    end = next((e for e in reversed(events) if e.get("event") in ("run.completed", "run.failed", "run.cancelled")), None)
+    reply = ""
+    if end is not None and end["event"] == "run.completed":
+        reply = end.get("output") or "".join(e.get("delta") or "" for e in events if e.get("event") == "message.delta")
+    first = _ms(lat, lat.marks.get("first_text_delta")) if lat is not None else None
+    return {"first": first, "tools": len(names), "names": names, "reply": reply, "end": end and end["event"]}
+
+
+def _watch(turn, chat, then=None):
+    """Off the turn's path: wait for the turn to end, hand its outcome to `then`, and keep the chat's lean history
+    current with the exchange the turn really had."""
+    deadline = time.monotonic() + WATCH_SECONDS
+    while not turn.done and time.monotonic() < deadline:
+        time.sleep(WATCH_POLL)
+    if not turn.done:
+        return
+    agent = _agent_outcome(turn)
+    if then is not None:
+        try:
+            then(agent)
+        except Exception:
+            pass
+    if agent["end"] == "run.completed":
+        ctx.HISTORY.record(chat, turn.text, agent["reply"], agent["names"])
+
+
+def _shadow_line(cfg, words, lat, started, out, agent):
+    path = SHADOW_PATH() if SHADOW_PATH is not None else None
+    if path is None:
+        return
+    at = lat.started_at if lat is not None else datetime.now(timezone.utc)
+    append_shadow(path, {
+        "t": at.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (at.microsecond // 1000),
+        "words": words, "decision": out["decision"], "lane_error": out["error"], "reply": out["raw"][:200],
+        "lean_first_text_ms": _ms(lat, out["first"], started), "lean_total_ms": _ms(lat, out["total"], started),
+        "agent_first_text_ms": agent["first"], "agent_tools": agent["tools"], "agent_end": agent["end"],
+        "provider": cfg.provider, "model": cfg.model})
