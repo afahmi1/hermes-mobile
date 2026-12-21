@@ -118,6 +118,8 @@ final class DemoURLProtocol: URLProtocol {
     nonisolated(unsafe) static var sentRows: [String: [[String: Any]]] = [:]
     /// Sample turns waiting for their event stream: turn id -> (chat, reply).
     nonisolated(unsafe) private static var sampleTurns: [String: (session: String, reply: String)] = [:]
+    /// The lane a v1.4 bridge reports for each voice turn: "fast" when the send used its draft, else "agent".
+    nonisolated(unsafe) private static var voiceLanes: [String: String] = [:]
     private var sampleTimers: [Timer] = []
     #if DEBUG
     nonisolated(unsafe) private static var switchFixturePhase = UserDefaults.standard.bool(forKey: "HMDemoSwitchAsk") ? "ask" : "pending"
@@ -313,6 +315,7 @@ final class DemoURLProtocol: URLProtocol {
                 rows.append(["id": 9000 + rows.count, "role": "user", "content": text, "timestamp": now])
                 Self.sentRows[p[2]] = rows
                 Self.sampleTurns[id] = (p[2], reply)
+                if let voiceTurn { Self.voiceLanes[id] = voiceTurn.usedDraft ? "fast" : "agent" }
             }
             return respond(202, ["turn_id": id, "status": "started"])
         case ("POST", let p) where p.count == 3 && p[0] == "chat" && p[2] == "new":
@@ -648,15 +651,30 @@ final class DemoURLProtocol: URLProtocol {
         #endif
     }
 
-    private func finishSampleStream(_ id: String, _ turn: (session: String, reply: String)) {
-        let delayedVoice = Self.delaysVoiceText(id)
-        let textDelay = delayedVoice ? 4.0 : 0
-        var events: [[String: Any]] = [["event": "run.started", "turn_id": id]]
-        let words = turn.reply.split(separator: " ", omittingEmptySubsequences: false)
+    /// A sample turn's events before `run.completed`. A voice turn's (`lane` set) also carry what a v1.4 bridge may
+    /// add and the app must ignore (docs/voice/CONTRACT.md, v1.4): `lane` and a field it doesn't know on `run.started`,
+    /// and an event name it doesn't know. Tests/VoiceTurnEventsTests.swift reads such a turn through the real chat.
+    static func sampleEvents(id: String, reply: String, lane: String? = nil) -> [[String: Any]] {
+        var started: [String: Any] = ["event": "run.started", "turn_id": id]
+        if let lane {
+            started["lane"] = lane
+            started["future_field_clients_must_ignore"] = ["x": 1]
+        }
+        var events: [[String: Any]] = [started]
+        if lane != nil { events.append(["event": "future_event_clients_must_ignore", "turn_id": id, "x": 1]) }
+        let words = reply.split(separator: " ", omittingEmptySubsequences: false)
         stride(from: 0, to: words.count, by: 4).forEach { start in
             let piece = words[start..<min(start + 4, words.count)].joined(separator: " ")
             events.append(["event": "message.delta", "delta": (start == 0 ? "" : " ") + piece])
         }
+        return events
+    }
+
+    private func finishSampleStream(_ id: String, _ turn: (session: String, reply: String)) {
+        let delayedVoice = Self.delaysVoiceText(id)
+        let textDelay = delayedVoice ? 4.0 : 0
+        let lane = Self.stateLock.withLock { Self.voiceLanes.removeValue(forKey: id) }
+        let events = Self.sampleEvents(id: id, reply: turn.reply, lane: lane)
         for (n, event) in events.enumerated() {
             let e = event.merging(["seq": n]) { _, seq in seq }
             let timer = Timer(timeInterval: 0.6 + Double(n) * 0.08 + (n == 0 ? 0 : textDelay), repeats: false) { [weak self] _ in
