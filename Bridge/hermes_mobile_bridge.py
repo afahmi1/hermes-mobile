@@ -89,6 +89,7 @@ import bridge_battery
 import bridge_context  # what fills a chat's context window (reads run off request threads)
 import bridge_diagnostics  # scroll diagnostics from the phone, kept on this Mac (stdlib only)
 import bridge_voice
+import bridge_lane_context  # the fast voice lane's prompt and history (stdlib only)
 try:
     import bridge_turns as turns  # needs Hermes's venv (hermes_cli.gateway_client)
     TURNS_ERROR = None
@@ -562,6 +563,8 @@ if turns:
     turns.EVENT_HOOK = _turn_event
     turns.ACTIVITY_HOOK = lambda turn, name, fields: live_activities().on_event(turn, name, fields)
     turns.VOICE_HOOK = bridge_voice.tap
+    # The fast voice lane seeds a chat's recent turns read-only, the way the phone's transcript pages are read.
+    bridge_lane_context.HISTORY.reader = lambda pid, home, sid: lane_history_rows(pid, home, sid)
     # The phone-turn marker names the phone that sent the turn (bridge_phone_context).
     turns.phone_context.DEVICE_NAME = lambda did: next((d["name"] for d in devices().active() if d["id"] == did), None)
 
@@ -2380,6 +2383,22 @@ def native_timeline_page(pid, session_id, limit, offset, latest):
             page, has_more = rows, False
         return timeline_bytes([APIServerAdapter._message_response(row) for row in page],
                               has_more=has_more, next_offset=offset + (limit or 0), pid=pid)
+
+
+def lane_history_rows(pid, home, session_id):
+    """The fast voice lane's history seed (bridge_lane_context): the chat's newest raw rows, oldest first, read-only
+    and exactly the way native_timeline_page reads a chat for the phone."""
+    if not NATIVE_INBOX or not session_id or any(c in session_id for c in "/\\\x00") or len(session_id) > 200:
+        return []
+    path = Path(home) / "state.db"
+    if not path.is_file():
+        return []
+    with closing(open_session_db(path)) as db:
+        if not db.get_session(session_id):
+            return []
+        active = resume_target(db, session_id, path)
+        return db.get_messages(active, limit=bridge_lane_context.READ_ROWS, latest=True,
+                               include_compacted=True, include_ancestors=True)
 
 
 # ---------- HTTP ----------

@@ -3,13 +3,15 @@ import _isolation  # noqa: F401
 import json
 import os
 import time
+import unittest
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from test_voice_http import VoiceHTTPHarness, voice
+from test_voice_http import Clock, VoiceHTTPHarness, voice
 from test_voice_turns import Gateway, complete, gateway_event
 
 import bridge_lane as lane
+import bridge_lane_context as ctx
 
 LANE_ENV = (lane.MODE_ENV, lane.PROVIDER_ENV, lane.MODEL_ENV)
 
@@ -124,3 +126,116 @@ class LaneOff(LaneHarness):
         self.assertFalse(lane.settings({lane.MODE_ENV: "shadow"}).ready)  # no explicit route: no lean call
         self.assertTrue(lane.settings({lane.MODE_ENV: "on", lane.PROVIDER_ENV: "anthropic",
                                        lane.MODEL_ENV: "claude-sonnet-5-5"}).ready)
+
+
+def rows(*items):
+    out = []
+    for item in items:
+        role, content = item[0], item[1]
+        row = {"role": role, "content": content}
+        if len(item) > 2:
+            row.update(item[2])
+        out.append(row)
+    return out
+
+
+class LaneContext(unittest.TestCase):
+    def test_prompt_is_about_400_tokens_spoken_style_with_the_handoff_rule(self):
+        prompt = ctx.system_prompt(lane.SENTINEL)
+        self.assertTrue(350 <= ctx.tokens(prompt) <= 500, ctx.tokens(prompt))
+        self.assertIn("reply with exactly <<AGENT>> and nothing else", prompt)
+        for rule in ("one to three short sentences", "No markdown", "Never read out URLs", "Start with the answer",
+                     "details are in the chat", "Never pretend"):
+            self.assertIn(rule, prompt)
+
+    def test_rows_become_exchanges_with_tool_activity_on_one_line(self):
+        history = rows(("session_meta", "x"), ("user", "hey there"), ("assistant", "Hey. What's up?"),
+                       ("user", [{"type": "text", "text": "check the build log"}]),
+                       ("assistant", "", {"tool_calls": [{"function": {"name": "terminal", "arguments": "{}"}}]}),
+                       ("tool", "exit 1, 4000 lines of output", {"tool_name": "terminal"}),
+                       ("assistant", "Let me look closer.", {"tool_calls": [{"function": {"name": "read_file"}}]}),
+                       ("tool", "file body", {"tool_name": "read_file"}),
+                       ("assistant", "It failed on step three."),
+                       ("user", "and now?"), ("user", "also the tests"))
+        exchanges = ctx.parse_rows(history)
+        self.assertEqual(exchanges, [ctx.Exchange("hey there", "Hey. What's up?", ()),
+                                     ctx.Exchange("check the build log", "It failed on step three.",
+                                                  ("terminal", "read_file")),
+                                     ctx.Exchange("and now?\nalso the tests", "", ())])
+        messages = ctx.render(exchanges, "what was the error")
+        self.assertEqual(messages, [
+            {"role": "user", "content": "hey there"}, {"role": "assistant", "content": "Hey. What's up?"},
+            {"role": "user", "content": "check the build log"},
+            {"role": "assistant", "content": "[did: read_file, terminal]\nIt failed on step three."},
+            {"role": "user", "content": "what was the error"}])
+        self.assertNotIn("4000 lines", json.dumps(messages))
+
+    def test_history_keeps_the_last_eight_exchanges_under_the_token_cap(self):
+        many = [ctx.Exchange("question %d" % n, "answer %d" % n, ()) for n in range(12)]
+        messages = ctx.render(many, "next")
+        self.assertEqual(len(messages), 17)
+        self.assertEqual(messages[0]["content"], "question 4")
+        big = [ctx.Exchange("q%d " % n + "x" * 2000, "a%d " % n + "y" * 2000, ()) for n in range(8)]
+        messages = ctx.render(big, "next")
+        self.assertLessEqual(sum(ctx.tokens(m["content"]) for m in messages[:-1]), ctx.MAX_TOKENS)
+        self.assertLess(len(messages) - 1, 16)
+        self.assertTrue(messages[-2]["content"].startswith("a7 "))
+        self.assertTrue(all(len(m["content"]) <= ctx.MAX_MESSAGE_CHARS + 2 for m in messages))
+
+    def test_seeds_once_records_bridge_turns_and_reseeds_after_a_pause(self):
+        reads = []
+        clock = Clock()
+
+        def reader(profile, home, sid):
+            reads.append((profile, sid))
+            return rows(("user", "earlier"), ("assistant", "Earlier answer."))
+
+        history = ctx.History(reader, clock)
+        chat = ctx.Chat("default", "/nowhere", "chat")
+        self.assertEqual(history.exchanges(chat), [ctx.Exchange("earlier", "Earlier answer.", ())])
+        history.record(chat, "new words", "New reply.", ("web_search",))
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(history.exchanges(chat)[-1], ctx.Exchange("new words", "New reply.", ("web_search",)))
+        clock.now += ctx.RESEED_SECONDS + 1
+        history.exchanges(chat)
+        self.assertEqual(len(reads), 2)
+        other = ctx.Chat("default", "/nowhere", "unseen")
+        history.record(other, "a", "b")  # not seeded yet: its transcript is read on first use instead
+        self.assertNotIn(("default", "unseen"), history.chats)
+        failing = ctx.History(lambda *_: (_ for _ in ()).throw(OSError("locked")), clock)
+        self.assertEqual(failing.messages(chat, "hi"), [{"role": "user", "content": "hi"}])
+
+    def test_the_bridge_seed_reads_a_temp_state_db_without_writing_it(self):
+        try:
+            from hermes_state import SessionDB
+        except ImportError:
+            self.skipTest("Hermes's SessionDB is not importable here")
+        import hashlib
+        import tempfile
+        from contextlib import closing
+        from pathlib import Path
+        import hermes_mobile_bridge as bridge
+        if not bridge.NATIVE_INBOX:
+            self.skipTest("this Hermes has no native transcript reader")
+        with tempfile.TemporaryDirectory() as home:
+            with closing(SessionDB(Path(home) / "state.db")) as db:
+                db.create_session("chat", source="cli")
+                db.append_message("chat", "user", "what's on the build")
+                db.append_message("chat", "assistant", "", tool_calls=[{"id": "c1", "type": "function",
+                                  "function": {"name": "terminal", "arguments": "{}"}}])
+                db.append_message("chat", "tool", "ok", tool_name="terminal", tool_call_id="c1")
+                db.append_message("chat", "assistant", "The build is green.")
+            def snapshot():
+                # A WAL reader may create the -shm index (and an empty -wal): SQLite's own read machinery, the same
+                # for the bridge's transcript pages. The data must not change and no write may be pending.
+                files = {p.name: p for p in Path(home).rglob("*") if p.is_file()}
+                wal = files.get("state.db-wal")
+                self.assertTrue(wal is None or wal.stat().st_size == 0)
+                return {name: hashlib.sha256(p.read_bytes()).hexdigest() for name, p in files.items()
+                        if not name.endswith(("-shm", "-wal"))}
+
+            before = snapshot()
+            found = ctx.parse_rows(bridge.lane_history_rows("default", home, "chat"))
+            after = snapshot()
+        self.assertEqual(found, [ctx.Exchange("what's on the build", "The build is green.", ("terminal",))])
+        self.assertEqual(before, after)
