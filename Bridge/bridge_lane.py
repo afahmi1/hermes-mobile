@@ -881,3 +881,64 @@ class LaneRun:
             self.turn.lane_recorded = False
         ctx.HISTORY.record(self.chat, self.turn.text, text)  # recorded or not, the next lean call knows it was said
         return self._close("run.completed")
+
+
+# ---- reading the shadow file ----
+def shadow_summary(lines):
+    """Lane accuracy and speed on real turns, for deciding on `on`. A fast decision whose agent turn used tools, and a
+    plain sentinel whose agent turn used none, are the two kinds of wrong lane worth reading."""
+    def med(values):
+        values = sorted(values)
+        return values[len(values) // 2] if values else None
+
+    fast = [line for line in lines if line.get("decision") == "fast"]
+    handoff = [line for line in lines if line.get("decision") == "handoff"]
+    errors = {}
+    for line in lines:
+        if line.get("lane_error"):
+            errors[line["lane_error"]] = errors.get(line["lane_error"], 0) + 1
+    lean = [line["lean_first_text_ms"] for line in lines
+            if isinstance(line.get("lean_first_text_ms"), int) and not line.get("cold")]
+    agent = [line["agent_first_text_ms"] for line in lines if isinstance(line.get("agent_first_text_ms"), int)]
+    return {"turns": len(lines), "fast": len(fast), "handoff": len(handoff), "lane_errors": errors,
+            "fast_but_agent_used_tools": sum(1 for line in fast if (line.get("agent_tools") or 0) > 0),
+            "sentinel_but_agent_used_no_tools": sum(1 for line in handoff
+                                                    if line.get("lane_error") is None and line.get("agent_tools") == 0),
+            "lean_first_text_ms": {"median": med(lean), "worst": max(lean, default=None)},
+            "agent_first_text_ms": {"median": med(agent), "worst": max(agent, default=None)}}
+
+
+def main(argv):
+    import argparse
+    from pathlib import Path
+    state = os.environ.get("HERMES_MOBILE_STATE_DIR") or str(
+        Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "mobile")
+    parser = argparse.ArgumentParser(description="Read the fast voice lane's shadow file.")
+    parser.add_argument("--shadow", action="store_true", help="the last turns and the summary (the default)")
+    parser.add_argument("--path", default=str(Path(state) / SHADOW_NAME))
+    parser.add_argument("--last", type=int, default=20)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        lines = [json.loads(line) for line in Path(args.path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    except FileNotFoundError:
+        print("No shadow file at %s. Is HERMES_MOBILE_VOICE_LANE=shadow set, and has a voice turn run?" % args.path)
+        return 1
+    summary = shadow_summary(lines)
+    if args.json:
+        print(json.dumps({"summary": summary, "last": lines[-args.last:]}, ensure_ascii=False, indent=1))
+        return 0
+    for line in lines[-args.last:]:
+        print("%s  %-8s %-14s lean %5s ms  agent %5s ms  tools %-3s  %-40.40s -> %.40s" % (
+            line.get("t", "?")[:19], line.get("decision") or "-", line.get("lane_error") or "",
+            line.get("lean_first_text_ms") if line.get("lean_first_text_ms") is not None else "-",
+            line.get("agent_first_text_ms") if line.get("agent_first_text_ms") is not None else "-",
+            line.get("agent_tools") if line.get("agent_tools") is not None else "-",
+            " ".join(str(line.get("words", "")).split()), " ".join(str(line.get("reply", "")).split())))
+    print(json.dumps(summary, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main(sys.argv[1:]))

@@ -519,6 +519,30 @@ class LaneShadow(LaneHarness):
 
 
 class ShadowFile(unittest.TestCase):
+    def test_the_summary_counts_lanes_wrong_lanes_and_speed(self):
+        lines = [{"decision": "fast", "agent_tools": 0, "lean_first_text_ms": 600, "agent_first_text_ms": 3300},
+                 {"decision": "fast", "agent_tools": 2, "lean_first_text_ms": 800, "agent_first_text_ms": 3500},
+                 {"decision": "handoff", "lane_error": None, "agent_tools": 0, "lean_first_text_ms": 700},
+                 {"decision": "handoff", "lane_error": "action_claim", "agent_tools": 1, "lean_first_text_ms": 650},
+                 {"decision": None, "lane_error": "busy", "agent_tools": 0},
+                 {"decision": "fast", "agent_tools": 0, "lean_first_text_ms": 2400, "cold": True}]
+        self.assertEqual(lane.shadow_summary(lines), {
+            "turns": 6, "fast": 3, "handoff": 2, "lane_errors": {"action_claim": 1, "busy": 1},
+            "fast_but_agent_used_tools": 1, "sentinel_but_agent_used_no_tools": 1,
+            "lean_first_text_ms": {"median": 700, "worst": 800}, "agent_first_text_ms": {"median": 3500, "worst": 3500}})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / lane.SHADOW_NAME
+            for line in lines:
+                lane.append_shadow(path, {"t": "2026-12-20T18:00:00.000Z", "words": "w", "reply": "r", **line})
+            import contextlib
+            import io
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(lane.main(["--path", str(path), "--json"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["summary"]["turns"], 6)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(lane.main(["--path", str(Path(tmp) / "missing.jsonl")]), 1)
+
     def test_the_shadow_file_keeps_its_newest_200_lines_and_mode_600(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / lane.SHADOW_NAME
