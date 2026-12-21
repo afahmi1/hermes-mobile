@@ -13,6 +13,7 @@ lane never reads or changes the chat's own model, effort or pick.
 """
 import os
 import queue
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -260,6 +261,132 @@ class LaneStream:
     def close(self):
         self.cancel.set()
         self.items.put(("stopped", None))
+
+
+# ---- decision ----
+# A lean reply has no tools, so a reply that says it did something, or is about to, is a lane error that hands off.
+# Data, one (label, pattern) per line; Tests/test_voice_lane.py has a reply for each.
+_I = r"\bI(?:\s*['’]ve|\s+have|\s*['’]ll\s+have)?\s+(?:just\s+|already\s+|now\s+|also\s+|quickly\s+|gone\s+ahead\s+and\s+)?"
+_DONE_VERBS = (r"(?:checked|looked|sent|updated|added|created|scheduled|booked|saved|deleted|removed|emailed|texted|"
+               r"messaged|ordered|cancell?ed|posted|uploaded|installed|fixed|searched|submitted|forwarded|replied|"
+               r"pulled\s+up|went\s+ahead|took\s+care|made\s+the\s+changes?|changed|moved|renamed|restarted|ran|opened|"
+               r"reviewed|verified|confirmed|wrote|edited|deployed|pushed|merged|committed|logged|noted|reminded|"
+               r"set\s+(?:up|a|an|the|your|it|that|this)|called|paid|bought|downloaded|shared|copied|"
+               r"did\s+(?:it|that|this))\b")
+_HAVE_VERBS = r"(?:\s*['’]ve|\s+have)\s+(?:just\s+|already\s+|now\s+)?(?:read|found|run|done)\b"
+_DONE = r"done\b(?!\s+(?:when|once|if|after|before|in|at|by|with|for|until|on|cooking|baking|resting))"
+_START = r"(?:^|[.!?]\s+)"
+_THINGS = r"(?:reminder|alarm|timer|event|meeting|appointment|email|message|text|note|file|order|booking|reservation|invite)"
+ACTION_RULES = (
+    ("action_claim", _I + _DONE_VERBS),
+    ("action_claim", r"\bI" + _HAVE_VERBS),
+    ("action_claim", r"(?:^|[.!?]\s+|,\s*)(?:ok(?:ay)?|alright|sure|great|perfect)?[,!.]?\s*(?:all\s+)?" + _DONE),
+    ("action_claim", r"\b(?:it|that|this|everything|which)\s*(?:['’]s|\s+is|\s+has\s+been)\s+(?:all\s+|now\s+)?"
+                     r"(?:" + _DONE + r"|sorted|handled|taken\s+care\s+of|sent|booked|scheduled|saved|updated|fixed|"
+                     r"added|created|set\s+up|on\s+your\s+calendar)"),
+    ("action_claim", r"\b" + _THINGS + r"\s+(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?(?:set|sent|added|scheduled|"
+                     r"booked|created|saved|updated|confirmed|placed|cancell?ed)\b"),
+    ("action_claim", r"\b(?:you\s*['’]re|you\s+are|we\s*['’]re|we\s+are)\s+all\s+set\b"),
+    ("action_claim", r"\bhas\s+been\s+(?:sent|added|scheduled|updated|booked|created|saved|deleted|cancell?ed|fixed|"
+                     r"moved|removed|posted|submitted)\b"),
+    ("action_claim", r"\bhere\s*(?:['’]s|\s+is)\s+what\s+I\s+(?:found|see|got)\b"),
+    ("action_claim", r"\b(?:I\s+see|it\s+looks\s+like|looks\s+like)\s+(?:you\s+have|you\s*['’]ve\s+got|your\s+"
+                     r"(?:calendar|inbox|email|schedule|files?|repo|build))\b"),
+    ("action_promise", r"\blet\s+me\s+(?:just\s+|quickly\s+|go\s+)?(?:check|look|search|find|pull|grab|fetch|open|run|"
+                       r"send|update|add|create|schedule|book|set|get|dig|confirm|verify|take\s+a\s+look)\b"),
+    ("action_promise", r"\bI\s*(?:['’]ll|\s+will|\s*['’]m\s+going\s+to|\s+am\s+going\s+to)\s+(?:go\s+ahead\s+and\s+|"
+                       r"quickly\s+|just\s+)?(?:check|look|search|find|pull|grab|fetch|open|run|send|update|add|create|"
+                       r"schedule|book|set|dig|confirm|verify|email|text|message|remind|save|get\s+(?:that|it|this))\b"),
+    ("action_promise", _START + r"(?:(?:give\s+me|just)\s+a\s+(?:sec(?:ond)?|moment|minute)|one\s+(?:sec(?:ond)?|moment)|"
+                       r"hang\s+on|hold\s+on|bear\s+with\s+me)\b"),
+    ("action_promise", r"(?:" + _START + r"|\bI\s*['’]m\s+|\bI\s+am\s+)(?:just\s+|now\s+)?(?:checking|pulling|digging|"
+                       r"grabbing|fetching|searching|looking)\s+(?:(?:that|it|this)\s+up|into\s+(?:it|that|this)|"
+                       r"on\s+(?:it|that|this)|(?:that|it|this|now)\b)"),
+)
+_RULES = tuple((label, re.compile(pattern, re.I)) for label, pattern in ACTION_RULES)
+_SENTINEL = re.compile(r"<<\s*AGENT\s*>?>?", re.I)
+_BOUNDARY = re.compile(r"[.!?…](?:[\"'”’)\]]*)\s+")
+MAX_SENTENCE_HOLD = 160  # a run-on first sentence is released at a word break after this many characters
+
+
+def lane_error(text):
+    """The lane error label for reply text that must not be spoken as a fast reply, or None."""
+    if _SENTINEL.search(text):
+        return "late_sentinel"
+    for label, pattern in _RULES:
+        if pattern.search(text):
+            return label
+    return None
+
+
+def _releasable(held, final):
+    if final:
+        return len(held)
+    last = 0
+    for match in _BOUNDARY.finditer(held):
+        last = match.end()
+    if not last and len(held) > MAX_SENTENCE_HOLD:
+        last = held.rfind(" ") + 1
+    return last
+
+
+class Decider:
+    """A lean reply's deltas in, the lane's steps out; the same for `shadow` (recorded) and `on` (performed).
+    Steps: ("handoff", label or None), ("start", None) just before the first text, ("text", chunk), ("end", None).
+    The first HOLD_CHARS are held, so the sentinel is never released. After that, text is released in whole
+    sentences, each checked first, so a claim in the first sentence hands off before anything is shown or spoken."""
+
+    def __init__(self):
+        self.held = self.released = ""
+        self.decided = self.over = False
+        self.label = None
+
+    def _handoff(self, label):
+        self.over, self.label = True, label
+        return [("handoff", label)]
+
+    def feed(self, delta="", final=False):
+        if self.over:
+            return []
+        self.held += delta
+        if not self.decided:
+            text = self.held.lstrip()
+            if len(text) < HOLD_CHARS and not final:
+                return []
+            if not text.strip():
+                return self._handoff("empty")
+            if text.startswith("<<") or _SENTINEL.match(text):
+                return self._handoff(None)
+            self.held, self.decided = text, True
+        steps = []
+        cut = _releasable(self.held, final)
+        if cut:
+            chunk, self.held = self.held[:cut], self.held[cut:]
+            label = lane_error(self.released + chunk)
+            if label:
+                return self._handoff(label)
+            if not self.released:
+                steps.append(("start", None))
+            self.released += chunk
+            steps.append(("text", chunk))
+        if final:
+            if not self.released.strip():
+                return self._handoff("empty")
+            self.over = True
+            steps.append(("end", None))
+        return steps
+
+
+def skip_reason(turn, media=False):
+    """Deterministic agent cases (contract): no lean call for these. A chat with a turn running never gets here
+    (start_primary refuses it, and the phone steers instead), and approvals and questions live inside running turns."""
+    if not (getattr(turn, "voice_params", None) or {}).get("voice_turn"):
+        return "not_voice"
+    if media or getattr(turn, "media", None):
+        return "attachments"
+    if getattr(turn, "workspace", None):
+        return "project"
+    return None
 
 
 def begin(turn, *, media=False, drive):

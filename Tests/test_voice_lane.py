@@ -239,3 +239,89 @@ class LaneContext(unittest.TestCase):
             after = snapshot()
         self.assertEqual(found, [ctx.Exchange("what's on the build", "The build is green.", ("terminal",))])
         self.assertEqual(before, after)
+
+
+# Every rule in lane.ACTION_RULES has at least one reply here (checked by the test), and normal talk stays fast.
+CLAIMS = ("I've checked your calendar and you're free.", "I sent it to Sam.", "Done.", "Okay, done!",
+          "I updated the note.", "I looked it up: it opens at nine.", "I just added it.", "I’ve already booked it.",
+          "I have created the event.", "I set a reminder for five.", "I did it.", "I've read the file.",
+          "That's done.", "It's all sorted.", "Everything is taken care of.", "Your reminder is set for five.",
+          "The meeting has been scheduled.", "You're all set.", "It has been sent.", "Here's what I found.",
+          "I see you have three meetings.", "Looks like your build failed.", "Sure, all done.")
+PROMISES = ("Let me check that for you.", "Let me take a look.", "I'll look into it.", "I'm going to search for that.",
+            "One moment.", "Give me a sec.", "Hang on, pulling it up.", "Checking that now.", "Looking it up now.",
+            "I'm looking into it.", "Sure. Just a moment while I find it.")
+FAST = ("Chicken and rice sounds great tonight.", "Well done on the workout!", "It's done when the juices run clear.",
+        "Cook it until it's done in the middle.", "It takes just a minute to cook.", "Looking for something light? "
+        "Try a salad.", "It's worth checking that the chicken is cooked through.", "I'm done arguing, you win.",
+        "I think you should rest tonight.", "Sure, that makes sense.", "Let me think, I'd go with the bowl.",
+        "Paris is the capital of France.", "I'd say about ten minutes.", "You set the bar high.")
+
+
+class LaneDecision(unittest.TestCase):
+    def feed_all(self, *deltas):
+        decider, steps = lane.Decider(), []
+        for delta in deltas:
+            steps += decider.feed(delta)
+        return steps + decider.feed(final=True), decider
+
+    def test_each_action_claim_and_promise_is_a_lane_error(self):
+        for text in CLAIMS:
+            self.assertEqual(lane.lane_error(text), "action_claim", text)
+        for text in PROMISES:
+            self.assertEqual(lane.lane_error(text), "action_promise", text)
+        for label, pattern in lane._RULES:
+            self.assertTrue(any(pattern.search(text) for text in CLAIMS + PROMISES), pattern.pattern)
+
+    def test_conversational_replies_stay_fast(self):
+        for text in FAST:
+            self.assertIsNone(lane.lane_error(text), text)
+            steps, _ = self.feed_all(text)
+            kinds = [s for s, _ in steps]
+            self.assertEqual((kinds[0], kinds[-1], set(kinds[1:-1])), ("start", "end", {"text"}), text)
+            self.assertEqual("".join(v for s, v in steps if s == "text"), text)
+
+    def test_the_sentinel_is_held_and_hands_off_with_nothing_released(self):
+        for deltas in (("<<AGENT>>",), ("<<", "AG", "ENT", ">>"), ("  \n<<AGENT>>",), ("<<AGENT",), ("<<agent>> ",)):
+            steps, decider = self.feed_all(*deltas)
+            self.assertEqual(steps, [("handoff", None)], deltas)
+            self.assertEqual(decider.released, "")
+
+    def test_the_first_sixteen_characters_are_held(self):
+        decider = lane.Decider()
+        self.assertEqual(decider.feed("Yep. "), [])
+        # 16 characters now: decided, and the whole sentences in them go out
+        self.assertEqual(decider.feed("Sounds good"), [("start", None), ("text", "Yep. ")])
+        self.assertEqual(decider.feed(" to me. And"), [("text", "Sounds good to me. ")])
+        self.assertEqual(decider.feed(final=True), [("text", "And"), ("end", None)])
+
+    def test_a_claim_in_the_first_sentence_hands_off_before_any_text(self):
+        steps, decider = self.feed_all("Sure thing, I've ", "checked your calendar. ", "You're free Friday.")
+        self.assertEqual((steps, decider.released), ([("handoff", "action_claim")], ""))
+
+    def test_a_late_claim_or_sentinel_hands_off_after_released_text(self):
+        steps, decider = self.feed_all("Sure, sounds good. ", "I've added it to your calendar.")
+        self.assertEqual(steps, [("start", None), ("text", "Sure, sounds good. "), ("handoff", "action_claim")])
+        steps, decider = self.feed_all("Good question, honestly. ", "<<AGENT>>")
+        self.assertEqual(steps[-1], ("handoff", "late_sentinel"))
+        self.assertNotIn("AGENT", decider.released)
+
+    def test_an_empty_reply_hands_off(self):
+        self.assertEqual(self.feed_all()[0], [("handoff", "empty")])
+        self.assertEqual(self.feed_all("  ", "\n")[0], [("handoff", "empty")])
+
+    def test_a_run_on_first_sentence_is_released_at_a_word_break(self):
+        decider = lane.Decider()
+        steps = decider.feed("word " * 40)
+        self.assertEqual(steps[0], ("start", None))
+        self.assertTrue(steps[1][1].endswith(" "))
+
+    def test_deterministic_agent_cases_skip_the_lean_call(self):
+        from types import SimpleNamespace as NS
+        spoken = {"voice_turn": True}
+        self.assertEqual(lane.skip_reason(NS(voice_params={}, media=[], workspace=None)), "not_voice")
+        self.assertEqual(lane.skip_reason(NS(voice_params=spoken, media=[], workspace=None), media=True), "attachments")
+        self.assertEqual(lane.skip_reason(NS(voice_params=spoken, media=[{"mime": "image/jpeg"}], workspace=None)),
+                         "attachments")
+        self.assertEqual(lane.skip_reason(NS(voice_params=spoken, media=[], workspace={"project": "p"})), "project")
+        self.assertIsNone(lane.skip_reason(NS(voice_params=spoken, media=[], workspace=None)))
