@@ -13,7 +13,7 @@ struct VoiceDraftsTests {
         await noDraftInHoldToTalkOrFromSendNow()
         await noDraftWhileTheChatIsBusy()
         await speakingAgainCancelsAndTheNextPauseDraftsAgain()
-        await sendNamesTheDraftOnlyForItsWords()
+        await sendNamesTheOpenDraftWhateverTheWords()
         await muteEndAndInterruptionCancel()
         await stopPhrasesSteersAndEchoCancel()
         await oneDraftAtATime()
@@ -228,9 +228,10 @@ struct VoiceDraftsTests {
         precondition(counts(rig) == [2, 1, 1], "two sent, one cancelled, one attached: \(counts(rig))")
     }
 
-    /// The final words can differ from the partial the draft was made from. Folded case, punctuation and spaces
-    /// still match; other words do not: the send names no draft and the draft is cancelled.
-    @MainActor static func sendNamesTheDraftOnlyForItsWords() async {
+    /// The final words can differ from the partial the draft was made from. The send names the open draft either way:
+    /// the bridge compares the words (its fold is the contract's) and its row says `used` or `mismatch`. The send ends
+    /// the draft on the bridge, so no DELETE goes for it.
+    @MainActor static func sendNamesTheOpenDraftWhateverTheWords() async {
         let same = Rig(drafts: true)
         await same.start()
         same.speak("check the logs")
@@ -251,10 +252,12 @@ struct VoiceDraftsTests {
         await changed.drainDrafts()
         let stale = posts(changed)[0][0]
         precondition(changed.chat.sends.map(\.text) == ["Check the log files."], "\(changed.chat.sends)")
-        precondition(changed.chat.timings == [VoiceSendTiming(speechEndToSendMs: 1_100, holdMs: 1_100)],
-                     "other words: no draft on the send: \(changed.chat.timings)")
-        precondition(cancels(changed) == [stale] && changed.session.openDraft == nil, "and the draft is cancelled")
+        precondition(changed.chat.timings == [VoiceSendTiming(speechEndToSendMs: 1_100, holdMs: 1_100, draft: stale)],
+                     "other words: the send still names the open draft: \(changed.chat.timings)")
+        precondition(cancels(changed).isEmpty && changed.session.openDraft == nil, "no DELETE, and no draft left open")
         await ended(changed)
+        precondition(cancels(changed).isEmpty, "nor at the end: the send ended it on the bridge")
+        precondition(counts(changed) == [1, 0, 1], "one sent, none cancelled, one attached: \(counts(changed))")
     }
 
     @MainActor static func muteEndAndInterruptionCancel() async {

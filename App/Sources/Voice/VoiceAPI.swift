@@ -22,8 +22,9 @@ struct VoiceSendTiming: Codable, Equatable, Sendable {
     /// The silence hold for his pace and these words: what the turn would have waited without the recognizer's
     /// end-of-utterance. Nil in Hold to talk, which has no timer.
     var holdMs: Int?
-    /// The draft this send confirms (contract v1.4, "Drafts"): set only when the final words are the open draft's
-    /// words. Kept with the staged send, so a retry names it too; the bridge ignores a draft it no longer holds.
+    /// The draft this send confirms (contract v1.4, "Drafts"): the one open when the send started, whatever its words;
+    /// the bridge uses it only when the words match. Kept with the staged send, so a retry names it too; the bridge
+    /// ignores a draft it no longer holds.
     var draft: String? = nil
 
     var fields: [String: Int] {

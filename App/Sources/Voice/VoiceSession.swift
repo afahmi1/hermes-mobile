@@ -402,9 +402,9 @@ final class VoiceSession {
             guard let id = voiceSessionID else { return }
             state = .sending(text: words)
             // The send starts here: how long after his last voiced frame, and the hold he would have waited. It names
-            // the open draft only when these are the draft's words; otherwise the draft is cancelled.
+            // the open draft; the bridge uses it only when these are the draft's words.
             var timing = ending.map { VoiceSendTiming(speechEndToSendMs: $0.lastVoiceMs.map { now - $0 }, holdMs: $0.holdMs) }
-            if let draft = confirmDraft(for: words) {
+            if let draft = confirmDraft() {
                 timing = timing ?? VoiceSendTiming()
                 timing?.draft = draft
             }
@@ -630,11 +630,13 @@ extension VoiceSession {
         }
     }
 
-    /// The send of a new turn: the open draft's id when the final words are its words, folded; otherwise nil, and the
-    /// draft is cancelled. No draft is open afterwards, and the send never waits for the draft's POST.
-    func confirmDraft(for words: String) -> String? {
+    /// The send of a new turn: the open draft's id, unless its POST was refused (then it is no draft). The words are not
+    /// compared here: the bridge folds both its own way (contract v1.4) and uses the draft only when they match;
+    /// otherwise its latency row says `mismatch` and the send runs as if there were no draft. The send ends the draft
+    /// on the bridge, so no DELETE goes. No draft is open afterwards, and the send never waits for the draft's POST.
+    func confirmDraft() -> String? {
         guard let draft = openDraft else { return nil }
-        guard !draftRefused, draft.matches(words) else {
+        guard !draftRefused else {
             cancelDraft()
             return nil
         }

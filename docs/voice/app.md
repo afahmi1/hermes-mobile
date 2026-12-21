@@ -167,11 +167,15 @@ final that is not a new turn: a stop phrase, a goodbye, a task stop, a steer, an
 cancelled first and the DELETE goes once it has ended, so the DELETE never reaches the bridge before its POST. A refused
 draft is not deleted. One draft is open at a time: new words in the same pause cancel the open one before the next POST.
 
-**The send** is unchanged: the same holds, end-of-utterance rule and durable outbox. It names the open draft
-(`voice.draft`, kept in `VoiceSendTiming.draft` so a staged retry carries it) only when its words equal the draft's
-after folding (`VoiceDraft.fold`: lower case, every character that is not a letter or digit becomes a space, runs of
-spaces become one). Otherwise it names none and the draft is cancelled. Send now and Hold to talk make no drafts; a send
-from Send now still confirms a draft already open for the same words. A hanging or failing POST never moves the send:
+**The send** is unchanged: the same holds, end-of-utterance rule and durable outbox. It names the open draft (`voice.draft`,
+kept in `VoiceSendTiming.draft` so a staged retry carries it) whatever the final words are, unless its POST was refused.
+The bridge compares the words with its own fold (NFKC, case, punctuation and whitespace ignored) and uses the draft only
+when they match; otherwise its latency row says `mismatch` and the send runs as if there were no draft. The send ends
+the draft on the bridge, so no DELETE goes for it. `VoiceDraft.fold` (lower case, every character that is not a letter or
+digit becomes a space) only keeps a second draft of the same words out of one pause. Until the joined probe below, the
+phone compared the words itself and cancelled the draft on a difference, so the bridge never saw `mismatch` and the two
+folds disagreed ("a part" and "apart" are the same words to the bridge). Send now and Hold to talk make no drafts; a send
+from Send now still names a draft already open. A hanging or failing POST never moves the send:
 the tests pin the send to the same millisecond as without drafts (`aHangingOrFailingDraftNeverDelaysTheSend`).
 
 **Not a setting.** On for everyone whose bridge lists the capability. A Debug build launched with `-HMVoiceDraft 0`
@@ -188,6 +192,16 @@ real `ChatModel` and checks each reply shows once with no error. The decoder nee
 **Limits.** The first turn of a chat that has no id on the Mac yet gets no draft. The 350 ms counts from the last voiced
 VAD frame, as the holds do. The phone does not hear the bridge's verdict on a draft (used, mismatch, none); that is in
 the bridge's latency row.
+
+**Joined probe.** `Tests/VoiceDraftProbe.py` runs this Debug app in the QA simulator against this tree's bridge as its own
+process (`Tests/voice_draft_bridge.py`: lane on, the real recording sink on a scratch Hermes home with its own state.db, a
+scripted lean model, the bridge tests' fake gateway) and the real speech service, on scratch ports. Only recognition and
+the lean model are scripted: the Debug, simulator-only `HMVoiceProbeSpeech` launch environment value (beside
+`-HMVoiceProbeUtterance`) speaks a turn into the real session as 256 ms VAD frames, partials and one end-of-utterance;
+session, `API` transport, `ChatModel` and audio engine are the real ones. It checks scenarios a to f (draft used, speech
+resumed, changed words, a task handed off, a shadow bridge, Hold to talk) from both sides, and `--measure` times 20 runs
+of (a). Evidence per run: the app's `HMVoiceProbe` lines, the bridge's request and event log, its latency row, the
+stored rows and a screenshot. Run it like the playback probe (`--app`, `--udid`, `--bundle`, a dedicated bundle id).
 
 ## Screens
 

@@ -155,9 +155,14 @@ def case_b(e):
 
 
 def case_c(e):
-    sends = app(e, "send")
-    out = {"app: a draft of the first words": (len(app(e, "draft_post")) == 1, app(e, "draft_post")),
-           "app: the send carries the final words": (bool(sends) and "Kyoto" in sends[0]["text"], sends),
+    sends, posts, uses = app(e, "send"), app(e, "draft_post"), bridge(e, "use")
+    out = {"app: a draft of the first words": (len(posts) == 1, posts),
+           "app: the send carries the final words and names the open draft": (
+               bool(sends) and bool(posts) and "Kyoto" in sends[0]["text"] and sends[0]["draft"] == posts[0]["draft"],
+               sends),
+           "app: no DELETE (the send ends it)": (not app(e, "draft_delete") and not http(e, "DELETE", DRAFT_DELETE),
+                                                  app(e, "draft_delete")),
+           "bridge: named draft taken, not used": ([u["used"] for u in uses] == [False], uses),
            "bridge: row draft mismatch": (row(e).get("draft") == "mismatch", row(e)),
            "nothing of the draft's reply anywhere": (count([x["text"] for x in items(e, "reloaded")] + spoken(e),
                                                            "in Tokyo") == 0, None)}
