@@ -238,6 +238,13 @@ that does not have it.
   chat, the lane paused or warming, 4 drafts in flight) and 503 (a fault). The phone treats any answer
   but 202 as "no draft".
 - Words match after Unicode NFKC with case, punctuation and whitespace ignored.
+- Only the bridge compares words. The phone names the open draft on the send whatever the final words
+  are and sends no DELETE for it; a difference shows as `mismatch` in the latency row. (Found by the
+  joined probe: the phone used its own fold and cancelled first, so the two folds could disagree.)
+- Joined probe, real app and real bridge with scripted speech and a scripted lean model (2026-12-20):
+  last voiced frame to first PCM, medians of 5, at 600 ms model first text 1346 ms with drafts and
+  1962 ms without; at 2100 ms, 2778 and 3508. With a fast model the phone's own endpoint (about 1 s)
+  is the largest share left.
 - A handoff or any lane error in a draft makes the confirmed send go straight to the agent.
 - Every send ends the open drafts in its chat and voice session. The phone sends a DELETE only after
   its POST has returned.
