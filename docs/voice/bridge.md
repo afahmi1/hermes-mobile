@@ -20,7 +20,7 @@ returns its existing receipt, not a second speech job. Voice attachment is not d
 
 ## Configuration and lifecycle
 
-- `PVOICE_URL` defaults to `http://127.0.0.1:9145`. The fast voice lane adds three variables (below).
+- `PVOICE_URL` defaults to `http://127.0.0.1:9145`. The fast voice lane adds four variables (below).
   `/m/capabilities` advertises `voice_v1` only with a loaded model, using a 1 s health
   timeout and a 5 s cache. Creation checks fresh health; synthesis starts lazily.
 - Each attached turn or `say` line gets one upstream session. Jobs on a phone session
@@ -128,7 +128,7 @@ same turn. Code: `Bridge/bridge_lane.py`, `Bridge/bridge_lane_context.py`. Tests
 
 ### Turning it on and off
 
-Three service settings. `Bridge/install.sh` carries them like every `HERMES_MOBILE_*` variable
+Four service settings. `Bridge/install.sh` carries them like every `HERMES_MOBILE_*` variable
 (`Bridge/install_env.py`: the installed values are kept, your environment wins, an empty value removes one):
 
     HERMES_MOBILE_VOICE_LANE=shadow \
@@ -138,6 +138,10 @@ Three service settings. `Bridge/install.sh` carries them like every `HERMES_MOBI
 
 - Off: `HERMES_MOBILE_VOICE_LANE= Bridge/install.sh` (removes it; `off` is the default). Any value
   other than `shadow` or `on` reads as `off`. The other two can stay.
+- `HERMES_MOBILE_VOICE_LANE_RECORD=1` lets `on` answer: each fast reply is then written into the chat
+  ("Recording a fast reply in the chat" below). Unset (the default) or any other value, the bridge has no
+  sink that can record and `on` behaves exactly as `shadow`. To turn the lane fully on:
+  `HERMES_MOBILE_VOICE_LANE=on HERMES_MOBILE_VOICE_LANE_RECORD=1 Bridge/install.sh`.
 - Provider and model are both required. Without them no lean call is made and the row says
   `lane_error: unconfigured`. The lane never reads or changes a chat's own model, effort or pick, and
   does not use `auxiliary.voice_chat`.
@@ -152,10 +156,11 @@ Three service settings. `Bridge/install.sh` carries them like every `HERMES_MOBI
   lean call with the same words. It pushes nothing, speaks nothing and writes to no chat; it never
   joins or delays the turn. Budget 6 s, one lean call in flight per chat.
 - `on`: needs an `ExchangeSink` that can record the exchange in the chat (`bridge_lane.SINK`,
-  `can_record(chat)` and `record(chat, submission_id, user_text, reply_text, model)`). The default sink
-  cannot, so `on` behaves as `shadow` until one is set. With one, the lane answers through the turn's
+  `can_record(chat, submission_id)` and `record(chat, submission_id, user_text, reply_text, model)`). The
+  default sink cannot, so `on` behaves as `shadow` until `HERMES_MOBILE_VOICE_LANE_RECORD=1` installs the
+  recording one (`bridge_lane_sink.SessionExchangeSink`). With it, the lane answers through the turn's
   own events (`run.started` with `lane: "fast"`, `message.delta`, `run.completed`), so the voice tap
-  speaks it like any reply, and the sink is called once at the end.
+  speaks it like any reply, and the sink is called once, just before `run.completed`.
 - Any model failure, including a timeout, pauses lean calls for 10 minutes. Paused, cold or busy:
   the turn runs as the agent turn.
 
