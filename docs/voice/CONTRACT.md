@@ -223,6 +223,30 @@ that does not have it.
 - Not in v1.4: synthesizing draft audio before the confirm, a shorter confirm when a draft is ready, a
   Hermes gateway method for appending an exchange.
 
+### v1.4 as built (settled from the three builders' reports, 2026-12-20)
+- The lane is "effectively on" when the mode is `on`, a provider and model are set, and the recording
+  sink is installed (`HERMES_MOBILE_VOICE_LANE_RECORD=1`). Only then is `voice_draft_v1` listed. Otherwise
+  both draft routes answer 404, which does not mean the voice session is lost.
+- Lean text is released in whole sentences, each checked. A claim of finished work or a promise ("let me
+  check", "one moment") is a lane error. A late one hands off in the same turn; what was spoken stays.
+- `lane_error` labels: `action_claim`, `action_promise`, `late_sentinel`, `empty`, `timeout`, `model_error`,
+  `fault`, `busy`, `unavailable`, `cold`, `unconfigured`, `pending`. `lane_recorded`: `yes` | `no`.
+- In `on`, `run.started` comes with the first lean sentence, or after the lean decision on a handoff. A
+  fast reply cut by a bridge restart ends `run.failed` and is never re-driven. Stop during it is
+  `run.cancelled` and nothing is recorded.
+- Draft POST also answers 400 (bad body), 409 (a bridge turn running in the chat, a project or persona
+  chat, the lane paused or warming, 4 drafts in flight) and 503 (a fault). The phone treats any answer
+  but 202 as "no draft".
+- Words match after Unicode NFKC with case, punctuation and whitespace ignored.
+- A handoff or any lane error in a draft makes the confirmed send go straight to the agent.
+- Every send ends the open drafts in its chat and voice session. The phone sends a DELETE only after
+  its POST has returned.
+- Send now opens no draft but names one already open. A chat with no Mac session id gets no draft. An
+  audio interruption cancels the open draft.
+- Latency row adds `draft_lead_ms` when a draft was used. `mismatch` means named but not used for any reason.
+- Known gaps: a desktop turn that starts and ends inside a draft's 10 s is not seen by that draft; a
+  compaction racing the recording write was not run.
+
 ## Out of scope for v1
 Live Activity, CarPlay, Watch, on-device speech output when the Mac is unreachable, speaker
 labels, languages other than English.

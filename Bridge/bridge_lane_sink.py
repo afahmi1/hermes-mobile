@@ -91,6 +91,8 @@ class SessionExchangeSink(bridge_lane.ExchangeSink):
     handle and `reader(home)` a read-only one (tests inject failures here). Neither method ever raises: any fault
     means "no"."""
 
+    records = True  # `on` answers and voice drafts are offered (bridge_lane_drafts); can_record decides per chat
+
     def __init__(self, bridge_busy=None, opener=hermes_store, reader=hermes_reader):
         self.bridge_busy = bridge_busy or (lambda profile, sid, submission_id: False)
         self.opener, self.reader = opener, reader

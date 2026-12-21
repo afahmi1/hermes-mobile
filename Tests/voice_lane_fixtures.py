@@ -7,6 +7,8 @@ import bridge_lane as lane
 class RecordingSink(lane.ExchangeSink):
     """Stands in for the next run's real sink: says yes, and keeps every exchange it was given."""
 
+    records = True
+
     def __init__(self, ok=True):
         self.ok = ok
         self.calls = []

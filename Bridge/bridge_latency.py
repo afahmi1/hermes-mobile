@@ -17,6 +17,7 @@ STAGES = (
 )
 PHONE_FIELDS = ("speech_end_to_send_ms", "hold_ms")
 PHONE_LIMIT = 60000
+DRAFT_LABELS = ("used", "mismatch", "none")
 _LABEL = re.compile(r"[A-Za-z0-9 ._:/@+-]{1,64}")
 FAILURES = 0  # swallowed recorder failures since the bridge started
 
@@ -58,8 +59,19 @@ class Latency:
         # The fast voice lane's (lane, lane_error), fixed labels from bridge_lane; one tuple, swapped whole.
         self.lane_fields = (None, None)
         self.lane_saved = None  # a fast reply: "yes" | "no", whether its exchange was recorded in the chat
+        # Voice drafts (bridge_lane_drafts): "used" | "mismatch" | "none", and for a used draft the ms its lean call
+        # started before request_received. Set only while drafts are on.
+        self.draft = self.draft_lead = None
         self.lock = threading.Lock()
         self.flushed = False
+
+    def draft_result(self, label, lead_ms=None):
+        """Never raises. `lead_ms` is kept only with "used"."""
+        try:
+            self.draft = label if label in DRAFT_LABELS else None
+            self.draft_lead = lead_ms if self.draft == "used" and phone_ms(lead_ms) else None
+        except Exception:
+            _failed()
 
     def lane_result(self, lane=None, error=None):
         """Never raises. A row written before the lane's answer keeps whatever was set then (`pending`)."""
@@ -147,6 +159,10 @@ class Latency:
             out["lane_error"] = lane_error
         if self.lane_saved:
             out["lane_recorded"] = self.lane_saved
+        if self.draft:
+            out["draft"] = self.draft
+            if self.draft_lead is not None:
+                out["draft_lead_ms"] = self.draft_lead
         try:
             out.update(self.warm_fields())
         except Exception:

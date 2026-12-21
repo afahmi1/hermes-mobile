@@ -91,6 +91,7 @@ import bridge_diagnostics  # scroll diagnostics from the phone, kept on this Mac
 import bridge_voice
 import bridge_lane_context  # the fast voice lane's prompt and history (stdlib only)
 import bridge_lane_sink  # the fast voice lane's chat recorder (imports Hermes only when used)
+import bridge_lane_drafts  # voice drafts: the fast lane starts before the send is confirmed (stdlib only)
 try:
     import bridge_turns as turns  # needs Hermes's venv (hermes_cli.gateway_client)
     TURNS_ERROR = None
@@ -571,6 +572,10 @@ if turns:
     # `on` answers a voice turn only with a sink that records the exchange in the chat. That sink is used only with
     # HERMES_MOBILE_VOICE_LANE_RECORD=1; unset, the default sink refuses and `on` behaves as `shadow`.
     bridge_lane_sink.install(turns.bridge_lane, turns.lane_chat_busy)
+    # Voice drafts start the lean lane on the words before the send confirms them, in memory only. They exist only
+    # while the lane is effectively `on` (bridge_lane_drafts.enabled); the send adopts or discards them in begin.
+    bridge_lane_drafts.install(lambda pid: profile_home(pid) if pid in profile_ids() else None, turns.lane_chat_busy,
+                               lambda pid, sid: draft_scoped(pid, sid))
     # The phone-turn marker names the phone that sent the turn (bridge_phone_context).
     turns.phone_context.DEVICE_NAME = lambda did: next((d["name"] for d in devices().active() if d["id"] == did), None)
 
@@ -2169,6 +2174,21 @@ def uploads_dir():
     return STATE_DIR / "uploads"
 
 
+def draft_scoped(pid, sid):
+    """For a voice draft (bridge_lane_drafts): whether a send in this chat would carry a project or persona scope, the
+    lane's deterministic agent case. The same reads as prepare_workspace_turn and persona_scope, but read-only: no
+    artifact folder is made. Unsure counts as scoped: no draft, and the send runs as if none was sent."""
+    try:
+        grants = workspace_grants()
+        if any(pid in allowed for allowed in grants.values()):
+            linked = workspace_store().project_for(pid, sid)
+            if linked is not None and pid in grants.get(linked, ()):
+                return True
+        return bool(owner_managed() and manage_overlay().persona_for(pid, sid))
+    except Exception:
+        return True
+
+
 if turns is not None:
     turns.bridge_media.UPLOADS = uploads_dir()
 
@@ -2660,6 +2680,8 @@ class H(BaseHTTPRequestHandler):
             features = ["device_grants", "pair_code", "push_v1", "push_v2", "gateway_battery_v1"]
             if turns and bridge_voice.HEALTH.available():
                 features.append("voice_v1")
+            if turns and bridge_lane_drafts.enabled():
+                features.append(bridge_lane_drafts.FEATURE)  # POST/DELETE /m/voice/sessions/<vs>/draft
             push_config = bridge_push.Config.from_env()
             if isinstance(push_config, bridge_push.relay.RelayConfig):
                 features.append("push_relay_v1")

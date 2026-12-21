@@ -2058,6 +2058,7 @@ def start_turn(profile, home, sid, text, choice, workspace=None, device_id=None,
         turn.device_id = device_id  # before it runs: the phone-turn marker names the phone that sent it
         if prepare_voice:
             prepare_voice(turn)
+        bridge_lane.end_drafts(turn)  # a send ends the open voice drafts in its chat (this path never adopts one)
         TURNS[turn.id] = turn
     asyncio.run_coroutine_threadsafe(_drive(turn), LOOP)
     return turn

@@ -336,6 +336,10 @@ class LaneStream:
         self.cancel.set()
         self.items.put(("stopped", None))
 
+    def wake(self):
+        """Wake the reader with an empty delta, so it takes its next deadline now (a voice draft just adopted)."""
+        self.items.put(("delta", ""))
+
 
 # ---- decision ----
 # A lean reply has no tools, so a reply that says it did something, or is about to, is a lane error that hands off.
@@ -469,24 +473,51 @@ def skip_reason(turn, media=False):
 def begin(turn, *, media=False, drive):
     """start_primary calls this instead of scheduling the agent drive itself. The turn is always driven exactly once:
     by `drive()` here, or by the lane when it answers (`on`). A lane fault never reaches the turn: the agent drive
-    comes first, and the shadow call starts after it on its own thread."""
-    cfg, shadow = None, False
+    comes first, and the shadow call starts after it on its own thread. Every send ends the open voice drafts in its
+    chat and voice session; in `on`, the draft it names may answer it instead (bridge_lane_drafts.use)."""
+    cfg, shadow, draft = None, False, None
     try:
+        draft = _take_draft(turn)
         cfg = settings()
         if cfg.mode != "off":
             reason = skip_reason(turn, media)
             if reason != "not_voice":
                 chat = _chat(turn)
                 if cfg.mode == "on" and _sink_ready(chat, getattr(turn, "submission", None)):
+                    if draft is not None and DRAFTS is not None and DRAFTS.use(draft, turn, chat, reason, drive):
+                        return  # the draft's lean reply answers it, or its handoff already drove the agent turn
+                    _drop_draft(draft)  # not used: gone before this send's own lean call starts
                     if _start_on(turn, cfg, chat, reason, drive):
                         return  # the lane answers, or drives this same turn itself on a handoff
                 else:
                     shadow = reason is None  # `on` without a sink that can record behaves as `shadow`
     except Exception:
         shadow = False
+    finally:
+        _drop_draft(draft)  # unused: dropped as if it never existed (a no-op once this turn adopted it)
     drive()
     if shadow:
         _start_shadow(turn, cfg)
+
+
+def _take_draft(turn):
+    try:
+        return DRAFTS.take(turn) if DRAFTS is not None else None
+    except Exception:
+        return None
+
+
+def _drop_draft(draft):
+    if draft is not None:
+        try:
+            draft.cancel()
+        except Exception:
+            pass
+
+
+def end_drafts(turn):
+    """A turn that does not start through begin (bridge_turns.start_turn) still ends the open drafts in its chat."""
+    _drop_draft(_take_draft(turn))
 
 
 # ---- shadow ----
@@ -671,7 +702,12 @@ def _shadow_line(cfg, words, lat, started, out, agent):
 class ExchangeSink:
     """Where a fast reply's exchange is recorded, so the next agent turn and every client see it. The lane answers a
     turn only while `can_record(chat, submission_id)` is true. This default records nothing, so `on` behaves as
-    `shadow`. The real one is bridge_lane_sink.SessionExchangeSink (HERMES_MOBILE_VOICE_LANE_RECORD=1)."""
+    `shadow`. The real one is bridge_lane_sink.SessionExchangeSink (HERMES_MOBILE_VOICE_LANE_RECORD=1).
+    `records`: whether this sink can record at all (`can_record` still decides per chat). Voice drafts
+    (bridge_lane_drafts) are offered only with such a sink, the same condition that keeps `on` from acting as
+    `shadow`."""
+
+    records = False
 
     def can_record(self, chat, submission_id=None):
         """`submission_id`: the send asking, so its own turn does not count as one running in the chat."""
@@ -683,6 +719,7 @@ class ExchangeSink:
 
 
 SINK = ExchangeSink()
+DRAFTS = None  # voice drafts (bridge_lane_drafts, wired by its install()): begin hands every send to it; None: none
 STALL_TIMEOUT = 4.0  # `on`, once text went out: the longest wait for the next delta before the reply ends there
 RESTART_ERROR = "The bridge restarted during this voice reply. Say it again."
 
@@ -738,8 +775,10 @@ class LaneRun:
     agent reply. On the sentinel, a lane error, or a model failure or timeout before any text went out, the SAME turn
     is driven as the agent turn with the original words: one prompt.submit, the same turn id, nothing lean shown."""
 
-    def __init__(self, turn, cfg, chat, drive):
+    def __init__(self, turn, cfg, chat, drive, words=None):
         self.turn, self.cfg, self.chat, self.drive = turn, cfg, chat, drive
+        self.words = turn.text if words is None else words  # what the lean model answers
+        self.slot = (chat.profile, chat.sid)  # the chat's lean slot this run holds (_start_on took it); None: none
         self.lat = getattr(turn, "latency", None)
         self.lock = threading.Lock()
         self.state = "lean"  # -> "agent" (handed off), "done" (answered) or "stopped" (Stop from the phone)
@@ -782,12 +821,16 @@ class LaneRun:
         finally:
             if self.stream is not None:
                 self.stream.close()
-            SLOTS.give((self.chat.profile, self.chat.sid))
+            self._release()
         if handed_off:
             try:
                 _watch(self.turn, self.chat)  # the agent's exchange goes into the lean history when it ends
             except Exception:
                 pass
+
+    def _release(self):
+        if self.slot is not None:
+            SLOTS.give(self.slot)
 
     def _fault(self):
         with self.lock:
@@ -802,7 +845,7 @@ class LaneRun:
 
     def _run(self):
         model = lane_model(self.cfg)
-        messages = ctx.HISTORY.messages(self.chat, self.turn.text)
+        messages = ctx.HISTORY.messages(self.chat, self.words)
         with self.lock:
             if self.state == "lean":
                 self.stream = LaneStream(model, ctx.system_prompt(SENTINEL), messages)
@@ -811,29 +854,40 @@ class LaneRun:
         decide_by = time.monotonic() + DECISION_TIMEOUT
         while True:
             try:
-                delta = self.stream.get(time.monotonic() + STALL_TIMEOUT if self.decider.released else decide_by)
+                delta = self.stream.get(self._deadline(decide_by))
             except LaneStopped:
                 return self._stopped()
             except (LaneTimeout, LaneFailure) as exc:
-                model_failed(model)
-                label = "timeout" if isinstance(exc, LaneTimeout) else "model_error"
-                if self.decider.released:
-                    return self._answered(label)  # he heard whole sentences already: end there
-                return self._handoff(label)
-            if delta and delta.strip() and self.lat is not None:
-                self.lat.mark("lane_first_text")
+                return self._failed(model, exc)
+            if delta and delta.strip():
+                self._first_text()
             for step, value in self.decider.feed(delta or "", delta is None):
                 if step == "handoff":
                     return self._handoff(value)
-                if step == "start":
-                    pushed = self._push("run.started", requested=self.turn.choice, applied=False, model_status=None,
-                                        lane="fast")
-                elif step == "text":
-                    pushed = self._push("message.delta", delta=value)
-                else:
+                if step == "end":
                     return self._answered(None)
-                if not pushed:
+                if not self._emit(step, value):
                     return self._stopped()
+
+    def _deadline(self, decide_by):
+        return time.monotonic() + STALL_TIMEOUT if self.decider.released else decide_by
+
+    def _failed(self, model, exc):
+        model_failed(model)
+        label = "timeout" if isinstance(exc, LaneTimeout) else "model_error"
+        if self.decider.released:
+            return self._answered(label)  # he heard whole sentences already: end there
+        return self._handoff(label)
+
+    def _first_text(self):
+        if self.lat is not None:
+            self.lat.mark("lane_first_text")
+
+    def _emit(self, step, value):
+        """One released step, ("start", None) or ("text", chunk), as the turn's event. False: no longer the lane's."""
+        if step == "start":
+            return self._push("run.started", requested=self.turn.choice, applied=False, model_status=None, lane="fast")
+        return self._push("message.delta", delta=value)
 
     def _close(self, event):
         try:
