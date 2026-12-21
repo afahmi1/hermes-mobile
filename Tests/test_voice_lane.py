@@ -687,6 +687,59 @@ class LaneOn(LaneHarness):
         self.assertEqual(driven, [1, 2])
         self.assertEqual(self.model.calls, [])
 
+    def test_a_slow_lean_model_hands_off_at_the_decision_timeout(self):
+        self.model.hang = True
+        self.enterContext(patch.object(lane, "DECISION_TIMEOUT", 0.3))
+        self.handed_off([], "timeout")
+        self.assertTrue(self.model.cancelled.wait(2))
+        self.assertFalse(lane.BACKOFF.open())
+
+    def test_a_late_sentinel_hands_off_and_is_never_shown(self):
+        self.handed_off(["Good question, honestly. ", "<<AGENT>>"], "late_sentinel", late="Good question, honestly. ")
+
+    def test_stop_after_text_went_out_keeps_what_was_said_and_records_nothing(self):
+        self.model.gap = 0.3
+        turn = self.lane_turn(["Okay so first, ", "rest a bit. ", "Then eat. ", "Then sleep."])
+        self.read_spoken(self.audio_stream, turn, "reply", "Okay so first, rest a bit.")
+        self.assertEqual(self.req("POST", f"/m/turns/{turn.id}/stop", {}), (200, {"ok": True}))
+        self.wait_for(lambda: turn.done)
+        events = self.events(turn)
+        self.assertEqual([e["event"] for e in events], ["run.started", "message.delta", "run.cancelled"])
+        self.assertEqual(events[-1]["output"], "Okay so first, rest a bit. ")
+        self.assertEqual((self.submits(), self.sink.calls), ([], []))
+        self.assertEqual(self.req("POST", f"/m/turns/{turn.id}/stop", {})[0], 200)  # a second stop is harmless
+
+    def test_the_real_model_failing_to_build_its_client_turns_the_lane_off(self):
+        real = lane.HermesLaneModel("anthropic", "claude-sonnet-5-5")
+        resets = []
+        with patch.object(lane, "MODEL_FACTORY", lambda provider, model: real), \
+                patch.object(lane.HermesLaneModel, "client", side_effect=ImportError("no agent.auxiliary_client")), \
+                patch.object(lane.HermesLaneModel, "reset", lambda self: resets.append(1)):
+            self.handed_off([], "model_error")
+        self.assertEqual(resets, [1])
+        self.assertFalse(lane.BACKOFF.open())
+
+    def test_must_never_two_replies_a_shown_sentinel_or_lost_words(self):
+        cases = {"fast": (fx.FAST, False), "sentinel": (fx.SENTINEL, True), "claim": (fx.EARLY_CLAIM, True),
+                 "late": (fx.LATE_CLAIM, True), "promise": (["Let me check that for you."], True),
+                 "empty": ([" "], True)}
+        for sid, (deltas, handoff) in cases.items():
+            words = "words for " + sid
+            self.model.deltas = list(deltas)
+            turn = self.send_turn({"text": words, "voice": {"session": self.session.id}}, sid=sid)
+            self.wait_for(lambda: turn.done)
+            events = self.events(turn)
+            self.assertEqual(len([e for e in events if e["event"].startswith("run.") and e["event"] != "run.started"]),
+                             1, sid)
+            submits = [p for p in self.submits() if p["session_id"] == sid]
+            self.assertEqual(submits, [{"session_id": sid, "submission_id": turn.submission, "text": words,
+                                        "voice_turn": True}] if handoff else [], sid)
+            shown = json.dumps(events)
+            self.assertNotIn("AGENT", shown, sid)
+            self.assertNotIn("<<", shown, sid)
+        self.assertNotIn("AGENT", json.dumps(self.spoken_text()))
+        self.assertEqual([call[2] for call in self.sink.calls], ["words for fast"])
+
 
 class LaneOnDefaultSink(LaneHarness):
     mode = "on"
