@@ -111,7 +111,7 @@ class SessionExchangeSink(bridge_lane.ExchangeSink):
 
     def can_record(self, chat, submission_id=None):
         """True only when the chat exists, the bridge runs no other turn in it, and Hermes has no agent turn queued or
-        running there. Read-only: the bridge's usual read door, about 8 ms."""
+        running there. Read-only: the bridge's usual read door, 4 ms warm, 10 ms on a first open (measured)."""
         try:
             if self.bridge_busy(chat.profile, chat.sid, submission_id):
                 return False

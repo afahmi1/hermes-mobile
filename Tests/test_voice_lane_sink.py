@@ -51,7 +51,8 @@ def make_chat(home, sid="chat"):
 
 def stored(home, sid="chat"):
     with closing(session_db(home, read_only=True)) as db:
-        return [(r["role"], r["content"], r.get("message_uid"), r.get("display_metadata")) for r in db.get_messages(sid)]
+        return [(r["role"], r["content"], r.get("message_uid"), r.get("display_metadata"))
+                for r in db.get_messages(sid)]
 
 
 def live_leases(home):
