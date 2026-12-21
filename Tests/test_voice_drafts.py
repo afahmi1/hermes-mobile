@@ -48,6 +48,11 @@ class StepModel(lane.LaneModel):
         with self.lock:
             return self.calls[n]
 
+    def call_for(self, words):
+        """The call made for `words` (None until it starts)."""
+        with self.lock:
+            return next((call for call in self.calls if call.words == words), None)
+
 
 def draft_id():
     return "vd_" + uuid4().hex[:16]
@@ -57,6 +62,7 @@ class DraftHarness(LaneHarness):
     """Mode `on` with a sink that records, a fresh draft store and one voice session with its phone reader open."""
 
     mode = "on"
+    WORDS = "What should I have for dinner?"
 
     def setUp(self):
         super().setUp()
@@ -92,6 +98,40 @@ class DraftHarness(LaneHarness):
         """Only keepalives on the phone's audio stream."""
         for _ in range(frames):
             self.assertEqual(self.next_frame(audio or self.audio_stream), (1, {"type": "keepalive"}))
+
+    def confirm(self, did=None, text=None, *, sid="chat", **extra):
+        text = self.WORDS if text is None else text
+        voice = {"session": self.session.id, **({"draft": did} if did else {})}
+        return self.send_turn({"text": text, "voice": voice, **extra}, sid=sid)
+
+    def spoken_until_end(self, turn):
+        """Every sentence spoken for `turn` on the phone's audio stream, until its turn_end."""
+        spoken = []
+        while True:
+            kind, info = self.next_live(self.audio_stream)
+            if kind == 1 and info["type"] == "turn_end":
+                self.assertEqual(info["turn_id"], turn.id)
+                break
+            if kind == 1 and info["type"] == "sentence_start":
+                self.assertEqual(info["turn_id"], turn.id)
+                spoken.append(info["spoken"])
+        self.wait_for(lambda: turn.done)
+        return spoken
+
+    def answered_once(self, turn, text):
+        """One run.started (fast), the reply's deltas with no gap and no repeat, one run.completed, recorded once."""
+        events = self.events(turn)
+        self.assertEqual([e["event"] for e in events if e["event"] != "message.delta"], ["run.started", "run.completed"])
+        self.assertEqual(events[0]["lane"], "fast")
+        self.assertEqual("".join(e["delta"] for e in events if e["event"] == "message.delta"), text)
+        self.assertEqual(events[-1]["output"], text)
+        self.assertEqual(self.sink.calls, [(lane.ctx.Chat("default", turn.home, "chat"), turn.submission, turn.text,
+                                            text, "fake-lane")])
+        row = turn.journal.get(turn.id)
+        self.assertEqual((row["lane"], json.loads(row["terminal"])["event"]), ("fast", "run.completed"))
+        self.assertEqual(self.gateway.calls, [])
+        self.assertEqual(self.store.drafts, {})
+        return events
 
     def assert_nothing_left_memory(self):
         """The contract's must-never list for drafts that no send used."""
@@ -250,41 +290,6 @@ def about(words):
 
 
 class DraftAdoption(DraftHarness):
-    WORDS = "What should I have for dinner?"
-
-    def confirm(self, did=None, text=WORDS, *, sid="chat", **extra):
-        voice = {"session": self.session.id, **({"draft": did} if did else {})}
-        return self.send_turn({"text": text, "voice": voice, **extra}, sid=sid)
-
-    def spoken_until_end(self, turn):
-        """Every sentence spoken for `turn` on the phone's audio stream, until its turn_end."""
-        spoken = []
-        while True:
-            kind, info = self.next_live(self.audio_stream)
-            if kind == 1 and info["type"] == "turn_end":
-                self.assertEqual(info["turn_id"], turn.id)
-                break
-            if kind == 1 and info["type"] == "sentence_start":
-                self.assertEqual(info["turn_id"], turn.id)
-                spoken.append(info["spoken"])
-        self.wait_for(lambda: turn.done)
-        return spoken
-
-    def answered_once(self, turn, text):
-        """One run.started (fast), the reply's deltas with no gap and no repeat, one run.completed, recorded once."""
-        events = self.events(turn)
-        self.assertEqual([e["event"] for e in events if e["event"] != "message.delta"], ["run.started", "run.completed"])
-        self.assertEqual(events[0]["lane"], "fast")
-        self.assertEqual("".join(e["delta"] for e in events if e["event"] == "message.delta"), text)
-        self.assertEqual(events[-1]["output"], text)
-        self.assertEqual(self.sink.calls, [(lane.ctx.Chat("default", turn.home, "chat"), turn.submission, turn.text,
-                                            text, "fake-lane")])
-        row = turn.journal.get(turn.id)
-        self.assertEqual((row["lane"], json.loads(row["terminal"])["event"]), ("fast", "run.completed"))
-        self.assertEqual(self.gateway.calls, [])
-        self.assertEqual(self.store.drafts, {})
-        return events
-
     def test_a_finished_draft_is_adopted_and_answered_at_once(self):
         did, run = self.open_draft()
         self.wait_for(lambda: run.decision() == "fast")
@@ -418,6 +423,174 @@ class DraftAdoption(DraftHarness):
         self.assertIs(self.confirm(did, submission_id=submission), turn)
         self.answered_once(turn, fx.FAST_TEXT)
         self.assertEqual(len(self.model.calls), 1)
+
+
+class DraftMustNever(DraftHarness):
+    """The contract's must-never lines for drafts, as tests (docs/voice/CONTRACT.md, v1.4, "Drafts")."""
+
+    def receipt_rows(self):
+        path = self.bridge.STATE_DIR / "admissions" / "send-receipts.sqlite3"
+        if not path.exists():
+            return 0
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(path)) as db:
+            return db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0]
+
+    def state_files(self):
+        return sorted(str(p.relative_to(self.bridge.STATE_DIR)) for p in self.bridge.STATE_DIR.rglob("*"))
+
+    def test_100_drafts_cancelled_every_way_leave_no_trace(self):
+        self.enterContext(patch.object(drafts, "TTL", 0.3))
+        self.model = StepModel()
+        sessions = [(self.path, self.session)] + [self.create() for _ in range(3)]
+        readers = [self.audio_stream] + [self.audio(path) for path, _ in sessions[1:]]
+        self.wait_for(lambda: self.fake.warm_count() >= 4)
+        speech_before, files_before = len(self.fake.calls), self.state_files()
+        made, kinds, seen = 0, ("finished", "midstream", "replaced", "expired", "handoff"), []
+
+        def opened(path, session, words, sid):
+            nonlocal made
+            status, body = self.post_draft(words, path=path, sid=sid)
+            self.assertEqual(status, 202, body)
+            made += 1
+            run = self.store.drafts[session.id]
+            seen.append(run)
+            self.wait_for(lambda: self.model.call_for(words) is not None)
+            return body["draft_id"], run, self.model.call_for(words)
+
+        round_no = 0
+        while made < 100:
+            kind = kinds[round_no % len(kinds)]
+            for n, (path, session) in enumerate(sessions):
+                did, run, call = opened(path, session, "words %d %d" % (round_no, n), "chat-%d" % n)
+                if kind == "finished" or (kind == "expired" and n % 2):
+                    call.feed.put("Fine, sounds good. ")
+                    call.feed.put(None)
+                    self.wait_for(lambda: run.decision() == "fast")
+                elif kind in ("midstream", "expired"):
+                    call.feed.put("Fine, sounds good. ")
+                    self.wait_for(lambda: run.held)
+                elif kind == "handoff":
+                    call.feed.put("<<AGENT>>" if n % 2 else "I've checked your calendar. ")
+                    self.wait_for(lambda: run.decision() in ("handoff", "error"))
+                elif kind == "replaced":
+                    did, newer, _ = opened(path, session, "words %d %d again" % (round_no, n), "chat-%d" % n)
+                    self.assertEqual(run.decision(), "gone")
+                    self.assertTrue(call.cancel.is_set())
+                if kind != "expired":
+                    self.assertEqual(self.delete_draft(did, path=path), (200, {"ok": True}))
+            if kind == "expired":
+                time.sleep(0.35)
+                self.store.take(("default", "elsewhere"), None, None, None)  # any visit sweeps finished ones
+            round_no += 1
+        self.assertGreaterEqual(made, 100)
+        self.wait_for(lambda: all(run.decision() == "gone" for run in seen))
+        self.wait_for(lambda: self.store.snapshot() == ({}, 0))
+        self.wait_for(lambda: all(call.cancel.is_set() for call in self.model.calls))
+        self.assertEqual(len(self.model.calls), made)  # one lean call per draft, never more
+        for reader in readers:
+            self.assert_quiet(reader)
+        self.assertEqual(self.gateway.calls, [])
+        self.assertEqual((self.sink.calls, self.sink.asked), ([], []))
+        self.assertEqual((self.turns.TURNS, self.receipt_rows()), ({}, 0))
+        self.assertEqual(self.fake.calls[speech_before:], [])
+        self.assertEqual(self.latency_rows(), [])
+        self.assertEqual(self.state_files(), files_before)
+        self.assertTrue(all(entry[0] == [] for entry in self.history.chats.values()))  # nothing said was learned
+
+    def test_a_drafts_text_is_never_spoken_or_shown_for_changed_words(self):
+        self.model = StepModel()
+        did, run = self.open_draft("Any dinner idea?")
+        self.wait_for(lambda: self.model.call_for("Any dinner idea?") is not None)
+        draft_call = self.model.call_for("Any dinner idea?")
+        draft_call.feed.put("Pasta with garlic tonight. ")
+        self.wait_for(lambda: run.held)  # a whole sentence was ready to speak
+        turn = self.confirm(did, "Any lunch idea?")
+        self.wait_for(lambda: self.model.call_for("Any lunch idea?") is not None)
+        self.assertTrue(draft_call.cancel.is_set())
+        draft_call.feed.put("More pasta. ")  # whatever the cancelled call still yields goes nowhere
+        send_call = self.model.call_for("Any lunch idea?")
+        send_call.feed.put("A salad would be nice.")
+        send_call.feed.put(None)
+        self.assertEqual(self.spoken_until_end(turn), ["A salad would be nice."])
+        shown = json.dumps(self.events(turn)) + json.dumps(self.spoken_text()) + repr(self.sink.calls)
+        self.assertNotIn("asta", shown)
+        self.assertEqual(run.decision(), "gone")
+
+    def test_a_send_is_never_answered_twice(self):
+        cases = {"finished": (fx.FAST, "fast"), "claim": (fx.EARLY_CLAIM, "error"), "sentinel": (fx.SENTINEL, "handoff"),
+                 "late": (fx.LATE_CLAIM, None), "pending": (None, None)}
+        for n, (name, (deltas, decided)) in enumerate(cases.items()):
+            with self.subTest(name):
+                sid, calls, submits = "c%d" % n, len(self.model.calls), len(self.submits())
+                self.model.deltas, self.model.gap = list(deltas or fx.FAST), 0.0 if deltas else 0.1
+                did, run = self.open_draft(sid=sid)
+                if decided:
+                    self.wait_for(lambda: run.decision() == decided)
+                turn = self.confirm(did, sid=sid)
+                self.spoken_until_end(turn)
+                events = self.events(turn)
+                self.assertEqual(len([e for e in events if e["event"] in lane_terminal]), 1)
+                self.assertEqual(len([e for e in events if e["event"] == "run.started"]), 1)
+                self.assertEqual(len(self.model.calls) - calls, 1)  # the draft's lean call, never a second one
+                self.assertLessEqual(len(self.submits()) - submits, 1)
+                self.assertNotIn("AGENT", json.dumps(events))
+        self.assertEqual(len(self.sink.calls), 2)  # the two fast replies (finished, pending); handoffs record nothing
+
+    def test_stop_on_a_turn_that_adopted_a_draft_cancels_it_and_records_nothing(self):
+        self.model = StepModel()
+        did, run = self.open_draft()
+        self.wait_for(lambda: len(self.model.calls) == 1)
+        turn = self.confirm(did)  # adopted while pending
+        self.assertEqual(self.req("POST", f"/m/turns/{turn.id}/stop", {}), (200, {"ok": True}))
+        self.wait_for(lambda: turn.done)
+        self.assertTrue(self.model.call(0).cancel.is_set())
+        self.assertEqual([e["event"] for e in self.events(turn)], ["run.cancelled"])
+        self.assertEqual(self.spoken_until_end(turn), [])
+        did, run = self.open_draft(sid="second")
+        self.wait_for(lambda: len(self.model.calls) == 2)
+        self.model.call(1).feed.put("Okay so first, rest a bit. ")
+        self.wait_for(lambda: run.held)
+        turn = self.confirm(did, sid="second")  # adopted mid-stream: the held sentence is pushed and spoken
+        self.read_spoken(self.audio_stream, turn, "reply", "Okay so first, rest a bit.")
+        self.assertEqual(self.req("POST", f"/m/turns/{turn.id}/stop", {}), (200, {"ok": True}))
+        self.wait_for(lambda: turn.done)
+        events = self.events(turn)
+        self.assertEqual([e["event"] for e in events], ["run.started", "message.delta", "run.cancelled"])
+        self.assertEqual(events[-1]["output"], "Okay so first, rest a bit. ")
+        self.assertEqual((self.sink.calls, self.submits()), ([], []))
+        self.assertEqual(json.loads(turn.journal.get(turn.id)["terminal"])["event"], "run.cancelled")
+
+    def test_a_bridge_restart_with_open_drafts_leaves_nothing(self):
+        self.model = StepModel()
+        self.turns.primary_journal(self.bridge.STATE_DIR / "admissions")  # a running bridge has its journal
+        files_before = self.state_files()
+        did, hung = self.open_draft(sid="hung")
+        path, other = self.create()
+        status, body = self.post_draft("Is it ready?", path=path, sid="done")
+        self.assertEqual(status, 202)
+        self.wait_for(lambda: len(self.model.calls) == 2)
+        self.model.call_for("Is it ready?").feed.put("Yes, it is ready now.")
+        self.model.call_for("Is it ready?").feed.put(None)
+        self.wait_for(lambda: self.store.drafts[other.id].decision() == "fast")
+        self.store = drafts.Store()  # the process restarted: memory is all a draft ever had
+        self.enterContext(patch.object(drafts, "STORE", self.store))
+        self.addCleanup(self.store.clear)
+        with self.turns.TURNS_LOCK:
+            self.turns.TURNS.clear()
+        self.turns.recover_primary(self.bridge.STATE_DIR / "admissions", self.bridge.profile_home, lambda *_: None)
+        self.assertEqual((self.turns.TURNS, self.receipt_rows(), self.gateway.calls), ({}, 0, []))
+        self.assertEqual(self.state_files(), files_before)
+        self.assertEqual((self.sink.calls, self.latency_rows()), ([], []))
+        self.model.reply = about  # the send that names the lost draft runs as if it never existed
+        turn = self.confirm(did, sid="hung")
+        self.assertEqual(self.spoken_until_end(turn), ["About What should I have for dinner: go for something warm."])
+        self.assertEqual(len(self.model.calls), 3)
+        self.assertEqual(len(self.sink.calls), 1)
+
+
+lane_terminal = ("run.completed", "run.failed", "run.cancelled")
 
 
 if __name__ == "__main__":
