@@ -118,6 +118,7 @@ struct VoiceAPITests {
             preconditionFailure("unknown signal")
         } catch APIError.http(400, _) {}
         precondition(VoiceFeedbackSignal.allCases.map(\.rawValue) == ["interrupted", "repeat", "thumbs_up", "thumbs_down", "misheard"])
+        try await drafts(api, voiceSession: info.id)
 
         // Delete: the stream ends with `end`, and the session is gone.
         try await api.deleteVoiceSession(session: info.id)
@@ -143,6 +144,68 @@ struct VoiceAPITests {
 
     static var flags: [String: Any] = [:] {
         didSet { UserDefaults.standard.setVolatileDomain(flags, forName: UserDefaults.argumentDomain) }
+    }
+
+    /// Contract v1.4 "Drafts": the capability, the two draft routes and the send's `draft`, as the wire carries them.
+    static func drafts(_ api: API, voiceSession: String) async throws {
+        func capabilities(_ features: [String]) throws -> BridgeCapabilities {
+            let json: [String: Any] = ["features": features, "device_id": "dev_x", "manage_devices": false]
+            return try JSONDecoder().decode(BridgeCapabilities.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let both = try capabilities(["voice_v1", "voice_draft_v1"]), voiceOnly = try capabilities(["voice_v1"]), none = try capabilities([])
+        precondition(both.voiceDrafts, "voice_draft_v1 read from capabilities")
+        precondition(!voiceOnly.voiceDrafts && !none.voiceDrafts, "no drafts without it")
+
+        // Ids: vd_ and 16 lowercase hex digits, a new one each time.
+        let ids = (0..<50).map { _ in VoiceDraft.newID() }
+        precondition(ids.allSatisfy(VoiceDraft.isValidID) && Set(ids).count == 50, "\(ids.prefix(3))")
+        for bad in ["vd_0123456789abcdeF", "vd_0123456789abcde", "vs_0123456789abcdef", "vd_0123456789abcdefa", ""] {
+            precondition(!VoiceDraft.isValidID(bad), bad)
+        }
+        // Folding: case, punctuation and whitespace, nothing else.
+        precondition(VoiceDraft.fold("  Where is the bug, in   the scroll handler?! ") == "where is the bug in the scroll handler")
+        precondition(VoiceDraft.fold("It’s in the café — test.") == VoiceDraft.fold("it s in the CAFÉ test"))
+        precondition(VoiceDraft.fold("check the logs") != VoiceDraft.fold("check the log"), "words still count")
+        let draft = VoiceDraft(profile: "default", session: DemoMode.chatID, text: "Where is the bug in the scroll handler")
+        precondition(draft.matches("Where is the bug in the scroll handler?") && !draft.matches("Where is the bug in the scroll"))
+
+        // POST: the four fields exactly; 202 with the id.
+        try await api.openVoiceDraft(session: voiceSession, draft: draft)
+        let open = lastRequest(suffix: "/draft")
+        precondition(open.method == "POST" && open.path == "/m/voice/sessions/\(voiceSession)/draft", open.path)
+        precondition(canonical(open.body) == canonical(["draft_id": draft.id, "profile": "default", "session": DemoMode.chatID,
+                                                         "text": "Where is the bug in the scroll handler"]),
+                     "draft body: \(String(decoding: open.body, as: UTF8.self))")
+        // DELETE: the id in the path, no body.
+        try await api.cancelVoiceDraft(session: voiceSession, draftID: draft.id)
+        let cancel = lastRequest(suffix: "/draft/" + draft.id)
+        precondition(cancel.method == "DELETE" && cancel.path == "/m/voice/sessions/\(voiceSession)/draft/\(draft.id)" && cancel.body.isEmpty,
+                     "\(cancel.method) \(cancel.path)")
+        precondition(VoiceDemoBridge.draftEvents.suffix(2) == ["open " + draft.id, "cancel " + draft.id], "\(VoiceDemoBridge.draftEvents)")
+        // Errors come back as the bridge's status, for the session to ignore: 404 for an unknown voice session.
+        do {
+            try await api.openVoiceDraft(session: "vs_unknown", draft: draft)
+            preconditionFailure("unknown voice session")
+        } catch APIError.http(404, _) {}
+
+        // The send names the draft in its `voice` object, beside the timing; a malformed id never goes out.
+        _ = try await api.startRun(profile: "default", session: DemoMode.chatID, text: "Drafted", choice: .botDefault,
+                                   submission: UUID(), voiceSession: "vs_unknown",
+                                   voiceTiming: VoiceSendTiming(speechEndToSendMs: 900, holdMs: 1_100, draft: draft.id))
+        let named = object(lastRequest(suffix: "/send-once").body)["voice"] as? [String: Any] ?? [:]
+        precondition(canonical(named) == canonical(["session": "vs_unknown", "speech_end_to_send_ms": 900, "hold_ms": 1_100,
+                                                    "draft": draft.id]), "draft on send: \(named)")
+        _ = try await api.startRun(profile: "default", session: DemoMode.chatID, text: "Drafted", choice: .botDefault,
+                                   submission: UUID(), voiceSession: "vs_unknown",
+                                   voiceTiming: VoiceSendTiming(speechEndToSendMs: 900, holdMs: 1_100, draft: "vd_nope"))
+        let malformed = object(lastRequest(suffix: "/send-once").body)["voice"] as? [String: Any] ?? [:]
+        precondition(malformed["draft"] == nil && malformed["hold_ms"] as? Int == 1_100, "\(malformed)")
+        // A staged send keeps its draft for a retry; one staged before drafts existed reads with none.
+        let staged = VoiceSendTiming(speechEndToSendMs: 900, holdMs: 1_100, draft: draft.id)
+        let restaged = try JSONDecoder().decode(VoiceSendTiming.self, from: JSONEncoder().encode(staged))
+        precondition(restaged == staged, "the draft survives a relaunch: \(restaged)")
+        let older = try JSONDecoder().decode(VoiceSendTiming.self, from: Data(#"{"speechEndToSendMs":900,"holdMs":1100}"#.utf8))
+        precondition(older == VoiceSendTiming(speechEndToSendMs: 900, holdMs: 1_100) && older.draft == nil)
     }
 
     static func lastRequest(suffix: String) -> VoiceDemoBridge.Request {

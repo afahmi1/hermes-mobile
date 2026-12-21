@@ -11,9 +11,9 @@ struct VoiceSessionInfo: Equatable, Sendable {
 /// `say` kinds the bridge accepts (docs/voice/CONTRACT.md).
 enum VoiceSayKind: String, Sendable { case status, notice }
 
-/// The phone's own clock facts about a voice turn, for the bridge's latency rows (docs/voice/bridge.md). They ride
-/// in the send's `voice` object beside the session. The bridge copies each one only if it is an integer from 0 to
-/// 59999, so anything else is left out here and the object is `{"session"}` as before.
+/// The phone's own facts about a voice turn, for the bridge's latency rows (docs/voice/bridge.md) and its fast lane.
+/// They ride in the send's `voice` object beside the session. The bridge copies each clock fact only if it is an
+/// integer from 0 to 59999, so anything else is left out here and the object is `{"session"}` as before.
 struct VoiceSendTiming: Codable, Equatable, Sendable {
     static let limitMs = 60_000
 
@@ -22,6 +22,9 @@ struct VoiceSendTiming: Codable, Equatable, Sendable {
     /// The silence hold for his pace and these words: what the turn would have waited without the recognizer's
     /// end-of-utterance. Nil in Hold to talk, which has no timer.
     var holdMs: Int?
+    /// The draft this send confirms (contract v1.4, "Drafts"): set only when the final words are the open draft's
+    /// words. Kept with the staged send, so a retry names it too; the bridge ignores a draft it no longer holds.
+    var draft: String? = nil
 
     var fields: [String: Int] {
         var out: [String: Int] = [:]
@@ -29,6 +32,46 @@ struct VoiceSendTiming: Codable, Equatable, Sendable {
         if let holdMs, (0..<Self.limitMs).contains(holdMs) { out["hold_ms"] = holdMs }
         return out
     }
+
+    /// The `draft` field for the wire: only a well-formed id goes out.
+    var draftField: String? { draft.flatMap { VoiceDraft.isValidID($0) ? $0 : nil } }
+}
+
+/// A draft of a hands-free voice turn (docs/voice/CONTRACT.md, v1.4 "Drafts"): the words so far, sent at a pause while
+/// the phone still waits out its silence hold, so the Mac can start answering. Only the confirmed send makes a
+/// message; a draft that is cancelled or never confirmed leaves nothing in the chat.
+struct VoiceDraft: Equatable, Sendable {
+    let id: String
+    /// The chat the draft is for: its profile and its id on the Mac.
+    let profile: String
+    let session: String
+    let text: String
+
+    init(id: String = VoiceDraft.newID(), profile: String, session: String, text: String) {
+        self.id = id
+        self.profile = profile
+        self.session = session
+        self.text = text
+    }
+
+    /// `vd_` and 16 lowercase hex digits.
+    static func newID() -> String {
+        "vd_" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(16)
+    }
+
+    static func isValidID(_ id: String) -> Bool {
+        id.count == 19 && id.hasPrefix("vd_") && id.dropFirst(3).allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+
+    /// The words as the drafts rule compares them: case, punctuation and whitespace folded. Every character that is
+    /// not a letter or a digit counts as a space, then runs of spaces become one and the ends are trimmed.
+    static func fold(_ text: String) -> String {
+        let spaced = String(text.lowercased().map { $0.isLetter || $0.isNumber ? $0 : " " })
+        return spaced.split(separator: " ").joined(separator: " ")
+    }
+
+    /// The final words are these draft's words.
+    func matches(_ words: String) -> Bool { Self.fold(words) == Self.fold(text) }
 }
 
 /// Feedback signals, the speech service's names relayed unchanged.
@@ -47,6 +90,11 @@ protocol VoiceTransport: AnyObject, Sendable {
     func sayVoice(session: String, text: String, kind: VoiceSayKind) async throws
     func voiceFeedback(session: String, signal: VoiceFeedbackSignal, utteranceID: String?, note: String?) async throws
     func deleteVoiceSession(session: String) async throws
+    /// Contract v1.4 "Drafts": 202 when the bridge took it, 409 when the chat has a turn running, 404 for an unknown
+    /// voice session. Every answer but 202 just means no draft.
+    func openVoiceDraft(session: String, draft: VoiceDraft) async throws
+    /// `{"ok": true}` whether or not the bridge still holds the draft.
+    func cancelVoiceDraft(session: String, draftID: String) async throws
 }
 
 extension API: VoiceTransport {
@@ -105,6 +153,15 @@ extension API: VoiceTransport {
 
     func deleteVoiceSession(session: String) async throws {
         _ = try await callJSON(Self.voicePath(session), method: "DELETE")
+    }
+
+    func openVoiceDraft(session: String, draft: VoiceDraft) async throws {
+        _ = try await callJSON(Self.voicePath(session, "/draft"), method: "POST",
+                               body: ["draft_id": draft.id, "profile": draft.profile, "session": draft.session, "text": draft.text])
+    }
+
+    func cancelVoiceDraft(session: String, draftID: String) async throws {
+        _ = try await callJSON(Self.voicePath(session, "/draft/" + Self.escapePath(draftID)), method: "DELETE")
     }
 }
 

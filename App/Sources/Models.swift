@@ -935,6 +935,9 @@ struct BridgeCapabilities: Decodable {
     /// The bridge can speak replies through the Mac's speech service (docs/voice/CONTRACT.md). Listed only while
     /// that service answers, so the app shows no voice entry point without it.
     var voice: Bool { features.contains("voice_v1") }
+    /// The bridge takes a draft of a hands-free voice turn at a pause and starts answering before the send confirms
+    /// it (docs/voice/CONTRACT.md, v1.4 "Drafts"). Listed only while its fast lane is on; without it no draft is sent.
+    var voiceDrafts: Bool { features.contains("voice_draft_v1") }
     /// This bridge install's own id: the same Mac whatever address or sign-in reaches it. Older bridges don't send it.
     var bridgeID: String? = nil
     enum CodingKeys: String, CodingKey {

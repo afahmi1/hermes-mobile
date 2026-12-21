@@ -58,6 +58,9 @@ enum VoiceDemoBridge {
     nonisolated(unsafe) private static var readers: [String: VoiceDemoReader] = [:]
     nonisolated(unsafe) private static var voiceTurns = 0
     nonisolated(unsafe) private static var log: [Request] = []
+    /// One open draft per voice session (contract v1.4 "Drafts"), and what became of each, in order.
+    nonisolated(unsafe) private static var drafts: [String: (id: String, text: String)] = [:]
+    nonisolated(unsafe) private static var draftLog: [String] = []
 
     /// `-HMDemoVoice 1` and `-HMDemoVoiceDown 1` exist only in Debug builds and in the host tests (`-D HM_VOICE_DEMO`
     /// in Tests/run-swift.sh): a Release build, sample mode included, never lists voice_v1 and carries neither name.
@@ -80,6 +83,13 @@ enum VoiceDemoBridge {
 
     static var recorded: [Request] { lock.withLock { log } }
 
+    /// What the demo bridge did with drafts, oldest first: `open <id>`, `cancel <id>`, and for every voice send
+    /// `used <id>`, `mismatch <id>` or `none`, as the real bridge's latency row names them.
+    static var draftEvents: [String] { lock.withLock { draftLog } }
+
+    /// Appended to the sample reply of a voice turn that used its draft, so a screen test can see the bridge's verdict.
+    static let draftUsedNote = " (Started from your draft.)"
+
     static func record(method: String, path: String, body: Data) {
         lock.withLock {
             log.append(Request(method: method, path: path, body: body))
@@ -87,19 +97,33 @@ enum VoiceDemoBridge {
         }
     }
 
+    private static func noteDraft(_ event: String) {
+        draftLog.append(event)
+        if draftLog.count > 64 { draftLog.removeFirst(draftLog.count - 64) }
+    }
+
+    /// A voice turn the demo answers: the fixture's turn id, and whether the send confirmed the open draft.
+    struct VoiceTurn: Equatable, Sendable { let id: String; let usedDraft: Bool }
+
     /// A send carrying `voice`: the demo answers as the bridge would, speaking the next canned reply on that voice
-    /// session. Returns the turn id to use (the fixture's), or nil for a text send.
-    static func voiceTurn(_ body: [String: Any]) -> String? {
+    /// session. A send uses the session's open draft only when it names it and its words fold to the draft's; either
+    /// way the draft is gone after the send. Nil for a text send or an unknown voice session.
+    static func voiceTurn(_ body: [String: Any]) -> VoiceTurn? {
         guard let voice = body["voice"] as? [String: Any], let session = voice["session"] as? String else { return nil }
-        let (known, turn, reader) = lock.withLock { () -> (Bool, Int, VoiceDemoReader?) in
-            guard sessions.contains(session) else { return (false, 0, nil) }
+        let named = voice["draft"] as? String
+        let words = body["text"] as? String ?? ""
+        let (known, turn, reader, used) = lock.withLock { () -> (Bool, Int, VoiceDemoReader?, Bool) in
+            guard sessions.contains(session) else { return (false, 0, nil, false) }
             voiceTurns += 1
-            return (true, voiceTurns, readers[session])
+            let open = drafts.removeValue(forKey: session)
+            let used = named != nil && open?.id == named && VoiceDraft.fold(open?.text ?? "") == VoiceDraft.fold(words)
+            noteDraft(named.map { (used ? "used " : "mismatch ") + $0 } ?? "none")
+            return (true, voiceTurns, readers[session], used)
         }
         guard known else { return nil }  // an unknown session: the turn runs as text
         let segments = VoiceDemoStream.segments
         reader?.push(turn % 2 == 1 ? segments.turnA : segments.turnB, after: 0.5)
-        return turn % 2 == 1 ? "turn_a" : "turn_b"
+        return VoiceTurn(id: turn % 2 == 1 ? "turn_a" : "turn_b", usedDraft: used)
     }
 
     /// Answers `/m/voice/...`; false for any other path.
@@ -121,8 +145,10 @@ enum VoiceDemoBridge {
             return true
         }
         let session = parts[3]
-        switch (method, parts.count == 5 ? parts[4] : "") {
-        case ("GET", "audio"):
+        // The route after the session id: nothing, one name (`audio`, `barge`, ...) or `draft/<id>`.
+        let tail = Array(parts.dropFirst(4))
+        switch (method, tail.first ?? "", tail.count) {
+        case ("GET", "audio", 1):
             let reader = VoiceDemoReader(proto)
             let old = lock.withLock { () -> VoiceDemoReader? in
                 defer { readers[session] = reader }
@@ -130,13 +156,13 @@ enum VoiceDemoBridge {
             }
             old?.finish()  // one reader at a time: the new one replaces the old
             reader.open()
-        case ("POST", "attach"):
+        case ("POST", "attach", 1):
             let turn = body["turn_id"] as? String ?? ""
             if turn.hasPrefix("turn_") { proto.respond(200, ["ok": true]) } else { proto.respond(404, ["error": "unknown turn"]) }
-        case ("POST", "barge"):
+        case ("POST", "barge", 1):
             lock.withLock { readers[session] }?.push(VoiceDemoStream.frame(type: 1, payload: Data(#"{"type":"flushed"}"#.utf8)), after: 0)
             proto.respond(200, ["ok": true])
-        case ("POST", "say"):
+        case ("POST", "say", 1):
             let kind = body["kind"] as? String ?? ""
             guard ["status", "notice"].contains(kind), let text = body["text"] as? String, !text.isEmpty else {
                 proto.respond(400, ["error": "bad say"])
@@ -147,13 +173,32 @@ enum VoiceDemoBridge {
             let pcm = VoiceDemoStream.frame(type: 2, payload: Data(count: 4_800))
             lock.withLock { readers[session] }?.push(VoiceDemoStream.frame(type: 1, payload: json) + pcm, after: 0.2)
             proto.respond(200, ["ok": true])
-        case ("POST", "feedback"):
+        case ("POST", "feedback", 1):
             let signal = body["signal"] as? String ?? ""
             if VoiceFeedbackSignal(rawValue: signal) == nil { proto.respond(400, ["error": "unknown signal"]) }
             else { proto.respond(200, ["ok": true]) }
-        case ("DELETE", ""):
+        case ("POST", "draft", 1):
+            // A new draft replaces the old one. The demo answers nothing from it: only the send makes a reply.
+            guard let id = body["draft_id"] as? String, VoiceDraft.isValidID(id), body["profile"] is String,
+                  body["session"] is String, let text = body["text"] as? String, !text.isEmpty else {
+                proto.respond(400, ["error": "bad draft"])
+                return true
+            }
+            lock.withLock {
+                drafts[session] = (id, text)
+                noteDraft("open " + id)
+            }
+            proto.respond(202, ["draft_id": id])
+        case ("DELETE", "draft", 2):
+            lock.withLock {
+                if drafts[session]?.id == tail[1] { drafts[session] = nil }
+                noteDraft("cancel " + tail[1])
+            }
+            proto.respond(200, ["ok": true])
+        case ("DELETE", "", 0):
             let reader = lock.withLock { () -> VoiceDemoReader? in
                 sessions.remove(session)
+                drafts[session] = nil
                 return readers.removeValue(forKey: session)
             }
             reader?.push(VoiceDemoStream.segments.end, after: 0, thenFinish: true)

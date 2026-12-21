@@ -38,6 +38,35 @@ final class FakeTransport: VoiceTransport, @unchecked Sendable {
         note("feedback", [signal.rawValue, utteranceID])
     }
     func deleteVoiceSession(session: String) async throws { note("delete", [session]) }
+    /// Draft calls: recorded as they start. `draftError` makes the POST fail (409, a lost connection); `holdDrafts`
+    /// keeps it waiting until `releaseDrafts()` or its task is cancelled, like a request that hangs.
+    var draftError: Error?
+    var holdDrafts = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+    var draftsHeld: Int { lock.withLock { held.count } }
+    func openVoiceDraft(session: String, draft: VoiceDraft) async throws {
+        note("draft", [draft.id, draft.text, draft.profile, draft.session])
+        if holdDrafts {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    // Cancelled before it waited: nothing would release it, so it doesn't wait.
+                    let now = lock.withLock { () -> Bool in
+                        if Task.isCancelled { return true }
+                        held.append(continuation)
+                        return false
+                    }
+                    if now { continuation.resume() }
+                }
+            } onCancel: { [self] in releaseDrafts() }
+        }
+        try Task.checkCancellation()
+        if let draftError { throw draftError }
+    }
+    func cancelVoiceDraft(session: String, draftID: String) async throws { note("cancel", [draftID]) }
+    func releaseDrafts() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in defer { held = [] }; return held }
+        for continuation in waiting { continuation.resume() }
+    }
 }
 
 @MainActor

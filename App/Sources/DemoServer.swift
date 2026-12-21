@@ -303,14 +303,16 @@ final class DemoURLProtocol: URLProtocol {
         case ("GET", let p) where p.count == 4 && p[0] == "chat" && p[3] == "queue": body = ["pending": [Any](), "paused": false]
         case ("POST", let p) where p.count == 4 && p[0] == "chat" && ["send", "send-once"].contains(p[3]):
             let text = (jsonBody()["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let id = VoiceDemoBridge.voiceTurn(jsonBody())
+            let voiceTurn = VoiceDemoBridge.voiceTurn(jsonBody())
+            let id = voiceTurn?.id
                 ?? "turn_sample" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            let reply = DemoFixtures.sampleReply(to: text) + (voiceTurn?.usedDraft == true ? VoiceDemoBridge.draftUsedNote : "")
             let now = Date().timeIntervalSince1970
             Self.stateLock.withLock {
                 var rows = Self.sentRows[p[2], default: []]
                 rows.append(["id": 9000 + rows.count, "role": "user", "content": text, "timestamp": now])
                 Self.sentRows[p[2]] = rows
-                Self.sampleTurns[id] = (p[2], DemoFixtures.sampleReply(to: text))
+                Self.sampleTurns[id] = (p[2], reply)
             }
             return respond(202, ["turn_id": id, "status": "started"])
         case ("POST", let p) where p.count == 3 && p[0] == "chat" && p[2] == "new":

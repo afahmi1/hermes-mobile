@@ -1187,7 +1187,8 @@ final class API: @unchecked Sendable {
 
     /// Start a turn. The Mac holds it; it keeps running if the phone locks or loses signal.
     /// `voiceSession`: a voice turn (docs/voice/CONTRACT.md): the bridge speaks the reply on that voice session.
-    /// `voiceTiming` adds the phone's clock facts to that `voice` object, for the bridge's latency rows.
+    /// `voiceTiming` adds the phone's clock facts to that `voice` object, for the bridge's latency rows, and the draft
+    /// the send confirms (`draft`, contract v1.4), when there is one.
     /// Without a voice session the body is exactly what a text send has always been.
     func startRun(profile: String, session: String, text: String, choice: RuntimeChoice,
                   projectContext: String? = nil, submission: UUID? = nil, attachments: [SendAttachment] = [], recovering: Bool = false,
@@ -1200,6 +1201,7 @@ final class API: @unchecked Sendable {
         if let voiceSession {
             var voice: [String: Any] = ["session": voiceSession]
             for (key, value) in voiceTiming?.fields ?? [:] { voice[key] = value }
+            if let draft = voiceTiming?.draftField { voice["draft"] = draft }
             body["voice"] = voice
         }
         let endpoint = "/m/chat/\(Self.esc(profile))/\(Self.esc(session))/"
