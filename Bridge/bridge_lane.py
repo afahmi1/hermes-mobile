@@ -397,15 +397,22 @@ def begin(turn, *, media=False, drive):
     """start_primary calls this instead of scheduling the agent drive itself. The turn is always driven exactly once:
     by `drive()` here, or by the lane when it answers (`on`). A lane fault never reaches the turn: the agent drive
     comes first, and the shadow call starts after it on its own thread."""
-    cfg = reason = None
+    cfg, shadow = None, False
     try:
         cfg = settings()
         if cfg.mode != "off":
             reason = skip_reason(turn, media)
+            if reason != "not_voice":
+                chat = _chat(turn)
+                if cfg.mode == "on" and _sink_ready(chat):
+                    if _start_on(turn, cfg, chat, reason, drive):
+                        return  # the lane answers, or drives this same turn itself on a handoff
+                else:
+                    shadow = reason is None  # `on` without a sink that can record behaves as `shadow`
     except Exception:
-        cfg = None
+        shadow = False
     drive()
-    if cfg is not None and cfg.mode != "off" and reason is None:
+    if shadow:
         _start_shadow(turn, cfg)
 
 
@@ -577,3 +584,219 @@ def _shadow_line(cfg, words, lat, started, out, agent):
         "lean_first_text_ms": _ms(lat, out["first"], started), "lean_total_ms": _ms(lat, out["total"], started),
         "agent_first_text_ms": agent["first"], "agent_tools": agent["tools"], "agent_end": agent["end"],
         "provider": cfg.provider, "model": cfg.model})
+
+
+# ---- on ----
+class ExchangeSink:
+    """Where a fast reply's exchange is recorded, so the next agent turn and every client see it. The lane answers a
+    turn only while `can_record(chat)` is true. This default records nothing, so `on` behaves as `shadow`."""
+
+    def can_record(self, chat):
+        return False
+
+    def record(self, chat, submission_id, user_text, reply_text, model):
+        """Record the user's words and the lean reply, once per submission. True when recorded."""
+        return False
+
+
+SINK = ExchangeSink()
+STALL_TIMEOUT = 4.0  # `on`, once text went out: the longest wait for the next delta before the reply ends there
+RESTART_ERROR = "The bridge restarted during this voice reply. Say it again."
+
+
+def _sink_ready(chat):
+    try:
+        return bool(SINK.can_record(chat))
+    except Exception:
+        return False
+
+
+def _start_on(turn, cfg, chat, reason, drive):
+    """`on` with a sink that can record. True when the lane took the turn: it answers, or drives the same turn as the
+    agent turn on a handoff. False: the caller drives it now (a deterministic agent case or no lean call possible)."""
+    lat = getattr(turn, "latency", None)
+    turn.lane_label = "agent"  # run.started for every agent-driven spoken turn in `on`
+    if reason is not None:
+        _result(lat, "agent", None)
+        return False
+    error = None if cfg.ready else "unconfigured"
+    if error is None and not BACKOFF.open():
+        error = "unavailable"
+    key = (chat.profile, chat.sid)
+    if error is None and not SLOTS.take(key):
+        error = "busy"
+    if error is not None:
+        _result(lat, "agent", error)
+        return False
+    run = LaneRun(turn, cfg, chat, drive)
+    try:
+        if turn.journal is not None:
+            turn.journal.lane(turn, "fast")  # restored_turn never re-drives these words as an agent turn
+        turn.lane_run = run
+        threading.Thread(target=run.run, daemon=True, name="voice-lane").start()
+    except Exception:
+        SLOTS.give(key)
+        turn.lane_run = None
+        try:
+            if turn.journal is not None:
+                turn.journal.lane(turn, None)
+        except Exception:
+            pass
+        _result(lat, "agent", "fault")
+        return False
+    return True
+
+
+class LaneRun:
+    """`on`: the lean reply answers the turn through the turn's own events, so the voice tap speaks it as it would an
+    agent reply. On the sentinel, a lane error, or a model failure or timeout before any text went out, the SAME turn
+    is driven as the agent turn with the original words: one prompt.submit, the same turn id, nothing lean shown."""
+
+    def __init__(self, turn, cfg, chat, drive):
+        self.turn, self.cfg, self.chat, self.drive = turn, cfg, chat, drive
+        self.lat = getattr(turn, "latency", None)
+        self.lock = threading.Lock()
+        self.state = "lean"  # -> "agent" (handed off), "done" (answered) or "stopped" (Stop from the phone)
+        self.stream = None
+        self.decider = Decider()
+
+    def stop(self):
+        """Stop from the phone. "stopped": the lean reply owned the turn and ends cancelled, recording nothing.
+        "done": it had already answered. None: the agent turn owns it now (the normal stop applies)."""
+        with self.lock:
+            if self.state != "lean":
+                return "done" if self.state in ("done", "stopped") else None
+            self.state = "stopped"
+            stream = self.stream
+        self.turn.stop_requested = True
+        if stream is not None:
+            stream.close()
+        return "stopped"
+
+    def _push(self, name, **fields):
+        with self.lock:
+            if self.state != "lean":
+                return False
+            self.turn.push(name, **fields)
+            return True
+
+    def _leave(self, state):
+        with self.lock:
+            if self.state != "lean":
+                return False
+            self.state = state
+            return True
+
+    def run(self):
+        handed_off = False
+        try:
+            handed_off = self._run()
+        except Exception:
+            handed_off = self._fault()
+        finally:
+            if self.stream is not None:
+                self.stream.close()
+            SLOTS.give((self.chat.profile, self.chat.sid))
+        if handed_off:
+            try:
+                _watch(self.turn, self.chat)  # the agent's exchange goes into the lean history when it ends
+            except Exception:
+                pass
+
+    def _fault(self):
+        with self.lock:
+            if self.state != "lean":
+                return False  # whatever moved the turn on already ended it or drove it
+        try:
+            if self.decider.released:
+                return self._answered("fault")
+            return self._handoff("fault")
+        except Exception:
+            return False
+
+    def _run(self):
+        model = lane_model(self.cfg)
+        messages = ctx.HISTORY.messages(self.chat, self.turn.text)
+        with self.lock:
+            if self.state == "lean":
+                self.stream = LaneStream(model, ctx.system_prompt(SENTINEL), messages)
+        if self.stream is None:
+            return self._stopped()
+        decide_by = time.monotonic() + DECISION_TIMEOUT
+        while True:
+            try:
+                delta = self.stream.get(time.monotonic() + STALL_TIMEOUT if self.decider.released else decide_by)
+            except LaneStopped:
+                return self._stopped()
+            except (LaneTimeout, LaneFailure) as exc:
+                model_failed(model)
+                label = "timeout" if isinstance(exc, LaneTimeout) else "model_error"
+                if self.decider.released:
+                    return self._answered(label)  # he heard whole sentences already: end there
+                return self._handoff(label)
+            if delta and delta.strip() and self.lat is not None:
+                self.lat.mark("lane_first_text")
+            for step, value in self.decider.feed(delta or "", delta is None):
+                if step == "handoff":
+                    return self._handoff(value)
+                if step == "start":
+                    pushed = self._push("run.started", requested=self.turn.choice, applied=False, model_status=None,
+                                        lane="fast")
+                elif step == "text":
+                    pushed = self._push("message.delta", delta=value)
+                else:
+                    return self._answered(None)
+                if not pushed:
+                    return self._stopped()
+
+    def _close(self, event):
+        try:
+            if self.turn.journal is not None:
+                self.turn.journal.terminal(self.turn, {"event": event})
+        except Exception:
+            pass
+        self.turn.finish()
+        return False
+
+    def _stopped(self):
+        _result(self.lat, "fast", None)
+        self.turn.push("run.cancelled", output=self.decider.released)
+        return self._close("run.cancelled")
+
+    def _handoff(self, label):
+        if not self._leave("agent"):
+            return self._stopped()
+        if self.stream is not None:
+            self.stream.close()
+        _result(self.lat, "handoff", label)
+        self.turn.lane_started = bool(self.decider.released)  # the phone has run.started: a handoff adds no event
+        try:
+            if self.turn.journal is not None:
+                self.turn.journal.lane(self.turn, "handoff")  # a restart now re-drives it, as the agent turn it is
+        except Exception:
+            pass
+        try:
+            self.drive()
+        except Exception:  # the turn loop is gone (shutdown): end the turn rather than leave the phone waiting
+            self.turn.push("run.failed", error="Hermes couldn't start this reply.")
+            return self._close("run.failed")
+        return True
+
+    def _answered(self, label):
+        if not self._leave("done"):
+            return self._stopped()
+        text = self.decider.released
+        _result(self.lat, "fast", label)
+        route = {"model": self.cfg.model, "provider": self.cfg.provider}
+        if self.lat is not None:
+            self.lat.usage(route, True)
+        self.turn.served = dict(route)
+        self.turn.push("run.completed", output=text, runtime=dict(route),
+                       requested_model=(self.turn.choice or {}).get("model"), outcome="completed")
+        try:
+            self.turn.lane_recorded = bool(SINK.record(self.chat, self.turn.submission, self.turn.text, text,
+                                                       self.cfg.model))
+        except Exception:
+            self.turn.lane_recorded = False
+        ctx.HISTORY.record(self.chat, self.turn.text, text)  # recorded or not, the next lean call knows it was said
+        return self._close("run.completed")

@@ -716,6 +716,11 @@ def branch(home, sid, message_id, title=None):
 
 async def _interrupt(turn):
     """Stop a turn. session.interrupt is generation-fenced; a turn still queued is cancelled instead."""
+    lane_run = getattr(turn, "lane_run", None)
+    if lane_run is not None:
+        status = lane_run.stop()  # a fast voice-lane reply still owns the turn: it ends cancelled, nothing recorded
+        if status is not None:
+            return {"status": status}
     waiting = _WAITING_SEND.get((str(turn.home), turn.sid))
     if not turn.admission and waiting and waiting[2] is turn and not waiting[1].done():
         turn.stop_requested = True
@@ -871,6 +876,12 @@ class Turn:
         self.phone_key = None
         self.phone_sids = []
         self.phone_marks = set()
+        # The fast voice lane (bridge_lane), `on` only: run.started's `lane` for an agent-driven spoken turn, the lean
+        # reply that owns the turn until it answers or hands off, and whether a late handoff already sent run.started.
+        self.lane_label = None
+        self.lane_run = None
+        self.lane_started = False
+        self.lane_recorded = None  # a fast reply: whether the lane's ExchangeSink recorded the exchange in the chat
 
     def attach(self, device):
         with self.cond:
@@ -1826,8 +1837,12 @@ async def _drive_connection(turn: Turn):
         extra = {"project_context": turn.workspace["summary"]} if (turn.workspace or {}).get("summary") else {}
         model_receipt = applied.get("model") or {}
         model_status = model_receipt.get("status") or ("applied" if model_receipt.get("revision") is not None else None)
-        turn.push("run.started", requested=turn.choice, applied=model_status == "applied",
-                  model_status=model_status, **extra)
+        if getattr(turn, "lane_started", False):
+            turn.lane_started = False  # a late voice-lane handoff: the phone already has this turn's run.started
+        else:
+            lane = {"lane": turn.lane_label} if getattr(turn, "lane_label", None) else {}  # only in voice lane `on`
+            turn.push("run.started", requested=turn.choice, applied=model_status == "applied",
+                      model_status=model_status, **extra, **lane)
         deadline = turn.started + 3 * 3600
         while time.time() < deadline:
             if turn.retired:
@@ -2071,6 +2086,13 @@ def restored_turn(row, home, journal, restore_workspace):
         marker = json.loads(row["terminal"])
         turn.notified = True  # an outcome replayed after a bridge restart is not news
         turn.push(marker["event"], **({"error": marker["error"]} if marker.get("error") else {}))
+        turn.finish()
+    elif "lane" in row.keys() and row["lane"] == "fast":
+        # A fast voice-lane reply (bridge_lane) cut by a bridge restart. Its words went to the lean model, never to
+        # Hermes, and he may have heard part of the answer: driving them now as an agent turn would answer one send
+        # twice. End it; he says it again.
+        turn.push("run.failed", error=bridge_lane.RESTART_ERROR)
+        journal.terminal(turn, {"event": "run.failed"})
         turn.finish()
     else:
         turn.push("turn.restored")

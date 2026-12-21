@@ -18,6 +18,7 @@ from test_voice_turns import Gateway, complete, gateway_event
 
 import bridge_lane as lane
 import bridge_lane_context as ctx
+import voice_lane_fixtures as fx
 
 LANE_ENV = (lane.MODE_ENV, lane.PROVIDER_ENV, lane.MODEL_ENV)
 
@@ -518,3 +519,188 @@ class ShadowFile(unittest.TestCase):
             self.assertEqual((len(lines), lines[0]["n"], lines[-1]["n"], lines[0]["words"]), (200, 5, 204, "café"))
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), [lane.SHADOW_NAME])
+
+
+class LaneOn(LaneHarness):
+    """Mode `on` with a sink that records (the next run's real sink is not built yet)."""
+
+    mode = "on"
+
+    def setUp(self):
+        super().setUp()
+        self.sink = fx.RecordingSink()
+        self.enterContext(patch.object(lane, "SINK", self.sink))
+        self.path, self.session = self.create()
+        self.audio_stream = self.audio(self.path)
+
+    def lane_turn(self, deltas, *, submission=None, sid="chat"):
+        self.model.deltas = list(deltas)
+        return self.send_turn({"voice": {"session": self.session.id},
+                               **({"submission_id": submission} if submission else {})}, sid=sid)
+
+    def finish(self, turn, *spoken):
+        for i, text in enumerate(spoken):
+            self.read_spoken(self.audio_stream, turn, "reply", text, index=i)
+        self.assertEqual(self.next_live(self.audio_stream), (1, {"type": "turn_end", "turn_id": turn.id}))
+        self.wait_for(lambda: turn.done)
+        return self.events(turn)
+
+    def assert_never(self, turn, events):
+        """The contract's must-never lines for one send: one terminal event, no sentinel shown or spoken."""
+        self.assertEqual(len([e for e in events if e["event"] in ("run.completed", "run.failed", "run.cancelled")]), 1)
+        self.assertEqual(len([e for e in events if e["event"] == "run.started"]), 1)
+        shown = json.dumps(events) + json.dumps(self.spoken_text())
+        self.assertNotIn("<<", shown)
+        self.assertNotIn("AGENT", shown)
+        self.assertEqual({e["turn_id"] for e in events}, {turn.id})
+
+    def test_a_fast_reply_is_spoken_through_the_normal_path_and_recorded_once(self):
+        turn = self.lane_turn(fx.FAST)
+        events = self.finish(turn, fx.FAST_TEXT)
+        self.assert_never(turn, events)
+        self.assertEqual([(e["event"], e.get("lane"), e.get("delta"), e.get("output")) for e in events],
+                         [("run.started", "fast", None, None), ("message.delta", None, fx.FAST_TEXT, None),
+                          ("run.completed", None, None, fx.FAST_TEXT)])
+        self.assertEqual(events[-1]["runtime"], {"model": "fake-lane", "provider": "fake"})
+        self.assertEqual(self.gateway.calls, [])  # no gateway connection at all, so no prompt.submit
+        self.assertEqual(self.sink.calls, [(ctx.Chat("default", turn.home, "chat"), turn.submission,
+                                            "What should I have for dinner?", fx.FAST_TEXT, "fake-lane")])
+        row = turn.journal.get(turn.id)
+        self.assertEqual((row["lane"], json.loads(row["terminal"])["event"], row["prompt"]), ("fast", "run.completed", None))
+        latency = self.one_row()
+        self.assertEqual((latency["lane"], latency["model"], latency["provider"], latency["end"]),
+                         ("fast", "fake-lane", "fake", "finished"))
+        self.assertNotIn("lane_error", latency)
+        self.assertLessEqual(latency["ms"]["lane_first_text"], latency["ms"]["first_text_delta"])
+        self.assertNotIn("prompt_submitted", latency["ms"])
+        self.assertEqual(self.history.chats[("default", "chat")][0][-1],
+                         ctx.Exchange("What should I have for dinner?", fx.FAST_TEXT, ()))
+
+    def handed_off(self, deltas, error, *, late=None):
+        turn = self.lane_turn(deltas)
+        events = self.finish(turn, *([late.strip()] if late else []), "Reply.")
+        self.assert_never(turn, events)
+        self.assertEqual(self.submits(), [{"session_id": "chat", "submission_id": turn.submission,
+                                           "text": "What should I have for dinner?", "voice_turn": True}])
+        self.assertEqual([e.get("delta") for e in events if e["event"] == "message.delta"],
+                         ([late] if late else []) + ["Reply."])
+        self.assertEqual([e["lane"] for e in events if e["event"] == "run.started"], ["fast" if late else "agent"])
+        self.assertEqual(self.sink.calls, [])
+        latency = self.one_row()
+        self.assertEqual((latency["lane"], latency.get("lane_error")), ("handoff", error))
+        self.assertEqual(turn.journal.get(turn.id)["lane"], "handoff")
+        return turn, events
+
+    def test_the_sentinel_hands_off_in_the_same_turn_with_one_submit(self):
+        turn, events = self.handed_off(fx.SENTINEL, None)
+        self.assertNotIn("Sure", json.dumps(events))
+
+    def test_an_action_claim_in_the_first_sentence_hands_off_before_anything_is_spoken(self):
+        turn, events = self.handed_off(fx.EARLY_CLAIM, "action_claim")
+        self.assertNotIn("calendar", json.dumps(events) + json.dumps(self.spoken_text()))
+
+    def test_a_late_claim_hands_off_after_the_first_sentence_without_a_second_run_started(self):
+        turn, events = self.handed_off(fx.LATE_CLAIM, "action_claim", late="Sure, sounds good to me. ")
+        self.assertNotIn("calendar", json.dumps(events) + json.dumps(self.spoken_text()))
+
+    def test_a_model_failure_hands_off_and_pauses_the_lane(self):
+        self.model.error = RuntimeError("429 from the provider")
+        self.handed_off([], "model_error")
+        self.assertFalse(lane.BACKOFF.open())
+        turn = self.lane_turn(fx.FAST, sid="next")
+        events = self.finish(turn, "Reply.")
+        self.assertEqual([e["lane"] for e in events if e["event"] == "run.started"], ["agent"])
+        self.assertEqual(len(self.model.calls), 1)
+        self.assertEqual(self.latency_rows()[-1].get("lane_error"), "unavailable")
+
+    def test_stop_during_the_lean_stream_cancels_it_with_no_sink_call(self):
+        self.model.hang = True
+        turn = self.lane_turn([])
+        self.assertTrue(self.model.started.wait(2))
+        self.assertEqual(self.req("POST", f"/m/turns/{turn.id}/stop", {}), (200, {"ok": True}))
+        self.wait_for(lambda: turn.done)
+        self.assertTrue(self.model.cancelled.wait(2))
+        events = self.events(turn)
+        self.assertEqual([e["event"] for e in events], ["run.cancelled"])
+        self.assertEqual((self.submits(), self.sink.calls), ([], []))
+        self.assertEqual(json.loads(turn.journal.get(turn.id)["terminal"])["event"], "run.cancelled")
+
+    def test_a_retried_send_returns_the_same_turn(self):
+        self.model.gap = 0.05
+        submission = uuid4().hex
+        turn = self.lane_turn(fx.FAST, submission=submission)
+        self.assertIs(self.lane_turn(fx.FAST, submission=submission), turn)  # while the lean reply streams
+        self.finish(turn, fx.FAST_TEXT)
+        self.assertIs(self.lane_turn(fx.FAST, submission=submission), turn)
+        with self.turns.TURNS_LOCK:
+            del self.turns.TURNS[turn.id]  # purged from memory: the journal answers
+        again = self.lane_turn(fx.FAST, submission=submission)
+        self.assertEqual((again.id, again.done), (turn.id, True))
+        self.assertEqual([e["event"] for e in self.events(again)], ["run.completed"])
+        self.assertEqual((len(self.model.calls), len(self.sink.calls), self.submits()), (1, 1, []))
+
+    def recover(self):
+        self.turns.recover_primary(self.bridge.STATE_DIR / "admissions", self.bridge.profile_home, lambda *_: None)
+
+    def test_a_restart_never_redrives_an_inflight_fast_reply(self):
+        with patch.object(lane.LaneRun, "run", lambda self: None):  # the process died right after journaling
+            turn = self.lane_turn(fx.FAST)
+        self.assertEqual(turn.journal.get(turn.id)["lane"], "fast")
+        with self.turns.TURNS_LOCK:
+            self.turns.TURNS.clear()
+        self.recover()
+        restored = self.turns.get_turn(turn.id)
+        self.assertTrue(restored.done)
+        self.assertEqual([(e["event"], e.get("error")) for e in self.events(restored)],
+                         [("run.failed", lane.RESTART_ERROR)])
+        self.assertEqual(self.submits(), [])
+        self.assertEqual(json.loads(turn.journal.get(turn.id)["terminal"])["event"], "run.failed")
+
+    def test_a_restart_redrives_a_handed_off_send_once_with_its_words(self):
+        scheduled = []
+        with patch.object(self.turns, "_schedule_drive", scheduled.append):  # the process died before the drive
+            turn = self.lane_turn(fx.SENTINEL)
+            self.wait_for(lambda: scheduled == [turn])
+        self.assertEqual(turn.journal.get(turn.id)["lane"], "handoff")
+        with self.turns.TURNS_LOCK:
+            self.turns.TURNS.clear()
+        self.recover()
+        restored = self.turns.get_turn(turn.id)
+        self.wait_for(lambda: restored.done)
+        self.assertEqual(self.submits(), [{"session_id": "chat", "submission_id": turn.submission,
+                                           "text": "What should I have for dinner?"}])
+        self.assertEqual(json.loads(turn.journal.get(turn.id)["terminal"])["event"], "run.completed")
+
+    def test_typed_sends_and_deterministic_agent_cases_make_no_lean_call(self):
+        typed = self.send_turn(sid="typed")
+        self.wait_for(lambda: typed.done)
+        self.assertNotIn("lane", next(e for e in self.events(typed) if e["event"] == "run.started"))
+        from types import SimpleNamespace as NS
+        driven = []
+        fake = NS(voice_params={"voice_turn": True}, media=[], workspace={"project": "p"}, latency=None, journal=None,
+                  profile="default", home=self.bridge.HERMES, sid="proj", text="x")
+        lane.begin(fake, drive=lambda: driven.append(1))
+        self.assertEqual((driven, fake.lane_label), ([1], "agent"))
+        fake = NS(voice_params={"voice_turn": True}, media=[], workspace=None, latency=None, journal=None,
+                  profile="default", home=self.bridge.HERMES, sid="media", text="x")
+        lane.begin(fake, media=True, drive=lambda: driven.append(2))
+        self.assertEqual(driven, [1, 2])
+        self.assertEqual(self.model.calls, [])
+
+
+class LaneOnDefaultSink(LaneHarness):
+    mode = "on"
+
+    def test_on_with_the_default_sink_behaves_as_shadow(self):
+        path, session = self.create()
+        audio = self.audio(path)
+        turn = self.voice_turn(session)
+        self.read_spoken(audio, turn, "reply", "Reply.")
+        self.wait_for(lambda: turn.done)
+        started = [e for e in self.events(turn) if e["event"] == "run.started"]
+        self.assertEqual(len(started), 1)
+        self.assertNotIn("lane", started[0])
+        self.assertEqual(len(self.submits()), 1)
+        self.wait_for(lambda: len(self.model.calls) == 1)
+        self.wait_for(lambda: (self.bridge.STATE_DIR / lane.SHADOW_NAME).exists())
+        self.assertIn(self.one_row().get("lane"), ("shadow_fast", None))  # None only if the row beat the lean call
