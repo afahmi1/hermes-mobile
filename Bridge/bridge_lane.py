@@ -29,7 +29,9 @@ MODES = ("off", "shadow", "on")
 SENTINEL = "<<AGENT>>"
 HOLD_CHARS = 16          # every lean reply is held this long before anything is pushed: the sentinel is never shown
 LEAN_TIMEOUT = 6.0       # a lean call's whole budget, from its start
-DECISION_TIMEOUT = 2.5   # `on`: no decision by then hands off (the agent would already be faster)
+# `on`: no first sentence (or handoff) by then hands off. Smoke 2026-12-20, claude-sonnet-5-5, 10 calls: first text
+# 563 to 2634 ms, first sentence out by 2910 ms at worst. A hung call is the target here, not a slow one.
+DECISION_TIMEOUT = 4.0
 FAIL_BACKOFF = 600.0     # any model failure turns the lane off for 10 minutes
 MAX_TOKENS = 300
 CODEX_EFFORT = "low"     # measured: the Codex API rejects "none" on some models; "low" is accepted
