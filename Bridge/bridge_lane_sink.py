@@ -14,8 +14,10 @@ How it stays safe beside the gateway: every agent turn holds the chat's durable 
 `session_turn_leases`) from its transcript load to its flush. The sink writes only while it holds that lease itself,
 after checking that no agent turn is queued or running; a turn that starts meanwhile waits the few milliseconds and
 then loads the transcript with the pair in it. Everything goes through Hermes's storage interface
-(persistence_assembly), the store verbs hermes_state.SessionDB forwards to (SessionDB is deprecated, removed in
-v0.27.0, and does not expose the lease): never SQL. Hermes is imported lazily, so importing this module costs nothing.
+(persistence_assembly), the store verbs hermes_state.SessionDB forwards to, never SQL. Not SessionDB itself: its
+append_message writes one row per call (the pair must land in one transaction), it cannot take or release the turn
+lease, and hermes_state is a compatibility module removed in v0.27.0. Hermes is imported lazily, so importing this
+module costs nothing.
 """
 import os
 import threading
