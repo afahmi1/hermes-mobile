@@ -122,7 +122,8 @@ class DraftHarness(LaneHarness):
     def answered_once(self, turn, text):
         """One run.started (fast), the reply's deltas with no gap and no repeat, one run.completed, recorded once."""
         events = self.events(turn)
-        self.assertEqual([e["event"] for e in events if e["event"] != "message.delta"], ["run.started", "run.completed"])
+        self.assertEqual([e["event"] for e in events if e["event"] != "message.delta"],
+                         ["run.started", "run.completed"])
         self.assertEqual(events[0]["lane"], "fast")
         self.assertEqual("".join(e["delta"] for e in events if e["event"] == "message.delta"), text)
         self.assertEqual(events[-1]["output"], text)
@@ -534,8 +535,8 @@ class DraftMustNever(DraftHarness):
         self.assertEqual(run.decision(), "gone")
 
     def test_a_send_is_never_answered_twice(self):
-        cases = {"finished": (fx.FAST, "fast"), "claim": (fx.EARLY_CLAIM, "error"), "sentinel": (fx.SENTINEL, "handoff"),
-                 "late": (fx.LATE_CLAIM, None), "pending": (None, None)}
+        cases = {"finished": (fx.FAST, "fast"), "claim": (fx.EARLY_CLAIM, "error"),
+                 "sentinel": (fx.SENTINEL, "handoff"), "late": (fx.LATE_CLAIM, None), "pending": (None, None)}
         for n, (name, (deltas, decided)) in enumerate(cases.items()):
             with self.subTest(name):
                 sid, calls, submits = "c%d" % n, len(self.model.calls), len(self.submits())
