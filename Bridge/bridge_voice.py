@@ -109,6 +109,64 @@ def service_url():
     return os.environ.get("PVOICE_URL") or DEFAULT_URL
 
 
+WARM_TIMEOUT = 3.0
+WARM_BACKOFF = 600.0
+
+
+class WarmCall:
+    """One `POST /v1/warm`. `label` is None until it returns, then warmed, skipped or unavailable."""
+
+    def __init__(self, label=None):
+        self.label, self.ms = label, None
+
+
+class Warmer:
+    """Fire-and-forget speech model warm-up. Never raises, never blocks, holds no session lock while it calls.
+    An error or an older service's 404 pauses calls for WARM_BACKOFF seconds. One call is in flight at a time."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.until = 0.0
+        self.current = None
+
+    def fire(self, service):
+        try:
+            with self.lock:
+                if self.current is not None:
+                    return self.current  # a slow call is still out: do not stack more
+                if self.clock() < self.until:
+                    return WarmCall("unavailable")
+                call = self.current = WarmCall()
+            threading.Thread(target=self._run, args=(service, call), daemon=True, name="voice-warm").start()
+            return call
+        except Exception:
+            with self.lock:
+                self.current = None
+            return None
+
+    def _run(self, service, call):
+        label, ms, failed = "unavailable", None, False
+        try:
+            data = service.call("POST", "/v1/warm", {}, timeout=WARM_TIMEOUT)
+            value = data.get("ms")
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 3600000:
+                ms = round(value)
+            if data.get("ok") is True:
+                label = "skipped" if data.get("skipped") is True else "warmed"
+        except Exception:
+            failed = True
+        try:
+            call.ms = ms
+            with self.lock:
+                if failed:
+                    self.until = self.clock() + WARM_BACKOFF
+                self.current = None
+            call.label = label  # last: readers treat a label as "done"
+        except Exception:
+            pass
+
+
 class Health:
     def __init__(self, clock=time.monotonic):
         self.clock = clock
@@ -368,8 +426,9 @@ class Reader:
 
 
 class VoiceSession:
-    def __init__(self, owner, service, options, expires, clock):
+    def __init__(self, owner, service, options, expires, clock, warm=None):
         self.id = "vs_" + uuid4().hex
+        self.warm = warm
         self.owner, self.service, self.options = owner, service, options
         self.expires, self.clock = expires, clock
         self.cond = threading.Condition()
@@ -450,6 +509,13 @@ class VoiceSession:
                     self.interrupted = False
 
     def begin_send(self, turn, latency=None):
+        try:
+            if self.warm is not None:
+                call = self.warm.fire(self.service)
+                if latency is not None:
+                    latency.warm = call
+        except Exception:
+            pass  # warm-up is a courtesy: it never touches the send
         try:
             self.attach(turn, sending=True, latency=latency)
         except Exception:
@@ -763,6 +829,7 @@ class Sessions:
         self.clock = clock
         self.lock = threading.Lock()
         self.live = {}
+        self.warm = Warmer(clock)
 
     def _arm_idle(self, session):
         session.expires = self.clock() + IDLE_SECONDS
@@ -784,12 +851,13 @@ class Sessions:
         # Unlike advertisement, creation checks fresh health. An upstream session is allocated on first speech.
         if not service.healthy(CALL_TIMEOUT):
             raise VoiceError(503, "Speech service is not ready.")
-        session = VoiceSession(owner, service, options, self.clock() + IDLE_SECONDS, self.clock)
+        session = VoiceSession(owner, service, options, self.clock() + IDLE_SECONDS, self.clock, self.warm)
         with self.lock:
             if len(self.live) >= MAX_SESSIONS:
                 raise VoiceError(503, "Too many voice sessions.")
             self._arm_idle(session)
             self.live[session.id] = session
+        self.warm.fire(service)  # after the lock; returns at once
         return session
 
     def get(self, owner, session_id):
