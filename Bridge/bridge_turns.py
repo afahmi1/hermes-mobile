@@ -2234,6 +2234,15 @@ def get_turn(turn_id) -> Turn | None:
         return TURNS.get(turn_id)
 
 
+def lane_chat_busy(profile, sid, submission=None):
+    """For the fast voice lane's sink (bridge_lane_sink): whether this bridge has a turn going in the chat other than
+    `submission`'s own. The same registry start_primary refuses a second send from."""
+    with TURNS_LOCK:
+        return any(t.profile == profile and t.sid == sid and not t.done and (submission is None or
+                                                                            t.submission != submission)
+                   for t in TURNS.values())
+
+
 def live_turns():
     purge()
     with TURNS_LOCK:

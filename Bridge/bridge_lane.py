@@ -477,7 +477,7 @@ def begin(turn, *, media=False, drive):
             reason = skip_reason(turn, media)
             if reason != "not_voice":
                 chat = _chat(turn)
-                if cfg.mode == "on" and _sink_ready(chat):
+                if cfg.mode == "on" and _sink_ready(chat, getattr(turn, "submission", None)):
                     if _start_on(turn, cfg, chat, reason, drive):
                         return  # the lane answers, or drives this same turn itself on a handoff
                 else:
@@ -670,9 +670,11 @@ def _shadow_line(cfg, words, lat, started, out, agent):
 # ---- on ----
 class ExchangeSink:
     """Where a fast reply's exchange is recorded, so the next agent turn and every client see it. The lane answers a
-    turn only while `can_record(chat)` is true. This default records nothing, so `on` behaves as `shadow`."""
+    turn only while `can_record(chat, submission_id)` is true. This default records nothing, so `on` behaves as
+    `shadow`. The real one is bridge_lane_sink.SessionExchangeSink (HERMES_MOBILE_VOICE_LANE_RECORD=1)."""
 
-    def can_record(self, chat):
+    def can_record(self, chat, submission_id=None):
+        """`submission_id`: the send asking, so its own turn does not count as one running in the chat."""
         return False
 
     def record(self, chat, submission_id, user_text, reply_text, model):
@@ -685,9 +687,9 @@ STALL_TIMEOUT = 4.0  # `on`, once text went out: the longest wait for the next d
 RESTART_ERROR = "The bridge restarted during this voice reply. Say it again."
 
 
-def _sink_ready(chat):
+def _sink_ready(chat, submission_id=None):
     try:
-        return bool(SINK.can_record(chat))
+        return bool(SINK.can_record(chat, submission_id))
     except Exception:
         return False
 
@@ -875,13 +877,17 @@ class LaneRun:
         if self.lat is not None:
             self.lat.usage(route, True)
         self.turn.served = dict(route)
+        # Recorded before run.completed: when the phone (or anything watching) sees the turn end, the chat already
+        # holds the exchange, and the latency row always gets its label. A warm write takes a few milliseconds.
+        try:
+            recorded = bool(SINK.record(self.chat, self.turn.submission, self.turn.text, text, self.cfg.model))
+        except Exception:
+            recorded = False
+        self.turn.lane_recorded = recorded
+        if self.lat is not None:
+            self.lat.lane_recorded(recorded)
         self.turn.push("run.completed", output=text, runtime=dict(route),
                        requested_model=(self.turn.choice or {}).get("model"), outcome="completed")
-        try:
-            self.turn.lane_recorded = bool(SINK.record(self.chat, self.turn.submission, self.turn.text, text,
-                                                       self.cfg.model))
-        except Exception:
-            self.turn.lane_recorded = False
         ctx.HISTORY.record(self.chat, self.turn.text, text)  # recorded or not, the next lean call knows it was said
         return self._close("run.completed")
 

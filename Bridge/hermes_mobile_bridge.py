@@ -90,6 +90,7 @@ import bridge_context  # what fills a chat's context window (reads run off reque
 import bridge_diagnostics  # scroll diagnostics from the phone, kept on this Mac (stdlib only)
 import bridge_voice
 import bridge_lane_context  # the fast voice lane's prompt and history (stdlib only)
+import bridge_lane_sink  # the fast voice lane's chat recorder (imports Hermes only when used)
 try:
     import bridge_turns as turns  # needs Hermes's venv (hermes_cli.gateway_client)
     TURNS_ERROR = None
@@ -567,6 +568,9 @@ if turns:
     bridge_lane_context.HISTORY.reader = lambda pid, home, sid: lane_history_rows(pid, home, sid)
     # `shadow` keeps its decisions beside the bridge's other state (user words: never in diagnostics/).
     turns.bridge_lane.SHADOW_PATH = lambda: STATE_DIR / turns.bridge_lane.SHADOW_NAME
+    # `on` answers a voice turn only with a sink that records the exchange in the chat. That sink is used only with
+    # HERMES_MOBILE_VOICE_LANE_RECORD=1; unset, the default sink refuses and `on` behaves as `shadow`.
+    bridge_lane_sink.install(turns.bridge_lane, turns.lane_chat_busy)
     # The phone-turn marker names the phone that sent the turn (bridge_phone_context).
     turns.phone_context.DEVICE_NAME = lambda did: next((d["name"] for d in devices().active() if d["id"] == did), None)
 
@@ -4185,6 +4189,7 @@ if __name__ == "__main__":
         turns.recover_primary(admissions_dir(), profile_home, restore_send_workspace)
         # The fast voice lane builds its lean client now (a cold import takes about 2 s), never on a voice turn.
         turns.bridge_lane.prewarm()
+        bridge_lane_sink.prewarm()  # and, when it records, Hermes's storage modules (about 130 ms cold)
         for pid in profile_ids():
             turns.bridge_media.prune_clips(profile_home(pid))
     # Restore phone-owned turns first so the watcher doesn't race them for the same finished reply.
