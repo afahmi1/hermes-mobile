@@ -14,8 +14,10 @@ struct ChangelogTests {
         d.set(39, forKey: WhatsNew.seenKey)
         precondition(WhatsNew.takeDue(build: 42, defaults: d), "newer list shows")
         for _ in 0..<5 { precondition(!WhatsNew.takeDue(build: 42, defaults: d), "backing out of a chat must not reopen it") }
-        // A build without its own list uses the newest before it, and doesn't reshow it.
-        precondition(WhatsNew.newest(forBuild: 99) == top)
+        // A build without its own list uses the newest before it, and doesn't reshow it. (Written at build 43 as
+        // `forBuild: 99`, then the far future; build 100 has a list, so the check names the next build instead.)
+        precondition(WhatsNew.newest(forBuild: top + 1) == top)
+        precondition(WhatsNew.newest(forBuild: 93) == 92, "a gap between releases takes the one before it")
         precondition(!WhatsNew.takeDue(build: 42, defaults: d))
         // Upgrading from before the changelog, already signed in: one look.
         let u = UserDefaults(suiteName: "whatsnew-test-\(UUID().uuidString)")!

@@ -236,15 +236,19 @@ final class HMUIVoiceTests: XCTestCase {
     /// "Started from your draft." when the send confirmed its draft, "Drafts cancelled: N." for drafts the phone took
     /// back since the last send. First launch: one line and a pause; the draft goes out at 350 ms and the send uses it.
     /// Second launch: a pause after "Check the logs today", then the rest; that draft is cancelled when he goes on and
-    /// the whole line goes as one message with a draft of its own. Each reply shows once, and the bar shows only its
-    /// usual states, ending on Listening.
+    /// the whole line goes as one message with a draft of its own. Third launch: the first again with the Debug flag
+    /// `-HMVoiceDraft 0`, so no draft at all. Each reply shows once, and the bar shows only its usual states, ending on
+    /// Listening.
     func testDraftUsedAndDraftCancelled() {
         let usual: Set<String> = ["Getting ready", "Listening", "Hearing you", "Sending soon", "Sending", "Working", "Speaking"]
-        func exchange(_ scenario: String, said: String, reply notes: [String], absent: [String]) {
-            let app = launch(voice: true, ["-HMDemoVoiceScenario", scenario], chat: "default/demo-new-\(UUID().uuidString)")
+        func exchange(_ scenario: String, said: String, reply notes: [String], absent: [String], flags: [String] = []) {
+            let app = launch(voice: true, ["-HMDemoVoiceScenario", scenario] + flags, chat: "default/demo-new-\(UUID().uuidString)")
             let status = startVoice(app)
             var seen: [String] = []
-            func replies() -> Set<String> { rows(app) { label in label.contains(said) && notes.allSatisfy(label.contains) } }
+            // The sample reply opens with "This is sample mode" and quotes his words; his own message does neither.
+            func replies() -> Set<String> {
+                rows(app) { label in label.contains("This is sample mode") && label.contains(said) && notes.allSatisfy(label.contains) }
+            }
             allowing(app, "\(scenario): the reply comes back and the bar listens again", timeout: 45) {
                 let label = status.label
                 if seen.last != label { seen.append(label) }
@@ -265,6 +269,8 @@ final class HMUIVoiceTests: XCTestCase {
                  absent: ["Drafts cancelled"])
         exchange("draft-resume", said: "Check the logs today and look for warnings",
                  reply: ["Started from your draft.", "Drafts cancelled: 1."], absent: ["Check the logs today."])
+        exchange("draft", said: "Where is the bug in the scroll handler?", reply: [],
+                 absent: ["Started from your draft", "Drafts cancelled"], flags: ["-HMVoiceDraft", "0"])
     }
 
     /// Transcript rows, by item ID, holding an element whose label passes `test`. One snapshot; a row's nested

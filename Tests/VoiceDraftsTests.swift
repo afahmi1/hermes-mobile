@@ -155,6 +155,20 @@ struct VoiceDraftsTests {
         await tap.drainDrafts()
         precondition(tap.draftCalls.isEmpty, "and none after it")
         await ended(tap)
+
+        // Send now makes no draft, but a draft the pause already sent is open: the send names it (same words).
+        let late = Rig(pace: .patient, drafts: true)
+        await late.start()
+        late.speak("check the logs")
+        late.quiet(400)
+        await late.drainDrafts()
+        let id = posts(late)[0][0]
+        late.session.sendNow()
+        await late.drainDrafts()
+        precondition(late.chat.sends.map(\.text) == ["Check the logs."], "\(late.chat.sends)")
+        precondition(late.chat.timings == [VoiceSendTiming(speechEndToSendMs: 400, holdMs: 1_800, draft: id)], "\(late.chat.timings)")
+        precondition(posts(late).count == 1 && cancels(late).isEmpty, "\(late.transport.calls)")
+        await ended(late)
     }
 
     /// No draft while a turn runs (his words would steer it) or when the chat cannot take one (no id on the Mac yet).

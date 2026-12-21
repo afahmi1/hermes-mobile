@@ -62,7 +62,8 @@ VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceS
 Wire changes outside `Voice/`: `startRun(voiceSession:voiceTiming:)` and `followUp(…spoken:)` in API.swift add
 their keys only when set; `PendingSend.voiceSession`, `PendingSend.voiceTiming` and `Outgoing.spoken` persist them;
 `ChatModel.send(…voiceSession:voiceTiming:)` and `enqueue(…spoken:)` pass them on; `BridgeCapabilities.voice`
-reads `voice_v1`.
+reads `voice_v1`. From build 100 `BridgeCapabilities.voiceDrafts` reads `voice_draft_v1` (ChatScreen hands it to
+`VoiceMode.draftsListed`), and `VoiceSendTiming.draft` becomes `voice.draft` on the send ("Drafts" below).
 
 ## End of utterance
 
@@ -143,6 +144,50 @@ ended before the hold), `eou_cancelled` (speech resumed before the floor after a
 turn's send carries `speech_end_to_send_ms` (last voiced frame to the start of the send) and `hold_ms` (the
 hold for his pace and words; left out in Hold to talk) in its `voice` object, each only as an integer from 0 to
 59999, which is what the bridge's latency row keeps (docs/voice/bridge.md).
+
+## Drafts
+
+From build 100 (CONTRACT.md, v1.4 "Drafts"). The phone sends a draft of a hands-free turn at a pause so the Mac's fast
+lane can start answering while the phone still waits out its hold; the two waits overlap. Only on a bridge that lists
+`voice_draft_v1`. Without it no draft call goes out and every request is what build 99 sent
+(`Tests/VoiceDraftsTests.swift`, `withoutTheCapabilityNothingChanges`; `Tests/VoiceDemoTests.swift`).
+
+**The rule** (the drafts extension at the end of VoiceSession.swift). Hands-free only. Each voiced frame arms a timer
+350 ms after it; a partial that arrives later in the pause checks again. One draft goes out when the words so far read
+complete (`VoiceEndpointing.shape`), no turn runs or is starting in the chat (`VoiceChat.draftChat` is nil then, and
+for a chat with no id on the Mac yet), no draft already holds these words, and the echo guard would not drop them. Its
+text is the partial after the same vocabulary pass as the final. `POST /m/voice/sessions/<vs>/draft` with
+`{"draft_id": "vd_<16 hex>", "profile", "session", "text"}` runs on its own task, outside the session's `inFlight`, so
+nothing waits on it. A failure, 409 or 404 marks it refused, which counts as no draft and is not retried for the same
+words.
+
+**Cancel** (`DELETE .../draft/<id>`, fire and forget) on the next voiced frame, mute, the end of voice mode (any
+failure that ends it included), an interruption, the microphone closing for playback (echo cancellation off), and a
+final that is not a new turn: a stop phrase, a goodbye, a task stop, a steer, an echo or nothing. The draft's POST is
+cancelled first and the DELETE goes once it has ended, so the DELETE never reaches the bridge before its POST. A refused
+draft is not deleted. One draft is open at a time: new words in the same pause cancel the open one before the next POST.
+
+**The send** is unchanged: the same holds, end-of-utterance rule and durable outbox. It names the open draft
+(`voice.draft`, kept in `VoiceSendTiming.draft` so a staged retry carries it) only when its words equal the draft's
+after folding (`VoiceDraft.fold`: lower case, every character that is not a letter or digit becomes a space, runs of
+spaces become one). Otherwise it names none and the draft is cancelled. Send now and Hold to talk make no drafts; a send
+from Send now still confirms a draft already open for the same words. A hanging or failing POST never moves the send:
+the tests pin the send to the same millisecond as without drafts (`aHangingOrFailingDraftNeverDelaysTheSend`).
+
+**Not a setting.** On for everyone whose bridge lists the capability. A Debug build launched with `-HMVoiceDraft 0`
+sends none (`VoiceSettings.sendsDrafts`).
+
+**The turn stream.** `run.started` may now carry `lane` (`fast` or `agent`), and later bridges may add fields and
+event names. The app ignores what it does not know; `Tests/VoiceTurnEventsTests.swift` reads such a stream through the
+real `ChatModel` and checks each reply shows once with no error. The decoder needed no change.
+
+**Diagnostics.** The voice row counts `drafts_sent` (POSTs), `drafts_cancelled` (DELETEs) and `drafts_attached`
+(sends that named a draft), numbers only and always present, beside the `eou_` counters. The bridge stores them through
+`_VOICE_OPTIONAL_COUNTS` in Bridge/bridge_diagnostics.py, so older builds' rows simply lack them.
+
+**Limits.** The first turn of a chat that has no id on the Mac yet gets no draft. The 350 ms counts from the last voiced
+VAD frame, as the holds do. The phone does not hear the bridge's verdict on a draft (used, mismatch, none); that is in
+the bridge's latency row.
 
 ## Screens
 
