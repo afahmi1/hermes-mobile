@@ -3,12 +3,13 @@ own SessionDB. Skips, saying why, when Hermes cannot be imported by this interpr
 `source Bridge/hermes-python.sh && hermes_python`). Every Hermes side effect stays in the test's temp home."""
 import _isolation  # noqa: F401
 import asyncio
+import io
 import json
 import os
 import tempfile
 import unittest
 import warnings
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -167,6 +168,32 @@ class SinkOnStateDB(unittest.TestCase):
         self.assertFalse(self.record(sink=sinks.SessionExchangeSink(opener=broken)))
         self.assertTrue(self.record())  # nothing was left behind: the next write goes through
         self.assertEqual(len(stored(self.home)), 4)
+
+    def test_a_recorded_pair_can_be_listed_and_taken_out_by_hand(self):
+        self.assertTrue(self.record("s1"))
+        with closing(session_db(self.home)) as db:  # a later exchange: the pair is buried
+            db.append_message("chat", "user", "later words")
+            db.append_message("chat", "assistant", "Later reply.")
+        self.assertEqual(sinks.pairs(self.home, "chat"), [("s1", WORDS, REPLY)])
+        with sinks.hermes_store(self.home) as store:  # an agent turn holds the chat: hands off
+            holder = "pid=%d:turn=desktop" % os.getpid()
+            self.assertTrue(store.coordination.try_acquire_turn_lease(session_id="chat", holder=holder, ttl_seconds=60))
+            try:
+                self.assertIsNone(sinks.remove(self.home, "chat", "s1"))
+            finally:
+                store.coordination.release_turn_lease(session_id="chat", holder=holder)
+        self.assertEqual(len(stored(self.home)), 6)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sinks.main(["list", "chat", "--home", self.home]), 0)
+            self.assertEqual(sinks.main(["remove", "chat", "s1", "--home", self.home]), 0)
+            self.assertEqual(sinks.main(["remove", "chat", "s1", "--home", self.home]), 0)
+        self.assertEqual(out.getvalue().splitlines(), ["s1\t%s\t%s" % (WORDS, REPLY), "took out 2 row(s)",
+                                                       "took out 0 row(s)"])
+        self.assertEqual([row[:2] for row in stored(self.home)],
+                         [row[:2] for row in self.before] + [("user", "later words"), ("assistant", "Later reply.")])
+        self.assertEqual(sinks.pairs(self.home, "chat"), [])
+        self.assertEqual(live_leases(self.home), [])
 
 
 class RecordSetting(unittest.TestCase):

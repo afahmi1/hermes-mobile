@@ -182,3 +182,79 @@ def prewarm(environ=None):
         thread.start()
         return thread
     return None
+
+
+# By hand: list the fast exchanges recorded in a chat, or take one out. Never called by the bridge.
+
+def _submission_of(uid):
+    for end in ("-user", "-reply"):
+        if uid.startswith("voice-lane-") and uid.endswith(end):
+            return uid[len("voice-lane-"):-len(end)]
+    return None
+
+
+def pairs(home, sid):
+    """The fast exchanges recorded in the chat's live transcript, oldest first: [(submission_id, words, reply)].
+    Read-only."""
+    from persistence.conversation.messages import TranscriptRead
+    found = {}
+    with hermes_reader(home) as store:
+        target = store.lineage.tip(sid) or sid
+        for row in store.messages.read_transcript(target, TranscriptRead()):
+            wire = row.as_wire_row()
+            submission = _submission_of(wire.get("message_uid") or "")
+            if submission and (wire.get("display_metadata") or {}).get("voice_lane") == "fast":
+                found.setdefault(submission, {})[wire.get("role")] = wire.get("content") or ""
+    return [(sub, texts.get("user", ""), texts.get("assistant", "")) for sub, texts in found.items()]
+
+
+def remove(home, sid, submission_id):
+    """Take one recorded fast exchange out of the chat: both rows are marked rewound (Hermes's
+    messages.deactivate_message; nothing is deleted), so the next agent turn, the phone and the desktop stop seeing
+    them. Under the same turn lease as `record`: None, with nothing changed, while the chat is missing or an agent turn
+    is queued or running. Otherwise the number of rows taken out (0: not in the live transcript)."""
+    from persistence.conversation.messages import TranscriptRead
+    with hermes_store(home) as store:
+        target = SessionExchangeSink()._target(store, sid)
+        if target is None:
+            return None
+        holder = _holder("remove-%s" % submission_id)
+        if not store.coordination.try_acquire_turn_lease(session_id=target, holder=holder, ttl_seconds=LEASE_TTL,
+                                                         patience_s=LEASE_PATIENCE):
+            return None
+        try:
+            wanted = set(uids(submission_id))
+            rows = [row.as_wire_row() for row in store.messages.read_transcript(target, TranscriptRead())]
+            hits = [row for row in rows if row.get("message_uid") in wanted and row.get("active", True)]
+            return sum(1 for row in hits if store.messages.deactivate_message(target, row["id"]))
+        finally:
+            store.coordination.release_turn_lease(session_id=target, holder=holder)
+
+
+def main(argv=None):
+    """`list SESSION` or `remove SESSION SUBMISSION`, with Hermes's interpreter (Bridge/hermes-python.sh)."""
+    import argparse
+    import sys
+    parser = argparse.ArgumentParser(prog="bridge_lane_sink.py", description="Fast voice exchanges recorded in a chat.")
+    parser.add_argument("action", choices=("list", "remove"))
+    parser.add_argument("session", help="the chat's Hermes session id")
+    parser.add_argument("submission", nargs="?", help="remove: the submission id `list` printed")
+    parser.add_argument("--home", default=os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes"),
+                        help="the profile's Hermes home (default: HERMES_HOME, else ~/.hermes)")
+    args = parser.parse_args(argv)
+    if args.action == "list":
+        for submission, words, reply in pairs(args.home, args.session):
+            print("%s\t%s\t%s" % (submission, " ".join(words.split())[:60], " ".join(reply.split())[:60]))
+        return 0
+    if not args.submission:
+        parser.error("remove needs the submission id that `list` printed")
+    taken = remove(args.home, args.session, args.submission)
+    if taken is None:
+        print("not now: no such chat, or an agent turn is queued or running in it", file=sys.stderr)
+        return 1
+    print("took out %d row(s)" % taken)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
