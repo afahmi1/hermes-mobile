@@ -353,10 +353,21 @@ STORE = Store()
 
 def take(turn):
     """bridge_lane.begin, for every send: ends the open drafts in the send's chat and voice session, and returns the
-    one it named while that is still open (for `use`; begin cancels it when it is not used)."""
+    one it named while that is still open (for `use`; begin cancels it when it is not used). While drafts are on, a
+    voice send's latency row says `draft`: none (it named none) or mismatch (until `use` says used)."""
     ref = getattr(turn, "voice_draft", None)  # (voice session id, owner, named draft id), set by bridge_voice
     session_id, owner, named = ref if isinstance(ref, tuple) and len(ref) == 3 else (None, None, None)
-    return STORE.take((turn.profile, turn.sid), session_id, owner, named if isinstance(named, str) else None)
+    named = named if isinstance(named, str) else None
+    found = STORE.take((turn.profile, turn.sid), session_id, owner, named)
+    lat = getattr(turn, "latency", None)
+    if lat is not None and enabled():
+        lat.draft_result("mismatch" if named else "none")
+    return found
+
+
+def lead_ms(run, lat):
+    """How long before the send's request_received the draft's lean call started."""
+    return max(0, round((lat.t0 - (run.called or run.opened)) * 1000))
 
 
 def matches(run, turn, reason=None):
@@ -392,9 +403,14 @@ def use(run, turn, chat, reason, drive):
     if result is None:
         _journal(turn, None)
         return False
+    lat = getattr(turn, "latency", None)
+    if lat is not None:
+        try:
+            lat.draft_result("used", lead_ms(run, lat))
+        except Exception:
+            pass
     if result == "adopted":
         return True
-    lat = getattr(turn, "latency", None)
     try:
         _journal(turn, "handoff")  # a restart re-drives it, as the agent turn it now is
         lane._result(lat, "handoff", result[1])

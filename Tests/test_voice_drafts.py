@@ -3,6 +3,7 @@ import _isolation  # noqa: F401
 import json
 import os
 import queue
+import re
 import threading
 import time
 import unittest
@@ -670,6 +671,65 @@ class DraftLimits(DraftHarness):
         self.assertEqual(self.spoken_until_end(turn), [fx.FAST_TEXT])
         self.assertEqual((len(self.model.calls), len(self.sink.calls)), (4, 2))
         self.assertEqual(run.decision(), "gone")
+
+
+class DraftLatency(DraftHarness):
+    """The latency row's `draft` and `draft_lead_ms` (numbers and fixed labels only) and the reader's columns."""
+
+    def row_for(self, turn, n):
+        self.spoken_until_end(turn)
+        self.wait_for(lambda: len(self.latency_rows()) == n)
+        return self.latency_rows()[-1]
+
+    def test_a_used_draft_says_used_with_how_far_ahead_its_lean_call_started(self):
+        did, run = self.open_draft()
+        self.wait_for(lambda: run.decision() == "fast")
+        time.sleep(0.15)
+        row = self.row_for(self.confirm(did), 1)
+        self.assertEqual((row["draft"], row["lane"], row["lane_recorded"]), ("used", "fast", "yes"))
+        self.assertGreaterEqual(row["draft_lead_ms"], 150)
+        self.assertLess(row["draft_lead_ms"], 3000)
+        self.assertEqual(row["ms"]["lane_first_text"], 0)  # the reply's first text was ready before the send
+        self.model.deltas = list(fx.SENTINEL)
+        did, run = self.open_draft(sid="task")
+        self.wait_for(lambda: run.decision() == "handoff")
+        row = self.row_for(self.confirm(did, sid="task"), 2)
+        self.assertEqual((row["draft"], row["lane"], row.get("lane_error")), ("used", "handoff", None))
+        self.assertIsInstance(row["draft_lead_ms"], int)
+        raw = (self.bridge.STATE_DIR / "diagnostics" / "voice-latency.jsonl").read_text()
+        for content in ("dinner", "chicken", "default", "chat", did):
+            self.assertNotIn(content, raw)
+
+    def test_mismatch_none_and_no_field_while_drafts_are_off(self):
+        did, run = self.open_draft()
+        self.wait_for(lambda: run.decision() == "fast")
+        row = self.row_for(self.confirm(did, "Something else entirely"), 1)
+        self.assertEqual((row["draft"], row["lane"]), ("mismatch", "fast"))
+        self.assertNotIn("draft_lead_ms", row)
+        row = self.row_for(self.confirm(sid="plain"), 2)
+        self.assertEqual(row["draft"], "none")
+        row = self.row_for(self.confirm(draft_id(), sid="unknown"), 3)
+        self.assertEqual(row["draft"], "mismatch")
+        with patch.dict(os.environ, {lane.MODE_ENV: "shadow"}):
+            row = self.row_for(self.confirm(draft_id(), sid="shadow"), 4)
+        self.assertNotIn("draft", row)
+        with patch.dict(os.environ, {lane.MODE_ENV: "off"}):
+            row = self.row_for(self.confirm(sid="off"), 5)
+        self.assertFalse({"draft", "draft_lead_ms", "lane"} & set(row))
+
+    def test_the_reader_table_has_lane_and_draft_columns(self):
+        import bridge_diagnostics as diag
+        base = {"v": 1, "started_at": "2026-12-20T10:00:00.000Z", "tools": 0, "ms": {"request_received": 0}}
+        rows = [{**base, "lane": "fast", "draft": "used", "draft_lead_ms": 650},
+                {**base, "lane": "handoff", "draft": "mismatch"}, {**base, "lane": "agent", "draft": "none"},
+                {**base}, {**base, "lane": "<script>", "draft": "used", "draft_lead_ms": "650"}]
+        out = diag.render_latency(rows)
+        head, *lines = out.splitlines()[2:8]
+        self.assertEqual(head.split()[-6:], ["warm", "lane", "draft", "tools", "sent_ms", "hold_ms"])
+        cells = [re.split(r"\s{2,}", line.strip())[-5:-3] for line in lines]  # columns are 2+ spaces apart
+        self.assertEqual(cells, [["fast", "used 650"], ["handoff", "mismatch"], ["agent", "none"], ["-", "-"],
+                                 ["-", "used"]])
+        self.assertNotIn("<script>", out)
 
 
 if __name__ == "__main__":
