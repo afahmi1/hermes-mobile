@@ -379,6 +379,7 @@ ACTION_RULES = (
 )
 _RULES = tuple((label, re.compile(pattern, re.I)) for label, pattern in ACTION_RULES)
 _SENTINEL = re.compile(r"<<\s*AGENT\s*>?>?", re.I)
+_SENTINEL_WHOLE = re.compile(r"<<\s*AGENT\s*>>", re.I)
 _BOUNDARY = re.compile(r"[.!?…](?:[\"'”’)\]]*)\s+")
 MAX_SENTENCE_HOLD = 160  # a run-on first sentence is released at a word break after this many characters
 
@@ -425,6 +426,8 @@ class Decider:
         self.held += delta
         if not self.decided:
             text = self.held.lstrip()
+            if _SENTINEL_WHOLE.match(text):
+                return self._handoff(None)  # the whole sentinel is in: no need to wait for 16 characters or the end
             if len(text) < HOLD_CHARS and not final:
                 return []
             if not text.strip():

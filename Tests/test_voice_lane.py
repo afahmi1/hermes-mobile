@@ -298,6 +298,9 @@ class LaneDecision(unittest.TestCase):
             steps, decider = self.feed_all(*deltas)
             self.assertEqual(steps, [("handoff", None)], deltas)
             self.assertEqual(decider.released, "")
+        decider = lane.Decider()  # a whole sentinel decides at once, without waiting for the stream to end
+        self.assertEqual(decider.feed("<<AG"), [])
+        self.assertEqual(decider.feed("ENT>>"), [("handoff", None)])
 
     def test_the_first_sixteen_characters_are_held(self):
         decider = lane.Decider()
