@@ -19,7 +19,7 @@ struct VoiceModeTests {
     }
 
     @MainActor static func mode(_ rig: Rig, installed: Bool, made: (() -> Void)? = nil) -> VoiceMode {
-        VoiceMode(make: { _ in made?(); return rig.session }, modelsInstalled: { installed })
+        VoiceMode(make: { _, _ in made?(); return rig.session }, modelsInstalled: { installed })
     }
 
     /// Lets the start task and the session's work run until `done` holds (bounded, no clock).

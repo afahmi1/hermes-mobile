@@ -266,6 +266,7 @@ extension VoiceSession {
             disconnectMicrophone()
             isHoldingToTalk = false
             resetEndpoint()
+            cancelDraft()
             awaitingFinal = false
             submittedPartial = ""
             partial = ""

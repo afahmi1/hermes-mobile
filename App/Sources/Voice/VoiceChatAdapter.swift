@@ -26,6 +26,11 @@ extension ChatModel: VoiceChat {
     }
 
     func stopTurn() async { await stop() }
+
+    var draftChat: (profile: String, session: String)? {
+        guard runPhase == .idle, outgoing.isEmpty, let sessionId else { return nil }
+        return (profile, sessionId)
+    }
 }
 
 /// The personal vocabulary pass on a final transcript (docs/voice/CONTRACT.md: "the personal vocabulary pass

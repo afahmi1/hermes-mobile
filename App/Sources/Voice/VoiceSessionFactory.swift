@@ -19,8 +19,9 @@ extension VoiceSession {
     /// The device's audio engine and recognizer, or, in Debug builds launched with `-HMDemo 1 -HMDemoVoice 1`,
     /// the demo's scripted recognizer and silent player against the demo bridge's canned fixture stream.
     /// UI tests add `-HMDemoVoiceSlow N` (play N times slower, so captions stay up) and `-HMDemoVoiceBarge 1`
-    /// (the second line is said over the reply).
-    static func make(chat: VoiceChat) -> VoiceSession {
+    /// (the second line is said over the reply). `drafts`: the bridge lists `voice_draft_v1`.
+    static func make(chat: VoiceChat, drafts: Bool = false) -> VoiceSession {
+        let drafts = drafts && VoiceSettings.sendsDrafts
         #if DEBUG
         if DemoMode.isOn, VoiceDemoBridge.advertised {
             let flags = UserDefaults.standard
@@ -46,10 +47,10 @@ extension VoiceSession {
             }
             return demo(chat: chat, lines: lines, playbackSlowdown: slowdown,
                         replyPace: VoiceSettings.replyPace, talkMode: mode,
-                        endOfUtteranceAssist: VoiceSettings.endOfUtteranceAssist)
+                        endOfUtteranceAssist: VoiceSettings.endOfUtteranceAssist, drafts: drafts)
         }
         #endif
-        return VoiceSession(chat: chat, dependencies: .device())
+        return VoiceSession(chat: chat, dependencies: .device(drafts: drafts))
     }
     #endif
 }
@@ -59,7 +60,7 @@ extension VoiceMode {
     /// Voice mode for a chat screen: the device session, or the demo's in Debug builds launched with
     /// `-HMDemo 1 -HMDemoVoice 1` (whose models count as installed unless `-HMDemoVoiceFirstRun 1`).
     static func app() -> VoiceMode {
-        VoiceMode(make: { VoiceSession.make(chat: $0) }, modelsInstalled: {
+        VoiceMode(make: { VoiceSession.make(chat: $0, drafts: $1) }, modelsInstalled: {
             #if DEBUG
             if DemoMode.isOn, VoiceDemoBridge.advertised { return !UserDefaults.standard.bool(forKey: "HMDemoVoiceFirstRun") }
             #if targetEnvironment(simulator)
@@ -77,7 +78,7 @@ extension VoiceSessionDependencies {
     /// The real thing: the bridge through `API.shared`, one voice-processed audio engine, FluidAudio on the CPU,
     /// Zone's vocabulary pass with the words in Application Support.
     @MainActor
-    static func device(route: VoiceAudioRoute = .automatic) -> VoiceSessionDependencies {
+    static func device(route: VoiceAudioRoute = .automatic, drafts: Bool = false) -> VoiceSessionDependencies {
         let api = API.shared
         let echoCancellation = VoiceSettings.echoCancellation
         let diagnostics = VoiceDiagnostics.device(api: api, echoCancellation: echoCancellation)
@@ -131,6 +132,7 @@ extension VoiceSessionDependencies {
         deps.talkMode = VoiceSettings.talkMode
         deps.echoCancellation = echoCancellation
         deps.endOfUtteranceAssist = VoiceSettings.endOfUtteranceAssist
+        deps.drafts = drafts
         return deps
     }
 }

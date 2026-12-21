@@ -101,6 +101,8 @@ final class FakeChat: VoiceChat {
     var steerSessions: [String?] = []
     var stops = 0
     var nextTurn = "turn_a"
+    /// Where a draft goes: this chat on the Mac. Nil is a chat with no id there yet, or one that is busy.
+    var draftChat: (profile: String, session: String)? = ("default", "chat_test")
     func sendVoiceTurn(_ text: String, voiceSession: String, timing: VoiceSendTiming?) async -> Bool {
         sends.append((text, voiceSession))
         timings.append(timing)
@@ -167,16 +169,19 @@ final class Rig {
     let talkMode: VoiceTalkMode
     let echoCancellation: Bool
     let endOfUtteranceAssist: Bool
+    /// The bridge lists `voice_draft_v1`. Off by default: every older scenario runs exactly as before drafts.
+    let drafts: Bool
     /// Counts what the session reports, as the device's diagnostics would (`diagnostics.flush` fills `report`).
     var report: [String: Any] = [:]
     lazy var diagnostics = VoiceDiagnostics { [unowned self] body in self.report = body }
 
     init(pace: VoiceReplyPace = .default, talkMode: VoiceTalkMode = .handsFree, echoCancellation: Bool = true,
-         endOfUtteranceAssist: Bool = true) {
+         endOfUtteranceAssist: Bool = true, drafts: Bool = false) {
         self.pace = pace
         self.talkMode = talkMode
         self.echoCancellation = echoCancellation
         self.endOfUtteranceAssist = endOfUtteranceAssist
+        self.drafts = drafts
     }
 
     lazy var session = VoiceSession(chat: chat, dependencies: VoiceSessionDependencies(
@@ -184,7 +189,7 @@ final class Rig {
         textPass: { VoiceTextPass.apply($0, personalWords: ["Zayd"]) },
         appIsActive: { [unowned self] in self.appActive },
         requestMicrophone: { [unowned self] in self.micAllowed }, replyPace: pace, talkMode: talkMode,
-        echoCancellation: echoCancellation, endOfUtteranceAssist: endOfUtteranceAssist))
+        echoCancellation: echoCancellation, endOfUtteranceAssist: endOfUtteranceAssist, drafts: drafts))
 
     func start() async {
         session.onTransition = { [unowned self] state in
@@ -200,6 +205,18 @@ final class Rig {
         for _ in 0..<20 { await Task.yield() }
         await session.settle()
         for _ in 0..<20 { await Task.yield() }
+    }
+
+    /// `drain`, then every draft call started so far has ended (the session itself never waits for these).
+    func drainDrafts() async {
+        await drain()
+        await session.settleDrafts()
+        await drain()
+    }
+
+    /// The draft calls the bridge got, in order: `draft <id>` for a POST and `cancel <id>` for a DELETE.
+    var draftCalls: [String] {
+        transport.calls.filter { ["draft", "cancel"].contains($0.name) }.map { $0.name + " " + $0.args[0] }
     }
 
     /// He talks for `frames` 256 ms frames, the words appearing as partials.

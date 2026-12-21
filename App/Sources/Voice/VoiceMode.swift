@@ -28,13 +28,17 @@ final class VoiceMode {
     private(set) var markedWrong: Set<String> = []
     /// Every transition of the running session, after this model's own bookkeeping.
     @ObservationIgnored var onTransition: ((VoiceState) -> Void)?
+    /// The bridge lists `voice_draft_v1` (contract v1.4, "Drafts"), as ChatScreen last read its capabilities. A session
+    /// takes it when it starts.
+    @ObservationIgnored var draftsListed = false
 
-    @ObservationIgnored private let make: @MainActor (VoiceChat) -> VoiceSession
+    /// Makes the session for a chat; the second argument is `draftsListed` at that moment.
+    @ObservationIgnored private let make: @MainActor (VoiceChat, Bool) -> VoiceSession
     @ObservationIgnored private let modelsInstalled: () -> Bool
     @ObservationIgnored private var waitingChat: VoiceChat?
     @ObservationIgnored private var starting: Task<Void, Never>?
 
-    init(make: @escaping @MainActor (VoiceChat) -> VoiceSession, modelsInstalled: @escaping () -> Bool) {
+    init(make: @escaping @MainActor (VoiceChat, Bool) -> VoiceSession, modelsInstalled: @escaping () -> Bool) {
         self.make = make
         self.modelsInstalled = modelsInstalled
     }
@@ -92,7 +96,7 @@ final class VoiceMode {
     private func start(_ chat: VoiceChat, downloading: Bool) {
         // Clips playing in the chat stop and hand the audio session back before the voice session sets it up.
         InlineAudio.shared.voiceWillStart("voice")
-        let session = make(chat)
+        let session = make(chat, draftsListed)
         self.downloading = downloading
         feedbackUtterance = nil
         markedWrong = []

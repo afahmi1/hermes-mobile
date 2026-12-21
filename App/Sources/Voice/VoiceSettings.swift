@@ -62,6 +62,16 @@ enum VoiceSettings {
         return true
     }
 
+    /// Whether hands-free turns send drafts to a bridge that lists `voice_draft_v1` (contract v1.4, "Drafts"). Not a
+    /// setting: on for everyone. A Debug build launched with `-HMVoiceDraft 0` turns it off, for tests.
+    static var sendsDrafts: Bool {
+        #if DEBUG
+        let flags = UserDefaults.standard
+        if flags.object(forKey: "HMVoiceDraft") != nil { return flags.bool(forKey: "HMVoiceDraft") }
+        #endif
+        return true
+    }
+
     /// What the picker shows: his choice, or the service's shipped default.
     static var voice: Voice { chosenVoice ?? .female }
     static var tone: Tone { chosenTone ?? .normal }

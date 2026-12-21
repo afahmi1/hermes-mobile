@@ -127,4 +127,5 @@ final class DemoAPIChat: VoiceChat {
     }
     func steerSpoken(_ text: String, voiceSession: String?) async -> Bool { false }
     func stopTurn() async {}
+    var draftChat: (profile: String, session: String)? { runningTurnID == nil ? ("default", DemoMode.chatID) : nil }
 }

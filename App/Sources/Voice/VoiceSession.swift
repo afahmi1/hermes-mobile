@@ -70,6 +70,14 @@ final class VoiceSession {
     @ObservationIgnored let levelMeter = VoiceLevelMeter()
     /// A stand-in level from voice activity, for a recognizer with no samples behind it (the simulator demo).
     @ObservationIgnored var activityLevel = 0.0
+    /// The draft open on the bridge for the words so far (contract v1.4, "Drafts"), until a send confirms it or it is
+    /// cancelled. `draftRefused`: its POST failed, so it is no draft at all. The rule is the drafts extension below.
+    @ObservationIgnored var openDraft: VoiceDraft?
+    @ObservationIgnored var draftRefused = false
+    @ObservationIgnored var draftPost: Task<Void, Never>?
+    @ObservationIgnored var draftTimer: VoiceTimer?
+    /// Draft calls run outside `inFlight`: the session never waits on one, so a draft cannot hold back a send.
+    @ObservationIgnored var draftCalls: [UUID: Task<Void, Never>] = [:]
 
     init(chat: VoiceChat, dependencies: VoiceSessionDependencies) {
         self.chat = chat
@@ -155,6 +163,8 @@ final class VoiceSession {
     /// Stops everything local. Never touches the chat: a running turn and text chat go on as before.
     /// The notice is set before the final state, so whoever watches `onTransition` reads it with the state.
     func shutDown(state final: VoiceState, notice: String?) {
+        // His words go nowhere now: the Mac drops the draft of them (needs the voice session id, cleared below).
+        cancelDraft()
         streamTask?.cancel()
         streamTask = nil
         resetAudioBoundary()
@@ -253,6 +263,8 @@ final class VoiceSession {
             if case .speaking = state, playbackPosition != nil { return }
             state = .hearing(partial: text)
             if silenceHold != nil { updateSilenceHold(); checkEndpoint() }
+            // Words that change in a pause get the draft check again (one draft open at a time).
+            considerDraft()
         case .endOfUtterance:
             // The model's hint, for hands-free only: Hold to talk has no timer to shorten. The tracker decides
             // what it is worth (complete words, the pace's floor of silence) and a voiced frame takes it back.
@@ -302,6 +314,7 @@ final class VoiceSession {
         }
         tracker.voice(at: time)
         silenceHold = nil
+        draftHeardVoice()
     }
 
     /// Finalize the words already said without waiting through silence. An empty final sends nothing.
@@ -332,6 +345,8 @@ final class VoiceSession {
     func resetEndpoint() {
         tracker.reset()
         silenceHold = nil
+        draftTimer?.cancel()
+        draftTimer = nil
     }
 
     /// A finished utterance: the vocabulary pass, the echo guard, then what the words become. `ending` is what the
@@ -341,6 +356,7 @@ final class VoiceSession {
         let spoken = memory.text(forUtteranceStartingAt: utteranceStartMs)
         defer { partial = "" }
         if VoiceEchoGuard.isEcho(text, spoken: spoken) {
+            cancelDraft()
             gate.cancelCandidate()
             return settleState()
         }
@@ -356,6 +372,8 @@ final class VoiceSession {
         default:
             break
         }
+        // A draft becomes a turn only through the send of a new turn; anything else takes it back.
+        if case .newTurn = intent {} else { cancelDraft() }
         switch intent {
         case .ignore:
             settleState()
@@ -383,8 +401,13 @@ final class VoiceSession {
         case .newTurn(let words):
             guard let id = voiceSessionID else { return }
             state = .sending(text: words)
-            // The send starts here: how long after his last voiced frame, and the hold he would have waited.
-            let timing = ending.map { VoiceSendTiming(speechEndToSendMs: $0.lastVoiceMs.map { now - $0 }, holdMs: $0.holdMs) }
+            // The send starts here: how long after his last voiced frame, and the hold he would have waited. It names
+            // the open draft only when these are the draft's words; otherwise the draft is cancelled.
+            var timing = ending.map { VoiceSendTiming(speechEndToSendMs: $0.lastVoiceMs.map { now - $0 }, holdMs: $0.holdMs) }
+            if let draft = confirmDraft(for: words) {
+                timing = timing ?? VoiceSendTiming()
+                timing?.draft = draft
+            }
             run { [weak self, chat] in
                 let sent = await chat.sendVoiceTurn(words, voiceSession: id, timing: timing)
                 guard let self, case .sending = self.state else { return }
@@ -444,6 +467,7 @@ final class VoiceSession {
         guard captureLatch != nil else { return }
         disconnectMicrophone()
         resetEndpoint()
+        cancelDraft()
         awaitingFinal = false
         submittedPartial = ""
         partial = ""
@@ -464,6 +488,7 @@ final class VoiceSession {
         }
         disconnectMicrophone()
         resetEndpoint()
+        cancelDraft()
         awaitingFinal = false
         submittedPartial = ""
         partial = ""
@@ -537,6 +562,99 @@ extension VoiceSession {
     func toggleTalkHold() {
         if isHoldingToTalk { releaseTalkHold() }
         else { beginTalkHold() }
+    }
+}
+
+extension VoiceSession {
+    // MARK: drafts (docs/voice/CONTRACT.md, v1.4 "Drafts")
+
+    /// Silence after his last voiced frame before the words so far go to the Mac as a draft.
+    static let draftAfterMs = 350
+
+    /// Drafts go only in hands-free mode, on a bridge that lists them. Hold to talk and Send now make none.
+    var sendsDrafts: Bool { deps.drafts && talkMode == .handsFree }
+
+    /// He spoke: the open draft no longer holds his words, so it is cancelled, and the next pause is checked afresh.
+    func draftHeardVoice() {
+        cancelDraft()
+        draftTimer?.cancel()
+        draftTimer = nil
+        guard sendsDrafts else { return }
+        draftTimer = deps.clock.schedule(afterMs: Self.draftAfterMs) { [weak self] in
+            self?.draftTimer = nil
+            self?.considerDraft()
+        }
+    }
+
+    /// At a pause of `draftAfterMs` or more: one draft of the words so far, when they read complete, no turn is
+    /// running or starting in the chat and no draft holds these words already. Fire and forget: a failure, a 409 or
+    /// a 404 only means there is no draft, and nothing else ever waits for the POST.
+    func considerDraft() {
+        guard sendsDrafts, state.isActive, heldSince == nil, !micMuted, !awaitingFinal, let voiceSession = voiceSessionID,
+              let last = tracker.lastVoiceMs, now - last >= Self.draftAfterMs, VoiceEndpointing.shape(partial) == .complete,
+              chat.runningTurnID == nil, let target = chat.draftChat else { return }
+        // The words as the send will carry them: the same vocabulary pass, so a corrected name still matches.
+        let text = deps.textPass(partial).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, openDraft?.matches(text) != true else { return }
+        // The phone hearing its own reply never becomes a turn, so it gets no draft either.
+        guard !VoiceEchoGuard.isEcho(text, spoken: memory.text(forUtteranceStartingAt: utteranceStartMs)) else { return }
+        cancelDraft()  // words that changed in the pause replace the open draft: one at a time
+        let draft = VoiceDraft(profile: target.profile, session: target.session, text: text)
+        openDraft = draft
+        draftPost = trackDraftCall { [weak self, transport = deps.transport] in
+            do {
+                try await transport.openVoiceDraft(session: voiceSession, draft: draft)
+            } catch {
+                // Cancelled here, or refused (409, 404, no connection): no draft, and the send won't name it.
+                guard let self, !Task.isCancelled, self.openDraft?.id == draft.id else { return }
+                self.draftRefused = true
+            }
+        }
+    }
+
+    /// Takes the open draft back. Its POST is abandoned and the DELETE goes once the POST has ended, so the DELETE
+    /// never reaches the bridge first. A refused draft is no draft: there is nothing to delete.
+    func cancelDraft() {
+        guard let draft = openDraft else { return }
+        let refused = draftRefused, post = draftPost
+        openDraft = nil
+        draftRefused = false
+        draftPost = nil
+        post?.cancel()
+        guard !refused, let voiceSession = voiceSessionID else { return }
+        trackDraftCall { [transport = deps.transport] in
+            await post?.value
+            try? await transport.cancelVoiceDraft(session: voiceSession, draftID: draft.id)
+        }
+    }
+
+    /// The send of a new turn: the open draft's id when the final words are its words, folded; otherwise nil, and the
+    /// draft is cancelled. No draft is open afterwards, and the send never waits for the draft's POST.
+    func confirmDraft(for words: String) -> String? {
+        guard let draft = openDraft else { return nil }
+        guard !draftRefused, draft.matches(words) else {
+            cancelDraft()
+            return nil
+        }
+        openDraft = nil
+        draftPost = nil
+        return draft.id
+    }
+
+    @discardableResult
+    func trackDraftCall(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let key = UUID()
+        let task = Task { @MainActor [weak self] in
+            await work()
+            self?.draftCalls[key] = nil
+        }
+        draftCalls[key] = task
+        return task
+    }
+
+    /// Waits until every draft call started so far has ended. Only tests wait for these; the session never does.
+    func settleDrafts() async {
+        while let call = draftCalls.values.first { await call.value }
     }
 }
 

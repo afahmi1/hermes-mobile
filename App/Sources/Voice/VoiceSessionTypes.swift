@@ -52,6 +52,9 @@ protocol VoiceChat: AnyObject {
     func steerSpoken(_ text: String, voiceSession: String?) async -> Bool
     /// The existing stop for the running turn.
     func stopTurn() async
+    /// Where a draft of his words would go (contract v1.4, "Drafts"): this chat's profile and its id on the Mac. Nil
+    /// when the chat cannot take one now: it has no id on the Mac yet, or a turn is starting or running in it.
+    var draftChat: (profile: String, session: String)? { get }
 }
 
 /// Where voice mode is, for the screens a later change adds. Captions and progress ride on the states.
@@ -124,6 +127,10 @@ struct VoiceSessionDependencies {
     /// Lets the recognizer's own end-of-utterance signal end a hands-free turn before the silence hold
     /// (`VoiceEndpointTracker`). On for everyone; Debug builds turn it off with `-HMVoiceEOU 0`.
     var endOfUtteranceAssist = true
+    /// The bridge lists `voice_draft_v1` (contract v1.4, "Drafts"): at a hands-free pause the session sends a draft of
+    /// the words so far, so the Mac can start answering before the send. Off without the capability, and in Debug
+    /// builds launched with `-HMVoiceDraft 0`; off, every request is what it was before drafts.
+    var drafts = false
 }
 
 enum VoiceTalkMode: String, CaseIterable, Identifiable, Sendable {

@@ -484,16 +484,7 @@ struct ChatScreen: View {
         // The voice control follows the bridge's `voice_v1`, asked again when the gateway or the app comes back. A
         // failed ask hides it too: no voice_v1 seen, no control (docs/voice/CONTRACT.md, "Wire: capability").
         .task(id: [chat.profile, app.health?.ok == true ? "up" : "down", scenePhase == .active ? "on" : "off"]) {
-            guard scenePhase == .active else { return }
-            let caps = try? await API.shared.capabilities()
-            guard !Task.isCancelled else { return }
-            #if DEBUG && targetEnvironment(simulator)
-            let wasAvailable = voiceAvailable
-            #endif
-            voiceAvailable = caps?.voice == true
-            #if DEBUG && targetEnvironment(simulator)
-            if voiceAvailable, !wasAvailable, VoiceSimulatorProbe.utterance != nil { voice.begin(chat) }
-            #endif
+            await readVoiceCapabilities()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { voice.session?.appBecameActive() }
@@ -506,6 +497,22 @@ struct ChatScreen: View {
         .onChange(of: voice.isOn) { _, on in
             if !on { AccessibilityNotification.Announcement(voice.notice?.text ?? "Voice mode ended").post() }
         }
+    }
+
+    /// The bridge's voice capabilities: `voice_v1` shows the voice control, `voice_draft_v1` lets a session send drafts
+    /// (contract v1.4). Kept out of `body`'s modifier chain, which is near what the type checker solves in time.
+    private func readVoiceCapabilities() async {
+        guard scenePhase == .active else { return }
+        let caps = try? await API.shared.capabilities()
+        guard !Task.isCancelled else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        let wasAvailable = voiceAvailable
+        #endif
+        voiceAvailable = caps?.voice == true
+        voice.draftsListed = caps?.voiceDrafts == true
+        #if DEBUG && targetEnvironment(simulator)
+        if voiceAvailable, !wasAvailable, VoiceSimulatorProbe.utterance != nil { voice.begin(chat) }
+        #endif
     }
 
     /// The pickers, camera and video consent dialog. Kept out of `body`: one long modifier chain is more

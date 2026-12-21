@@ -8,7 +8,8 @@ extension VoiceSession {
     static func demo(chat: VoiceChat, clock: VoiceClock? = nil, transport: VoiceTransport? = nil,
                      lines: [VoiceDemoScript.Line] = VoiceDemoScript.standard,
                      playbackSpeed: Int = 1, playbackSlowdown: Int = 1, replyPace: VoiceReplyPace = .default,
-                     talkMode: VoiceTalkMode = .handsFree, endOfUtteranceAssist: Bool = true) -> VoiceSession {
+                     talkMode: VoiceTalkMode = .handsFree, endOfUtteranceAssist: Bool = true,
+                     drafts: Bool = false) -> VoiceSession {
         let clock = clock ?? SystemVoiceClock()
         let transport = transport ?? API.shared
         let recognizer = ScriptedVoiceRecognizer()
@@ -17,7 +18,7 @@ extension VoiceSession {
         var deps = VoiceSessionDependencies(transport: transport,
                                             audio: DemoVoiceAudio(clock: clock, speed: playbackSpeed, slowdown: playbackSlowdown),
                                             recognizer: recognizer, clock: clock, replyPace: replyPace, talkMode: talkMode,
-                                            endOfUtteranceAssist: endOfUtteranceAssist)
+                                            endOfUtteranceAssist: endOfUtteranceAssist, drafts: drafts)
         deps.textPass = VoiceTextPass.make(vocabulary: nil)
         deps.onStart = { session in script.run(session) }
         return VoiceSession(chat: chat, dependencies: deps)
