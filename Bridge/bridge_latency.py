@@ -13,6 +13,7 @@ STAGES = (
     "request_received", "gateway_connected", "prompt_submitted", "first_event", "first_reasoning",
     "first_tool_started", "first_text_delta", "first_sentence_ready", "speech_request_sent",
     "speech_first_pcm", "phone_first_pcm_queued", "phone_first_pcm_written", "turn_finished",
+    "lane_first_text",  # the fast voice lane's first lean text (bridge_lane), in `shadow` and `on` only
 )
 PHONE_FIELDS = ("speech_end_to_send_ms", "hold_ms")
 PHONE_LIMIT = 60000
@@ -54,8 +55,22 @@ class Latency:
         self.model = self.provider = None  # the serving route, from live session.usage only
         self.session_model = self.session_provider = None  # the chat's own setting, from the receipt and the final usage
         self.warm = None  # a bridge_voice.WarmCall
+        # The fast voice lane's (lane, lane_error), fixed labels from bridge_lane; one tuple, swapped whole.
+        self.lane_fields = (None, None)
+        self.lane_saved = None  # a fast reply: "yes" | "no", whether its exchange was recorded in the chat
         self.lock = threading.Lock()
         self.flushed = False
+
+    def lane_result(self, lane=None, error=None):
+        """Never raises. A row written before the lane's answer keeps whatever was set then (`pending`)."""
+        try:
+            self.lane_fields = (_label(lane), _label(error))
+        except Exception:
+            _failed()
+
+    def lane_recorded(self, recorded):
+        """A fast reply's exchange went into the chat (bridge_lane_sink) or not. Never raises."""
+        self.lane_saved = "yes" if recorded else "no"
 
     def mark(self, stage, at=None):
         """First time wins. Never raises."""
@@ -125,6 +140,13 @@ class Latency:
             out["session_model"] = self.session_model
         if self.session_provider:
             out["session_provider"] = self.session_provider
+        lane, lane_error = self.lane_fields
+        if lane:
+            out["lane"] = lane
+        if lane_error:
+            out["lane_error"] = lane_error
+        if self.lane_saved:
+            out["lane_recorded"] = self.lane_saved
         try:
             out.update(self.warm_fields())
         except Exception:

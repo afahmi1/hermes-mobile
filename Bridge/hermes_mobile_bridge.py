@@ -89,6 +89,8 @@ import bridge_battery
 import bridge_context  # what fills a chat's context window (reads run off request threads)
 import bridge_diagnostics  # scroll diagnostics from the phone, kept on this Mac (stdlib only)
 import bridge_voice
+import bridge_lane_context  # the fast voice lane's prompt and history (stdlib only)
+import bridge_lane_sink  # the fast voice lane's chat recorder (imports Hermes only when used)
 try:
     import bridge_turns as turns  # needs Hermes's venv (hermes_cli.gateway_client)
     TURNS_ERROR = None
@@ -562,6 +564,13 @@ if turns:
     turns.EVENT_HOOK = _turn_event
     turns.ACTIVITY_HOOK = lambda turn, name, fields: live_activities().on_event(turn, name, fields)
     turns.VOICE_HOOK = bridge_voice.tap
+    # The fast voice lane seeds a chat's recent turns read-only, the way the phone's transcript pages are read.
+    bridge_lane_context.HISTORY.reader = lambda pid, home, sid: lane_history_rows(pid, home, sid)
+    # `shadow` keeps its decisions beside the bridge's other state (user words: never in diagnostics/).
+    turns.bridge_lane.SHADOW_PATH = lambda: STATE_DIR / turns.bridge_lane.SHADOW_NAME
+    # `on` answers a voice turn only with a sink that records the exchange in the chat. That sink is used only with
+    # HERMES_MOBILE_VOICE_LANE_RECORD=1; unset, the default sink refuses and `on` behaves as `shadow`.
+    bridge_lane_sink.install(turns.bridge_lane, turns.lane_chat_busy)
     # The phone-turn marker names the phone that sent the turn (bridge_phone_context).
     turns.phone_context.DEVICE_NAME = lambda did: next((d["name"] for d in devices().active() if d["id"] == did), None)
 
@@ -2382,6 +2391,22 @@ def native_timeline_page(pid, session_id, limit, offset, latest):
                               has_more=has_more, next_offset=offset + (limit or 0), pid=pid)
 
 
+def lane_history_rows(pid, home, session_id):
+    """The fast voice lane's history seed (bridge_lane_context): the chat's newest raw rows, oldest first, read-only
+    and exactly the way native_timeline_page reads a chat for the phone."""
+    if not NATIVE_INBOX or not session_id or any(c in session_id for c in "/\\\x00") or len(session_id) > 200:
+        return []
+    path = Path(home) / "state.db"
+    if not path.is_file():
+        return []
+    with closing(open_session_db(path)) as db:
+        if not db.get_session(session_id):
+            return []
+        active = resume_target(db, session_id, path)
+        return db.get_messages(active, limit=bridge_lane_context.READ_ROWS, latest=True,
+                               include_compacted=True, include_ancestors=True)
+
+
 # ---------- HTTP ----------
 def _bounded_int(raw, default, low, high):
     try:
@@ -4162,6 +4187,9 @@ if __name__ == "__main__":
             bridge_uploads.ON_COMPLETE = _digest_upload
             threading.Thread(target=turns.bridge_digest.prune, name="digest-prune", daemon=True).start()
         turns.recover_primary(admissions_dir(), profile_home, restore_send_workspace)
+        # The fast voice lane builds its lean client now (a cold import takes about 2 s), never on a voice turn.
+        turns.bridge_lane.prewarm()
+        bridge_lane_sink.prewarm()  # and, when it records, Hermes's storage modules (about 130 ms cold)
         for pid in profile_ids():
             turns.bridge_media.prune_clips(profile_home(pid))
     # Restore phone-owned turns first so the watcher doesn't race them for the same finished reply.
