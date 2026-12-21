@@ -601,6 +601,7 @@ extension VoiceSession {
         cancelDraft()  // words that changed in the pause replace the open draft: one at a time
         let draft = VoiceDraft(profile: target.profile, session: target.session, text: text)
         openDraft = draft
+        deps.diagnostics?.count(.draftsSent)
         draftPost = trackDraftCall { [weak self, transport = deps.transport] in
             do {
                 try await transport.openVoiceDraft(session: voiceSession, draft: draft)
@@ -622,6 +623,7 @@ extension VoiceSession {
         draftPost = nil
         post?.cancel()
         guard !refused, let voiceSession = voiceSessionID else { return }
+        deps.diagnostics?.count(.draftsCancelled)
         trackDraftCall { [transport = deps.transport] in
             await post?.value
             try? await transport.cancelVoiceDraft(session: voiceSession, draftID: draft.id)
@@ -638,6 +640,7 @@ extension VoiceSession {
         }
         openDraft = nil
         draftPost = nil
+        deps.diagnostics?.count(.draftsAttached)
         return draft.id
     }
 

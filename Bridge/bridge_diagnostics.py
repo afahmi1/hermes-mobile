@@ -107,8 +107,11 @@ _VOICE_COUNTS = ("stream_bytes", "pcm_received_ms", "scheduled_ms", "played_ms",
 # From build 99 the phone also counts what the recognizer's end-of-utterance did to hands-free turns:
 # eou_signals (heard in a turn), eou_sends (turns it ended before the silence hold), eou_cancelled (he spoke
 # again while one was waiting) and eou_resumed (he spoke within 2 s of a turn it ended: a likely cut-off).
+# From build 100 it counts drafts (contract v1.4): drafts_sent (POSTs), drafts_cancelled (DELETEs) and
+# drafts_attached (sends that named a draft).
 _VOICE_OPTIONAL_COUNTS = ("gate_mutes", "gate_unmutes", "gate_muted_ms", "underruns", "rescheduled_ms", "restarts_mid_reply",
-                          "eou_signals", "eou_sends", "eou_cancelled", "eou_resumed")
+                          "eou_signals", "eou_sends", "eou_cancelled", "eou_resumed",
+                          "drafts_sent", "drafts_cancelled", "drafts_attached")
 _VOICE_FLAGS = ("echo_cancellation", "headset_microphone_used")
 _VOICE_FRAMES = set("pcm sentence_start turn_end flushed keepalive end unknown_event unknown_wire".split())
 _VOICE_ERRORS = set(("audio_start audio_restart recognizer stream_closed stream_http stream_io frame_parse "

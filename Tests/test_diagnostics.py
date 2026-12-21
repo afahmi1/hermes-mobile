@@ -192,6 +192,16 @@ class HTTPDiagnostics(unittest.TestCase):
         stored = diag.read(path)[-1]
         self.assertEqual(("99", eou), (stored["build"], {k: stored[k] for k in eou}))
 
+        # Build 100 adds the drafts counters (contract v1.4). Build 99's row has none; a wrong type is refused.
+        self.assertFalse(any(key.startswith("drafts_") for key in stored))
+        drafts = {"drafts_sent": 4, "drafts_cancelled": 2, "drafts_attached": 1}
+        report = {**report, **drafts, "id": "7D2E3C8F-6B1A-4F1C-8C1B-4A3F2E1D0C9B", "build": "100"}
+        for bad in ({"drafts_sent": True}, {"drafts_cancelled": -1}, {"drafts_attached": 1.5}, {"drafts_sent": "4"}):
+            self.assertEqual(400, self.req("POST", url, {**report, **bad}, token=self.token)[0])
+        self.assertEqual((200, {"ok": True}), self.req("POST", url, report, token=self.token))
+        stored = diag.read(path)[-1]
+        self.assertEqual(("100", drafts, eou), (stored["build"], {k: stored[k] for k in drafts}, {k: stored[k] for k in eou}))
+
 
 class DroppedConnections(unittest.TestCase):
     """A phone that hangs up is not a bridge failure: no traceback, no "failed" line, no reply into the void."""

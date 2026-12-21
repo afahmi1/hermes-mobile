@@ -24,6 +24,9 @@ final class VoiceDiagnostics {
         /// Resumed: he spoke within 2 s of a turn the rule ended, with no reply playing (a possible cut-off).
         case endOfUtteranceSignals = "eou_signals", endOfUtteranceSends = "eou_sends"
         case endOfUtteranceCancelled = "eou_cancelled", endOfUtteranceResumed = "eou_resumed"
+        /// Drafts of hands-free turns (contract v1.4). Sent: POSTs. Cancelled: DELETEs of drafts the bridge may hold.
+        /// Attached: sends that named their draft. Numbers only, like every counter here.
+        case draftsSent = "drafts_sent", draftsCancelled = "drafts_cancelled", draftsAttached = "drafts_attached"
     }
     enum Problem: String, CaseIterable {
         case audioStart = "audio_start", audioRestart = "audio_restart"

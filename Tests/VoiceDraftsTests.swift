@@ -40,6 +40,11 @@ struct VoiceDraftsTests {
         await rig.drainDrafts()
     }
 
+    /// The voice row's drafts counters once the session ended: sent, cancelled, attached.
+    @MainActor static func counts(_ rig: Rig) -> [Int?] {
+        ["drafts_sent", "drafts_cancelled", "drafts_attached"].map { rig.report[$0] as? Int }
+    }
+
     /// Build 99's requests exactly: no draft call, no `draft` on the send, the same timing.
     @MainActor static func withoutTheCapabilityNothingChanges() async {
         let rig = Rig()
@@ -53,6 +58,7 @@ struct VoiceDraftsTests {
         await ended(rig)
         precondition(rig.draftCalls.isEmpty, "no draft calls at all: \(rig.transport.calls)")
         precondition(rig.transport.calls.map(\.name) == ["create", "audio", "delete"], "\(rig.transport.calls)")
+        precondition(counts(rig) == [0, 0, 0], "the counters are in the row, at zero: \(counts(rig))")
     }
 
     /// Complete words, 350 ms of silence: one draft of the words as the send will carry them; the send names it.
@@ -205,6 +211,7 @@ struct VoiceDraftsTests {
         precondition(rig.chat.timings == [VoiceSendTiming(speechEndToSendMs: 1_100, holdMs: 1_100, draft: second)], "\(rig.chat.timings)")
         precondition(cancels(rig) == [first], "the confirmed draft is not cancelled")
         await ended(rig)
+        precondition(counts(rig) == [2, 1, 1], "two sent, one cancelled, one attached: \(counts(rig))")
     }
 
     /// The final words can differ from the partial the draft was made from. Folded case, punctuation and spaces
@@ -381,6 +388,7 @@ struct VoiceDraftsTests {
                          "\(failure): no draft on the send, sent on time: \(refused.chat.timings)")
             await ended(refused)
             precondition(cancels(refused).isEmpty, "\(failure): nothing to cancel")
+            precondition(counts(refused) == [1, 0, 0], "\(failure): one sent, none cancelled or attached: \(counts(refused))")
         }
     }
 }
