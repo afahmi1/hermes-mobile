@@ -284,6 +284,12 @@ class DraftRoutes(DraftHarness):
         self.assertEqual(self.post_draft()[0], 202)
         self.assertEqual(self.model.warms, 1)
 
+    def test_a_fault_while_opening_a_draft_is_a_503_and_leaves_nothing(self):
+        with patch.object(drafts, "BUSY", side_effect=RuntimeError("registry fault")):
+            self.assertEqual(self.post_draft(), (503, {"error": "Voice drafts are unavailable."}))
+        self.assertEqual((self.store.drafts, self.model.calls), ({}, []))
+        self.assertEqual(self.post_draft()[0], 202)
+
 
 def about(words):
     """A reply that names its words, so a draft's text for other words is easy to spot."""
@@ -507,7 +513,15 @@ class DraftMustNever(DraftHarness):
         draft_call = self.model.call_for("Any dinner idea?")
         draft_call.feed.put("Pasta with garlic tonight. ")
         self.wait_for(lambda: run.held)  # a whole sentence was ready to speak
-        turn = self.confirm(did, "Any lunch idea?")
+        seen, start_on = [], lane._start_on
+
+        def spy(*args):
+            seen.append(run.decision())  # the draft, as the send's own lean call is set up
+            return start_on(*args)
+
+        with patch.object(lane, "_start_on", spy):
+            turn = self.confirm(did, "Any lunch idea?")
+        self.assertEqual(seen, ["gone"])
         self.wait_for(lambda: self.model.call_for("Any lunch idea?") is not None)
         self.assertTrue(draft_call.cancel.is_set())
         draft_call.feed.put("More pasta. ")  # whatever the cancelled call still yields goes nowhere
@@ -589,6 +603,22 @@ class DraftMustNever(DraftHarness):
         self.assertEqual(self.spoken_until_end(turn), ["About What should I have for dinner: go for something warm."])
         self.assertEqual(len(self.model.calls), 3)
         self.assertEqual(len(self.sink.calls), 1)
+
+    def test_a_restart_after_a_send_adopted_a_draft_never_redrives_it(self):
+        self.model = StepModel()
+        did, run = self.open_draft()
+        self.wait_for(lambda: len(self.model.calls) == 1)
+        turn = self.confirm(did)  # adopted while pending; then the process dies
+        self.addCleanup(run.stop)  # the dead process's thread: it ends cancelled and never reaches a gateway
+        self.assertEqual(turn.journal.get(turn.id)["lane"], "fast")
+        with self.turns.TURNS_LOCK:
+            self.turns.TURNS.clear()
+        self.turns.recover_primary(self.bridge.STATE_DIR / "admissions", self.bridge.profile_home, lambda *_: None)
+        restored = self.turns.get_turn(turn.id)
+        self.assertTrue(restored.done)
+        self.assertEqual([(e["event"], e.get("error")) for e in self.events(restored)],
+                         [("run.failed", lane.RESTART_ERROR)])
+        self.assertEqual((self.submits(), self.sink.calls), ([], []))
 
 
 lane_terminal = ("run.completed", "run.failed", "run.cancelled")

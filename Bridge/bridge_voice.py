@@ -979,6 +979,8 @@ def _draft(handler, owner, method, session_id, draft_id):
         opened = bridge_lane_drafts.STORE.open(owner, session, handler.json_body())
     except bridge_lane_drafts.DraftError as exc:
         raise VoiceError(exc.status, str(exc)) from None
+    except Exception:
+        raise VoiceError(503, "Voice drafts are unavailable.") from None  # no draft; the send runs without one
     return handler.send(202, {"draft_id": opened})
 
 

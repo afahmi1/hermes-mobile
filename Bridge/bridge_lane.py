@@ -486,6 +486,7 @@ def begin(turn, *, media=False, drive):
                 if cfg.mode == "on" and _sink_ready(chat, getattr(turn, "submission", None)):
                     if draft is not None and DRAFTS is not None and DRAFTS.use(draft, turn, chat, reason, drive):
                         return  # the draft's lean reply answers it, or its handoff already drove the agent turn
+                    _drop_draft(draft)  # not used: gone before this send's own lean call starts
                     if _start_on(turn, cfg, chat, reason, drive):
                         return  # the lane answers, or drives this same turn itself on a handoff
                 else:

@@ -15,6 +15,8 @@ returns its existing receipt, not a second speech job. Voice attachment is not d
   lean model, decision, `shadow` and `on` runners; the spoken-style prompt and per-chat history.
 - `Bridge/bridge_lane_sink.py`: records a fast reply's exchange in the chat's Hermes transcript (`on`, only
   with `HERMES_MOBILE_VOICE_LANE_RECORD=1`), and lists or takes one out by hand.
+- `Bridge/bridge_lane_drafts.py`: voice drafts (contract v1.4): the lean lane starts on the words before the send
+  confirms them, in memory only, and the send adopts or discards it ("Voice drafts" below).
 - `Bridge/hermes_mobile_bridge.py`: capability and authenticated route dispatch, reuse
   of the SSE device-grant watcher, and the optional send hook.
 - `Tests/test_voice_*.py`: shared binary fixture, fake chunked speech service, HTTP and
@@ -111,12 +113,14 @@ Row fields:
   `ms`, rounded, and only appears once the call returned.
 - `lane`, `lane_error`, `lane_recorded`, stage `lane_first_text`: the fast voice lane, only when its mode
   is not `off`. See "Fast voice lane" below.
+- `draft`, `draft_lead_ms`: voice drafts, only while drafts are on. See "Voice drafts" below.
 
 Read it: `python3 Bridge/bridge_diagnostics.py --kind voice-latency [--path FILE] [--days N] [--json]`
 prints the last 20 turns as a table (ms since request_received, `-` for a stage that did not
-happen), then median and worst for: request to first text, first text to first sentence ready,
-first sentence ready to first PCM from speech, that to the first PCM written to the phone,
-and request to the first PCM written to the phone. Turns missing either end of a gap are skipped for it.
+happen, then the `warm`, `lane` and `draft` labels), then median and worst for: request to first
+text, first text to first sentence ready, first sentence ready to first PCM from speech, that to the
+first PCM written to the phone, and request to the first PCM written to the phone. Turns missing
+either end of a gap are skipped for it.
 
 Limits: `first_event` is stamped when the bridge loop handles an event, so it cannot be earlier
 than `prompt_submitted`. `speech_first_pcm` can be a progress line, not the reply. A turn
@@ -251,3 +255,68 @@ answered; `sentinel_but_agent_used_no_tools` counts chats it handed off.
 
 Smoke check (2026-12-20, 10 real calls, `claude-sonnet-5-5`): 10 of 10 right lanes. First text
 563 to 2634 ms, median 777 ms; a fast reply's first sentence was out by 750 to 2910 ms.
+
+## Voice drafts
+
+Contract: `docs/voice/CONTRACT.md`, "v1.4: fast lane and drafts", "Drafts". After 350 ms of silence the phone sends
+the words it has so far; the bridge starts the lean lane on them at once, before the send confirms them. Code:
+`Bridge/bridge_lane_drafts.py` (a draft is the lane's own `LaneRun`, started without a turn). Tests:
+`Tests/test_voice_drafts.py`.
+
+### When drafts exist
+
+Only while the lane is effectively `on`: `HERMES_MOBILE_VOICE_LANE=on`, a provider and model, and
+`HERMES_MOBILE_VOICE_LANE_RECORD=1` (the condition that keeps `on` from acting as `shadow`). Then `/m/capabilities`
+lists `voice_draft_v1`. Otherwise the capability is absent and both routes answer 404 ("Voice drafts are off.").
+Nothing else to set.
+
+### Routes
+
+- `POST /m/voice/sessions/<vs>/draft` `{"draft_id": "vd_<16 hex>", "profile", "session", "text"}` answers 202
+  `{"draft_id"}` at once; the lean call runs on its own daemon thread. 404: an unknown voice session or another
+  device's. 400: a bad `draft_id`, an unknown bot, a bad chat id, or words that are empty, only punctuation or over
+  2,000 characters. 409 `{"error"}`, and no draft: the chat has a turn running, it is a project or persona chat (the
+  lane's deterministic agent case), the lane is paused after a model failure, the lean client is still warming up
+  (the refused draft starts the warm-up), or four drafts already have a lean call in flight. A retried POST (same id
+  and words) keeps the running draft.
+- `DELETE /m/voice/sessions/<vs>/draft/<draft_id>` answers `{"ok": true}` always. It drops only this device's open
+  draft with that id: the lean stream is closed and what it produced is dropped.
+
+### What a draft holds and when it dies
+
+- Memory only: the words, the lean decision (`pending`, `fast`, `handoff` for the sentinel, `error` for a lane
+  error) and the checked sentences released so far. No turn, turn event, journal or receipt row, gateway call, sink
+  call, speech request or PCM frame.
+- One per voice session: a new draft replaces and cancels the old one. At most four lean calls from drafts at once
+  across the bridge; a draft whose call ended stays open but no longer counts.
+- It dies 10 s after it was opened (an unfinished call ends there; that is not a model failure, so the lane is not
+  paused), on DELETE, when its voice session ends, when any send starts in its chat or from its voice session, and
+  when the bridge stops (nothing is written, so a restart starts empty).
+- No draft audio: nothing goes to the speech service until a send adopts the draft.
+
+### The send
+
+Every send ends the open drafts in its chat and voice session. A send whose `voice.draft` names one uses it only when
+all hold: the same voice session (the draft is taken from the send's own), the same chat, the same words with case,
+punctuation and whitespace ignored (Unicode NFKC first: "Hey, what's up?" matches "hey whats up", and "a part"
+matches "apart"), under 10 s old, and the chat idle (no bridge turn running, and the sink can record there, so Hermes
+runs no agent turn in it). Attachments and project or persona turns never use one.
+
+- Used while `pending` or `fast`: the turn adopts the draft's lean run. What it already released is pushed through
+  the turn's own events at once (`run.started` with `lane: "fast"`, then the `message.delta`s, in order) and the rest
+  streams as it arrives. The voice tap speaks it like any reply, the sink records the exchange just before
+  `run.completed`, and Stop, a late handoff, a stall and a restart behave exactly as for a lean reply the send started
+  itself. The send waits for nothing.
+- Used after `handoff` or `error`: the send drives the agent turn at once with its own words: one `prompt.submit`,
+  `run.started` with `lane: "agent"`, no second lean call. Nothing the draft released is shown or spoken.
+- Not used (other words, another chat, too old, an unknown id, a busy chat): the draft is dropped and the send runs
+  as if it never existed, with its own lean call.
+- Nothing a draft does can delay or fail a send. Using one is a lock and a few comparisons, and a fault in the draft
+  code leaves the send on its normal path (tested with a hanging model and with injected faults).
+
+### Row fields
+
+- `draft`: `used`; `mismatch` (the send named a draft and did not use it, for any reason); `none` (it named none).
+  Only on voice sends while drafts are on.
+- `draft_lead_ms`: for a used draft, how long before `request_received` its lean call started.
+- A used draft's `ms.lane_first_text` is 0 when the lean model's first text was ready before the send arrived.
