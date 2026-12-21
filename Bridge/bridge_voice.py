@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+import bridge_lane_drafts
 import bridge_latency
 
 
@@ -39,6 +40,7 @@ MAX_TURN_EVENTS = 256
 SIGNALS = frozenset({"interrupted", "repeat", "thumbs_up", "thumbs_down", "misheard"})
 SESSIONS_PATH = "/m/voice/sessions"
 SESSION_PATH = re.compile(SESSIONS_PATH + r"/(vs_[0-9a-f]+)(?:/(audio|attach|barge|say|feedback))?")
+DRAFT_PATH = re.compile(SESSIONS_PATH + r"/(vs_[0-9a-f]+)/draft(?:/([^/]+))?")  # contract v1.4 drafts
 
 
 def frame(kind, payload):
@@ -874,6 +876,10 @@ class Sessions:
         if session.close(idle_only=idle_only):
             with self.lock:
                 self.live.pop(session.id, None)
+            try:
+                bridge_lane_drafts.STORE.end_session(session.id)  # its voice draft dies with it
+            except Exception:
+                pass
 
     def disconnect(self, session, reader):
         with session.cond:
@@ -951,6 +957,28 @@ def _write_stream(handler, session, reader):
         deadline = time.monotonic() + KEEPALIVE_SECONDS
 
 
+def _draft(handler, owner, method, session_id, draft_id):
+    """Contract v1.4 drafts. Both routes are 404 while drafts are off (the capability is absent then). DELETE always
+    answers ok: the draft may have ended already, and only this device's own open draft is ever dropped."""
+    if not bridge_lane_drafts.enabled():
+        raise VoiceError(404, "Voice drafts are off.")
+    if method == "DELETE" and draft_id is not None:
+        session = SESSIONS.get(owner, session_id)
+        if session is not None:
+            bridge_lane_drafts.STORE.cancel(owner, session.id, draft_id)
+        return handler.send(200, {"ok": True})
+    if method != "POST" or draft_id is not None:
+        raise VoiceError(405, "Method not allowed.")
+    session = SESSIONS.get(owner, session_id)
+    if session is None:
+        raise VoiceError(404, "Unknown voice session.")
+    try:
+        opened = bridge_lane_drafts.STORE.open(owner, session, handler.json_body())
+    except bridge_lane_drafts.DraftError as exc:
+        raise VoiceError(exc.status, str(exc)) from None
+    return handler.send(202, {"draft_id": opened})
+
+
 def route(handler, path, streams, get_turn):
     owner = handler.device_claims["did"]
     method = handler.command
@@ -958,6 +986,9 @@ def route(handler, path, streams, get_turn):
         if path == SESSIONS_PATH and method == "POST":
             session = SESSIONS.create(owner, handler.json_body())
             return handler.send(200, {"voice_session": session.id, "rate": RATE, "format": "s16le", "channels": 1})
+        draft = DRAFT_PATH.fullmatch(path)
+        if draft is not None:
+            return _draft(handler, owner, method, draft[1], draft[2])
         match = SESSION_PATH.fullmatch(path)
         if match is None:
             raise VoiceError(404, "Unknown voice session.")
