@@ -161,7 +161,8 @@ Three service settings. `Bridge/install.sh` carries them like every `HERMES_MOBI
 
 ### Decision and handoff
 
-- The first 16 characters of every lean reply are held. `<<AGENT>>` hands off.
+- The first 16 characters of every lean reply are held. `<<AGENT>>` hands off as soon as it is complete
+  (smoke: 230 to 300 ms sooner than waiting for the stream to close).
 - Then text goes out in whole sentences, each checked first. A reply that claims a finished action
   or promises one (`bridge_lane.ACTION_RULES`: "I've checked", "I sent", "Done.", "let me check",
   "one moment" and the like) hands off. In the first sentence nothing lean was shown or spoken; later,
