@@ -84,7 +84,7 @@ class DraftHarness(LaneHarness):
     def open_draft(self, text="What should I have for dinner?", **kwargs):
         status, body = self.post_draft(text, **kwargs)
         self.assertEqual(status, 202, body)
-        return body["draft_id"], self.store.drafts[self.session.id]
+        return body["draft_id"], self.store.drafts[(kwargs.get("path") or self.path).rsplit("/", 1)[1]]
 
     def delete_draft(self, did, *, path=None, who="phone"):
         return self.req("DELETE", (path or self.path) + "/draft/" + did, None, who)
@@ -591,6 +591,85 @@ class DraftMustNever(DraftHarness):
 
 
 lane_terminal = ("run.completed", "run.failed", "run.cancelled")
+
+
+class DraftLimits(DraftHarness):
+    """A draft's lean call runs on a daemon thread, one per voice session and MAX_IN_FLIGHT across the bridge, and
+    nothing a draft does can delay or fail a send."""
+
+    def draft_threads(self, before=()):
+        return [t for t in threading.enumerate() if t.name == "voice-draft" and t.ident not in before]
+
+    def test_lean_calls_run_on_daemon_threads_one_per_voice_session(self):
+        self.model = StepModel()
+        before = {t.ident for t in threading.enumerate()}
+        self.open_draft("First words")
+        self.wait_for(lambda: len(self.model.calls) == 1)
+        threads = self.draft_threads(before)
+        self.assertEqual(len(threads), 1)
+        self.assertTrue(all(t.daemon for t in threads))
+        self.assertTrue(all(t.daemon for t in threading.enumerate() if t.name == "voice-lane-call"))
+        self.open_draft("First words and more")  # replaces the first: its thread ends at once
+        self.wait_for(lambda: len(self.model.calls) == 2)
+        self.wait_for(lambda: len(self.draft_threads(before)) == 1)
+        self.assertEqual(self.store.snapshot()[1], 1)
+
+    def test_a_fifth_draft_in_flight_across_the_bridge_gets_409(self):
+        self.model = StepModel()
+        sessions = [(self.path, self.session)] + [self.create() for _ in range(drafts.MAX_IN_FLIGHT)]
+        for n, (path, _) in enumerate(sessions[:-1]):
+            self.assertEqual(self.post_draft("words %d" % n, path=path, sid="c%d" % n)[0], 202)
+        path, last = sessions[-1]
+        self.assertEqual(self.post_draft("one more", path=path, sid="c9"), (409, {"error": "Too many drafts at once."}))
+        self.assertNotIn(last.id, self.store.drafts)
+        self.wait_for(lambda: len(self.model.calls) == drafts.MAX_IN_FLIGHT)
+        first = self.model.call_for("words 0")
+        first.feed.put("Fine, sounds good.")
+        first.feed.put(None)  # its lean call ends: the draft stays open but no longer counts
+        self.wait_for(lambda: self.store.snapshot()[1] == drafts.MAX_IN_FLIGHT - 1)
+        self.assertEqual(self.post_draft("one more", path=path, sid="c9")[0], 202)
+        self.assertEqual(self.post_draft("another", path=sessions[1][0], sid="c1")[0], 202)  # a replacement fits
+        self.assertEqual(self.store.snapshot()[1], drafts.MAX_IN_FLIGHT)
+        status, _ = self.post_draft("too many", path=sessions[0][0], sid="c0")  # replaces a finished one: still 4
+        self.assertEqual(status, 409)
+        self.assertEqual(self.delete_draft(self.store.drafts[last.id].id, path=path), (200, {"ok": True}))
+        self.assertEqual(self.post_draft("fits now", path=sessions[0][0], sid="c0")[0], 202)
+
+    def test_a_hanging_lean_model_never_delays_a_202_or_a_send(self):
+        self.model.hang = True
+        self.enterContext(patch.object(lane, "DECISION_TIMEOUT", 1.0))
+        start = time.monotonic()
+        did, run = self.open_draft()
+        self.assertLess(time.monotonic() - start, 0.5)
+        self.assertTrue(self.model.started.wait(2))
+        start = time.monotonic()
+        turn = self.confirm(did)  # adopted while the model hangs
+        self.assertLess(time.monotonic() - start, 0.5)
+        others = [self.open_draft("Other words %d" % n, sid="o%d" % n, path=self.create()[0])[1] for n in range(3)]
+        start = time.monotonic()
+        other = self.send_turn({"text": "typed while drafts hang"}, sid="typed")
+        self.assertLess(time.monotonic() - start, 0.5)
+        self.wait_for(lambda: other.done)
+        self.assertEqual(self.spoken_until_end(turn), ["Reply."])  # the draft's timeout handed it to the agent
+        self.assertEqual([e.get("lane") for e in self.events(turn) if e["event"] == "run.started"], ["agent"])
+        self.assertEqual(turn.latency.lane_fields, ("handoff", "timeout"))
+        self.assertEqual(len(self.submits()), 2)
+        self.wait_for(lambda: all(o.decision() == "error" for o in others))  # each hung draft timed out on its own
+
+    def test_a_fault_in_the_draft_code_never_fails_a_send(self):
+        did, run = self.open_draft()
+        self.wait_for(lambda: run.decision() == "fast")
+        with patch.object(self.store, "take", side_effect=RuntimeError("store fault")):
+            turn = self.confirm(did)
+        self.assertEqual(self.spoken_until_end(turn), [fx.FAST_TEXT])  # its own lean call answered it
+        self.assertEqual(len(self.model.calls), 2)
+        did, run = self.open_draft(sid="second")
+        self.wait_for(lambda: run.decision() == "fast")
+        with patch.object(drafts.DraftRun, "adopt", side_effect=RuntimeError("adopt fault")):
+            turn = self.confirm(did, sid="second")
+        self.assertEqual(self.spoken_until_end(turn), [fx.FAST_TEXT])
+        self.assertEqual((len(self.model.calls), len(self.sink.calls)), (4, 2))
+        self.assertEqual(run.decision(), "gone")
 
 
 if __name__ == "__main__":
