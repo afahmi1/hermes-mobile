@@ -57,6 +57,7 @@ class Latency:
         self.warm = None  # a bridge_voice.WarmCall
         # The fast voice lane's (lane, lane_error), fixed labels from bridge_lane; one tuple, swapped whole.
         self.lane_fields = (None, None)
+        self.lane_saved = None  # a fast reply: "yes" | "no", whether its exchange was recorded in the chat
         self.lock = threading.Lock()
         self.flushed = False
 
@@ -66,6 +67,10 @@ class Latency:
             self.lane_fields = (_label(lane), _label(error))
         except Exception:
             _failed()
+
+    def lane_recorded(self, recorded):
+        """A fast reply's exchange went into the chat (bridge_lane_sink) or not. Never raises."""
+        self.lane_saved = "yes" if recorded else "no"
 
     def mark(self, stage, at=None):
         """First time wins. Never raises."""
@@ -140,6 +145,8 @@ class Latency:
             out["lane"] = lane
         if lane_error:
             out["lane_error"] = lane_error
+        if self.lane_saved:
+            out["lane_recorded"] = self.lane_saved
         try:
             out.update(self.warm_fields())
         except Exception:

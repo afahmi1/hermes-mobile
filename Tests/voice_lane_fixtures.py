@@ -13,7 +13,7 @@ class RecordingSink(lane.ExchangeSink):
         self.asked = []
         self.lock = threading.Lock()
 
-    def can_record(self, chat):
+    def can_record(self, chat, submission_id=None):
         with self.lock:
             self.asked.append(chat)
         return True
