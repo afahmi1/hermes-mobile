@@ -234,13 +234,13 @@ struct VoiceNoticeRow: View {
 
 /// The question before the first model download: what it is, how big, and that the audio stays on the phone.
 struct VoiceModeAlerts: ViewModifier {
-    let voice: VoiceMode
+    let voice: VoiceMode?
 
     func body(content: Content) -> some View {
         content.alert("Download the speech model?", isPresented: Binding(
-            get: { voice.askingToDownload }, set: { if !$0 { voice.declineDownload() } })) {
-            Button("Download") { voice.agreeToDownload() }
-            Button("Not now", role: .cancel) { voice.declineDownload() }
+            get: { voice?.askingToDownload == true }, set: { if !$0 { voice?.declineDownload() } })) {
+            Button("Download") { voice?.agreeToDownload() }
+            Button("Not now", role: .cancel) { voice?.declineDownload() }
         } message: {
             Text(VoiceBarText.downloadQuestion)
         }

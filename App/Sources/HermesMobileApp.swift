@@ -118,6 +118,11 @@ struct HermesMobileApp: App {
                     if app.open(url) { selectedTab = 0 }
                 }
                 .onChange(of: app.gatewaySession) { _, _ in PushRegistration.shared.sync() }
+                // Voice capabilities are useful even before a chat opens, and can change after a reconnect.
+                .task(id: [app.gatewaySession.uuidString, app.signedIn ? "in" : "out",
+                           app.health?.ok == true ? "up" : "down", phase == .active ? "active" : "away"]) {
+                    if app.signedIn, phase == .active { await app.voiceCenter.refreshCapabilities() }
+                }
                 // Anything shared from another app while this one was closed goes into its chat's outbox.
                 .task(id: app.gatewaySession) { await app.takeShares() }
                 .onAppear {
@@ -162,6 +167,7 @@ struct HermesMobileApp: App {
                 PushRegistration.shared.presence(away: true, following: app.hasLiveRuns)
             }
             if now == .background {
+                app.voiceCenter.appEnteredBackground()
                 backgroundedAt = Date()
                 // Ask iOS for a little time so a live reply or an unsent message can finish going out.
                 let following = app.hasLiveRuns || app.hasUnsentMessages || PushRegistration.shared.usesLocalFeed
@@ -170,6 +176,7 @@ struct HermesMobileApp: App {
                 PushRegistration.shared.presence(away: true, following: following)
             }
             if now == .active {
+                app.voiceCenter.appBecameActive()
                 AgentActivityCenter.shared.becameActive()
                 RelayRegistration.shared.drainRevocations()
                 ReplyNotifier.shared.returned()

@@ -94,11 +94,11 @@ struct ChatScreen: View {
     /// Owned by the chat, not the working row: that row comes and goes with every status change, and a sheet
     /// it owned closed each time.
     @State private var showThinking = false
-    /// Voice mode for this chat (docs/voice/app.md, "Screens"). Owned here for the same reason as `showThinking`:
-    /// it must outlive every row and status change. Leaving the chat ends it.
-    @State private var voice = VoiceMode.app()
-    /// The bridge lists `voice_v1` (its speech service answers). Without it there is no voice control at all.
-    @State private var voiceAvailable = false
+    /// This screen presents the app's voice mode only when the conversation belongs to its chat.
+    private var voice: VoiceMode? { app.voiceCenter.mode(for: chat) }
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var startedVoiceProbe = false
+    #endif
     /// The bar's keyboard control ended voice mode: the message box takes the keyboard as it comes back.
     @State private var typingAfterVoice = false
     /// A recording, scan or pick is in progress. An approval waits for it to close instead of throwing it away,
@@ -481,39 +481,30 @@ struct ChatScreen: View {
             }
         }
         .task(id: scenePhase) { if scenePhase == .active { await poll() } }
-        // The voice control follows the bridge's `voice_v1`, asked again when the gateway or the app comes back. A
-        // failed ask hides it too: no voice_v1 seen, no control (docs/voice/CONTRACT.md, "Wire: capability").
-        .task(id: [chat.profile, app.health?.ok == true ? "up" : "down", scenePhase == .active ? "on" : "off"]) {
-            await readVoiceCapabilities()
+        // Recheck on open too: the speech service can change independently of gateway health.
+        .task(id: ObjectIdentifier(chat)) {
+            if scenePhase == .active { await app.voiceCenter.refreshCapabilities() }
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { voice.session?.appBecameActive() }
-            if phase == .background { voice.session?.appEnteredBackground() }
-        }
-        .onDisappear { voice.end() }
+        #if DEBUG && targetEnvironment(simulator)
+        .task(id: [app.voiceCenter.available, scenePhase == .active]) { startVoiceProbeIfNeeded() }
+        #endif
+        .onDisappear { app.voiceCenter.chatDidDisappear(chat) }
         .modifier(VoiceModeAlerts(voice: voice))
         // VoiceOver hears that voice mode ended, and why. Nothing is announced while it runs: the microphone is open
         // then, and VoiceOver's own speech is not echo-cancelled, so it could be taken for his words.
-        .onChange(of: voice.isOn) { _, on in
-            if !on { AccessibilityNotification.Announcement(voice.notice?.text ?? "Voice mode ended").post() }
+        .onChange(of: voice?.isOn == true) { _, on in
+            if !on { AccessibilityNotification.Announcement(voice?.notice?.text ?? "Voice mode ended").post() }
         }
     }
 
-    /// The bridge's voice capabilities: `voice_v1` shows the voice control, `voice_draft_v1` lets a session send drafts
-    /// (contract v1.4). Kept out of `body`'s modifier chain, which is near what the type checker solves in time.
-    private func readVoiceCapabilities() async {
-        guard scenePhase == .active else { return }
-        let caps = try? await API.shared.capabilities()
-        guard !Task.isCancelled else { return }
-        #if DEBUG && targetEnvironment(simulator)
-        let wasAvailable = voiceAvailable
-        #endif
-        voiceAvailable = caps?.voice == true
-        voice.draftsListed = caps?.voiceDrafts == true
-        #if DEBUG && targetEnvironment(simulator)
-        if voiceAvailable, !wasAvailable, VoiceSimulatorProbe.utterance != nil { voice.begin(chat) }
-        #endif
+    #if DEBUG && targetEnvironment(simulator)
+    private func startVoiceProbeIfNeeded() {
+        guard !startedVoiceProbe, scenePhase == .active, app.voiceCenter.available,
+              VoiceSimulatorProbe.utterance != nil else { return }
+        startedVoiceProbe = true
+        app.voiceCenter.beginFromScreen(chat)
     }
+    #endif
 
     /// The pickers, camera and video consent dialog. Kept out of `body`: one long modifier chain is more
     /// than the Swift type checker will solve in reasonable time.
@@ -780,7 +771,7 @@ struct ChatScreen: View {
     /// The voice control takes the send slot only while there is nothing to send, and only on a bridge that lists
     /// `voice_v1`.
     private var showsVoiceControl: Bool {
-        voiceAvailable && chat.draftIsBlank && chat.draftAttachments.isEmpty && !preparingMedia
+        app.voiceCenter.available && chat.draftIsBlank && chat.draftAttachments.isEmpty && !preparingMedia
     }
 
     private var voiceControl: some View {
@@ -793,17 +784,17 @@ struct ChatScreen: View {
     private func startVoice() {
         Self.hideKeyboard()
         typingAfterVoice = false
-        voice.begin(chat)
+        app.voiceCenter.beginFromScreen(chat)
     }
 
     /// The bar's keyboard control: voice mode ends and the message box comes back with the keyboard up.
     private func typeInstead() {
         typingAfterVoice = true
-        voice.end()
+        voice?.end()
     }
 
     private func voiceNoticeRow(_ notice: VoiceMode.Notice) -> some View {
-        VoiceNoticeRow(notice: notice, dismiss: { voice.notice = nil }) {
+        VoiceNoticeRow(notice: notice, dismiss: { voice?.notice = nil }) {
             switch notice.action {
             case .openSettings:
                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
@@ -947,8 +938,8 @@ struct ChatScreen: View {
                     .padding(.horizontal, HMDesign.gutter)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let notice = voice.notice, !voice.isOn { voiceNoticeRow(notice) }
-            if let session = voice.session {
+            if let voice, let notice = voice.notice, !voice.isOn { voiceNoticeRow(notice) }
+            if let voice, let session = voice.session {
                 // Voice mode: the bar takes the input row's place; the trays above (questions, outbox) stay.
                 VoiceBar(voice: voice, session: session, botName: bot?.name ?? "Hermes") { typeInstead() }
             } else {

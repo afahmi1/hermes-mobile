@@ -105,10 +105,11 @@ final class VoiceSession {
         deps.audio.onEvent = { [weak self] event in self?.handle(event) }
         (deps.audio as? VoicePlaybackReporting)?.onPlayback = { [weak self] position in self?.playbackChanged(position) }
         // The microphone first: a no costs nothing, while the models can be a long download.
-        guard await deps.requestMicrophone() else {
+        let microphoneAllowed = await deps.requestMicrophone()
+        guard case .preparing = state else { return }  // ended while iOS asked
+        guard microphoneAllowed else {
             return fail("Voice mode needs the microphone. Allow it in Settings > Privacy & Security > Microphone.", .microphone)
         }
-        guard case .preparing = state else { return }  // ended while iOS asked
         do {
             try await deps.recognizer.prepare { [weak self] fraction in
                 guard let self, case .preparing = self.state else { return }

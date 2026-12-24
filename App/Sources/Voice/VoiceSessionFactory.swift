@@ -2,6 +2,9 @@ import Foundation
 #if canImport(UIKit)
 import UIKit
 #endif
+#if os(iOS) && canImport(FluidAudio)
+import AVFoundation
+#endif
 
 #if DEBUG && targetEnvironment(simulator)
 enum VoiceSimulatorProbe {
@@ -30,15 +33,14 @@ struct VoiceProbeSpeech: Decodable {
 }
 #endif
 
-/// Builds voice mode for a chat. ChatScreen holds a `VoiceMode.app()` and shows the voice control only when the
-/// bridge lists `voice_v1` (`BridgeCapabilities.voice`).
+/// Builds a voice session for the app-level owner.
 extension VoiceSession {
     #if os(iOS) && canImport(FluidAudio)
     /// The device's audio engine and recognizer, or, in Debug builds launched with `-HMDemo 1 -HMDemoVoice 1`,
     /// the demo's scripted recognizer and silent player against the demo bridge's canned fixture stream.
     /// UI tests add `-HMDemoVoiceSlow N` (play N times slower, so captions stay up) and `-HMDemoVoiceBarge 1`
     /// (the second line is said over the reply). `drafts`: the bridge lists `voice_draft_v1`.
-    static func make(chat: VoiceChat, drafts: Bool = false) -> VoiceSession {
+    static func make(chat: VoiceChat, drafts: Bool = false, allowMicrophonePrompt: Bool = true) -> VoiceSession {
         let drafts = drafts && VoiceSettings.sendsDrafts
         #if DEBUG
         if DemoMode.isOn, VoiceDemoBridge.advertised {
@@ -73,24 +75,29 @@ extension VoiceSession {
         #if DEBUG && targetEnvironment(simulator)
         if let speech = VoiceSimulatorProbe.speech { return VoiceProbeSpeaker.session(chat: chat, drafts: drafts, speech: speech) }
         #endif
-        return VoiceSession(chat: chat, dependencies: .device(drafts: drafts))
+        return VoiceSession(chat: chat, dependencies: .device(drafts: drafts, allowMicrophonePrompt: allowMicrophonePrompt))
     }
     #endif
 }
 
-extension VoiceMode {
+extension VoiceCenter {
     #if os(iOS) && canImport(FluidAudio)
-    /// Voice mode for a chat screen: the device session, or the demo's in Debug builds launched with
-    /// `-HMDemo 1 -HMDemoVoice 1` (whose models count as installed unless `-HMDemoVoiceFirstRun 1`).
-    static func app() -> VoiceMode {
-        VoiceMode(make: { VoiceSession.make(chat: $0, drafts: $1) }, modelsInstalled: {
-            #if DEBUG
-            if DemoMode.isOn, VoiceDemoBridge.advertised { return !UserDefaults.standard.bool(forKey: "HMDemoVoiceFirstRun") }
-            #if targetEnvironment(simulator)
-            if VoiceSimulatorProbe.utterance != nil { return true }
-            #endif
-            #endif
-            return VoiceModelStore.isInstalled()
+    static func app() -> VoiceCenter {
+        VoiceCenter(makeMode: { origin in
+            VoiceMode(make: { VoiceSession.make(chat: $0, drafts: $1, allowMicrophonePrompt: origin == .screen) },
+                      modelsInstalled: {
+                #if DEBUG
+                if DemoMode.isOn, VoiceDemoBridge.advertised { return !UserDefaults.standard.bool(forKey: "HMDemoVoiceFirstRun") }
+                #if targetEnvironment(simulator)
+                if VoiceSimulatorProbe.utterance != nil { return true }
+                #endif
+                #endif
+                return VoiceModelStore.isInstalled()
+            })
+        }, readCapabilities: { try await API.shared.capabilities() }, standbyReady: { chat in
+            guard API.shared.isSignedIn, AVAudioApplication.shared.recordPermission == .granted,
+                  let chat = chat as? ChatModel else { return false }
+            return AIConsent.shared.missing(chat.aiRecipients, sample: DemoMode.isOn).isEmpty
         })
     }
     #endif
@@ -101,7 +108,8 @@ extension VoiceSessionDependencies {
     /// The real thing: the bridge through `API.shared`, one voice-processed audio engine, FluidAudio on the CPU,
     /// Zone's vocabulary pass with the words in Application Support.
     @MainActor
-    static func device(route: VoiceAudioRoute = .automatic, drafts: Bool = false) -> VoiceSessionDependencies {
+    static func device(route: VoiceAudioRoute = .automatic, drafts: Bool = false,
+                       allowMicrophonePrompt: Bool = true) -> VoiceSessionDependencies {
         let api = API.shared
         let echoCancellation = VoiceSettings.echoCancellation
         let diagnostics = VoiceDiagnostics.device(api: api, echoCancellation: echoCancellation)
@@ -148,7 +156,10 @@ extension VoiceSessionDependencies {
             transport: api, audio: audio, recognizer: FluidVoiceRecognizer(),
             clock: SystemVoiceClock(), diagnostics: diagnostics, textPass: VoiceTextPass.make(),
             appIsActive: { UIApplication.shared.applicationState == .active }, route: route,
-            requestMicrophone: { await VoiceAudioEngine.requestMicrophone() })
+            requestMicrophone: {
+                if !allowMicrophonePrompt { return AVAudioApplication.shared.recordPermission == .granted }
+                return await VoiceAudioEngine.requestMicrophone()
+            })
         deps.voice = VoiceSettings.chosenVoice?.serviceName
         deps.tone = VoiceSettings.chosenTone?.rawValue
         deps.replyPace = VoiceSettings.replyPace
