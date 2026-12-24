@@ -126,6 +126,25 @@ def libri(work, manifest):
         sound.write(work / f"corpus/{name}.wav", whole + sound.pink(len(whole), random) * db(FLOOR_DBFS))
         manifest.append(dict(id=name, path=f"{name}.wav", kind="speech", voice=chapter.parent.name))
     (work / "corpus/sentences.jsonl").write_text("".join(json.dumps(s) + "\n" for s in sentences))
+    return sentences
+
+
+def real(work, sentences, manifest):
+    """The only wake phrases said by people: the start of every LibriSpeech sentence, with its own first words (ten
+    letters or more) as the phrase someone typed. Read speech, in one breath with what follows, and common words."""
+    for sentence in sentences:
+        random = np.random.default_rng(zlib.crc32(sentence["id"].encode()))
+        whole = sound.read(work / f"corpus/{sentence['stream']}.wav")
+        start, end = sentence["startMs"] * 16, min(sentence["endMs"], sentence["startMs"] + 4_000) * 16
+        speech = whole[start:end]
+        samples = np.concatenate([np.zeros(RATE * 3 // 2), speech, np.zeros(RATE)]) + sound.pink(len(speech) + RATE * 5 // 2, random) * db(FLOOR_DBFS)
+        words, phrase = sentence["text"].split(), []
+        while words and (len(phrase) < 2 or sum(len(w.replace("'", "")) for w in phrase) < 10):
+            phrase.append(words.pop(0))
+        id = f"real.{sentence['id']}"
+        sound.write(work / f"corpus/clips/{id}.wav", samples)
+        manifest.append(dict(id=id, path=f"clips/{id}.wav", kind="real", voice=sentence["id"].split("-")[0], phrase=" ".join(phrase),
+                             text=sentence["text"], startMs=1_500, endMs=1_500 + len(speech) // 16))
 
 
 def main():
@@ -164,7 +183,7 @@ def main():
             manifest.append(dict(more, id=id, path=f"clips/{id}.wav", rate=RATES.index(line["rate"]) if line["rate"] in RATES else None,
                                  condition=condition, text=line["text"], startMs=start, phraseEndMs=phrase_end, endMs=end))
     if not options.only:
-        libri(work, manifest)
+        real(work, libri(work, manifest), manifest)
         random = np.random.default_rng(2)
         joined = np.concatenate(list(tones.values()))
         for kind, samples in {

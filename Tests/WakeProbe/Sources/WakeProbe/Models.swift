@@ -53,13 +53,20 @@ struct Cost: Codable {
     var wall = 0.0
     var cpu = 0.0
 
+    mutating func measure<T>(_ work: () throws -> T) rethrows -> T {
+        let clock = ContinuousClock(), start = clock.now, cpuStart = cpuSeconds()
+        defer { add(start.duration(to: clock.now), cpuSeconds() - cpuStart) }
+        return try work()
+    }
+
+    private mutating func add(_ elapsed: Duration, _ seconds: Double) {
+        wall += Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        cpu += seconds
+    }
+
     mutating func measure<T>(_ work: () async throws -> T) async rethrows -> T {
         let clock = ContinuousClock(), start = clock.now, cpuStart = cpuSeconds()
-        defer {
-            let elapsed = start.duration(to: clock.now).components
-            wall += Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-            cpu += cpuSeconds() - cpuStart
-        }
+        defer { add(start.duration(to: clock.now), cpuSeconds() - cpuStart) }
         return try await work()
     }
 }

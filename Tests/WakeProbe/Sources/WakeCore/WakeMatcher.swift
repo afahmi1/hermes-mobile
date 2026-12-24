@@ -30,6 +30,12 @@ public struct WakeMatcher: Sendable {
         return best
     }
 
+    /// The best place anywhere in the text, to measure what "only at the start" is worth.
+    public func bestAnywhere(_ transcript: String) -> Match? {
+        let words = WakeText.words(transcript)
+        return words.indices.compactMap { best(words[$0...].joined(separator: " ")) }.max { $0.score < $1.score }
+    }
+
     /// The best-scoring opening words whatever their score, for tuning.
     public func best(_ transcript: String) -> Match? {
         let words = WakeText.words(transcript)

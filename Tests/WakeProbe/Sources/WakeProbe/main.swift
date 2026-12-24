@@ -5,7 +5,8 @@ import WakeCore
 // Usage: WakeProbe <command> [--option value ...]. run.sh calls these; each prints what it needs when an option is missing.
 //   clip   --models DIR --wav FILE [--phrase TEXT]           one clip through candidate A, printed
 //   asr    --models DIR --corpus DIR --out LINES [filters]   candidate A's models over the corpus, logged for scoring
-//   ctc    --models DIR --corpus DIR --terms A,B --out LINES candidate B's models over the corpus, logged the same way
+//   ctc    --models DIR --corpus DIR --out LINES [filters]   candidate B's models over the corpus, logged the same way
+//   score  --candidate asr|ctc --logs DIR    --corpus DIR --models DIR --out LINES   every score of every phrase, no models
 //   speak  --in LINES --root DIR --out LINES                 make speech with the system voices, with word times
 setvbuf(stdout, nil, _IOLBF, 0)
 
@@ -52,11 +53,6 @@ struct Options {
     }
 }
 
-func loadCtcTokenizer(_ models: URL) async throws -> CtcTokenizer {
-    if !CtcModels.modelsExist(at: Ctc.folder(models)) { try await CtcModels.download(to: Ctc.folder(models)) }
-    return try await Ctc.tokenizer(models)
-}
-
 func readClip(_ corpus: URL, _ clip: Clip) throws -> [Float] {
     try AudioConverter().resampleAudioFile(path: corpus.appendingPathComponent(clip.path).path)
 }
@@ -91,23 +87,39 @@ case "asr":
     }
 case "ctc":
     let models = options.url("models"), units = Models.units(options.string("units", "cpu")), corpus = options.url("corpus")
-    let tokenizer = try await loadCtcTokenizer(models)
-    let terms = CustomVocabularyContext(terms: options.string("terms").split(separator: ",").flatMap { text in
-        tokenizer.encodeVariants(String(text)).map { CustomVocabularyTerm(text: String(text), ctcTokenIds: $0) }
-    })
-    for (index, term) in terms.terms.enumerated() { print("term \(index): \(term.text) \(term.ctcTokenIds ?? [])") }
-    let runner = SpotRunner(vad: try await Models.vad(models, units), spotter: try await Ctc.spotter(models, units),
-                            settings: options.gate, windowMs: options.int("window", 3_000), hopMs: options.int("hop", 500),
-                            fill: options.string("fill", "zero"))
+    let (mel, encoder) = try await Ctc.models(models, units)
+    let runner = try SpotRunner(
+        vad: try await Models.vad(models, units), ctc: try CtcDirect(mel: mel, encoder: encoder), settings: options.gate,
+        windowMs: options.int("window", 3_000), hopMs: options.int("hop", 500), fill: options.string("fill", "tile"),
+        store: options.url("out").deletingPathExtension().appendingPathExtension("f16"))
     let out = try LineWriter(options.url("out"))
-    for clip in try options.clips(corpus) {
-        try out.write(try await runner.run(id: clip.id, samples: try readClip(corpus, clip), terms: terms))
+    for clip in try options.clips(corpus) { try out.write(try await runner.run(id: clip.id, samples: try readClip(corpus, clip))) }
+case "ctc-bench":
+    // FluidAudio's spotter against the same models called directly: same scores, and where the time goes.
+    let models = options.url("models"), units = Models.units(options.string("units", "cpu"))
+    let tokenizer = try await Ctc.tokenizer(models), spotter = try await Ctc.spotter(models, units)
+    let (mel, encoder) = try await Ctc.models(models, units)
+    let direct = try CtcDirect(mel: mel, encoder: encoder)
+    let terms = CustomVocabularyContext(terms: [CustomVocabularyTerm(text: "hey prometheus", ctcTokenIds: tokenizer.encode("hey prometheus"))])
+    let audio = Ctc.filled(try AudioConverter().resampleAudioFile(path: options.string("wav")), "tile")
+    var api = Cost(), whole = Cost(), dp = Cost(), scores: [[Float]] = [[], []]
+    for _ in 0..<options.int("rounds", 20) {
+        let a = try await api.measure { try await spotter.spotKeywordsWithLogProbs(audioSamples: audio, customVocabulary: terms) }
+        let rows = try await whole.measure { try await direct.logProbs(audio) }
+        let b = dp.measure { spotter.spotKeywordsFromLogProbs(logProbs: rows, frameDuration: 15.0 / Double(rows.count), customVocabulary: terms) }
+        scores[0].append(a.detections.map(\.score).max() ?? .nan)
+        scores[1].append(b.detections.map(\.score).max() ?? .nan)
     }
+    let rounds = Double(scores[0].count)
+    for (name, cost) in [("FluidAudio spotter", api), ("direct", whole), ("  mel model", direct.melCost), ("  encoder model", direct.encoderCost), ("scoring", dp)] {
+        print("\(name): \(String(format: "%.1f ms elapsed, %.1f ms cpu", cost.wall / rounds * 1e3, cost.cpu / rounds * 1e3)) per look")
+    }
+    print("scores \(Set(scores[0])) \(Set(scores[1]))")
 case "ctc-text":
     // What the CTC model hears in one file, frame by frame: its favourite symbol and how sure it is.
     let models = options.url("models"), units = Models.units(options.string("units", "cpu"))
-    let tokenizer = try await loadCtcTokenizer(models), spotter = try await Ctc.spotter(models, units)
-    let vocabulary = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: Ctc.folder(models).appendingPathComponent("vocab.json")))
+    let tokenizer = try await Ctc.tokenizer(models), spotter = try await Ctc.spotter(models, units)
+    let vocabulary = try Ctc.vocabulary(models)
     let phrase = options.string("phrase", "hey prometheus")
     let term = CustomVocabularyTerm(text: phrase, ctcTokenIds: tokenizer.encode(phrase))
     var audio = try AudioConverter().resampleAudioFile(path: options.string("wav"))
@@ -118,9 +130,11 @@ case "ctc-text":
     print("\(result.totalFrames) frames of \(result.frameDuration) s, blank \(spotter.blankId)")
     print(result.logProbs.map { row in
         let best = row.indices.max { row[$0] < row[$1] }!
-        return "\(vocabulary[String(best)] ?? "-")\(best == spotter.blankId ? "" : String(format: "(%.1f)", row[best]))"
+        return "\(vocabulary[best] ?? "-")\(best == spotter.blankId ? "" : String(format: "(%.1f)", row[best]))"
     }.joined(separator: " "))
     for found in result.detections { print("found \(found.term.text) score \(found.score) at \(found.startTime)-\(found.endTime)") }
+case "score":
+    try await Scorer(options).run()
 case "speak":
     let out = try LineWriter(options.url("out"))
     for line in try await speakAll(try readLines(SpeakLine.self, from: options.url("in")), root: options.url("root")) {
