@@ -9,9 +9,9 @@ import AVFoundation
 /// inline player plays, the session is `.playback`, and when the last one pauses, ends, fails or leaves the screen
 /// the session is released with `.notifyOthersOnDeactivation`, so music he was playing comes back.
 ///
-/// Voice mode and the voice-memo recorder own the session while they run. A clip started then leaves the session as
-/// voice set it up, and starting voice pauses every inline clip and gives the session back first. Pure state, so
-/// the InlineAudio suite runs it on the Mac.
+/// Voice mode and the voice-memo recorder own the session while they run, or borrow it if Standby holds the base.
+/// Starting voice pauses every inline clip and releases any inline ownership first. Pure state, so the InlineAudio
+/// suite runs it on the Mac.
 struct InlineAudioPolicy: Equatable {
     enum Effect: Equatable {
         /// Category `.playback`, then active: sound through the silent switch.
@@ -26,23 +26,35 @@ struct InlineAudioPolicy: Equatable {
     private(set) var playing: Set<String> = []
     /// Inline playback set `.playback` and activated the session, and has not released it.
     private(set) var holdsSession = false
-    /// Voice mode, the recorder: each owns the session from its start to its end.
+    /// Voice mode and the recorder, whether they own or borrow the session.
     private(set) var voiceOwners: Set<String> = []
+    private(set) var hasBaseHold = false
 
     var voiceActive: Bool { !voiceOwners.isEmpty }
 
-    /// A player started or is about to. The first one outside voice takes the session.
+    /// Standby takes responsibility for the live session. Forget any inline claim without deactivating it.
+    mutating func beginBaseHold() {
+        hasBaseHold = true
+        holdsSession = false
+    }
+
+    /// Called after Standby gives up its session. Restore ordinary inline ownership if a clip needs it.
+    mutating func endBaseHold() -> [Effect] {
+        guard hasBaseHold else { return [] }
+        hasBaseHold = false
+        return takeForInlinePlayback()
+    }
+
+    /// A player started or is about to. The first one outside a hold or voice takes the session.
     mutating func played(_ id: String) -> [Effect] {
         playing.insert(id)
-        guard !voiceActive, !holdsSession else { return [] }
-        holdsSession = true
-        return [.takeSession]
+        return takeForInlinePlayback()
     }
 
     /// A player paused, ended, failed or went away. The last one out releases what inline playback took.
     mutating func stopped(_ id: String) -> [Effect] {
         playing.remove(id)
-        guard playing.isEmpty, holdsSession, !voiceActive else { return [] }
+        guard playing.isEmpty, holdsSession, !voiceActive, !hasBaseHold else { return [] }
         holdsSession = false
         return [.releaseSession]
     }
@@ -62,7 +74,11 @@ struct InlineAudioPolicy: Equatable {
     /// Voice ended and released its own session. A clip still playing (started during voice) takes it back.
     mutating func voiceDidEnd(_ owner: String) -> [Effect] {
         voiceOwners.remove(owner)
-        guard !voiceActive, !playing.isEmpty, !holdsSession else { return [] }
+        return takeForInlinePlayback()
+    }
+
+    private mutating func takeForInlinePlayback() -> [Effect] {
+        guard !hasBaseHold, !voiceActive, !playing.isEmpty, !holdsSession else { return [] }
         holdsSession = true
         return [.takeSession]
     }
@@ -90,6 +106,10 @@ struct InlineAudioPolicy: Equatable {
 
     func voiceWillStart(_ owner: String) { run(policy.voiceWillStart(owner)) }
     func voiceDidEnd(_ owner: String) { run(policy.voiceDidEnd(owner)) }
+
+    var hasBaseHold: Bool { policy.hasBaseHold }
+    func beginBaseHold() { policy.beginBaseHold() }
+    func endBaseHold() { run(policy.endBaseHold()) }
 
     private func run(_ effects: [InlineAudioPolicy.Effect]) {
         for effect in effects {

@@ -20,6 +20,53 @@ enum VoiceAudioRoute: Equatable, Sendable {
     case speaker
 }
 
+/// Ordered AVAudioSession writes for a duplex graph. A borrower leaves the session alone, including on retries
+/// and teardown. Use raw I/O while borrowing: the voice-processing unit can change the session's mode.
+struct VoiceAudioSessionPlan {
+    enum Mode { case standard, voiceChat, spokenAudio }
+    enum Option { case defaultToSpeaker, allowBluetoothA2DP, allowBluetoothHFP }
+    enum Input { case builtIn, systemDefault }
+    enum Call: Equatable {
+        case setPlayAndRecord(Mode, Set<Option>)
+        case setPreferredIOBufferDuration(TimeInterval)
+        case activate
+        case overrideOutput(VoiceAudioRoute)
+        case setPreferredInput(Input)
+        case deactivateNotifyingOthers
+    }
+
+    let borrowed: Bool
+    let echoCancellation: Bool
+    let headsetMicrophone: Bool
+    let route: VoiceAudioRoute
+
+    var enableVoiceProcessing: Bool { !borrowed && echoCancellation }
+    var start: [Call] {
+        guard !borrowed else { return [] }
+        var options: Set<Option> = [.defaultToSpeaker, .allowBluetoothA2DP]
+        if headsetMicrophone { options.insert(.allowBluetoothHFP) }
+        return [
+            .setPlayAndRecord(headsetMicrophone && echoCancellation ? .voiceChat : .standard, options),
+            .setPreferredIOBufferDuration(0.02), .activate, .overrideOutput(route),
+            .setPreferredInput(headsetMicrophone && route != .speaker ? .systemDefault : .builtIn)
+        ]
+    }
+
+    /// Voice I/O can select voiceChat implicitly. Restore the A2DP-only recipe if it did, before rendering.
+    func afterGraphSetup(modeIsDefault: @autoclosure () -> Bool, hasHFP: @autoclosure () -> Bool) -> [Call] {
+        guard !borrowed, !headsetMicrophone, !modeIsDefault() || hasHFP() else { return [] }
+        return start
+    }
+
+    var stop: [Call] { Self.stop(borrowed: borrowed) }
+
+    static func recorderStart(borrowed: Bool) -> [Call] {
+        borrowed ? [] : [.setPlayAndRecord(.spokenAudio, [.defaultToSpeaker, .allowBluetoothHFP]), .activate]
+    }
+
+    static func stop(borrowed: Bool) -> [Call] { borrowed ? [] : [.deactivateNotifyingOthers] }
+}
+
 /// Where reply playback is now: the utterance coming out of the speaker and how much of it has played.
 struct VoicePlaybackPosition: Equatable, Sendable {
     var utteranceID: String
@@ -35,9 +82,11 @@ protocol VoiceAudio: AnyObject {
     var onSamples: (@Sendable ([Float]) -> Void)? { get set }
     var onEvent: ((VoiceAudioEvent) -> Void)? { get set }
     var isRunning: Bool { get }
-    /// Activates the session and starts the engine. Throws when the microphone is not allowed or the session can't start.
+    /// False for raw I/O on a borrowed session. Voice mode then closes its mic while replies play.
+    var allowsEchoCancellation: Bool { get }
+    /// Starts the engine, activating the session if no other owner holds it.
     func start(route: VoiceAudioRoute) throws
-    /// Stops the engine and releases the session for other apps.
+    /// Stops the engine and releases any session it owns.
     func stop()
     /// Marks where an utterance's audio begins in the queue (`sentence_start`).
     func beginUtterance(_ id: String)
@@ -54,6 +103,7 @@ protocol VoiceAudio: AnyObject {
 }
 
 extension VoiceAudio {
+    var allowsEchoCancellation: Bool { true }
     var hasQueuedAudio: Bool { position != nil }
     func finishUtterance() {}
 }

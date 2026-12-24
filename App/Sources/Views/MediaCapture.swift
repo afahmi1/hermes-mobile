@@ -70,6 +70,7 @@ struct ImportProgressRow: View {
     private var recorder: AVAudioRecorder?
     private var meter: Task<Void, Never>?
     private var url: URL?
+    private var borrowedSession = false
 
     static let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100,
                                           AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000,
@@ -84,9 +85,9 @@ struct ImportProgressRow: View {
         do {
             // A clip playing in the chat stops and hands the session back before the recorder sets it up.
             InlineAudio.shared.voiceWillStart("recorder")
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try session.setActive(true)
+            borrowedSession = InlineAudio.shared.hasBaseHold
+            try VoiceAudioSessionPlan.apply(VoiceAudioSessionPlan.recorderStart(borrowed: borrowedSession),
+                                            to: .sharedInstance())
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let target = folder.appendingPathComponent(Self.filename())
@@ -144,7 +145,8 @@ struct ImportProgressRow: View {
         meter?.cancel()
         meter = nil
         recorder = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        let calls = VoiceAudioSessionPlan.stop(borrowed: borrowedSession || InlineAudio.shared.hasBaseHold)
+        try? VoiceAudioSessionPlan.apply(calls, to: .sharedInstance())
         InlineAudio.shared.voiceDidEnd("recorder")
     }
 

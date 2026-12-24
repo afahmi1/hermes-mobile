@@ -1,10 +1,9 @@
 import Foundation
 import Observation
 
-/// Voice mode in one open chat, as the screens see it (docs/voice/app.md, "Screens"). ChatScreen owns one, so it
-/// outlives every transcript row and status change. It asks before the first model download, runs the session while
-/// the voice bar shows, keeps what a finished session left to say, and tracks the reply that "say that again" and
-/// "sounded wrong" act on. No SwiftUI here: the tests drive it with fakes.
+/// One chat's voice presentation and controls, owned by VoiceCenter (docs/voice/app.md, "Screens"). It asks before
+/// the first model download, keeps what a finished session left to say, and tracks the reply that "say that again"
+/// and "sounded wrong" act on. No SwiftUI here: the tests drive it with fakes.
 @MainActor @Observable
 final class VoiceMode {
     /// What a finished session leaves above the composer: one plain line and, when it helps, one action.
@@ -28,7 +27,7 @@ final class VoiceMode {
     private(set) var markedWrong: Set<String> = []
     /// Every transition of the running session, after this model's own bookkeeping.
     @ObservationIgnored var onTransition: ((VoiceState) -> Void)?
-    /// The bridge lists `voice_draft_v1` (contract v1.4, "Drafts"), as ChatScreen last read its capabilities. A session
+    /// The bridge lists `voice_draft_v1` (contract v1.4, "Drafts"), as VoiceCenter last read its capabilities. A session
     /// takes it when it starts.
     @ObservationIgnored var draftsListed = false
 
@@ -44,15 +43,17 @@ final class VoiceMode {
     }
 
     var isOn: Bool { session != nil }
+    var modelsReady: Bool { modelsInstalled() }
     var canGiveFeedback: Bool { feedbackUtterance != nil }
     /// The reply on offer was already marked "sounded wrong".
     var feedbackNoted: Bool { feedbackUtterance.map(markedWrong.contains) ?? false }
 
     /// The composer's voice control. The first time on this phone it asks before the models download.
-    func begin(_ chat: VoiceChat) {
+    func begin(_ chat: VoiceChat, offerDownload: Bool = true) {
         guard session == nil, !askingToDownload else { return }
         notice = nil
-        if modelsInstalled() { return start(chat, downloading: false) }
+        if modelsReady { return start(chat, downloading: false) }
+        guard offerDownload else { return }
         waitingChat = chat
         askingToDownload = true
     }
@@ -105,7 +106,10 @@ final class VoiceMode {
             self.changed(state, in: session)
         }
         self.session = session
-        starting = Task { await session.start() }
+        starting = Task {
+            guard !Task.isCancelled else { return }
+            await session.start()
+        }
     }
 
     private func changed(_ state: VoiceState, in session: VoiceSession) {

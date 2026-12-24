@@ -41,6 +41,10 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private let diagnostics: VoiceDiagnostics?
     private let useHeadsetMicrophone: Bool
     private let echoCancellation: Bool
+    /// A borrower never deactivates, even if the base owner has already torn its hold down.
+    private var borrowed = false
+    private var borrowingSession: Bool { borrowed || InlineAudio.shared.hasBaseHold }
+    var allowsEchoCancellation: Bool { !borrowingSession }
     private var utteranceID = ""
     private var utteranceOffset = 0
     private var pieces: [VoiceScheduledPCM] = []
@@ -75,18 +79,17 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     func start(route: VoiceAudioRoute) throws {
         guard !isRunning || !engine.isRunning else { return }
         self.route = route
+        borrowed = borrowingSession
+        let plan = sessionPlan
         let audioSession = AVAudioSession.sharedInstance()
-        try configureSession(audioSession, route: route)
+        try VoiceAudioSessionPlan.apply(plan.start, to: audioSession)
         let initial = observers.isEmpty
         if !engine.attachedNodes.contains(player) {
             engine.attach(player)
             // Voice processing links input and output: the canceller's reference is what this engine plays.
-            if echoCancellation { try engine.inputNode.setVoiceProcessingEnabled(true) }
-            // Voice I/O can select voiceChat implicitly. It adds HFP even if the app omitted it, so restore
-            // the A2DP-only session policy after the voice unit has been created, before rendering starts.
-            if !useHeadsetMicrophone, audioSession.mode != .default || audioSession.categoryOptions.contains(.allowBluetoothHFP) {
-                try configureSession(audioSession, route: route)
-            }
+            if plan.enableVoiceProcessing { try engine.inputNode.setVoiceProcessingEnabled(true) }
+            try VoiceAudioSessionPlan.apply(plan.afterGraphSetup(modeIsDefault: audioSession.mode == .default,
+                hasHFP: audioSession.categoryOptions.contains(.allowBluetoothHFP)), to: audioSession)
         }
         recordRoute(initial: initial)
         if !engine.isRunning { try startGraph() }
@@ -109,7 +112,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         mixerRecorder?.close()
         mixerRecorder = nil
         #endif
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        try? VoiceAudioSessionPlan.apply(sessionPlan.stop, to: .sharedInstance())
     }
 
     private func stopGraph() {
@@ -352,18 +355,9 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     }
     #endif
 
-    private func configureSession(_ session: AVAudioSession, route: VoiceAudioRoute) throws {
-        var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
-        if useHeadsetMicrophone { options.insert(.allowBluetoothHFP) }
-        // voiceChat implicitly enables HFP, so use default mode unless the user opted into it.
-        try session.setCategory(.playAndRecord, mode: useHeadsetMicrophone && echoCancellation ? .voiceChat : .default,
-                                options: options)
-        try? session.setPreferredIOBufferDuration(0.02)
-        try session.setActive(true)
-        try session.overrideOutputAudioPort(route == .speaker ? .speaker : .none)
-        let builtIn = session.availableInputs?.first { $0.portType == .builtInMic }
-        // Clear a previous built-in preference when the user opts into the headset microphone.
-        try session.setPreferredInput(useHeadsetMicrophone && route != .speaker ? nil : builtIn)
+    private var sessionPlan: VoiceAudioSessionPlan {
+        VoiceAudioSessionPlan(borrowed: borrowingSession, echoCancellation: echoCancellation,
+                              headsetMicrophone: useHeadsetMicrophone, route: route)
     }
 
     private func installTap() throws {
@@ -487,6 +481,37 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
                 self.checkpoint()
                 self.engine.stop()
                 self.handleConfigurationChange(attempt: 1)
+            }
+        }
+    }
+}
+
+extension VoiceAudioSessionPlan {
+    @MainActor static func apply(_ calls: [Call], to session: AVAudioSession) throws {
+        for call in calls {
+            switch call {
+            case .setPlayAndRecord(let mode, let options):
+                let avMode: AVAudioSession.Mode = switch mode {
+                case .standard: .default
+                case .voiceChat: .voiceChat
+                case .spokenAudio: .spokenAudio
+                }
+                var avOptions: AVAudioSession.CategoryOptions = []
+                if options.contains(.defaultToSpeaker) { avOptions.insert(.defaultToSpeaker) }
+                if options.contains(.allowBluetoothA2DP) { avOptions.insert(.allowBluetoothA2DP) }
+                if options.contains(.allowBluetoothHFP) { avOptions.insert(.allowBluetoothHFP) }
+                try session.setCategory(.playAndRecord, mode: avMode, options: avOptions)
+            case .setPreferredIOBufferDuration(let seconds):
+                try? session.setPreferredIOBufferDuration(seconds)
+            case .activate:
+                try session.setActive(true)
+            case .overrideOutput(let route):
+                try session.overrideOutputAudioPort(route == .speaker ? .speaker : .none)
+            case .setPreferredInput(let input):
+                let builtIn = session.availableInputs?.first { $0.portType == .builtInMic }
+                try session.setPreferredInput(input == .builtIn ? builtIn : nil)
+            case .deactivateNotifyingOthers:
+                try session.setActive(false, options: .notifyOthersOnDeactivation)
             }
         }
     }

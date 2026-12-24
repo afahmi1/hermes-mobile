@@ -59,6 +59,9 @@ final class SessionRecheck {
 final class AppModel {
     var signedIn = API.shared.isSignedIn
     private(set) var gatewaySession = UUID()
+    #if os(iOS) && canImport(FluidAudio)
+    let voiceCenter = VoiceCenter.app()
+    #endif
     private let accounts: SavedGateways
     private(set) var savedGateways: [URL]
     var inboxPath: [ChatRef] = []
@@ -522,6 +525,9 @@ final class AppModel {
     }
 
     private func changeGateway(_ login: GatewayLogin?) {
+        #if os(iOS) && canImport(FluidAudio)
+        voiceCenter.gatewayWillChange()
+        #endif
         ScrollDiagnostics.shared.reset()
         parkDrafts()
         inboxPath.removeAll()

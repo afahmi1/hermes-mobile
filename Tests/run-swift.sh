@@ -10,7 +10,7 @@ trap 'rm -rf "$out"' EXIT
 export CFFIXED_USER_HOME="$out/test-home"
 mkdir -p "$CFFIXED_USER_HOME"
 lib=(App/PushShared/NotificationActions.swift App/AgentShared/AgentSurfaces.swift App/Sources/{AIConsent,API,AppModel,InboxCache,ChatModel,KawaiiFilter,Management,ManagementAPI,Models,Projects,StatusModel,ContextBreakdown,RecentModels,StreamRecovery,Workspaces,MediaStaging,ReplyNotifier,Changelog,SentPreviews,DemoServer,DraftMirror,ChatLanding,ScrollDiagnostics,PasteEdit,BackgroundUploads,MediaFormats,PhotoExtras,SharedInbox,ShareIntake,InlineAudio}.swift App/Sources/Voice/{VoiceAPI,VoiceDemoBridge}.swift)
-# Voice suites also link the rest of the host-testable voice core and the vendored ZoneCore slice. Device-only
+# Voice, Standby and Wake suites also link the host-testable voice core and the vendored ZoneCore slice. Device-only
 # voice code (audio engine, FluidAudio) lives in App/Sources/Voice/Device and is not compiled here.
 voice=()
 for file in App/Sources/Voice/*.swift App/Packages/ZoneCoreVoice/Sources/ZoneCoreVoice/*.swift; do
@@ -30,7 +30,7 @@ for source in Tests/*Tests.swift; do
   [[ -z "$suite_filter" || "$suite_filter" == "$suite" ]] || continue
   [[ "$suite" == MediaImport || "$suite" == PixelSprites ]] && continue
   extra=()
-  [[ "$suite" == Voice* ]] && extra=("${voice[@]}" Tests/VoiceFakes.swift)
+  case "$suite" in Voice*|Standby*|Wake*) extra=("${voice[@]}" Tests/VoiceFakes.swift) ;; esac
   swiftc -parse-as-library -D HM_VOICE_DEMO "${lib[@]}" ${extra[@]+"${extra[@]}"} "$source" -o "$out/$suite"
   if [[ "$suite" == ComposerDraft ]]; then "$out/$suite" --write; fi
   "$out/$suite"

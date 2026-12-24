@@ -2,6 +2,9 @@ import Foundation
 #if canImport(UIKit)
 import UIKit
 #endif
+#if os(iOS) && canImport(FluidAudio)
+import AVFoundation
+#endif
 
 #if DEBUG && targetEnvironment(simulator)
 enum VoiceSimulatorProbe {
@@ -30,15 +33,14 @@ struct VoiceProbeSpeech: Decodable {
 }
 #endif
 
-/// Builds voice mode for a chat. ChatScreen holds a `VoiceMode.app()` and shows the voice control only when the
-/// bridge lists `voice_v1` (`BridgeCapabilities.voice`).
+/// Builds a voice session for the app-level owner.
 extension VoiceSession {
     #if os(iOS) && canImport(FluidAudio)
     /// The device's audio engine and recognizer, or, in Debug builds launched with `-HMDemo 1 -HMDemoVoice 1`,
     /// the demo's scripted recognizer and silent player against the demo bridge's canned fixture stream.
     /// UI tests add `-HMDemoVoiceSlow N` (play N times slower, so captions stay up) and `-HMDemoVoiceBarge 1`
     /// (the second line is said over the reply). `drafts`: the bridge lists `voice_draft_v1`.
-    static func make(chat: VoiceChat, drafts: Bool = false) -> VoiceSession {
+    static func make(chat: VoiceChat, drafts: Bool = false, allowMicrophonePrompt: Bool = true) -> VoiceSession {
         let drafts = drafts && VoiceSettings.sendsDrafts
         #if DEBUG
         if DemoMode.isOn, VoiceDemoBridge.advertised {
@@ -73,24 +75,29 @@ extension VoiceSession {
         #if DEBUG && targetEnvironment(simulator)
         if let speech = VoiceSimulatorProbe.speech { return VoiceProbeSpeaker.session(chat: chat, drafts: drafts, speech: speech) }
         #endif
-        return VoiceSession(chat: chat, dependencies: .device(drafts: drafts))
+        return VoiceSession(chat: chat, dependencies: .device(drafts: drafts, allowMicrophonePrompt: allowMicrophonePrompt))
     }
     #endif
 }
 
-extension VoiceMode {
+extension VoiceCenter {
     #if os(iOS) && canImport(FluidAudio)
-    /// Voice mode for a chat screen: the device session, or the demo's in Debug builds launched with
-    /// `-HMDemo 1 -HMDemoVoice 1` (whose models count as installed unless `-HMDemoVoiceFirstRun 1`).
-    static func app() -> VoiceMode {
-        VoiceMode(make: { VoiceSession.make(chat: $0, drafts: $1) }, modelsInstalled: {
-            #if DEBUG
-            if DemoMode.isOn, VoiceDemoBridge.advertised { return !UserDefaults.standard.bool(forKey: "HMDemoVoiceFirstRun") }
-            #if targetEnvironment(simulator)
-            if VoiceSimulatorProbe.utterance != nil { return true }
-            #endif
-            #endif
-            return VoiceModelStore.isInstalled()
+    static func app() -> VoiceCenter {
+        VoiceCenter(makeMode: { origin in
+            VoiceMode(make: { VoiceSession.make(chat: $0, drafts: $1, allowMicrophonePrompt: origin == .screen) },
+                      modelsInstalled: {
+                #if DEBUG
+                if DemoMode.isOn, VoiceDemoBridge.advertised { return !UserDefaults.standard.bool(forKey: "HMDemoVoiceFirstRun") }
+                #if targetEnvironment(simulator)
+                if VoiceSimulatorProbe.utterance != nil { return true }
+                #endif
+                #endif
+                return VoiceModelStore.isInstalled()
+            })
+        }, readCapabilities: { try await API.shared.capabilities() }, standbyReady: { chat in
+            guard API.shared.isSignedIn, AVAudioApplication.shared.recordPermission == .granted,
+                  let chat = chat as? ChatModel else { return false }
+            return AIConsent.shared.missing(chat.aiRecipients, sample: DemoMode.isOn).isEmpty
         })
     }
     #endif
@@ -101,7 +108,8 @@ extension VoiceSessionDependencies {
     /// The real thing: the bridge through `API.shared`, one voice-processed audio engine, FluidAudio on the CPU,
     /// Zone's vocabulary pass with the words in Application Support.
     @MainActor
-    static func device(route: VoiceAudioRoute = .automatic, drafts: Bool = false) -> VoiceSessionDependencies {
+    static func device(route: VoiceAudioRoute = .automatic, drafts: Bool = false,
+                       allowMicrophonePrompt: Bool = true) -> VoiceSessionDependencies {
         let api = API.shared
         let echoCancellation = VoiceSettings.echoCancellation
         let diagnostics = VoiceDiagnostics.device(api: api, echoCancellation: echoCancellation)
@@ -109,11 +117,13 @@ extension VoiceSessionDependencies {
         #if DEBUG && targetEnvironment(simulator)
         if let text = VoiceSimulatorProbe.utterance {
             let recognizer = ScriptedVoiceRecognizer()
+            let base = UserDefaults.standard.bool(forKey: "HMStandbyProbeHold") ? VoiceProbeBaseHold() : nil
             var deps = VoiceSessionDependencies(transport: api, audio: audio, recognizer: recognizer,
                                                 clock: SystemVoiceClock(), diagnostics: diagnostics, route: route,
-                                                echoCancellation: echoCancellation)
+                                                requestMicrophone: { base?.start() ?? true }, echoCancellation: echoCancellation)
             deps.onStart = { session in
                 Task { @MainActor [weak session] in
+                    defer { base?.stop() }
                     // Let the bridge install its audio reader before submitting the turn.
                     try? await Task.sleep(for: .seconds(1))
                     guard session?.state == .listening else { return }
@@ -138,6 +148,8 @@ extension VoiceSessionDependencies {
                     }
                     if scenario != "echo" { try? await Task.sleep(for: .seconds(8)) }
                     session?.end()
+                    await base?.reportAfterBorrower()
+                    base?.stop()
                     NSLog("HMVoice probe complete")
                 }
             }
@@ -148,7 +160,10 @@ extension VoiceSessionDependencies {
             transport: api, audio: audio, recognizer: FluidVoiceRecognizer(),
             clock: SystemVoiceClock(), diagnostics: diagnostics, textPass: VoiceTextPass.make(),
             appIsActive: { UIApplication.shared.applicationState == .active }, route: route,
-            requestMicrophone: { await VoiceAudioEngine.requestMicrophone() })
+            requestMicrophone: {
+                if !allowMicrophonePrompt { return AVAudioApplication.shared.recordPermission == .granted }
+                return await VoiceAudioEngine.requestMicrophone()
+            })
         deps.voice = VoiceSettings.chosenVoice?.serviceName
         deps.tone = VoiceSettings.chosenTone?.rawValue
         deps.replyPace = VoiceSettings.replyPace
@@ -162,6 +177,65 @@ extension VoiceSessionDependencies {
 #endif
 
 #if DEBUG && targetEnvironment(simulator) && os(iOS) && canImport(FluidAudio)
+/// A real Standby-like hold used only by the scratch playback probe. No detector, settings or production caller.
+@MainActor private final class VoiceProbeBaseHold {
+    private final class Buffers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var total = 0
+        var count: Int { lock.withLock { total } }
+        func received() { lock.withLock { total += 1 } }
+    }
+
+    private let engine = AVAudioEngine()
+    private let buffers = Buffers()
+    private let session = AVAudioSession.sharedInstance()
+    private let options: AVAudioSession.CategoryOptions = [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP]
+    private var activated = false
+    private var installedTap = false
+    private var ownsHold = false
+
+    func start() -> Bool {
+        guard UIApplication.shared.applicationState == .active, !InlineAudio.shared.hasBaseHold,
+              AVAudioApplication.shared.recordPermission == .granted else { return false }
+        do {
+            try session.setCategory(.playAndRecord, mode: .default, options: options)
+            try session.setActive(true)
+            activated = true
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceAudioError.inputNotReady }
+            input.installTap(onBus: 0, bufferSize: 2048, format: format) { [buffers] _, _ in buffers.received() }
+            installedTap = true
+            try engine.start()
+            InlineAudio.shared.beginBaseHold()
+            ownsHold = true
+            NSLog("HMStandby probe base started options=%lu", session.categoryOptions.rawValue)
+            return true
+        } catch {
+            stop()
+            NSLog("HMStandby probe base failed: %@", error.localizedDescription)
+            return false
+        }
+    }
+
+    func reportAfterBorrower() async {
+        let before = buffers.count
+        try? await Task.sleep(for: .milliseconds(750))
+        let sameRecipe = session.category == .playAndRecord && session.mode == .default && session.categoryOptions == options
+        NSLog("HMStandby probe after stop buffersBefore=%d buffersAfter=%d recipePreserved=%@ engineRunning=%@",
+              before, buffers.count, String(sameRecipe), String(engine.isRunning))
+    }
+
+    func stop() {
+        guard activated else { return }
+        if installedTap { engine.inputNode.removeTap(onBus: 0); installedTap = false }
+        engine.stop()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        activated = false
+        if ownsHold { InlineAudio.shared.endBaseHold(); ownsHold = false }
+    }
+}
+
 /// Speaks a `VoiceProbeSpeech` into the real session the way the device recognizer reports speech: one VAD frame
 /// per 256 ms, partials while words come, the model's end-of-utterance after the first silent frame (once per
 /// utterance, as FluidAudio), the final on the session's request. Session, API transport, chat and audio engine are

@@ -38,8 +38,9 @@ enum VoiceTestSound {
         }
         guard await VoiceAudioEngine.requestMicrophone() else { throw Problem.microphone }
         try Task.checkCancellation()
-        let echoCancellation = VoiceSettings.echoCancellation
-        let audio = VoiceAudioEngine(echoCancellation: echoCancellation)
+        // This graph follows the same base-hold policy as voice mode.
+        let requestedEchoCancellation = VoiceSettings.echoCancellation
+        let audio = VoiceAudioEngine(echoCancellation: requestedEchoCancellation)
         defer { audio.stop() }
         var routeGeneration = 0
         var wasInterrupted = false
@@ -53,6 +54,7 @@ enum VoiceTestSound {
         }
         audio.onPlayback = { if $0 == nil { played = true } }
         try audio.start(route: .automatic)
+        let echoCancellation = requestedEchoCancellation && audio.allowsEchoCancellation
 
         // Enabling voice processing can cause an immediate I/O configuration change. Wait for a stable graph
         // before taking the route snapshot, so the A/B test compares the intended output.

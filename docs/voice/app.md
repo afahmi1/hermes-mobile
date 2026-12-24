@@ -7,8 +7,9 @@ Code is in `App/Sources/Voice/` (host-testable), `App/Sources/Voice/Device/` (ne
 ## Types and how they fit
 
 ```
-VoiceMode     (@MainActor @Observable, owned by ChatScreen: download question, notice, feedback target)
-  └─ VoiceSession
+VoiceCenter   (@MainActor @Observable, owned by AppModel: one chat and origin, gateway capabilities, scene phase)
+  └─ VoiceMode (@MainActor @Observable: download question, notice, feedback target)
+     └─ VoiceSession
 VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceSessionPlayback.swift)
   state: idle | preparing(progress) | listening | hearing(partial) | sending(text) | waiting
          | speaking(caption, utteranceID) | paused | failed(message)
@@ -53,7 +54,7 @@ VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceS
 - The speech service going away (503 on create, `end` on the stream, 404) ends voice mode with a notice.
   It never touches the chat: a running turn carries on as text.
 - Feedback: `feedback(.misheard)` and `repeatLast()` (`repeat`, then the reply again through `say`).
-- Entry: `VoiceMode.app()` and `VoiceSession.make(chat:)` (VoiceSessionFactory.swift), shown only when
+- Entry: `VoiceCenter.app()` and `VoiceSession.make(chat:)` (VoiceSessionFactory.swift), shown only when
   `BridgeCapabilities.voice`. The microphone is asked before the models load, so a no costs no download.
 - The session also has `micMuted` (`setMicMuted`: no samples, no recognizer events, replies still play),
   `inputLevel` (RMS from -50 to -10 dBFS on 0...1, set on the tick; voice activity stands in when no samples come),
@@ -62,7 +63,7 @@ VoiceSession  (@MainActor @Observable state machine; VoiceSession.swift + VoiceS
 Wire changes outside `Voice/`: `startRun(voiceSession:voiceTiming:)` and `followUp(…spoken:)` in API.swift add
 their keys only when set; `PendingSend.voiceSession`, `PendingSend.voiceTiming` and `Outgoing.spoken` persist them;
 `ChatModel.send(…voiceSession:voiceTiming:)` and `enqueue(…spoken:)` pass them on; `BridgeCapabilities.voice`
-reads `voice_v1`. From build 100 `BridgeCapabilities.voiceDrafts` reads `voice_draft_v1` (ChatScreen hands it to
+reads `voice_v1`. From build 100 `BridgeCapabilities.voiceDrafts` reads `voice_draft_v1` (VoiceCenter hands it to
 `VoiceMode.draftsListed`), and `VoiceSendTiming.draft` becomes `voice.draft` on the send ("Drafts" below).
 
 ## End of utterance
@@ -206,8 +207,8 @@ stored rows and a screenshot. Run it like the playback probe (`--app`, `--udid`,
 ## Screens
 
 - Entry: the send slot shows the voice control (a waveform in the send glyph's circle) while the draft is empty and
-  the bridge lists `voice_v1`, so it replaces a disabled Send or Queue. ChatScreen asks for capabilities on open,
-  when the gateway comes back and when the app comes to the front. No capability, no control.
+  the bridge lists `voice_v1`, so it replaces a disabled Send or Queue. VoiceCenter refreshes its capabilities when
+  the app becomes active, on gateway changes or reconnect, on opening a chat, and before a headless start.
 - First start: an alert says what downloads and its size before anything does (about 230 MB: Parakeet EOU at 160 ms,
   compiled, about 225 MB, plus Silero VAD about 1 MB, summed from the Hugging Face file listings, not measured on a
   phone). The bar then shows the download's percent of that size with Cancel; Cancel leaves no failure behind.
@@ -224,7 +225,9 @@ stored rows and a screenshot. Run it like the playback probe (`--app`, `--udid`,
   keyboard control ends voice mode and brings the message box back with the keyboard up.
 - Failures end voice mode and leave one line above the message box: Settings for the microphone, Try again for the
   models, nothing for a missing speech service ("Typing works as usual."). A call pauses with the reason.
-- Leaving the chat ends voice mode (ChatScreen owns `VoiceMode`, so rows and status changes never reset it).
+- Leaving the chat ends a session started on that screen. A session started by the center with origin `standby`
+  stays up, and opening its chat shows the running bar. Starting a new session ends any prior one first. Standby
+  arming and wake detection are not implemented here; the headless entry only handles a ready target chat.
 - Settings › Voice: Talk mode and Wait before replying (Hands-free only) are read at session start, as are voice
   (female, male) and tone (sent only once chosen). Personal words go over Zone's
   vocabulary file; the speech model's size with Delete; the models' attribution. By default, Bluetooth uses
@@ -289,6 +292,9 @@ transcripts keep the disk cache.
   delivery gap after 320 ms of PCM. Echo simulates sustained voiced VAD, not acoustic feedback. The waveform
   comparison ignores ordinary source pauses and leading/trailing capture padding. The tap is upstream of the
   physical route; while the engine is stopped, the WAV clock doesn't measure the wall-clock pause.
+- `--case borrowed` starts a real base hold with `-HMStandbyProbeHold 1` (Debug simulator only). The probe checks
+  that every wire frame played back, the live `playAndRecord` recipe still matches after the borrower stops, and
+  the base engine's input tap keeps getting buffers. It does not establish physical audibility or Bluetooth routing.
 - Build 96 playback comparison on iOS 27.2 QA (3.2 s, missing / extra mixer time / gain steps): clean
   `0 / 0 / 0` before and after; simulated echo `0 / 0 / 3` to `0 / 0 / 0`; stopped-engine notification
   `837 ms / 0 / 0` to `0 / 20 ms / 0`; burst `0 / 96 ms / 0` to `0 / 85 ms / 0`. After the fixes, clean and
@@ -302,6 +308,9 @@ transcripts keep the disk cache.
   A2DP-only session policy if the voice unit changed the mode. The simulator can report that policy but cannot
   establish a Bluetooth route. A leftover system permission alert can block a later probe at `scenePhase != .active`;
   dismiss it or reboot the existing QA simulator, not a new one.
+- If Standby already holds the session, voice mode, test sounds and voice memos leave its settings and activation
+  alone. The voice graph uses raw I/O on that hold: even enabling voice processing can change the underlying mode.
+  Hands-free recognition uses the existing no-echo-cancellation behavior (mic input is ignored during replies).
 - On iOS 27.2 QA, the original graph got an I/O configuration change just after voice processing started.
   The stream returned 200 and all nine PCM buffers decoded and scheduled at full gain, but none had a
   played-back callback. Reconnecting player → mixer → output after configuration changes yielded nine callbacks
