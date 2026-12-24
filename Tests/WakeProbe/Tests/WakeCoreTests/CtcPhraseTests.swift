@@ -15,7 +15,8 @@ final class CtcPhraseTests: XCTestCase {
 
     func testScoresAnExactPhraseNearZeroWhateverTheSplit() throws {
         let phrase = try XCTUnwrap(CtcPhrase(phrase: "Hey, bo", vocabulary: vocabulary, blank: 0))
-        for said in [[0, 1, 2, 0, 4, 7, 0], [0, 3, 2, 10, 4, 5, 6, 0], [4, 8, 9, 0, 2, 0, 4, 7]] {
+        // "he|y| |bo", "He|y|, |b|o", " |h|e|y| |bo" and, with the space missing, "He|y|bo".
+        for said in [[0, 1, 2, 0, 4, 7, 0], [0, 3, 2, 10, 4, 5, 6, 0], [4, 8, 9, 0, 2, 0, 4, 7], [3, 2, 7]] {
             let hit = try XCTUnwrap(phrase.best(rows(said)))
             XCTAssertEqual(hit.score, 0, accuracy: 0.001, "\(said)")
         }
@@ -47,6 +48,21 @@ final class CtcPhraseTests: XCTestCase {
     func testRejectsWhatItCannotSpell() {
         XCTAssertNil(CtcPhrase(phrase: "hey zoe", vocabulary: vocabulary, blank: 0))
         XCTAssertNil(CtcPhrase(phrase: "...", vocabulary: vocabulary, blank: 0))
+    }
+
+    func testAnEnrolledSpellingCountsLikeThePhrase() throws {
+        let said = rows([11, 0, 5, 6])  // the model writes "no bo" when he says it
+        let typed = try XCTUnwrap(WakePhrase(typed: "hey bo", vocabulary: vocabulary, blank: 0))
+        let enrolled = try XCTUnwrap(WakePhrase(typed: "hey bo", variants: ["no bo", "zzz"], vocabulary: vocabulary, blank: 0))
+        XCTAssertLessThan(try XCTUnwrap(typed.best(said)).score, -1)
+        XCTAssertEqual(try XCTUnwrap(enrolled.best(said)).score, 0, accuracy: 0.001)
+        XCTAssertEqual(enrolled.variants, ["no bo"])
+        XCTAssertNil(WakePhrase(typed: "zoe", vocabulary: vocabulary, blank: 0))
+    }
+
+    func testWritesWhatTheModelHeard() {
+        XCTAssertEqual(CtcPhrase.text(rows([0, 3, 3, 0, 2, 4, 5, 5, 0, 5, 6]), vocabulary: vocabulary, blank: 0), "Hey bbo")
+        XCTAssertEqual(CtcPhrase.text([], vocabulary: vocabulary, blank: 0), "")
     }
 
     func testTooFewRowsIsNoMatch() throws {

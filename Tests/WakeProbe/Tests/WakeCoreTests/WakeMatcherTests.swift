@@ -38,9 +38,9 @@ final class WakeMatcherTests: XCTestCase {
     }
 
     func testEnrolledSpellingsAreAccepted() {
-        let heard = ["hazelvax", "Hazel vex", "hey zorvax", "ax", "", "hazelvax"]
+        let heard = ["hazelvax", "Hazel vex", "hey zorvax", "ax", "he is off", "", "hazelvax"]
         let variants = WakeEnrollment.variants(phrase: "hey zorvax", heard: heard)
-        // Not the phrase itself, not a scrap, nothing twice.
+        // Not the phrase itself, not a scrap or everyday words, nothing twice.
         XCTAssertEqual(variants, ["hazelvax", "hazel vex"])
         XCTAssertNil(WakeMatcher(phrase: "hey zorvax", threshold: 0.8).match("hazelvax turn on the lights"))
         let match = WakeMatcher(phrase: "hey zorvax", variants: variants, threshold: 0.8).match("hazelvax turn on the lights")

@@ -30,21 +30,21 @@ public struct WakeTranscript: Sendable {
     }
 }
 
-/// Turns what the recognizer wrote for a few recordings of the phrase into spellings to accept, for phrases it cannot
-/// spell: a made-up name comes out as other words, but as the same other words each time the same person says it.
+/// Turns what a model wrote for a few recordings of the phrase into spellings to accept, for phrases it cannot spell:
+/// a made-up name comes out as other words, but as much the same other words each time the same person says it.
 public enum WakeEnrollment {
-    /// Shorter than this share of the phrase's letters is a recording the recognizer mostly missed.
+    /// Shorter than this share of the phrase's letters is a recording the model mostly missed.
     public static let shortest = 0.6
-    /// Fewer letters than this would fire on ordinary talk.
-    public static let fewestLetters = 6
 
+    /// A spelling has to pass the same check as a typed phrase: a scrap or a few everyday words would fire on ordinary
+    /// talk, and a recording that came out that way teaches nothing.
     public static func variants(phrase: String, heard: [String]) -> [String] {
         let phrase = WakeText.normalize(phrase)
         let letters = phrase.filter { $0 != " " }.count
         var variants: [String] = []
         for text in heard.map(WakeText.normalize) where text != phrase && !variants.contains(text) {
             let count = text.filter { $0 != " " }.count
-            if count >= fewestLetters, Double(count) >= shortest * Double(letters), count <= letters * 2 { variants.append(text) }
+            if WakePhraseCheck.problem(text) == nil, Double(count) >= shortest * Double(letters), count <= letters * 2 { variants.append(text) }
         }
         return variants
     }

@@ -17,8 +17,8 @@ public struct WakeLooks: Sendable {
         /// How far into the utterance the phrase may start; nil allows it anywhere in the window.
         public var startWithinMs: Int?
 
-        public init(firstMs: Int = 1_000, everyMs: Int = 500, untilMs: Int? = 4_000, windowMs: Int = 3_000,
-                    threshold: Float = -0.5, startWithinMs: Int? = nil) {
+        public init(firstMs: Int = 1_000, everyMs: Int = 500, untilMs: Int? = 3_000, windowMs: Int = 3_000,
+                    threshold: Float = -0.4, startWithinMs: Int? = nil) {
             self.firstMs = firstMs
             self.everyMs = max(1, everyMs)
             self.untilMs = untilMs

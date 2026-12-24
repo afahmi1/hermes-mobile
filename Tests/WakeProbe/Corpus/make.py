@@ -148,6 +148,7 @@ def main():
         among = lambda speech, condition, random, voice: mix(speech, condition, random, tones, readers, voice)
         people.openings(work, sentences, manifest, among, CONDITIONS, SPEECH_DBFS, FLOOR_DBFS)
         people.names(work, manifest, among, CONDITIONS, SPEECH_DBFS)
+        people.voices(work, manifest, among, SPEECH_DBFS)
         random = np.random.default_rng(2)
         joined = np.concatenate(list(tones.values()))
         for kind, samples in {

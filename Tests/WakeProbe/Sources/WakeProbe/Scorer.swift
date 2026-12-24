@@ -57,33 +57,45 @@ struct Scorer {
         print("\(lines.count) lines in \(options.string("out"))")
     }
 
+    // MARK: Enrollment
+
+    /// What a model wrote for every enrollment take, by phrase and voice.
+    private func enrollment(_ heard: (String) -> String?) throws -> [String: [String: [String]]] {
+        var takes: [String: [String: [String]]] = [:]
+        guard options.string("enroll", "none") != "none" else { return takes }
+        for clip in try readLines(Clip.self, from: corpus.appendingPathComponent("manifest.jsonl")) where clip.kind == "enroll" {
+            guard let phrase = clip.phrase, let voice = clip.voice, let text = heard(clip.id) else { continue }
+            takes[phrase, default: [:]][voice, default: []].append(text)
+        }
+        return takes
+    }
+
+    private func key(_ phrase: String, _ clip: Clip) -> String { phrase + "|" + (clip.kind == "positive" ? clip.voice ?? "" : "") }
+
+    /// The spellings accepted besides the phrase: none; from the other enrolled voices; or from the speaker's own
+    /// takes. Nil when the speaker never enrolled. Where nobody says the phrase, "own" is the voice in --voice.
+    private func variants(_ phrase: String, _ clip: Clip, _ takes: [String: [String: [String]]]) -> [String]? {
+        let voices = takes[phrase] ?? [:], voice = clip.kind == "positive" ? clip.voice : nil
+        switch options.string("enroll", "none") {
+        case "others": return WakeEnrollment.variants(phrase: phrase, heard: voices.filter { $0.key != voice }.sorted { $0.key < $1.key }.flatMap(\.value))
+        case "own":
+            guard ["positive", "enroll"].contains(clip.kind) || !voices.isEmpty else { return [] }
+            return voices[voice ?? options.string("voice", "Samantha")].map { WakeEnrollment.variants(phrase: phrase, heard: $0) }
+        default: return []
+        }
+    }
+
     // MARK: Candidate A
 
     private func asr(_ clips: [String: Clip], _ all: [String]) async throws -> [ScoreLine] {
         let logs = Dictionary(uniqueKeysWithValues: try logs(AsrLog.self).flatMap { $0.1 }.map { ($0.id, $0) })
-        // What the recognizer wrote for each enrollment take, by phrase and voice.
-        var takes: [String: [String: [String]]] = [:]
-        let manifest = try readLines(Clip.self, from: corpus.appendingPathComponent("manifest.jsonl"))
-        for clip in manifest where clip.kind == "enroll" {
-            guard let log = logs[clip.id], let phrase = clip.phrase, let voice = clip.voice else { continue }
-            takes[phrase, default: [:]][voice, default: []].append(log.utterances.compactMap { $0.heard.last?.text }.joined(separator: " "))
-        }
-        let enroll = options.string("enroll", "none"), anywhere = options.string("where", "start") == "anywhere"
+        let takes = try enrollment { id in logs[id].map { $0.utterances.compactMap { $0.heard.last?.text }.joined(separator: " ") } }
+        let anywhere = options.string("where", "start") == "anywhere"
         let pause = options.int("pause", 800), floor = options.double("floor", 0.5)
-
-        func variants(_ phrase: String, _ voice: String?) -> [String]? {
-            let voices = takes[phrase] ?? [:]
-            switch enroll {
-            case "others": return WakeEnrollment.variants(phrase: phrase, heard: voices.filter { $0.key != voice }.flatMap(\.value).sorted())
-            // On clips without a speaker of the corpus, as if the first enrolled voice were his.
-            case "own": return voices[voice ?? "Samantha"].map { WakeEnrollment.variants(phrase: phrase, heard: $0) }
-            default: return []
-            }
-        }
         return try await each(Array(clips.values).sorted { $0.id < $1.id }) { clip in
             guard let log = logs[clip.id] else { return [] }
             return phrases(clip, all: all).compactMap { phrase in
-                guard let variants = variants(phrase, clip.kind == "positive" ? clip.voice : nil) else { return nil }
+                guard let variants = variants(phrase, clip, takes) else { return nil }
                 let matcher = WakeMatcher(phrase: phrase, variants: variants, threshold: 0)
                 var line = ScoreLine(id: clip.id, phrase: phrase, events: [])
                 for (index, utterance) in log.utterances.enumerated() {
@@ -108,16 +120,34 @@ struct Scorer {
         let tokenizer = try await Ctc.tokenizer(options.url("models"))
         let fluid = options.string("scorer", "letters") == "fluid", floor = options.double("floor", fluid ? -8 : -2)
         let spotter = fluid ? try await Ctc.spotter(options.url("models"), .cpuOnly) : nil
-        var scorers: [String: CtcPhrase] = [:]
-        for phrase in Set(all + clips.values.compactMap(\.phrase)) { scorers[phrase] = CtcPhrase(phrase: phrase, vocabulary: vocabulary, blank: blank) }
-        let ready = scorers
+        let files = try logs(SpotLog.self).map { url, logs in
+            (try Data(contentsOf: url.deletingPathExtension().appendingPathExtension("f16"), options: .alwaysMapped), logs)
+        }
+        // What the model wrote for each enrollment take, from the look that heard all of it.
+        let takes = try enrollment { id in
+            for (store, logs) in files {
+                if let look = logs.first(where: { $0.id == id })?.looks.last {
+                    return CtcPhrase.text(Self.rows(store, look), vocabulary: vocabulary, blank: blank)
+                }
+            }
+            return nil
+        }
+        // One scorer per phrase and way of enrolling; the best of the phrase and its variants counts.
+        var ready: [String: [CtcPhrase]] = [:]
+        for clip in clips.values {
+            for phrase in phrases(clip, all: all) where ready[key(phrase, clip)] == nil {
+                guard let variants = variants(phrase, clip, takes) else { continue }
+                ready[key(phrase, clip)] = ([phrase] + variants).compactMap { CtcPhrase(phrase: $0, vocabulary: vocabulary, blank: blank) }
+            }
+        }
+        let scorers = ready
         var lines: [ScoreLine] = []
-        for (url, logs) in try logs(SpotLog.self) {
-            let store = try Data(contentsOf: url.deletingPathExtension().appendingPathExtension("f16"), options: .alwaysMapped)
+        for (store, logs) in files {
             lines += try await each(logs) { log in
                 guard let clip = clips[log.id] else { return [] }
                 let looks = log.looks.map { look in (look, Self.rows(store, look)) }
-                return phrases(clip, all: all).map { phrase in
+                return phrases(clip, all: all).compactMap { phrase in
+                    guard let scorers = scorers[key(phrase, clip)] else { return nil }
                     var line = ScoreLine(id: clip.id, phrase: phrase, events: [])
                     for (look, rows) in looks {
                         var hit: (score: Float, start: Int, end: Int)?
@@ -126,7 +156,7 @@ struct Scorer {
                             hit = spotter.spotKeywordsFromLogProbs(logProbs: rows, frameDuration: 0.08, customVocabulary: CustomVocabularyContext(terms: [term]))
                                 .detections.max { $0.score < $1.score }.map { ($0.score, $0.startFrame, $0.endFrame) }
                         } else {
-                            hit = ready[phrase]?.best(rows).map { ($0.score, $0.start, $0.end) }
+                            hit = scorers.compactMap { $0.best(rows) }.max { $0.score < $1.score }.map { ($0.score, $0.start, $0.end) }
                         }
                         guard let hit, Double(hit.score) >= floor else { continue }
                         line.events.append(.init(ms: look.ms, score: Double(hit.score), startMs: look.fromMs + hit.start * 80,

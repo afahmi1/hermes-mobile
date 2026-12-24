@@ -66,16 +66,41 @@ def openings(work, sentences, manifest, mix, conditions, level, floor):
             manifest.append(dict(entry, id=id, path=f"clips/{id}.wav", condition=condition, startMs=3_000, endMs=3_000 + len(speech) // 16))
 
 
+def joined(folder, files, level):
+    words = [sound.read(folder / file) for file in files]
+    words = [sound.to_level(word[slice(*sound.word_bounds(word))], level) for word in words]
+    return np.concatenate([words[0], np.zeros(RATE * 80 // 1_000, dtype=np.float32), words[1]])
+
+
+def voices(work, manifest, mix, level):
+    """The same phrase twice by the same person, from different recordings, for the speaker check."""
+    folder = work / "downloads/speech_commands"
+    for first, second in NAMES:
+        takes = [{}, {}]
+        for take, word in enumerate((first, second)):
+            for path in sorted((folder / word).glob("*.wav")):
+                takes[take].setdefault(path.name.split("_")[0], []).append(f"{word}/{path.name}")
+        for speaker in sorted(set(takes[0]) & set(takes[1])):
+            if min(len(takes[0][speaker]), len(takes[1][speaker])) < 2:
+                continue
+            for take in (0, 1):
+                speech = joined(folder, (takes[0][speaker][take], takes[1][speaker][take]), level)
+                for condition in ("clean",) if take == 0 else ("clean", "pink10", "far"):
+                    id = f"voice.{first}-{second}.{speaker}.{take}.{condition}"
+                    random = np.random.default_rng([0, zlib.crc32(id.encode())])
+                    sound.write(work / f"corpus/clips/{id}.wav", mix(speech, condition, random, speaker))
+                    manifest.append(dict(kind="voice", voice=speaker, phrase=f"{first} {second}", id=id, path=f"clips/{id}.wav", condition=condition,
+                                         rate=take, startMs=3_000, phraseEndMs=3_000 + len(speech) // 16, endMs=3_000 + len(speech) // 16))
+
+
 def names(work, manifest, mix, conditions, level):
     """Two words by the same person, 80 ms apart: an isolated, name-like phrase on many people's own microphones."""
     folder = work / "downloads/speech_commands"
     for number, (first, second) in enumerate(NAMES):
-        speakers = [{path.name.split("_")[0]: path for path in sorted((folder / word).glob("*.wav"), reverse=True)} for word in (first, second)]
+        speakers = [{path.name.split("_")[0]: f"{word}/{path.name}" for path in sorted((folder / word).glob("*.wav"), reverse=True)} for word in (first, second)]
         both = sorted(set(speakers[0]) & set(speakers[1]))[number :: len(NAMES)][:SPEAKERS]
         for index, speaker in enumerate(both):
-            words = [sound.read(files[speaker]) for files in speakers]
-            words = [word[slice(*sound.word_bounds(word))] for word in words]
-            speech = np.concatenate([sound.to_level(words[0], level), np.zeros(RATE * 80 // 1_000, dtype=np.float32), sound.to_level(words[1], level)])
+            speech = joined(folder, [files[speaker] for files in speakers], level)
             for condition in conditions if index < SPEAKERS_PER_CONDITION else conditions[:1]:
                 id = f"name.{first}-{second}.{speaker}.{condition}"
                 random = np.random.default_rng([0, zlib.crc32(id.encode())])
