@@ -292,6 +292,9 @@ transcripts keep the disk cache.
   delivery gap after 320 ms of PCM. Echo simulates sustained voiced VAD, not acoustic feedback. The waveform
   comparison ignores ordinary source pauses and leading/trailing capture padding. The tap is upstream of the
   physical route; while the engine is stopped, the WAV clock doesn't measure the wall-clock pause.
+- `--case borrowed` starts a real base hold with `-HMStandbyProbeHold 1` (Debug simulator only). The probe checks
+  that every wire frame played back, the live `playAndRecord` recipe still matches after the borrower stops, and
+  the base engine's input tap keeps getting buffers. It does not establish physical audibility or Bluetooth routing.
 - Build 96 playback comparison on iOS 27.2 QA (3.2 s, missing / extra mixer time / gain steps): clean
   `0 / 0 / 0` before and after; simulated echo `0 / 0 / 3` to `0 / 0 / 0`; stopped-engine notification
   `837 ms / 0 / 0` to `0 / 20 ms / 0`; burst `0 / 96 ms / 0` to `0 / 85 ms / 0`. After the fixes, clean and

@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import struct
@@ -171,6 +172,8 @@ def run_case(out, udid, bundle, scenario, url, launch_args):
                    "-HMVoiceProbeUtterance", "Check scratch playback.", "-HMVoiceProbeMixer", "1",
                    "-HMVoiceProbeScenario", scenario, "-hm.dataConsent", "YES",
                    "-hm.aiConsent.providers", '("?")', *launch_args]
+        if scenario == "borrowed":
+            command += ["-HMStandbyProbeHold", "1"]
         log = out / "app.log"
         with log.open("w") as handle:
             proc = subprocess.Popen(command, env=launch_env, stdout=handle, stderr=subprocess.STDOUT)
@@ -183,7 +186,8 @@ def run_case(out, udid, bundle, scenario, url, launch_args):
                 else:
                     subprocess.run([*sim, "io", udid, "screenshot", str(out / "failure.png")], capture_output=True)
                     raise RuntimeError(f"App did not complete the probe; see {log}")
-                if "HMVoice probe mixer " in log.read_text(errors="replace"):
+                console = log.read_text(errors="replace")
+                if "HMVoice probe mixer " in console:
                     raise RuntimeError(f"Mixer recorder reported an incomplete capture; see {log}")
                 if not wav.exists() or wav.stat().st_mtime_ns == previous:
                     raise RuntimeError("App did not write a fresh mixer WAV")
@@ -193,6 +197,16 @@ def run_case(out, udid, bundle, scenario, url, launch_args):
                         break
                     time.sleep(.1)
                 assert wire.pcm and any(event["type"] == "turn_end" for event in wire.events)
+                if scenario == "borrowed":
+                    callbacks = [int(frames) for frames in re.findall(r"HMVoice played-back callback samples=(\d+)", console)]
+                    assert callbacks and sum(callbacks) == len(wire.pcm) // 2, (callbacks, len(wire.pcm) // 2)
+                    match = re.search(r"HMStandby probe after stop buffersBefore=(\d+) buffersAfter=(\d+) "
+                                      r"recipePreserved=true engineRunning=true", console)
+                    assert match, f"The base recipe or engine did not survive the borrower; see {log}"
+                    before, after = map(int, match.groups())
+                    assert 0 < before < after, (before, after)
+                    print(f"borrowed: {len(callbacks)} played-back callbacks ({sum(callbacks)} frames), "
+                          f"base recipe unchanged and live tap advanced {before} -> {after} after stop", flush=True)
                 diag = bridge.bridge.STATE_DIR / "diagnostics/voice.jsonl"
                 for _ in range(15):
                     if diag.exists() and diag.stat().st_size:
@@ -223,13 +237,15 @@ def main():
     p.add_argument("--udid")
     p.add_argument("--bundle")
     p.add_argument("--clip", type=Path, help="Generate the offline clip from the same real speech service instead")
-    p.add_argument("--case", action="append", choices=("clean", "echo", "configuration", "bursty"))
+    p.add_argument("--case", action="append", choices=("clean", "echo", "configuration", "bursty", "borrowed"))
     p.add_argument("--echo-off", action="store_true")
     p.add_argument("--headset-mic", action="store_true")
     args = p.parse_args()
     args.out = args.out.resolve()
-    scratch = Path.home() / ".hermes/cache/scratch/voice-app-tmp"
-    if not args.out.is_relative_to(scratch) or Path(tempfile.gettempdir()).resolve() != scratch.resolve():
+    scratch = Path.home() / ".hermes/cache/scratch"
+    temp = Path(tempfile.gettempdir()).resolve()
+    roots = {path.resolve() for path in (scratch / "voice-app-tmp", scratch / "standby-s0/tmp")}
+    if temp not in roots or not args.out.is_relative_to(temp):
         p.error("out and TMPDIR must be isolated under the prescribed scratch directory")
     args.out.mkdir(parents=True)
     home = args.out / "hermes"
