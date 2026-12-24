@@ -35,6 +35,16 @@ def trim(samples):
     return (int(loud[0]), int(loud[-1]) + 1) if len(loud) else (0, len(samples))
 
 
+def word_bounds(samples):
+    """Where the word is in a one-second recording: the strongest stretch within 25 dB of its peak level, 40 ms wider."""
+    frames = samples[: len(samples) // 320 * 320].reshape(-1, 320)
+    power = np.mean(np.square(frames, dtype=np.float64), axis=1)
+    loud = np.nonzero(power > power.max() * 10**-2.5)[0]
+    stretches = np.split(loud, np.nonzero(np.diff(loud) > 6)[0] + 1)
+    best = max(stretches, key=lambda s: power[s[0] : s[-1] + 1].sum())
+    return max(0, (int(best[0]) - 2) * 320), min(len(samples), (int(best[-1]) + 3) * 320)
+
+
 def speech_level(samples):
     """RMS over the 20 ms frames within 30 dB of the loudest one, so pauses do not count as quiet speech."""
     frames = samples[: len(samples) // 320 * 320].reshape(-1, 320)

@@ -6,6 +6,7 @@ import WakeCore
 //   clip   --models DIR --wav FILE [--phrase TEXT]           one clip through candidate A, printed
 //   asr    --models DIR --corpus DIR --out LINES [filters]   candidate A's models over the corpus, logged for scoring
 //   ctc    --models DIR --corpus DIR --out LINES [filters]   candidate B's models over the corpus, logged the same way
+//   detect --models DIR --corpus DIR --out LINES [settings]  the recommended detector, live, with its own decisions
 //   score  --candidate asr|ctc --logs DIR    --corpus DIR --models DIR --out LINES   every score of every phrase, no models
 //   speak  --in LINES --root DIR --out LINES                 make speech with the system voices, with word times
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -44,12 +45,21 @@ struct Options {
             .enumerated().filter { $0.offset % shard[1] == shard[0] }.map(\.element)
     }
 
+    var looks: WakeLooks.Settings {
+        let base = WakeLooks.Settings()
+        func optional(_ name: String, _ fallback: Int?) -> Int? { values[name] == "none" ? nil : values[name].flatMap(Int.init) ?? fallback }
+        return WakeLooks.Settings(
+            firstMs: int("first", base.firstMs), everyMs: int("every", base.everyMs), untilMs: optional("until", base.untilMs),
+            windowMs: int("window", base.windowMs), threshold: Float(double("threshold", Double(base.threshold))),
+            startWithinMs: optional("within", base.startWithinMs))
+    }
+
     var gate: WakeGate.Settings {
         let base = WakeGate.Settings()
         return WakeGate.Settings(
             openAt: Float(double("open", Double(base.openAt))), quietBelow: Float(double("quiet", Double(base.quietBelow))),
             hangoverFrames: int("hang", base.hangoverFrames), preRollFrames: int("pre", base.preRollFrames),
-            capFrames: values["cap"].flatMap(Int.init), cooldownFrames: 0)
+            capFrames: values["cap"].flatMap(Int.init), cooldownFrames: int("cooldown", 0))
     }
 }
 
@@ -133,6 +143,26 @@ case "ctc-text":
         return "\(vocabulary[best] ?? "-")\(best == spotter.blankId ? "" : String(format: "(%.1f)", row[best]))"
     }.joined(separator: " "))
     for found in result.detections { print("found \(found.term.text) score \(found.score) at \(found.startTime)-\(found.endTime)") }
+case "detect":
+    let models = options.url("models"), units = Models.units(options.string("units", "cpu")), corpus = options.url("corpus")
+    let (mel, encoder) = try await Ctc.models(models, units)
+    let vocabulary = try Ctc.vocabulary(models)
+    let clips = try options.clips(corpus)
+    let typed = Set(try readLines(Clip.self, from: corpus.appendingPathComponent("manifest.jsonl")).filter { $0.kind == "positive" }.compactMap(\.phrase))
+    func scorer(_ phrase: String) throws -> CtcPhrase {
+        guard let scorer = CtcPhrase(phrase: phrase, vocabulary: vocabulary, blank: vocabulary.count) else { throw ProbeError("cannot spell \(phrase)") }
+        return scorer
+    }
+    let detector = Detector(
+        vad: try await Models.vad(models, units), ctc: try CtcDirect(mel: mel, encoder: encoder), gate: options.gate, looks: options.looks,
+        recognizer: options.values["rest"] == nil ? nil : try await Models.recognizer(models, units), runUpMs: options.int("rest", 0))
+    let out = try LineWriter(options.url("out"))
+    for clip in clips {
+        // Its own phrase where someone says it, every typed phrase one by one everywhere else.
+        let own = ["positive", "real", "name"].contains(clip.kind) ? clip.phrase : nil
+        try out.write(try await detector.run(id: clip.id, samples: try readClip(corpus, clip),
+                                             phrases: try (own.map { [$0] } ?? typed.sorted()).map(scorer)))
+    }
 case "score":
     try await Scorer(options).run()
 case "speak":

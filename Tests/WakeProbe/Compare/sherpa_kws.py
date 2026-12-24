@@ -35,6 +35,8 @@ def main():
     parser.add_argument("--kinds", default="positive,near,speech,real,music,noise,silence")
     parser.add_argument("--conditions")
     parser.add_argument("--shard", default="0/1")
+    parser.add_argument("--openings", type=int, default=0,
+                        help="on speech, arm this many of the sentence openings at once instead of the typed phrases one by one")
     parser.add_argument("--full", action="store_true", help="the full-precision encoder instead of int8")
     parser.add_argument("--cost", action="store_true")
     options = parser.parse_args()
@@ -54,6 +56,10 @@ def main():
         tokens=str(folder / "tokens.txt"), encoder=part("encoder"), decoder=part("decoder"), joiner=part("joiner"),
         num_threads=1, keywords_file=str(first), keywords_score=options.score, keywords_threshold=options.threshold, provider="cpu")
 
+    openings = sorted({clip["phrase"] for clip in clips if clip["kind"] == "real"})
+    openings = openings[:: max(1, len(openings) // options.openings)][: options.openings] if options.openings else []
+    spelled = {spell(phrase).replace(" ", ""): phrase for phrase in openings}
+
     def run(samples, phrase):
         stream, events = spotter.create_stream(spell(phrase)), []
         for at in range(0, len(samples), STEP):
@@ -62,6 +68,19 @@ def main():
                 spotter.decode_stream(stream)
                 if spotter.get_result(stream):
                     events.append(dict(ms=min(at + STEP, len(samples)) // 16, score=1, utterance=0))
+                    spotter.reset_stream(stream)
+        return events
+
+    def run_openings(samples):
+        """Which of many phrases fired, and when."""
+        stream, events = spotter.create_stream("/".join(spell(phrase) for phrase in openings)), []
+        for at in range(0, len(samples), STEP):
+            stream.accept_waveform(16_000, samples[at : at + STEP])
+            while spotter.is_ready(stream):
+                spotter.decode_stream(stream)
+                found = spotter.get_result(stream)
+                if found:
+                    events.append((spelled.get(found.replace(" ", ""), found), dict(ms=min(at + STEP, len(samples)) // 16, score=1, utterance=0)))
                     spotter.reset_stream(stream)
         return events
 
@@ -84,6 +103,10 @@ def main():
     with options.out.open("w") as out:
         for clip in sorted(chosen, key=lambda c: (c["kind"], c["id"]))[index::count]:
             samples = read(options.work / "corpus" / clip["path"])
+            if openings:
+                for phrase, event in run_openings(samples):
+                    out.write(json.dumps(dict(id=clip["id"], phrase=phrase, events=[event])) + "\n")
+                continue
             for phrase in [clip["phrase"]] if clip["kind"] in ("positive", "real") else typed:
                 out.write(json.dumps(dict(id=clip["id"], phrase=phrase, events=run(samples, phrase))) + "\n")
 

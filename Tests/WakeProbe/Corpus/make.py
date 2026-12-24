@@ -3,9 +3,9 @@
 
     python3 make.py <work dir> <WakeProbe binary> [--seed N] [--only positives]
 
-Everything is a stand-in: synthetic voices, computed noise, a computed room, a low-pass filter for a pocket. The only
-people in it are the readers of LibriSpeech dev-clean-2, who never say a wake phrase. --seed changes every noise and
-mix, not the speech."""
+Everything is a stand-in: synthetic voices, computed noise, a computed room, a low-pass filter for a pocket. The
+people in it (see people.py) never say a wake phrase. --seed changes every noise and mix under the synthetic voices, not
+the speech."""
 import argparse
 import json
 import subprocess
@@ -13,6 +13,7 @@ import zlib
 from pathlib import Path
 
 import numpy as np
+import people
 import sound
 from sound import RATE, db
 from words import (COMMANDS, HELD_OUT, MUSIC, NEAR, NEAR_VOICES, PHRASES, RATES, RINGTONES, TAKES, TALK, TALKERS, VOICES)
@@ -106,47 +107,6 @@ def mix(speech, condition, random, tones, talk, voice):
     return sound.room(clean, random) * db(-15) + sound.pink(count, random) * db(-62)
 
 
-def libri(work, manifest):
-    """LibriSpeech dev-clean-2: each chapter as one stream, sentences a second apart so each one is a fresh start."""
-    sentences = []
-    for chapter in sorted((work / "downloads/LibriSpeech/dev-clean-2").glob("*/*")):
-        name = f"speech/libri-{chapter.parent.name}-{chapter.name}"
-        random = np.random.default_rng(zlib.crc32(name.encode()))
-        words = dict(line.split(" ", 1) for line in next(chapter.glob("*.trans.txt")).read_text().splitlines())
-        parts, at = [np.zeros(RATE, dtype=np.float32)], RATE
-        for flac in sorted(chapter.glob("*.flac")):
-            temporary = work / "tmp/flac.wav"
-            temporary.parent.mkdir(exist_ok=True)
-            subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", flac, temporary], check=True)
-            samples = sound.read(temporary)
-            sentences.append(dict(stream=name, id=flac.stem, startMs=at // 16, endMs=(at + len(samples)) // 16, text=words[flac.stem].lower()))
-            parts += [samples, np.zeros(RATE, dtype=np.float32)]
-            at += len(samples) + RATE
-        whole = np.concatenate(parts)
-        sound.write(work / f"corpus/{name}.wav", whole + sound.pink(len(whole), random) * db(FLOOR_DBFS))
-        manifest.append(dict(id=name, path=f"{name}.wav", kind="speech", voice=chapter.parent.name))
-    (work / "corpus/sentences.jsonl").write_text("".join(json.dumps(s) + "\n" for s in sentences))
-    return sentences
-
-
-def real(work, sentences, manifest):
-    """The only wake phrases said by people: the start of every LibriSpeech sentence, with its own first words (ten
-    letters or more) as the phrase someone typed. Read speech, in one breath with what follows, and common words."""
-    for sentence in sentences:
-        random = np.random.default_rng(zlib.crc32(sentence["id"].encode()))
-        whole = sound.read(work / f"corpus/{sentence['stream']}.wav")
-        start, end = sentence["startMs"] * 16, min(sentence["endMs"], sentence["startMs"] + 4_000) * 16
-        speech = whole[start:end]
-        samples = np.concatenate([np.zeros(RATE * 3 // 2), speech, np.zeros(RATE)]) + sound.pink(len(speech) + RATE * 5 // 2, random) * db(FLOOR_DBFS)
-        words, phrase = sentence["text"].split(), []
-        while words and (len(phrase) < 2 or sum(len(w.replace("'", "")) for w in phrase) < 10):
-            phrase.append(words.pop(0))
-        id = f"real.{sentence['id']}"
-        sound.write(work / f"corpus/clips/{id}.wav", samples)
-        manifest.append(dict(id=id, path=f"clips/{id}.wav", kind="real", voice=sentence["id"].split("-")[0], phrase=" ".join(phrase),
-                             text=sentence["text"], startMs=1_500, endMs=1_500 + len(speech) // 16))
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("work", type=Path)
@@ -183,7 +143,11 @@ def main():
             manifest.append(dict(more, id=id, path=f"clips/{id}.wav", rate=RATES.index(line["rate"]) if line["rate"] in RATES else None,
                                  condition=condition, text=line["text"], startMs=start, phraseEndMs=phrase_end, endMs=end))
     if not options.only:
-        real(work, libri(work, manifest), manifest)
+        sentences = people.libri(work, manifest, FLOOR_DBFS)
+        readers = people.talkers(work, manifest)
+        among = lambda speech, condition, random, voice: mix(speech, condition, random, tones, readers, voice)
+        people.openings(work, sentences, manifest, among, CONDITIONS, SPEECH_DBFS, FLOOR_DBFS)
+        people.names(work, manifest, among, CONDITIONS, SPEECH_DBFS)
         random = np.random.default_rng(2)
         joined = np.concatenate(list(tones.values()))
         for kind, samples in {
@@ -197,4 +161,5 @@ def main():
     print(f"{len(manifest)} clips in {out}")
 
 
-main()
+if __name__ == "__main__":
+    main()

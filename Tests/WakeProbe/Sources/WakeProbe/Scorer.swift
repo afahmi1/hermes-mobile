@@ -39,7 +39,7 @@ struct Scorer {
 
     /// The phrases to look for on a clip: its own, and on clips without the phrase every phrase of the set.
     private func phrases(_ clip: Clip, all: [String]) -> [String] {
-        ["positive", "real", "enroll"].contains(clip.kind) ? [clip.phrase ?? ""] : all
+        ["positive", "real", "name", "enroll"].contains(clip.kind) ? [clip.phrase ?? ""] : all
     }
 
     func run() async throws {
