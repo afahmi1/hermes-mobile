@@ -1,1 +1,292 @@
-// Reserved for the FluidAudio wake detector (phase B2).
+#if canImport(FluidAudio)
+import Foundation
+import CoreML
+import FluidAudio
+
+/// Await calls from one input task, in stream order. A detached command reader owns all model calls and state,
+/// so the next command cannot enter a model even while a previous prediction is suspended.
+final class FluidWakeDetector: WakeDetecting {
+    enum Failure: LocalizedError {
+        case modelsMissing, noRoom, invalidOutput, phrase(WakePhraseCheck.Problem)
+        var errorDescription: String? {
+            switch self {
+            case .modelsMissing: return "Standby needs its wake models before it can listen."
+            case .noRoom: return "There isn't enough room for the wake models."
+            case .invalidOutput: return "The wake models could not be read."
+            case .phrase: return "The wake phrase is not supported."
+            }
+        }
+    }
+
+    static let downloadBytes: Int64 = 105_000_000
+    private let input: AsyncStream<Command>.Continuation
+
+    init(modelDirectory: URL? = nil) {
+        let (commands, input) = AsyncStream.makeStream(of: Command.self)
+        self.input = input
+        Task.detached(priority: .utility) {
+            var state: Stream?
+            for await command in commands {
+                switch command {
+                case .download(let progress, let reply):
+                    do { try await WakeModels.download(at: modelDirectory, progress: progress); reply.resume() }
+                    catch { reply.resume(throwing: error) }
+                case .prepare(let phrases, let tuning, let reply):
+                    state?.phrase = nil
+                    state?.reset()
+                    do {
+                        if let problem = WakePhraseCheck.problem(phrases.phrase) { throw Failure.phrase(problem) }
+                        if state == nil { state = try await Stream(models: WakeModels.load(at: modelDirectory)) }
+                        try state?.prepare(phrases, tuning: tuning)
+                        reply.resume()
+                    } catch { reply.resume(throwing: error) }
+                case .feed(let samples, let reply): reply.resume(returning: await state?.feed(samples))
+                case .spell(let samples, let reply):
+                    if state == nil { state = try? await Stream(models: WakeModels.load(at: modelDirectory)) }
+                    reply.resume(returning: try? await state?.spell(samples))
+                case .reset(let reply): state?.reset(); reply.resume()
+                case .stats(let reply): reply.resume(returning: state?.stats ?? WakeStats())
+#if HM_WAKE_PROBE
+                case .metrics(let reply): reply.resume(returning: state?.metrics ?? ProbeMetrics())
+#endif
+                }
+            }
+        }
+    }
+
+    deinit { input.finish() }
+
+    static func isInstalled(at root: URL? = nil) -> Bool { WakeModels.installed(at: root) }
+
+    /// Explicit user-facing download. The progress callback runs off-main; hop to MainActor for UI.
+    func downloadModels(progress: @escaping @Sendable (Double) -> Void) async throws {
+        try await withCheckedThrowingContinuation { _ = input.yield(.download(progress, $0)) }
+    }
+
+    static func phraseProblem(_ phrase: String, at root: URL? = nil) throws -> WakePhraseCheck.Problem? {
+        if let problem = WakePhraseCheck.problem(phrase) { return problem }
+        let vocabulary = try WakeModels.vocabulary(at: root)
+        return WakePhraseCheck.problem(phrase, vocabulary: vocabulary, blank: vocabulary.count)
+    }
+
+    func prepare(_ phrases: WakePhraseSet, tuning: WakeTuning) async throws {
+        try await withCheckedThrowingContinuation { _ = input.yield(.prepare(phrases, tuning, $0)) }
+    }
+
+    func feed(_ samples: [Float]) async -> WakeEvent? {
+        await withCheckedContinuation { _ = input.yield(.feed(samples, $0)) }
+    }
+
+    /// Transient spelling of an isolated enrollment take, never written to disk or logged.
+    func spell(_ samples: [Float]) async -> String? { await withCheckedContinuation { _ = input.yield(.spell(samples, $0)) } }
+    func reset() async { await withCheckedContinuation { _ = input.yield(.reset($0)) } }
+    func stats() async -> WakeStats { await withCheckedContinuation { _ = input.yield(.stats($0)) } }
+
+    private enum Command: Sendable {
+        case download(@Sendable (Double) -> Void, CheckedContinuation<Void, Error>)
+        case prepare(WakePhraseSet, WakeTuning, CheckedContinuation<Void, Error>)
+        case feed([Float], CheckedContinuation<WakeEvent?, Never>)
+        case spell([Float], CheckedContinuation<String?, Never>)
+        case reset(CheckedContinuation<Void, Never>), stats(CheckedContinuation<WakeStats, Never>)
+#if HM_WAKE_PROBE
+        case metrics(CheckedContinuation<ProbeMetrics, Never>)
+#endif
+    }
+
+#if HM_WAKE_PROBE
+    struct ProbeMetrics: Sendable { var bestScore: Float?; var lookCPU: Double = 0; var failures = 0 }
+    func probeMetrics() async -> ProbeMetrics { await withCheckedContinuation { _ = input.yield(.metrics($0)) } }
+#endif
+
+    private struct Stream {
+        let models: WakeModels
+        var phrase: WakePhrase?
+        var tuning = WakeTuning.standard
+        var gate = WakeGate(tuning: .standard), schedule = WakeLooks(tuning: .standard)
+        var framer = WakeFramer(frameSize: VadManager.chunkSize)
+        var vadState = VadStreamState.initial()
+        var history: [Float] = []
+        var openSamples: Int64 = 0
+        var looks = 0, wakes = 0
+        var times: [Int] = []
+#if HM_WAKE_PROBE
+        var metrics = ProbeMetrics()
+#endif
+
+        mutating func prepare(_ phrases: WakePhraseSet, tuning: WakeTuning) throws {
+            let vocabulary = models.vocab, blank = vocabulary.count
+            if let problem = WakePhraseCheck.problem(phrases.phrase, vocabulary: vocabulary, blank: blank) { throw Failure.phrase(problem) }
+            // Preserve index positions for invalid entries in old or hand-edited saved sets.
+            let variants = phrases.variants.map { WakePhraseCheck.problem($0) == nil ? $0 : "" }
+            phrase = WakePhrase(typed: phrases.phrase, variants: variants, vocabulary: vocabulary, blank: blank)
+            self.tuning = tuning.clamped()
+            reset()
+        }
+
+        mutating func reset() {
+            gate = WakeGate(tuning: tuning); schedule = WakeLooks(tuning: tuning); framer.reset()
+            vadState = .initial(); history = []; openSamples = 0; looks = 0; wakes = 0; times = []
+#if HM_WAKE_PROBE
+            metrics = ProbeMetrics()
+#endif
+        }
+
+        var stats: WakeStats {
+            let ordered = times.sorted()
+            func percentile(_ fraction: Double) -> Int {
+                ordered.isEmpty ? 0 : ordered[Int((Double(ordered.count) * fraction).rounded(.up)) - 1]
+            }
+            return WakeStats(fedSeconds: Double(framer.fed) / 16_000, gateOpenSeconds: Double(openSamples) / 16_000,
+                             looks: looks, lookMsP50: percentile(0.5), lookMsP90: percentile(0.9), wakes: wakes)
+        }
+
+        mutating func feed(_ samples: [Float]) async -> WakeEvent? {
+            guard let phrase else { return nil }
+            var offset = 0, first: WakeEvent?
+            let size = VadManager.chunkSize, pre = tuning.prerollFrames * size
+            let openLimit = max(Int(WakeGate.samples(tuning.windowSeconds)) + size, pre + size)
+            while let frame = framer.take(from: samples, offset: &offset) {
+                let end = frame.start + Int64(size)
+                do {
+                    let result = try await models.vad.processStreamingChunk(frame.samples, state: vadState)
+                    vadState = result.state
+                    let step = gate.step(result.probability, from: frame.start)
+                    history.append(contentsOf: frame.samples)
+                    let limit = step == .idle ? pre : openLimit
+                    if history.count > limit { history.removeFirst(history.count - limit) }
+                    if step == .idle { continue }
+                    let origin = end - Int64(history.count)
+                    if step == .open { schedule.begin(at: max(origin, frame.start - Int64(pre))) }
+                    openSamples += Int64(size)
+                    while let range = schedule.due(through: end, closing: step == .close) {
+                        let start = ContinuousClock.now
+#if HM_WAKE_PROBE
+                        let cpu = clock()
+#endif
+                        let rows = try await models.rows(history[Int(range.lowerBound - origin)..<Int(range.upperBound - origin)])
+                        let match = phrase.best(rows)
+#if HM_WAKE_PROBE
+                        metrics.lookCPU += Double(clock() - cpu) / Double(CLOCKS_PER_SEC)
+                        if let score = match?.hit.score { metrics.bestScore = max(score, metrics.bestScore ?? -.infinity) }
+#endif
+                        let elapsed = start.duration(to: .now).components
+                        let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+                        if times.count < 128 { times.append(ms) } else { times[looks % 128] = ms }
+                        looks += 1
+                        guard let match, let event = WakeLooks.event(hit: match.hit, variant: match.variant, range: range,
+                                                                     threshold: tuning.threshold, look: looks, lookMs: ms) else { continue }
+                        if first == nil { first = event }
+                        wakes += 1
+                        gate.detected(at: end); schedule.end(); history.removeAll(keepingCapacity: true)
+                        break
+                    }
+                    if step == .close { schedule.end() }
+                } catch {
+                    // No stale VAD context or look can cross an inference error. Keep the stream clock intact.
+                    vadState = .initial(); gate.reset(); schedule.end(); history = []
+#if HM_WAKE_PROBE
+                    metrics.failures += 1
+#endif
+                }
+            }
+            return first
+        }
+
+        func spell(_ samples: [Float]) async throws -> String? {
+            let size = VadManager.chunkSize, window = Int(WakeGate.samples(tuning.windowSeconds))
+            var vad = VadStreamState.initial(), gate = WakeGate(tuning: tuning), began: Int?
+            var end = 0
+            for start in stride(from: 0, to: samples.count, by: size) {
+                end = min(start + size, samples.count)
+                var frame = Array(samples[start..<end])
+                frame += [Float](repeating: 0, count: size - frame.count)
+                let result = try await models.vad.processStreamingChunk(frame, state: vad)
+                vad = result.state
+                let step = gate.step(result.probability, from: Int64(start))
+                if step == .open { began = max(0, start - tuning.prerollFrames * size) }
+                if step == .close { break }
+            }
+            guard let began, end > began else { return nil }
+            let rows = try await models.rows(samples[max(began, end - window)..<end])
+            let text = WakeText.normalize(CtcPhrase.text(rows, vocabulary: models.vocab, blank: models.vocab.count))
+            return WakePhraseCheck.problem(text, vocabulary: models.vocab, blank: models.vocab.count) == nil ? text : nil
+        }
+    }
+}
+
+private struct WakeModels {
+    let vad: VadManager, mel: MLModel, encoder: MLModel, vocab: [Int: String]
+    private static let ctcNames = [ModelNames.CTC.melSpectrogramPath, ModelNames.CTC.audioEncoderPath]
+    private static func root(_ url: URL?) -> URL? {
+        url ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Voice/WakeModels")
+    }
+    private static func ctc(_ root: URL) -> URL { root.appendingPathComponent("ctc/\(Repo.parakeetCtc110m.folderName)") }
+    private static func vadBase(_ root: URL) -> URL { root.appendingPathComponent("vad/Models") }
+    private static func vadURL(_ root: URL) -> URL { vadBase(root).appendingPathComponent("\(Repo.vad.folderName)/\(ModelNames.VAD.sileroVadFile)") }
+
+    static func installed(at url: URL?) -> Bool {
+        guard let root = root(url) else { return false }
+        return CtcModels.modelsExist(at: ctc(root)) && FileManager.default.fileExists(atPath: vadURL(root).path)
+    }
+
+    static func vocabulary(at url: URL?) throws -> [Int: String] {
+        guard let root = root(url), installed(at: root) else { throw FluidWakeDetector.Failure.modelsMissing }
+        let data = try Data(contentsOf: ctc(root).appendingPathComponent(ModelNames.CTC.vocabularyPath))
+        let values = try JSONDecoder().decode([String: String].self, from: data)
+        var vocab: [Int: String] = [:]
+        for (key, value) in values { if let index = Int(key) { vocab[index] = value } }
+        guard !vocab.isEmpty, (0..<vocab.count).allSatisfy({ vocab[$0] != nil }) else { throw FluidWakeDetector.Failure.invalidOutput }
+        return vocab
+    }
+
+    static func download(at url: URL?, progress: @escaping @Sendable (Double) -> Void) async throws {
+        guard var root = root(url) else { throw FluidWakeDetector.Failure.modelsMissing }
+        if installed(at: root) { progress(1); return }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        if url == nil {
+            var values = URLResourceValues(); values.isExcludedFromBackup = true; try root.setResourceValues(values)
+        }
+        if let available = try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+           available < FluidWakeDetector.downloadBytes + 200 * 1_024 * 1_024 { throw FluidWakeDetector.Failure.noRoom }
+        progress(0)
+        _ = try await VadManager(config: VadConfig(computeUnits: .cpuOnly), modelDirectory: vadBase(root).deletingLastPathComponent(),
+                                 progressHandler: { progress(min(0.01, max(0, $0.fractionCompleted * 0.01))) })
+        _ = try await ModelHub.loadModels(.parakeetCtc110m, modelNames: ctcNames, directory: ctc(root).deletingLastPathComponent(),
+                                          computeUnits: .cpuOnly, progressHandler: { progress(0.01 + 0.99 * $0.fractionCompleted) })
+        progress(1)
+    }
+
+    static func load(at url: URL?) async throws -> Self {
+        guard let root = root(url) else { throw FluidWakeDetector.Failure.modelsMissing }
+        let vocab = try vocabulary(at: root)
+        let config = MLModelConfiguration(); config.computeUnits = .cpuOnly
+        // ModelHub installs these exact artifacts. Use its local loading equivalent here so corruption cannot
+        // trigger ModelHub's implicit repair/download without the user's approval.
+        let vadModel = try MLModel(contentsOf: vadURL(root), configuration: config)
+        return Self(vad: VadManager(config: VadConfig(computeUnits: .cpuOnly), vadModel: vadModel),
+                    mel: try MLModel(contentsOf: ctc(root).appendingPathComponent(ctcNames[0]), configuration: config),
+                    encoder: try MLModel(contentsOf: ctc(root).appendingPathComponent(ctcNames[1]), configuration: config), vocab: vocab)
+    }
+
+    func rows(_ samples: ArraySlice<Float>) async throws -> [[Float]] {
+        let length = ASRConstants.maxModelSamples
+        let audio = try MLMultiArray(shape: [NSNumber(value: length)], dataType: .float16)
+        let input = audio.dataPointer.assumingMemoryBound(to: Float16.self)
+        for index in 0..<length { input[index] = Float16(samples[samples.startIndex + index % samples.count]) }
+        let features = try await mel.prediction(from: MLDictionaryFeatureProvider(dictionary: ["audio": MLFeatureValue(multiArray: audio)]))
+        guard let spectrum = features.featureValue(for: "melspectrogram_features") else { throw FluidWakeDetector.Failure.invalidOutput }
+        let flag = try MLMultiArray(shape: [1, 1, 1, 1], dataType: .float16); flag[0] = 1
+        let output = try await encoder.prediction(from: MLDictionaryFeatureProvider(dictionary: [
+            "melspectrogram_features": spectrum, "input_1": MLFeatureValue(multiArray: flag),
+        ]))
+        guard let raw = output.featureValue(for: "ctc_head_raw_output")?.multiArrayValue, raw.dataType == .float16,
+              raw.shape.count == 4, raw.shape[1].intValue == vocab.count + 1 else { throw FluidWakeDetector.Failure.invalidOutput }
+        // The scorer subtracts each row's maximum: raw logits and log-softmax produce the same differences.
+        let symbols = raw.shape[1].intValue, hop = Int(WakeLooks.rowSamples)
+        let frames = min(raw.shape[3].intValue, (samples.count + hop - 1) / hop)
+        let s = raw.strides[1].intValue, f = raw.strides[3].intValue
+        let source = raw.dataPointer.assumingMemoryBound(to: Float16.self)
+        return (0..<frames).map { row in (0..<symbols).map { Float(source[$0 * s + row * f]) } }
+    }
+}
+#endif
