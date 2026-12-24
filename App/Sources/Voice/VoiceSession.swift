@@ -87,6 +87,7 @@ final class VoiceSession {
 
     var now: Int { deps.clock.nowMs }
     var talkMode: VoiceTalkMode { deps.talkMode }
+    var echoCancellation: Bool { deps.echoCancellation && deps.audio.allowsEchoCancellation }
     var reportsPlayback: Bool { deps.audio is VoicePlaybackReporting }
     /// Where playback is, as the session sees it: the player's own report in order, or its position right now.
     var playbackPosition: VoicePlaybackPosition? { reportsPlayback ? reported : deps.audio.position }
@@ -229,7 +230,7 @@ final class VoiceSession {
     func handle(_ event: VoiceRecognizerEvent) {
         guard state.isActive, heldSince == nil else { return }
         if micMuted, !event.isFailure { return }
-        if !deps.echoCancellation, playbackPosition != nil, !event.isFailure { return }
+        if !echoCancellation, playbackPosition != nil, !event.isFailure { return }
         if talkMode == .holdToTalk, !event.isFailure {
             if case .final = event { guard awaitingFinal else { return } }
             else { guard isHoldingToTalk else { return } }
@@ -445,7 +446,7 @@ final class VoiceSession {
 
     /// The microphone's samples go to the recognizer and the level meter.
     func connectMicrophone() {
-        guard captureLatch == nil, deps.echoCancellation || playbackPosition == nil else { return }
+        guard captureLatch == nil, echoCancellation || playbackPosition == nil else { return }
         let latch = VoiceCaptureLatch()
         captureLatch = latch
         let recognizer = deps.recognizer, meter = levelMeter
