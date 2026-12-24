@@ -10,6 +10,7 @@ struct InlineAudioTests {
         voiceStopsClipsFirst()
         ownersAreCounted()
         clipStartedDuringVoice()
+        baseHoldEffects()
         coordinatorPausesAndPerforms()
         words()
         quickLookOnly()
@@ -91,6 +92,44 @@ struct InlineAudioTests {
         _ = p.played("a")
         precondition(p.voiceDidEnd("voice") == [.takeSession], "voice released its session; the clip needs one")
         precondition(p.voiceWillStart("voice") == [.pauseAll, .releaseSession], "and voice again stops it first")
+    }
+
+    static func baseHoldEffects() {
+        var inline = InlineAudioPolicy()
+        inline.beginBaseHold()
+        let play = inline.played("a")
+        let stop = inline.stopped("a")
+
+        var voice = InlineAudioPolicy()
+        voice.beginBaseHold()
+        _ = voice.played("a")
+        let voiceStart = voice.voiceWillStart("voice")
+        _ = voice.played("b")
+        let voiceEnd = voice.voiceDidEnd("voice")
+
+        var transfer = InlineAudioPolicy()
+        transfer.beginBaseHold()
+        _ = transfer.played("a")
+        let baseEnd = transfer.endBaseHold()
+        let secondEnd = transfer.endBaseHold()
+        let lastStop = transfer.stopped("a")
+
+        var takeover = InlineAudioPolicy()
+        _ = takeover.played("a")
+        takeover.beginBaseHold()
+        let wasTransferred = !takeover.holdsSession
+        let borrowedStop = takeover.stopped("a")
+
+        let checks = [
+            ("inline does not take or release a base hold", play.isEmpty && stop.isEmpty),
+            ("voice pauses a clip without releasing a base hold", voiceStart == [.pauseAll]),
+            ("voice end does not reacquire over a base hold", voiceEnd.isEmpty),
+            ("when the base hold ends, a playing clip takes ownership once and can release it",
+             baseEnd == [.takeSession] && secondEnd.isEmpty && lastStop == [.releaseSession]),
+            ("the base can take over inline ownership without the old clip deactivating it", wasTransferred && borrowedStop.isEmpty)
+        ]
+        let failures = checks.filter { !$0.1 }.map { $0.0 }
+        precondition(failures.isEmpty, failures.joined(separator: "; "))
     }
 
     @MainActor static func coordinatorPausesAndPerforms() {
