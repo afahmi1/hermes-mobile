@@ -61,12 +61,15 @@ final class AsrRunner {
     let vad: VadManager
     let asr: StreamingEouAsrManager
     let settings: WakeGate.Settings
+    /// Multiplies what the recognizer hears, not what voice activity hears.
+    let gain: Float
     private let log = HeardLog()
 
-    init(vad: VadManager, asr: StreamingEouAsrManager, settings: WakeGate.Settings) async {
+    init(vad: VadManager, asr: StreamingEouAsrManager, settings: WakeGate.Settings, gain: Float = 1) async {
         self.vad = vad
         self.asr = asr
         self.settings = settings
+        self.gain = gain
         let log = self.log
         await asr.setPartialCallback { log.add("partial", $0) }
         await asr.setEouCallback { log.add("eou", $0) }
@@ -83,7 +86,7 @@ final class AsrRunner {
             guard end > fed else { return }
             log.at(arrived / 16)
             out.heardMs += (end - fed) / 16
-            let slice = samples[fed..<end]
+            let slice = samples[fed..<end].map { $0 * gain }[...]
             _ = try await out.asrCost.measure { try await asr.process(audioBuffer: pcm(slice)) }
             fed = end
         }
