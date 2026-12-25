@@ -2,6 +2,7 @@
 import _isolation  # noqa: F401
 import os
 import socket
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr
@@ -54,6 +55,13 @@ class ColdHarness(VoiceTurnHarness):
         """Everything the bridge asked the speech service to say, in order."""
         return "".join(body.get("delta", "") for _, path, body in self.fake.calls if path.endswith("/text"))
 
+    def ready_in(self, seconds):
+        """The model gives its first audio that long from now, however busy this Mac is."""
+        self.fake.cold_s = 60.0
+        timer = threading.Timer(seconds, setattr, (self.fake, "cold_s", 0.0))
+        timer.start()
+        self.addCleanup(timer.cancel)
+
     def warmed(self):
         """The label of the warm call that is out, once it is back."""
         with self.sessions.warm.lock:
@@ -64,17 +72,18 @@ class ColdHarness(VoiceTurnHarness):
 
 class ColdModel(ColdHarness):
     def test_a_reply_is_spoken_through_a_cold_start(self):
-        """His turn of 2026-12-25 08:38, with the warm still running when the reply is ready."""
-        self.fake.cold_s = COLD
+        """His turn of 2026-12-25 08:38: the model has seconds of work left when the reply is ready."""
+        self.fake.cold_s = 60.0
         path, session = self.create()
         audio = self.audio(path)
         turn = self.turn(session)
         self.wait_for(lambda: turn.done)  # the text never waits for the voice
-        self.assertGreater(self.fake.cold_s, 0)
+        self.wait_for(lambda: self.texts() == " ".join(REPLY))  # nor does the service wait to take it
+        self.ready_in(COLD)
         said, pcm, first = self.heard(audio, turn)
         self.assertEqual((REPLY, 2), (said, pcm))
-        self.assertGreater(first, 2.0)
-        self.assertEqual("I can hear you. What is next?", self.texts())
+        self.assertGreater(first, COLD - 0.2)
+        self.assertEqual(" ".join(REPLY), self.texts())
         self.assertEqual(1, len(self.fake.sessions))
         row = self.one_row()
         self.assertEqual("written", row["phone_pcm"])
@@ -94,22 +103,18 @@ class ColdModel(ColdHarness):
         audio = self.audio(path)
         self.assertEqual((REPLY, 2), self.heard(audio, self.turn(session))[:2])
 
-    def test_a_busy_service_may_answer_any_call_late(self):
-        self.enterContext(patch.object(voice, "CALL_TIMEOUT", 0.4))  # what every call of a speech job once had
-        for action in ("sessions", "audio", "text"):
-            with self.subTest(action):
-                self.fake.calls.clear()
-                path, session = self.create()
-                audio = self.audio(path)
-                entered, release = self.fake.stall(action)
-                turn = self.turn(session, sid=action)
-                self.assertTrue(entered.wait(3))
-                time.sleep(0.9)
-                del self.fake.gates[action]
-                release.set()
-                self.assertEqual((REPLY, 2), self.heard(audio, turn)[:2])
-                self.assertEqual("I can hear you. What is next?", self.texts())
-                self.assertEqual(1, sum(path == "/v1/sessions" for _, path, _ in self.fake.calls))
+    def test_a_busy_service_may_be_late_with_every_answer(self):
+        gates = {action: self.fake.stall(action) for action in ("sessions", "audio", "text")}
+        path, session = self.create()
+        audio = self.audio(path)
+        turn = self.turn(session)
+        for action, (entered, release) in gates.items():  # in the order they are made
+            self.assertTrue(entered.wait(3), action)
+            time.sleep(2.3)  # each of these calls had 2 s
+            release.set()
+        self.assertEqual((REPLY, 2), self.heard(audio, turn)[:2])
+        self.assertEqual(" ".join(REPLY), self.texts())
+        self.assertEqual(1, len(self.fake.sessions))
 
     def test_a_long_reply_can_wait_for_the_service(self):
         """The model has written all of it before the service takes the first word."""
@@ -127,31 +132,32 @@ class ColdModel(ColdHarness):
 
     def test_the_wait_ends_and_counts_from_the_sentence(self):
         self.assertEqual(10.0, voice.SPEECH_WAIT)
-        self.enterContext(patch.object(voice, "SPEECH_WAIT", 1.0))
+        self.enterContext(patch.object(voice, "SPEECH_WAIT", 2.0))
         self.fake.cold_s = 60.0
+        entered, release = self.fake.stall("sessions")
         path, session = self.create()
         audio = self.audio(path)
-        _, release = self.fake.stall("sessions")
-        begin = time.monotonic()
         turn = self.turn(session)
-        time.sleep(0.6)
+        self.assertTrue(entered.wait(3))  # the sentence is ready
+        begin = time.monotonic()
+        time.sleep(1.2)
         release.set()  # what the service took to answer is part of the wait
         self.assertEqual(([], 0, None), self.heard(audio, turn))
-        self.assertTrue(1.0 <= time.monotonic() - begin < 1.6, time.monotonic() - begin)
+        self.assertTrue(1.8 < time.monotonic() - begin < 3.0, time.monotonic() - begin)
         self.assertEqual("timeout", self.one_row()["speech_error"])
         self.assertEqual(list(self.fake.sessions), self.fake.deleted)  # nothing of it is made later
 
     def test_the_wait_behind_another_line_is_not_the_replys(self):
-        self.enterContext(patch.object(voice, "SPEECH_WAIT", 1.0))
+        self.enterContext(patch.object(voice, "SPEECH_WAIT", 2.0))
         path, session = self.create()
         self.warmed()
         audio = self.audio(path)
-        self.fake.cold_s = 0.7
+        self.ready_in(1.2)
         self.assertEqual(200, self.req("POST", path + "/say", {"text": "One line.", "kind": "status"})[0])
         turn = self.turn(session)
         while self.next_frame(audio)[0] != 2:
             pass
-        self.fake.cold_s = 0.7
+        self.ready_in(1.2)
         self.assertEqual((REPLY, 2), self.heard(audio, turn)[:2])
 
 
@@ -242,6 +248,18 @@ class Unspoken(ColdHarness):
             self.assertEqual(200, self.req("POST", path + "/barge", {})[0])
         self.silent("stopped", during=barge, prepare=lambda _: setattr(self.fake, "cold_s", 60.0))
 
+    def test_stopped_while_it_waited_behind_another(self):
+        path, session = self.create()
+        self.warmed()
+        self.fake.cold_s = 60.0
+        with redirect_stderr(StringIO()) as log:
+            turns = [self.turn(session, sid=sid) for sid in ("one", "two")]
+            self.wait_for(lambda: self.texts() and all(turn.done for turn in turns))
+            self.assertEqual(200, self.req("POST", path + "/barge", {})[0])
+            self.wait_for(lambda: len(self.latency_rows()) == 2)
+        self.assertEqual(["stopped"] * 2, [row["speech_error"] for row in self.latency_rows()])
+        self.assertEqual({turn.id for turn in turns}, {line.split()[6] for line in self.lines(log)})
+
     def test_unread(self):
         self.silent("unread", read=False)
 
@@ -256,12 +274,8 @@ class Unspoken(ColdHarness):
             self.assertEqual((REPLY, 2), self.heard(audio, self.turn(session))[:2])
             self.assertNotIn("speech_error", self.one_row())
             self.assertEqual([], self.lines(log))
-            entered, release = self.fake.stall("pcm")
+            self.fake.truncate_at = 1
             turn = self.turn(session, sid="again")
-            self.assertTrue(entered.wait(3))
-            del self.fake.gates["pcm"]
-            self.fake.transform = lambda text: setattr(self.fake, "truncate_audio", True) or text  # the next piece
-            release.set()
             said, pcm, _ = self.heard(audio, turn)
             self.wait_for(lambda: len(self.latency_rows()) == 2)
         self.assertEqual((REPLY, 1), (said, pcm))

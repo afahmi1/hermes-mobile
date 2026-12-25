@@ -29,6 +29,7 @@ class FakeSpeech:
         self.loaded = True
         self.down = False
         self.truncate_audio = False
+        self.truncate_at = None  # or only the piece with this index
         self.fail_text = False
         self.transform = lambda text: text
         self.gates = {}  # path action -> (entered, release); used for deterministic stalls
@@ -41,7 +42,8 @@ class FakeSpeech:
         self.warm_body = {"ok": True, "skipped": False, "ms": 41.6}
         self.warm_release = threading.Event()
         # A cold model, as PrometheusVoice has one after days without work: `cold_s` seconds pass before its first
-        # audio, whoever asks first. One model call runs at a time; every other request is answered at once meanwhile.
+        # audio, whoever asks first (0 while one waits: ready now). One model call runs at a time; every other request
+        # is answered at once meanwhile.
         self.cold_s = 0.0
         self.slot = threading.Lock()
         self.over = threading.Event()  # this stand-in is closing
@@ -53,8 +55,8 @@ class FakeSpeech:
             if gone():
                 return False
         try:
-            ready = time.monotonic() + self.cold_s
-            while time.monotonic() < ready:
+            began = time.monotonic()
+            while time.monotonic() < began + self.cold_s:
                 if self.over.wait(0.01) or gone():
                     return False
             self.cold_s = 0.0
@@ -119,7 +121,7 @@ class FakeSpeech:
                     self.chunk(msg[:3])
                     self.chunk(msg[3:])
                     fake.wait_on("pcm")
-                    if fake.truncate_audio:
+                    if fake.truncate_audio or index == fake.truncate_at:
                         self.chunk(framed(2, PCM)[:-1])
                         return
                     self.chunk(framed(2, PCM))

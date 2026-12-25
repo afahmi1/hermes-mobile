@@ -653,6 +653,7 @@ class SpeechJob:
         self.tags = deque()  # one tag per queued upstream sentence, in service order
         self.last_activity = self.pending_since = 0.0
         self.partial = self.awaiting_pcm = self.finishing = False
+        self.listening = False  # the service has accepted the audio stream
         self.speaking = None  # the kind of the piece whose audio is coming in
         self.made = self.heard = False  # audio of the reply itself: the service made some, the phone was sent some
         self.error = None  # one of bridge_latency.SPEECH_ERRORS
@@ -719,6 +720,9 @@ class SpeechJob:
                 with conn.getresponse() as response:
                     if response.status != 200:
                         raise SpeechStatus(response.status)
+                    with self.state:
+                        self.listening = True
+                        self.state.notify_all()
                     decoder = FrameReader()
                     while not self.stopped.is_set() and (chunk := response.read1(65536)):
                         frames = decoder.feed(chunk)
@@ -748,12 +752,14 @@ class SpeechJob:
         finally:
             with self.state:
                 self.audio_socket = None
-            self.audio_done.set()
+                self.audio_done.set()
+                self.state.notify_all()
 
     def _post(self, path, body):
         return self.service.call("POST", path, body, timeout=max(0.1, self.left()))
 
     def _open(self):
+        """The upstream session, with its audio stream up before any text goes in."""
         sid = self._post("/v1/sessions", self.session.options)["session_id"]
         if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
             raise ValueError("Invalid upstream speech session ID")
@@ -761,6 +767,10 @@ class SpeechJob:
         pump = threading.Thread(target=self._read_audio, daemon=True, name="voice-upstream")
         pump.start()
         self.pump = pump
+        with self.state:
+            if not self.state.wait_for(lambda: self.listening or self.audio_done.is_set() or self.stopped.is_set(),
+                                       max(0.1, self.left())):
+                raise TimeoutError("Speech audio did not open")
 
     def send_text(self, text="", *, kind="reply", flush=False, done=False, ready=None):
         """`ready`: when the text came. SPEECH_WAIT counts from there, not from when the service took it."""
@@ -862,17 +872,19 @@ class TurnSpeech(SpeechJob):
         for a spoken reply, a turn without one, and one he talked over or left once he had heard some of it."""
         if self.error not in (None, "stopped"):
             return self.error
-        if self.heard or not self.policy.has_reply:
+        # A job stopped while it waited behind another has not looked at its text yet.
+        text = self.policy.has_reply or any(name == "message.delta" for name, _, _ in list(self.inbox.queue))
+        if self.heard or not text:
             return None
         return self.error or ("unread" if self.made else "empty")
 
     def report(self):
-        why = self.unspoken()
-        if why is None:
-            return
-        if self.lat is not None:
-            self.lat.unspoken(why)
         try:
+            why = self.unspoken()
+            if why is None:
+                return
+            if self.lat is not None:
+                self.lat.unspoken(why)
             print("%s voice: the reply of %s was %s: %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), self.turn_id,
                   "cut short" if self.heard else "not spoken", why), file=sys.stderr, flush=True)
         except Exception:
