@@ -350,6 +350,8 @@ final class StandbyCenter {
     @ObservationIgnored private var listener: StandbyListener?
     @ObservationIgnored private var talk: Talk?
     @ObservationIgnored private var climbBegan = 0
+    /// A try runs that nobody was told of.
+    @ObservationIgnored private var quiet = false
     @ObservationIgnored private var timer: (any VoiceTimer)?
     @ObservationIgnored private var beaten: (at: Date, stats: WakeStats, readings: StandbyReadings)?
     /// The arming whose detector was asked for its counts and has not answered.
@@ -362,7 +364,10 @@ final class StandbyCenter {
         tuning = StandbyTuning(answer: deps.settings.tuningData)
         machine = StandbyMachine(alarmed: deps.settings.enabled, beatEvery: deps.beatEvery ?? tuning.beatEvery)
         deps.audio.onEvent = { [weak self] in self?.heard($0) }
-        deps.audio.onFault = { [weak self] in self?.report(.error($0, at: $1)) }
+        deps.audio.onFault = { [weak self] fault, site in
+            guard let self, !(quiet && site == .resume) else { return }
+            report(.error(fault, at: site))
+        }
     }
 
     // MARK: what the app and the screens call
@@ -501,6 +506,8 @@ extension StandbyCenter {
         case .resume(let id, let step): resume(id, step)
         case .resumeLater(let id, let step, let at):
             later(Int(at * 1_000) - (deps.clock.nowMs - climbBegan), .resumeDue(id, step: step))
+        case .retry(let id): retry(id)
+        case .retryLater(let id, let wait): later(Int(wait * 1_000), .retryDue(id))
         case .restart(let id): restart(id)
         case .restartLater(let id, let wait): later(Int(wait * 1_000), .restartDue(id))
         case .checkRoute: deps.audio.checkRoute()
@@ -521,7 +528,8 @@ extension StandbyCenter {
         }
     }
 
-    /// One timer is enough: a restart waits only while the microphone is live, a resume only while it is lost.
+    /// One timer is enough: a restart waits only while the microphone is live, a resume only while it is lost, and a quiet
+    /// try only while no resume does.
     private func later(_ ms: Int, _ event: StandbyEvent) {
         timer?.cancel()
         timer = deps.clock.schedule(afterMs: max(0, ms)) { [weak self] in self?.send(event) }
@@ -617,6 +625,19 @@ extension StandbyCenter {
             guard arm == arming?.id else { return }
             report(.resume(step: step, ok: fault == nil, code: fault?.code))
             send(.resumed(id, step: step, fault == nil ? .ok : fault == .categoryLost ? .hopeless : .failed))
+        }
+    }
+
+    /// While iOS has not said that the interruption is over most tries fail, and that is no news: only success gets a row.
+    private func retry(_ id: Int) {
+        let arm = arming?.id
+        quiet = true
+        Task {
+            let fault = await deps.audio.resume()
+            quiet = false
+            guard arm == arming?.id else { return }
+            if fault == nil { report(.resume(step: 0, ok: true, code: nil)) }
+            send(.retried(id, ok: fault == nil))
         }
     }
 

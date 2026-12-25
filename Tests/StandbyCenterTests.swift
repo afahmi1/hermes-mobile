@@ -13,6 +13,7 @@ struct StandbyCenterTests {
         await wakeConversationAndBack()
         await audioAcrossTheBoundary()
         await interruptionLadder()
+        await interruptionWithoutAnEnd()
         await restartsBackOff()
         await heartbeatByAudio()
         await tuningFromTheMac()
@@ -27,7 +28,7 @@ struct StandbyCenterTests {
         await aLessonHeLeaves()
         await aLessonThatCannotStart()
         await teachAgainAndForget()
-        print("StandbyCenter: ok (20 scenarios: arming, needs, sign-out, wake to conversation, audio, ladder, heartbeat, tuning, teaching)")
+        print("StandbyCenter: ok (23 scenarios: arming, needs, sign-out, wake to conversation, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
     }
 
     static func offDoesNothing() async {
@@ -255,6 +256,44 @@ extension StandbyCenterTests {
         rig.center.appPhase(.active)
         await rig.wait { rig.center.state == .listening }
         precondition(rig.audio.log.last == "arm par_mix" && rig.notices == [true, false])
+    }
+
+    /// iOS never says that the interruption is over: a try every 60 s that nobody hears of until one works.
+    static func interruptionWithoutAnEnd() async {
+        let rig = Rig()
+        rig.audio.saysFaults = true
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        rig.center.appPhase(.background)
+        rig.audio.resumeFault = StandbyFault(code: 560_557_684)
+        let began = rig.clock.nowMs
+        rig.audio.onEvent?(.interruptionBegan)
+        await rig.settle()
+        let rows = rig.rows.count, alarms = rig.alarms
+        await rig.pass(seconds: 185)
+        precondition(rig.audio.resumedAt.map { $0 - began } == [60_000, 120_000, 180_000], "\(rig.audio.resumedAt)")
+        precondition(rig.rows.count == rows && rig.notices.isEmpty && rig.alarms == alarms && rig.center.state == .paused(.interrupted), "\(rig.rows.suffix(2))")
+        // He takes a call: not one try while he talks, however long. After it the ladder runs, and that one is heard of.
+        rig.audio.onEvent?(.callBegan)
+        await rig.pass(seconds: 200)
+        precondition(rig.audio.resumedAt.count == 3)
+        rig.audio.onEvent?(.callEnded)
+        await rig.settle()
+        precondition(rig.audio.resumedAt.count == 4 && rig.rows.count > rows && rig.rows.last?["e"] as? String == "resume", "\(rig.rows.suffix(2))")
+        // Taken again in the middle of that: back to the quiet tries, and one works.
+        rig.audio.onEvent?(.interruptionBegan)
+        await rig.pass(seconds: 61)
+        precondition(rig.audio.resumedAt.count == 5 && rig.center.state == .paused(.interrupted))
+        let before = rig.rows.count
+        rig.audio.resumeFault = nil
+        await rig.pass(seconds: 60)
+        precondition(rig.center.state == .listening && rig.audio.resumedAt.count == 6 && rig.awake.last == false)
+        let told = rig.rows.suffix(from: before)
+        precondition(told.count == 1 && told.last?["e"] as? String == "resume" && told.last?["ok"] as? Bool == true, "\(told)")
+        precondition(!rig.audio.log.dropFirst().contains { $0.hasPrefix("arm") || $0 == "disarm" } && rig.notices.isEmpty, "P1 to P3: \(rig.audio.log)")
+        precondition(rig.alarms.suffix(2) == [.clear, .set(after: 1_200)], "and what he was told meanwhile is taken back")
+        await rig.pass(seconds: 120)
+        precondition(rig.audio.resumedAt.count == 6, "no more tries once it listens")
     }
 
     static func restartsBackOff() async {
@@ -522,7 +561,14 @@ extension StandbyCenterTests {
             (sink, heard) = (samples, 0)
             return nil
         }
-        func resume() async -> StandbyFault? { log.append("resume"); resumedAt.append(clock.nowMs); return resumeFault }
+        /// As the engine does: every system call that failed is told, before the answer.
+        var saysFaults = false
+        func resume() async -> StandbyFault? {
+            log.append("resume")
+            resumedAt.append(clock.nowMs)
+            if saysFaults, let resumeFault { onFault?(resumeFault, .resume) }
+            return resumeFault
+        }
         func restart() async -> StandbyFault? { log.append("restart"); restartedAt.append(clock.nowMs); return restartFault }
         func checkRoute() { log.append("route") }
         /// Watched from the first moment it can matter, so not while the setting is off.

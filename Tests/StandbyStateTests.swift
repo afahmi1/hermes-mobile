@@ -9,6 +9,7 @@ struct StandbyStateTests {
         saysWhatIsMissing()
         armsByItselfWhenTheAppOpens()
         interruptionResumesInPlace()
+        interruptionWithoutAnEnd()
         ladderThenOneNotice()
         calls()
         disarmsForHimSignOutAndGateway()
@@ -97,7 +98,8 @@ struct StandbyStateTests {
     static func interruptionResumesInPlace() {
         var rig = Rig.listening()
         rig.on(.appNotActive)
-        precondition(rig.on(.interruptionBegan) == [.feed(false), .halt, .stayAwake(true)])
+        rig.on(.interruptionBegan)
+        precondition(rig.last == [.feed(false), .halt, .stayAwake(true), .retryLater(rig.retry!, after: 60)])
         precondition(rig.state == .paused(.interrupted))
         precondition(rig.on(.interruptionBegan) == [], "iOS 27 says it twice, once per notification")
         rig.on(.interruptionEnded)  // carries no shouldResume: a mixable session does not wait for the hint
@@ -115,6 +117,57 @@ struct StandbyStateTests {
         // No end was announced, but he opened the app: try now.
         rig.on(.appActive)
         precondition(rig.ladder != nil && rig.ladder != old)
+    }
+
+    /// iOS may never say that it is over: one quiet try a minute, for as long as it takes, and none while he talks.
+    static func interruptionWithoutAnEnd() {
+        var rig = Rig.listening()
+        rig.on(.beat(StandbyPulse())); rig.on(.appNotActive); rig.on(.interruptionBegan)
+        for minute in 1...100 {
+            let id = rig.retry!
+            precondition(rig.on(.retryDue(id)) == [.retry(id)] && rig.state == .paused(.interrupted), "minute \(minute)")
+            rig.on(.retried(id, ok: false))
+            precondition(rig.last == [.retryLater(rig.retry!, after: 60)] && rig.retry != id && rig.state == .paused(.interrupted),
+                         "minute \(minute): it posts nothing, gives nothing up and sets nothing up anew (P1, P2): \(rig.last)")
+            precondition(rig.on(.retryDue(id)) == [] && rig.on(.retried(id, ok: true)) == [], "an old one counts for nothing")
+        }
+        let last = rig.retry!
+        rig.on(.retryDue(last))
+        precondition(rig.on(.retried(last, ok: true)) == [.stayAwake(false), .feed(true)] && rig.state == .listening)
+        precondition(rig.on(.retryDue(last)) == [] && rig.on(.interruptionEnded) == [], "nothing to resume")
+
+        // What ends the wait, while the next try waits and while one runs. Only the ladder or nothing at all goes on from there.
+        for running in [false, true] {
+            let ends: [(StandbyEvent, StandbyState)] = [(.callBegan, .paused(.call)), (.interruptionEnded, .paused(.interrupted)), (.appActive, .paused(.interrupted)),
+                                                        (.turnedOff, .off), (.signedOut, .off), (.gatewayChanged, .off)]
+            for (event, state) in ends {
+                var rig = Rig.listening()
+                rig.on(.appNotActive); rig.on(.interruptionBegan)
+                let id = rig.retry!
+                if running { rig.on(.retryDue(id)) }
+                rig.on(event)
+                precondition(rig.state == state && !rig.last.contains { if case .retryLater = $0 { return true } else { return false } }, "\(event): \(rig.last)")
+                precondition(rig.on(.retryDue(id)) == [] && rig.on(.retried(id, ok: false)) == [] && rig.on(.retried(id, ok: true)) == [] && rig.state == state,
+                             "\(event), running \(running)")
+            }
+        }
+        // No try in any other state, and none is waiting there.
+        for (name, start) in Rig.armed where name != "interrupted" {
+            var rig = start
+            precondition(rig.on(.retryDue(rig.retry ?? rig.recent(0))) == [], "\(name)")
+        }
+        // The call is over: that is said, so the ladder follows. A second interruption stops the ladder, and the wait begins again.
+        var call = Rig.listening()
+        call.on(.interruptionBegan); call.on(.callBegan); call.on(.callEnded)
+        precondition(call.last == [.stayAwake(true), .resume(call.ladder!, step: 0)])
+        call.on(.interruptionBegan)
+        precondition(call.last == [.retryLater(call.retry!, after: 60)] && call.on(.resumed(call.ladder!, step: 0, .failed)) == [])
+        precondition(call.on(.retryDue(call.retry!)) == [.retry(call.retry!)])
+        // The microphone was taken while Standby was still starting: it comes back to what was being started.
+        var early = Rig.arming()
+        early.on(.interruptionBegan); early.on(.armed(early.arm!)); early.on(.detectorReady(early.arm!))
+        early.on(.retryDue(early.retry!)); early.on(.retried(early.retry!, ok: true))
+        precondition(early.state == .listening)
     }
 
     static func ladderThenOneNotice() {
@@ -496,7 +549,7 @@ extension StandbyStateTests {
                 let seldom: [StandbyEvent] = [
                     .turnedOff, .signedOut, .gatewayChanged, .mediaReset, .ready(id), .notReady(id, .bridge), .armed(id),
                     .armFailed(id, notActive: random.next(2) == 0), .detectorReady(id), .detectorFailed(id), .restartDue(id),
-                    .restarted(id, ok: random.next(3) > 0), .resumeDue(id, step: step), .resumed(id, step: step, [.ok, .failed, .hopeless][random.next(3)]),
+                    .restarted(id, ok: random.next(3) > 0), .retryDue(id), .retried(id, ok: random.next(2) == 0), .resumeDue(id, step: step), .resumed(id, step: step, [.ok, .failed, .hopeless][random.next(3)]),
                 ]
                 let events = random.next(8) == 0 ? seldom : often
                 let event = answers.isEmpty || random.next(2) == 0 ? events[random.next(events.count)] : answers.remove(at: random.next(answers.count))
@@ -512,6 +565,8 @@ extension StandbyStateTests {
                     case .arm(let id, _): answers += [random.next(8) > 0 ? .armed(id) : .armFailed(id, notActive: false), .detectorReady(id)]
                     case .resume(let id, let step): answers.append(.resumed(id, step: step, [.ok, .failed, .failed, .hopeless][random.next(4)]))
                     case .restart(let id): answers.append(.restarted(id, ok: random.next(3) > 0))
+                    case .retryLater(let id, _): answers.append(.retryDue(id))
+                    case .retry(let id): answers.append(.retried(id, ok: random.next(3) == 0))
                     case .prepare(let id): answers.append(random.next(8) > 0 ? .detectorReady(id) : .detectorFailed(id))
                     default: break
                     }
@@ -519,8 +574,10 @@ extension StandbyStateTests {
                     switch effect {
                     case .arm:
                         precondition(after.appActive && after.enabled && !after.inCall && !after.borrowed && !after.teaching, "P1, P2: armed on \(event)")
-                    case .resume, .restart:
+                    case .resume, .restart, .retry:
                         precondition(!after.inCall && after.enabled, "an engine started during a call on \(event)")
+                    case .retryLater(_, let wait):
+                        precondition(wait == 60 && after.state == .paused(.interrupted) && !after.inCall)
                     case .disarm:
                         switch event {
                         case .turnedOff, .signedOut, .gatewayChanged, .notReady, .armFailed, .detectorFailed: break
@@ -569,7 +626,7 @@ extension StandbyStateTests {
         }
         // A walk that never gets anywhere proves nothing: every state and every effect, many times.
         let states: [StandbyState] = [.off, .arming, .listening, .conversation, .failed(.audio), .failed(.detector)] + StandbyState.Pause.allCases.map { .paused($0) }
-        let effects = ["check", "arm", "refresh", "feed", "prepare", "halt", "resume", "resumeLater", "restart", "restartLater", "checkRoute", "converse",
+        let effects = ["check", "arm", "refresh", "feed", "prepare", "halt", "resume", "resumeLater", "restart", "restartLater", "retry", "retryLater", "checkRoute", "converse",
                        "notice", "alarm", "stayAwake", "letGo", "disarm"]
         for name in states.map({ "\($0)" }) + effects { precondition(visits[name, default: 0] >= 200, "\(name) came up \(visits[name, default: 0]) times") }
     }
@@ -586,7 +643,7 @@ extension StandbyStateTests {
     struct Rig {
         var machine = StandbyMachine()
         var last: [StandbyEffect] = []
-        var check: Int?, arm: Int?, ladder: Int?, restart: Int?
+        var check: Int?, arm: Int?, ladder: Int?, restart: Int?, retry: Int?
         private var ids = [0]
         var state: StandbyState { machine.state }
         func recent(_ back: Int) -> Int { ids[max(0, ids.count - 1 - back)] }
@@ -599,6 +656,7 @@ extension StandbyStateTests {
                 case .arm(let id, _): arm = id; ids.append(id)
                 case .resume(let id, _): ladder = id; ids.append(id)
                 case .restart(let id), .restartLater(let id, _): restart = id; ids.append(id)
+                case .retryLater(let id, _): retry = id; ids.append(id)
                 default: break
                 }
             }
