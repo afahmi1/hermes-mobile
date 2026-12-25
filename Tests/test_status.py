@@ -183,6 +183,19 @@ class RunningAgentTests(unittest.TestCase):
         [alone] = self.with_leases(gateway)
         self.assertEqual((alone["session_id"], alone["title"]), ("local-run", "Run"))
 
+    def test_a_poll_opens_the_store_once_read_only_and_closes_it(self):
+        """Opening a store reads its whole schema: over 1 ms on a real one, and the list is polled every few seconds."""
+        opened, connect = [], sqlite3.connect
+        self.enterContext(patch.object(sqlite3, "connect", lambda target, **options: opened.append(
+            (target, connect(target, **options))) or opened[-1][1]))
+        for n in range(3):
+            self.one_shot("local-%d" % n, after=n + 0.1)
+        self.assertEqual(len(self.with_leases(*(self.run_lease(n) for n in range(3)))), 3)
+        [(target, con)] = opened
+        self.assertTrue(target.endswith("/state.db?mode=ro"), target)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            con.execute("SELECT 1")
+
     def test_one_shot_title_is_the_task_then_the_folder(self):
         rules = "## Working method (read this first)\n\n- Be brief.\n\n"
         for prompt, title in ((DEEPWORK + "# Task: one\n\nBody", "Task: one"),

@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 import sys
-from contextlib import closing
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -81,14 +81,19 @@ class AgentSessions:
         self.db = home / "state.db"
         self.defaults = (default_model, default_provider)
         self._by_id = {}
+        self._con = None
 
     def query(self, sql, params):
-        if not self.db.is_file():
-            return []
         try:
-            with closing(sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as con:
-                con.row_factory = sqlite3.Row
-                return [dict(row) for row in con.execute(sql, params)]
+            if self._con is None:
+                if not self.db.is_file():
+                    return []
+                # Kept for this object's life, one status poll: opening a store reads its whole schema, which
+                # costs far more than any query here.
+                self._con = sqlite3.connect(self.db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+                self._con.row_factory = sqlite3.Row
+                weakref.finalize(self, self._con.close)
+            return [dict(row) for row in self._con.execute(sql, params)]
         except sqlite3.Error:
             # Optional tables/fields may not exist on older Hermes builds.
             return []
