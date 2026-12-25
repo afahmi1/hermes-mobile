@@ -303,6 +303,7 @@ struct StandbyDependencies {
     /// Ends voice mode if it is borrowing the session: borrowers stop before Standby lets go (section 4).
     var stopBorrowers: () -> Void = {}
     var notice: (Bool) -> Void = { _ in }
+    var alarm: (StandbyAlarm) -> Void = { _ in }
     var stayAwake: (Bool) -> Void = { _ in }
     var vitals: () -> StandbyVitals = { StandbyVitals() }
     /// Seconds of audio between heartbeats in place of the Mac's, for a test.
@@ -351,6 +352,7 @@ final class StandbyCenter {
     init(_ deps: StandbyDependencies) {
         self.deps = deps
         tuning = StandbyTuning(answer: deps.settings.tuningData)
+        machine = StandbyMachine(alarmed: deps.settings.enabled, beatEvery: deps.beatEvery ?? tuning.beatEvery)
         deps.audio.onEvent = { [weak self] in self?.heard($0) }
         deps.audio.onFault = { [weak self] in self?.report(.error($0, at: $1)) }
     }
@@ -463,6 +465,7 @@ extension StandbyCenter {
             onTransition?(state)
         }
         effects.forEach(perform)
+        if changed, state == .listening { pulse() }
     }
 
     private func heard(_ event: StandbyAudioEvent) {
@@ -496,6 +499,7 @@ extension StandbyCenter {
             talk = Talk(wake: wake, arm: arming?.id ?? UUID(), time: seconds)
             Task { await deps.converse(wake) }
         case .notice(let on): deps.notice(on)
+        case .alarm(let alarm): deps.alarm(alarm)
         case .stayAwake(let on): deps.stayAwake(on)
         case .letGo: letGo()
         case .disarm(let why):
@@ -547,6 +551,7 @@ extension StandbyCenter {
             self.arming?.told = true
             report(.arm(recipe: recipe, out: now.out, input: now.input, rate: now.rate, why: why))
             send(.armed(id))
+            pulse()
             prepare(listener, id)
             await refresh(id)
         }
@@ -577,7 +582,10 @@ extension StandbyCenter {
         let old = tuning
         deps.settings.tuningData = answer
         tuning = StandbyTuning(answer: answer)
-        if deps.beatEvery == nil, tuning.beatEvery != old.beatEvery { ring?.beat(every: tuning.beatEvery) }
+        if deps.beatEvery == nil, tuning.beatEvery != old.beatEvery {
+            ring?.beat(every: tuning.beatEvery)
+            pulse()
+        }
         if tuning.wake != old.wake, let listener { prepare(listener, machine.arming) }
     }
 
@@ -628,8 +636,12 @@ extension StandbyCenter {
                 stage2Percent: Int((Double(looks * stats.lookMsP50) / 10 / passed).rounded()), buffers: readings.buffers - last.readings.buffers,
                 zeroBuffers: readings.zeroBuffers - last.readings.zeroBuffers, out: readings.out, otherAudio: readings.otherAudio,
                 memoryMB: vitals.memoryMB, wakes: max(0, stats.wakes - last.stats.wakes), state: state)))
+            pulse()
         }
     }
+
+    /// The microphone is live and the detector answers.
+    private func pulse() { send(.beat(StandbyPulse(every: deps.beatEvery ?? tuning.beatEvery))) }
 }
 
 // MARK: teaching it his voice

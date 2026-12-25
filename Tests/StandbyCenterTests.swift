@@ -19,6 +19,7 @@ struct StandbyCenterTests {
         await borrowersAndCalls()
         await anotherPhrase()
         await detectorFailure()
+        await stoppedWithoutAWord()
         await teachingWhileItListens()
         await teachingWhileOff()
         await takesThatTeachNothing()
@@ -383,6 +384,65 @@ extension StandbyCenterTests {
         precondition(rig.rows.last?["why"] as? String == "failed")
     }
 
+    /// Section 6: the alarm is two heartbeats ahead from the first moment, and only heartbeats move it.
+    static func stoppedWithoutAWord() async {
+        let rig = Rig(enabled: false, beatEvery: 2)
+        rig.center.appPhase(.active)
+        await rig.settle()
+        precondition(rig.alarms.isEmpty, "off: nothing is asked of the phone's notifications")
+        rig.center.setEnabled(true)
+        await rig.wait { rig.center.state == .listening }
+        precondition(rig.alarms == [.set(after: 4), .clear, .set(after: 4)], "set with the microphone, not 10 minutes later: \(rig.alarms)")
+        rig.center.appPhase(.background)
+        for count in 1...2 {
+            rig.alarms = []
+            await rig.hear(seconds: 2.1)
+            await rig.wait { rig.beats.count == count }
+            await rig.settle()
+            precondition(rig.alarms == [.clear, .set(after: 4)], "\(rig.alarms)")
+        }
+        rig.alarms = []
+        await rig.pass(seconds: 3_600)
+        precondition(rig.alarms.isEmpty, "no audio: nothing moves it any more, and iOS shows it")
+        rig.center.setEnabled(false)
+        precondition(rig.alarms == [.off])
+        await rig.settle()
+        precondition(rig.alarms == [.off])
+
+        // The detector answers no more: the microphone alone is no heartbeat.
+        let stuck = Rig(beatEvery: 2, stuckAfter: 1)
+        stuck.center.appPhase(.active)
+        await stuck.wait { stuck.center.state == .listening }
+        stuck.alarms = []
+        await stuck.hear(seconds: 1.5)
+        await stuck.settle()
+        await stuck.hear(seconds: 1)
+        await stuck.settle()
+        precondition(stuck.alarms.isEmpty, "\(stuck.alarms)")
+
+        // The microphone does not come back: one notice, and the alarm goes. It listens again: both are taken back.
+        let lost = Rig(beatEvery: 2)
+        lost.center.appPhase(.active)
+        await lost.wait { lost.center.state == .listening }
+        lost.center.appPhase(.background)
+        lost.audio.resumeFault = .categoryLost
+        lost.alarms = []
+        lost.audio.onEvent?(.interruptionBegan); lost.audio.onEvent?(.interruptionEnded)
+        await lost.wait { lost.center.state == .paused(.needsForeground) }
+        precondition(lost.notices == [true] && lost.alarms == [.off], "never both: \(lost.alarms)")
+        lost.center.appPhase(.active)
+        await lost.wait { lost.center.state == .listening }
+        precondition(lost.notices == [true, false] && lost.alarms == [.off, .set(after: 4), .set(after: 4), .clear, .set(after: 4)], "\(lost.alarms)")
+
+        // His Mac asks for fewer heartbeats: the alarm moves with them at once, or it would come before the next one.
+        let slower = Rig()
+        slower.tuning = #"{"v":1,"tuning":{"beat_every_s":3000}}"#
+        slower.center.appPhase(.active)
+        await slower.wait { slower.center.state == .listening && slower.tuningReads == 1 }
+        await slower.settle()
+        precondition(slower.alarms.first == .set(after: 1_200) && slower.alarms.last == .set(after: 6_000), "\(slower.alarms)")
+    }
+
     @MainActor final class FakeMicrophone: StandbyAudio {
         var onEvent: ((StandbyAudioEvent) -> Void)?
         var onFault: ((StandbyFault, StandbyFault.Site) -> Void)?
@@ -436,13 +496,19 @@ extension StandbyCenterTests {
 extension StandbyCenterTests {
     /// Remembers what it was prepared with. The wakes are the script's.
     actor Detector: WakeSpelling {
-        private let script: ScriptedWakeDetector, error: Error?
+        private let script: ScriptedWakeDetector, error: Error?, stuckAfter: Double?
+        private var stuck: [CheckedContinuation<Void, Never>] = []
         private let prepared: @MainActor @Sendable (WakePhraseSet, WakeTuning) -> Void
         private let spelled: @MainActor @Sendable (Int) -> String?
-        init(wakeAt: Int64?, error: Error?, spelled: @escaping @MainActor @Sendable (Int) -> String?,
+        init(wakeAt: Int64?, error: Error?, stuckAfter: Double?, spelled: @escaping @MainActor @Sendable (Int) -> String?,
              prepared: @escaping @MainActor @Sendable (WakePhraseSet, WakeTuning) -> Void) {
             script = ScriptedWakeDetector(events: wakeAt.map { [WakeEvent(score: -0.2, phraseEnd: $0, variant: 0, look: 2, lookMs: 180)] } ?? [])
-            (self.error, self.spelled, self.prepared) = (error, spelled, prepared)
+            (self.error, self.stuckAfter, self.spelled, self.prepared) = (error, stuckAfter, spelled, prepared)
+        }
+        /// An inference that never comes back holds up everything asked after it.
+        private func answer() async {
+            guard let stuckAfter, await script.stats().fedSeconds >= stuckAfter else { return }
+            await withCheckedContinuation { stuck.append($0) }
         }
         func spell(_ samples: [Float]) async -> String? { await spelled(samples.count) }
         func prepare(_ phrases: WakePhraseSet, tuning: WakeTuning) async throws {
@@ -450,9 +516,13 @@ extension StandbyCenterTests {
             await prepared(phrases, tuning)
             try await script.prepare(phrases, tuning: tuning)
         }
-        func feed(_ samples: [Float]) async -> WakeEvent? { await script.feed(samples) }
+        func feed(_ samples: [Float]) async -> WakeEvent? {
+            let wake = await script.feed(samples)
+            await answer()
+            return wake
+        }
         func reset() async { await script.reset() }
-        func stats() async -> WakeStats { await script.stats() }
+        func stats() async -> WakeStats { await answer(); return await script.stats() }
     }
 
     @MainActor final class Rig {
@@ -473,11 +543,13 @@ extension StandbyCenterTests {
         /// What the wake model makes of the next takes, and how many samples each had.
         var spellings: [String?] = [], takes: [Int] = []
         private(set) var bodies: [[String: Any]] = [], notices: [Bool] = [], awake: [Bool] = []
+        var alarms: [StandbyAlarm] = []
 
         var rows: [[String: Any]] { bodies.flatMap { $0["rows"] as! [[String: Any]] } }
         var beats: [[String: Any]] { rows.filter { $0["e"] as? String == "beat" } }
 
-        init(enabled: Bool = true, wakeAt: Int64? = nil, beatEvery: Double? = nil, detectorError: Error? = nil, stored: String? = nil) {
+        init(enabled: Bool = true, wakeAt: Int64? = nil, beatEvery: Double? = nil, detectorError: Error? = nil, stuckAfter: Double? = nil,
+             stored: String? = nil) {
             audio = FakeMicrophone(clock)
             defaults = UserDefaults(suiteName: suite)!
             defaults.set(enabled, forKey: "hm.standby.enabled")
@@ -489,7 +561,7 @@ extension StandbyCenterTests {
                 audio: audio, settings: StandbySettings(defaults: defaults), clock: clock, reporter: reporter,
                 makeDetector: { [unowned self] in
                     detectors += 1
-                    return Detector(wakeAt: wakeAt, error: detectorError, spelled: { [weak self] count in
+                    return Detector(wakeAt: wakeAt, error: detectorError, stuckAfter: stuckAfter, spelled: { [weak self] count in
                         guard let self else { return nil }
                         takes.append(count)
                         return spellings.isEmpty ? nil : spellings.removeFirst()
@@ -515,6 +587,7 @@ extension StandbyCenterTests {
                 converse: { [unowned self] in wakes.append($0) })
             deps.stopBorrowers = { [unowned self] in stops += 1 }
             deps.notice = { [unowned self] in notices.append($0) }
+            deps.alarm = { [unowned self] in alarms.append($0) }
             deps.stayAwake = { [unowned self] in awake.append($0) }
             deps.vitals = { StandbyVitals(battery: 80, charging: false, thermal: .fair, lowPower: false, memoryMB: 200) }
             deps.now = { [unowned self] in date }

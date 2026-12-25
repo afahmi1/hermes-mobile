@@ -19,6 +19,8 @@ struct StandbyStateTests {
         teachingHasTheMicrophone()
         notReadyWhileArmed()
         mediaServicesReset()
+        alarmMovesWithTheHeartbeat()
+        alarmOnceAndNeverBoth()
         randomWalkKeepsTheRules()
         print("StandbyState: ok (section 6, P1 to P4, P8, 300,000 random steps)")
     }
@@ -364,6 +366,64 @@ extension StandbyStateTests {
     }
 }
 
+// MARK: stopped without a word (section 6)
+
+extension StandbyStateTests {
+    static func alarmMovesWithTheHeartbeat() {
+        // Every armed state: a heartbeat sets it two heartbeats ahead. The copy he got goes only once it listens again.
+        for (name, start) in Rig.armed {
+            var rig = start
+            let gone = rig.state == .paused(.needsForeground)
+            let expected: [StandbyEffect] = gone ? [] : (rig.state == .listening ? [.alarm(.clear)] : []) + [.alarm(.set(after: 240))]
+            precondition(rig.on(.beat(StandbyPulse(every: 120))) == expected, "\(name): \(rig.last)")
+        }
+        var off = Rig()
+        precondition(off.on(.beat(StandbyPulse())) == [], "a late heartbeat sets nothing")
+        // He turns it off, signs out or goes to another Mac: he knows.
+        for event in [StandbyEvent.turnedOff, .signedOut, .gatewayChanged] {
+            var rig = Rig.listening()
+            rig.on(.beat(StandbyPulse()))
+            rig.on(event)
+            precondition(rig.last.last == .alarm(.off), "\(event): \(rig.last)")
+            precondition(rig.on(event) == [] && rig.on(.beat(StandbyPulse())) == [], "\(event) twice")
+        }
+    }
+
+    static func alarmOnceAndNeverBoth() {
+        // The ladder fails: he is told that it is paused, and not a second time by the alarm.
+        var rig = Rig.listening()
+        rig.on(.beat(StandbyPulse())); rig.on(.appNotActive)
+        rig.on(.interruptionBegan); rig.on(.interruptionEnded)
+        rig.on(.resumed(rig.ladder!, step: 5, .failed))
+        precondition(rig.last == [.letGo, .stayAwake(false), .notice(true), .alarm(.off)], "\(rig.last)")
+        // He opens the app and leaves before it has the microphone back. Nothing was said about that, so the alarm is set.
+        rig.on(.appActive)
+        precondition(rig.last == [.check(rig.check!), .alarm(.set(after: 1_200))], "\(rig.last)")
+        rig.on(.appNotActive)
+        precondition(rig.on(.ready(rig.check!)) == [] && rig.state == .paused(.needsForeground))
+        // The same failure with the app open says nothing, so there the alarm stays.
+        var open = Rig.listening()
+        open.on(.beat(StandbyPulse(every: 60)))
+        open.on(.interruptionBegan); open.on(.interruptionEnded); open.on(.resumed(open.ladder!, step: 0, .hopeless))
+        precondition(open.last == [.letGo, .stayAwake(false), .check(open.check!), .alarm(.set(after: 120))], "\(open.last)")
+
+        // iOS ended the app and he opens it: an alarm from before may still be set. Turned off before it listens, it goes.
+        var again = Rig(machine: StandbyMachine(alarmed: true, beatEvery: 90))
+        again.on(.turnedOn); again.on(.appActive)
+        precondition(again.last == [.check(again.check!), .alarm(.set(after: 180))], "\(again.last)")
+        precondition(again.on(.turnedOff) == [.alarm(.off)] && again.on(.turnedOff) == [])
+        // Something is missing. He is told once more when that is his to settle, and only once when the Mac has it no more.
+        for (need, repeats) in [(StandbyNeed.microphone, true), (.unreachable, true), (.bridge, false), (.signIn, false)] {
+            var rig = Rig(machine: StandbyMachine(alarmed: true))
+            rig.on(.turnedOn); rig.on(.appActive)
+            precondition(rig.on(.notReady(rig.check!, need)) == [], "\(need): what is set stays")
+            rig.on(.appActive)
+            precondition(rig.last == [.check(rig.check!)] + (repeats ? [.alarm(.set(after: 1_200))] : []), "\(need): \(rig.last)")
+            precondition(rig.on(.turnedOff) == [.alarm(.off)], "\(need)")
+        }
+    }
+}
+
 // MARK: any order of events
 
 extension StandbyStateTests {
@@ -375,6 +435,8 @@ extension StandbyStateTests {
         for _ in 0..<300 {
             // Half of the time what comes next is an answer to something it asked for, as in the app.
             var rig = Rig(), noticed = false, now = 0.0, answers: [StandbyEvent] = []
+            // The phone's side of the alarm. `counts`: it has listened, and nobody has turned it off since.
+            var pending = false, shown = false, counts = false
             for _ in 0..<1_000 {
                 now += Double(random.next(5))
                 let id = rig.recent(random.next(4))
@@ -383,6 +445,7 @@ extension StandbyStateTests {
                     .turnedOn, .appActive, .appNotActive, .recheck, .interruptionBegan, .interruptionEnded, .callBegan, .callEnded, .callEnded,
                     .borrowerBegan, .borrowerEnded, .borrowerEnded, .routeChanged, .stalled(at: now), .stalled(at: now), .engineStopped(at: now),
                     .wake(wake), .conversationEnded, .conversationEnded, .teaching(true), .teaching(false), .teaching(false),
+                    .beat(StandbyPulse()), .beat(StandbyPulse()),
                 ]
                 // What ends everything, and answers nobody asked for or that come too late.
                 let seldom: [StandbyEvent] = [
@@ -419,6 +482,12 @@ extension StandbyStateTests {
                         }
                         precondition(!after.state.isArmed)
                     case .restartLater(_, let wait): precondition(wait >= 1 && wait <= 30, "P8")
+                    case .alarm(.set(let seconds)):
+                        precondition(seconds == 1_200 && after.enabled, "set on \(event)")
+                        pending = true
+                    case .alarm(.ring): (pending, shown) = (false, true)
+                    case .alarm(.clear): shown = false
+                    case .alarm(.off): (pending, shown) = (false, false)
                     case .notice(true):
                         precondition(!noticed && after.state == .paused(.needsForeground))
                         noticed = true
@@ -429,6 +498,17 @@ extension StandbyStateTests {
                 }
                 precondition(effects.contains(.feed(true)) || effects.contains(.feed(false)) || (before.state == .listening) == (after.state == .listening))
                 if !after.enabled { precondition(after.state == .off, "off means off") }
+                switch event {
+                case .beat: counts = counts || after.state.isArmed && after.state != .paused(.needsForeground)
+                case .turnedOff, .signedOut, .gatewayChanged:
+                    precondition(!pending && !shown, "he turned it off: \(event)")
+                    counts = false
+                default: break
+                }
+                precondition(!(effects.contains(.notice(true)) && pending), "he is told once, not twice")
+                if counts { precondition(pending || shown || noticed, "stopped without a word on \(event), \(after.state)") }
+                if case .beat = event, after.state == .listening { precondition(pending && !shown) }
+                if pending, random.next(50) == 0 { (pending, shown) = (false, true) }  // it is due
                 if before.state.isArmed, !after.state.isArmed {
                     precondition(effects.contains { if case .disarm = $0 { return true } else { return false } }, "left armed on \(event) and kept the session")
                 }
@@ -437,7 +517,7 @@ extension StandbyStateTests {
         // A walk that never gets anywhere proves nothing: every state and every effect, many times.
         let states: [StandbyState] = [.off, .arming, .listening, .conversation, .failed(.audio), .failed(.detector)] + StandbyState.Pause.allCases.map { .paused($0) }
         let effects = ["check", "arm", "refresh", "feed", "halt", "resume", "resumeLater", "restart", "restartLater", "checkRoute", "converse",
-                       "notice", "stayAwake", "letGo", "disarm"]
+                       "notice", "alarm", "stayAwake", "letGo", "disarm"]
         for name in states.map({ "\($0)" }) + effects { precondition(visits[name, default: 0] >= 200, "\(name) came up \(visits[name, default: 0]) times") }
     }
 

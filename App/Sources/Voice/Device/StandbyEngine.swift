@@ -445,7 +445,7 @@ extension StandbyCenter {
         #if DEBUG
         if StandbyProbe.isOn { return StandbyProbe.center() }
         #endif
-        let settings = StandbySettings(), allowance = StandbyAllowance(), notice = StandbyNotice()
+        let settings = StandbySettings(), allowance = StandbyAllowance(), notices = StandbyNotices()
         var deps = StandbyDependencies(
             audio: StandbyEngine(), settings: settings, clock: SystemVoiceClock(),
             reporter: StandbyReporter(post: {
@@ -465,7 +465,8 @@ extension StandbyCenter {
             tuning: { try await API.shared.standbyConfig() },
             converse: { [weak app] in await app?.converse(after: $0) })
         deps.stopBorrowers = { [weak app] in if app?.voiceCenter.session != nil { app?.voiceCenter.stop() } }
-        deps.notice = { notice.show($0) }
+        deps.notice = { notices.paused($0) }
+        deps.alarm = { notices.perform($0) }
         deps.stayAwake = { allowance.keep($0) }
         deps.vitals = { .now }
         #if DEBUG && targetEnvironment(simulator)
@@ -537,23 +538,53 @@ private final class StandbyAllowance {
     }
 }
 
-/// "Wake phrase is paused", once, and only if he already lets the app notify him. Standby never asks for that.
+/// Standby's two notifications: "paused", and the alarm that speaks when Standby no longer can. Only if he already lets the
+/// app notify him: Standby never asks for that. A tap opens the app, as with any notification that names no chat.
 @MainActor
-private final class StandbyNotice {
-    private static let id = "hm.standby.paused"
-    private var wanted = false
+private final class StandbyNotices {
+    private static let paused = "hm.standby.paused", stopped = "hm.standby.stopped"
+    private var last: Task<Void, Never>?
+    private var center: UNUserNotificationCenter { .current() }
 
-    func show(_ on: Bool) {
-        wanted = on
-        let center = UNUserNotificationCenter.current()
-        guard on else { return center.removeDeliveredNotifications(withIdentifiers: [Self.id]) }
-        Task {
-            guard [.authorized, .provisional, .ephemeral].contains(await center.notificationSettings().authorizationStatus), wanted else { return }
-            let content = UNMutableNotificationContent()
-            content.title = "Wake phrase is paused"
-            content.body = "Open Prometheus to turn it back on."
-            try? await center.add(UNNotificationRequest(identifier: Self.id, content: content, trigger: nil))
+    func paused(_ on: Bool) {
+        inOrder { on ? await self.add(Self.paused, "Wake phrase is paused", after: nil) : self.remove(Self.paused) }
+    }
+
+    func perform(_ alarm: StandbyAlarm) {
+        let title = "Wake phrase stopped listening"
+        inOrder {
+            switch alarm {
+            case .set(let seconds): await self.add(Self.stopped, title, after: seconds)
+            case .ring:
+                self.center.removePendingNotificationRequests(withIdentifiers: [Self.stopped])
+                await self.add(Self.stopped, title, after: nil)
+            case .clear: self.center.removeDeliveredNotifications(withIdentifiers: [Self.stopped])
+            case .off: self.remove(Self.stopped)
+            }
         }
+    }
+
+    /// Adding one takes a moment. What takes it back must not overtake it.
+    private func inOrder(_ work: @escaping @MainActor () async -> Void) {
+        last = Task { [last] in
+            await last?.value
+            await work()
+        }
+    }
+
+    /// In place of the one with the same `id` that is still to come.
+    private func add(_ id: String, _ title: String, after seconds: Double?) async {
+        guard [.authorized, .provisional, .ephemeral].contains(await center.notificationSettings().authorizationStatus) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = "Open Prometheus to turn it back on."
+        let trigger = seconds.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
+        try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+    }
+
+    private func remove(_ id: String) {
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
     }
 }
 

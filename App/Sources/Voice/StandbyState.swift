@@ -51,6 +51,23 @@ enum StandbyArmReason: String, CaseIterable, Sendable { case user, foreground, i
 
 enum StandbyDisarm: String, CaseIterable, Sendable { case user, signedOut = "signed_out", gateway, notReady = "not_ready", failed }
 
+/// One heartbeat: the microphone delivers and the detector answers. `every`: seconds until the next one is due.
+struct StandbyPulse: Equatable, Sendable {
+    var every = 600.0
+}
+
+/// The one notification that speaks when Standby no longer can: "Wake phrase stopped listening." While it runs, each
+/// heartbeat moves it on. When iOS has suspended or ended the app nothing does, and it comes by itself (section 6).
+enum StandbyAlarm: Equatable, Sendable {
+    /// Due so many seconds from now, in place of the one that was set.
+    case set(after: Double)
+    case ring
+    /// Take back the one he got.
+    case clear
+    /// Neither set nor shown.
+    case off
+}
+
 /// Everything that can happen to Standby. A number names the request an answer belongs to, so a late one is ignored.
 enum StandbyEvent: Equatable, Sendable {
     /// `hopeless`: no retry from here can work, because the session lost its category (P2).
@@ -70,6 +87,7 @@ enum StandbyEvent: Equatable, Sendable {
     case wake(WakeEvent), conversationEnded, signedOut, gatewayChanged
     /// He teaches it his voice (`StandbyTeacher`), or is done.
     case teaching(Bool)
+    case beat(StandbyPulse)
 }
 
 enum StandbyEffect: Equatable, Sendable {
@@ -90,6 +108,7 @@ enum StandbyEffect: Equatable, Sendable {
     case converse(WakeEvent)
     /// Say that the wake phrase is paused, or take that back.
     case notice(Bool)
+    case alarm(StandbyAlarm)
     /// Ask iOS for time while no input keeps the app running.
     case stayAwake(Bool)
     /// The microphone cannot come back before he opens the app: end the audio streams, forget what was heard and drop
@@ -123,6 +142,15 @@ struct StandbyMachine: Equatable, Sendable {
     private var serial = 0
     private var checking: Int?, climbing: Int?, restarting: Int?
     private var restarts = 0, lastRestart: Double?
+
+    /// An alarm may be set on this phone. As long as he counts on Standby and was not told that it stopped, one is.
+    private var alarmed: Bool
+    /// The Mac took Standby away, or the sign-in: he is told once, not after every visit to the app.
+    private var withdrawn = false
+    private var beatEvery: Double
+
+    /// `alarmed`: one may be set from before the app was last ended.
+    init(alarmed: Bool = false, beatEvery: Double = 600) { (self.alarmed, self.beatEvery) = (alarmed, beatEvery) }
 
     var state: StandbyState {
         switch microphone {
@@ -243,6 +271,10 @@ struct StandbyMachine: Equatable, Sendable {
             guard teaching != on else { return [] }
             teaching = on
             return on ? [] : look(.foreground)
+        case .beat(let pulse):
+            guard holds else { return [] }
+            (alarmed, withdrawn, beatEvery) = (true, false, pulse.every)
+            return (state == .listening ? [.alarm(.clear)] : []) + [setAlarm]
         }
     }
 
@@ -259,14 +291,18 @@ struct StandbyMachine: Equatable, Sendable {
         guard mayArm else { return [] }
         let id = nextID()
         (checking, reason) = (id, why)
-        return [.check(id)]
+        // He may leave before it listens, or the Mac may never answer.
+        return [.check(id)] + (alarmed && !withdrawn ? [setAlarm] : [])
     }
+
+    private var setAlarm: StandbyEffect { .alarm(.set(after: 2 * beatEvery)) }
 
     private mutating func notReady(_ id: Int, _ missing: StandbyNeed) -> [StandbyEffect] {
         if id == checking {
             // Off, or waiting for him to open the app: either way it ends as off, with the reason.
             let effects = close(.notReady)
             need = missing
+            if missing == .bridge || missing == .signIn { withdrawn = true }
             return effects
         }
         // Something was withdrawn while armed. Not while he talks or records: the next opening looks again.
@@ -276,12 +312,14 @@ struct StandbyMachine: Equatable, Sendable {
         return effects
     }
 
+    /// He turned it off himself: then the alarm goes too. After anything else it stays until he is told.
     private mutating func close(_ why: StandbyDisarm) -> [StandbyEffect] {
         let wasOpen = microphone != .closed
         (microphone, detectorReady, conversing) = (.closed, false, false)
         (checking, climbing, restarting, failure, need) = (nil, nil, nil, nil, nil)
         var effects: [StandbyEffect] = wasOpen ? [.disarm(why)] : []
         if noticed { noticed = false; effects.append(.notice(false)) }
+        if alarmed, why == .user || why == .signedOut || why == .gateway { alarmed = false; effects.append(.alarm(.off)) }
         return effects
     }
 
@@ -316,7 +354,7 @@ struct StandbyMachine: Equatable, Sendable {
         (microphone, detectorReady, conversing) = (.gone, false, false)
         if appActive { return [.letGo, .stayAwake(false)] + look(.foreground) }
         defer { noticed = true }
-        return [.letGo, .stayAwake(false)] + (noticed ? [] : [.notice(true)])
+        return [.letGo, .stayAwake(false)] + (noticed ? [] : [.notice(true)]) + (alarmed ? [.alarm(.off)] : [])
     }
 
     /// The first restart is at once, because iOS suspends an app with no input within seconds (P3). One that follows
