@@ -318,6 +318,12 @@ That lasts until the first reply. When a reply starts to play, the recognizer dr
 of silence count from there. Without this, talk from before the reply became a new message after it, or kept the
 conversation open: with 44 s waiting it ended 31 s after the reply.
 
+**Talk during a long turn.** While a turn runs, what he says steers it. 8 s after his last words to it
+(`VoiceConversationLimits.steerMs`) the microphone is ignored until the reply has been said, so talk around a pocketed
+phone becomes nobody's message. Each steer gives him 8 s more, a noise does not, and he is never cut off in the middle of a
+sentence. The reply's end opens the microphone again, and so does the bar's stop button. Voice mode started from a screen
+does not do this.
+
 **The phrase is not part of the message** (`VoiceWakeTail`). Two rules, for the first thing he says only:
 - Voice in the first two voice-activity frames (512 ms) is the end of the phrase, not speech. If he then pauses, the
   words heard before the pause are the phrase's, whatever they are. A word counts once a second quiet frame followed it.
@@ -681,3 +687,30 @@ HMUIVoiceTests.swift` (five tests). Not rendered: accessibility-size snapshots.
 - Re-rendered all 60 Catalyst snapshots at 375 and 440 pt in both appearances. Dimensions matched the previous
   renders for every state; the long 375 pt caption fits across three lines. No accessibility-size snapshots
   or on-device audio behavior were verified in this run.
+
+## When Standby stops
+
+He leaves it on all day, so no way of stopping may be silent. There are two notifications. "Wake phrase is paused" means that
+the microphone did not come back after an interruption. "Wake phrase stopped listening" means everything else. He never gets both
+for one stop, a tap opens the app, and Standby never asks for the permission: without it only the settings screen tells him.
+
+| What happens | What Standby does | What he is told |
+|---|---|---|
+| iOS suspends or ends the app | Nothing can run | "Stopped", 10 to 20 minutes later |
+| An interruption or a call is over | Resumes in place: 0.3, 1, 3, 10, 30 s | "Paused" if every try fails |
+| iOS never says that an interruption is over | One try every 60 s, none during a call | Nothing if one works, else "stopped" |
+| Every look of the detector fails for a whole heartbeat, or it does not answer | Loads its models anew, once. If the next heartbeat is the same, it ends | "Stopped", at once |
+| The microphone gives only exact zeros | Restarts the input (P8). Such a heartbeat does not count | "Stopped", within 30 minutes |
+| A wake finds no chat to talk in | Looks at what is missing. It ends if that is his to settle: sign-in, consent, microphone, models | Two falling notes, and "stopped" if it ended |
+| He turns it off, signs out or changes the Mac | Ends | Nothing: he knows |
+
+- "Stopped" is one pending notification, two heartbeats ahead (`beat_every_s`, so 20 minutes). It is set with the microphone
+  and moved by every heartbeat, so it comes by itself when nothing runs any more. Once Standby listens again, a copy that
+  was shown is taken back. The state machine asks for it as a value (`StandbyAlarm`); `StandbyNotices` in
+  `Device/StandbyEngine.swift` carries it out.
+- The try every 60 s needs a running app. When the audio stops, iOS gives the app about 30 s and may then suspend it. The tries
+  go on when something else wakes the app, and the notification covers the rest.
+- In the log: `error` at `detector` with `look` (looks failed) or `hang` (no answer), `error` at `conversation` with `nrdy` (no
+  chat), `disarm` with `failed` or `not_ready`. A failed try of the 60 s kind writes no row.
+- Tests: `StandbyState`, `StandbyCenter` and `WakePhrase`. With the real models on the Mac, a gate and a phrase model that refuse
+  to run: `Tests/WakeProbe/run-app.sh <spike folder> <new folder> failures`.
