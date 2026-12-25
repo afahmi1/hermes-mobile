@@ -276,7 +276,7 @@ frame that was being recorded, so speech that began in time is not cut off.
 
 | `why` | when |
 |---|---|
-| `no_speech` | 6 s of listening and nothing said. Noise without words does not start the count again. |
+| `no_speech` | 6 s of listening and nothing said, also in a chat where a turn from before still runs. Noise without words does not start the count again. |
 | `silence` | 8 s after a reply has finished. Also after the closing line below, or 5 minutes of a running turn in which nobody said anything. The turn goes on. |
 | `goodbye` | a goodbye phrase. When nothing plays and no turn runs, any stop phrase ("never mind", "stop"). |
 | `error` | the voice session, the recognizer, the player or a send failed. |

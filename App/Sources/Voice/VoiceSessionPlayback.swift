@@ -388,25 +388,26 @@ extension VoiceSession {
         if chat.needsPerson { return sayItNeedsHim(talk) }
         talk.turnStoppedMs = talk.replyDue && chat.runningTurnID == nil ? talk.turnStoppedMs ?? now : nil
         switch state {
-        case .listening, .hearing:
+        case .waiting where talk.turns > 0:
+            talk.quietSinceMs = nil
+            guard !deps.audio.hasQueuedAudio else { talk.idleSinceMs = nil; return }
+            let since = talk.idleSinceMs ?? now
+            talk.idleSinceMs = since
+            if now - since >= talk.limits.idleTurnMs { end(why: .silence) }
+        case .listening, .hearing, .waiting:  // waiting: for a turn from before, about which he has said nothing
             talk.idleSinceMs = nil
             // The turn is over in the chat, but the Mac may still be making the sound of it.
             let late = talk.turnStoppedMs.map { now - $0 < talk.limits.lateReplyMs } ?? false
             guard !late, !deps.audio.hasQueuedAudio else { talk.quietSinceMs = nil; return }
             let since = talk.quietSinceMs ?? now
             talk.quietSinceMs = since
-            guard case .listening = state, !tracker.isHearing, !awaitingFinal else { return }
+            if case .hearing = state { return }
+            guard !tracker.isHearing, !awaitingFinal else { return }
             let answered = talk.turns > 0
             let due = since + (answered ? talk.limits.silenceMs : talk.limits.noSpeechMs)
             // Speech that began in time can still be in the frame the recognizer has not reported on: wait for that one.
             guard now >= due, talk.frameAtMs >= due || now >= due + 2 * VoiceWakeTail.endMs else { return }
             end(why: answered ? .silence : .noSpeech)
-        case .waiting:
-            talk.quietSinceMs = nil
-            guard !deps.audio.hasQueuedAudio else { talk.idleSinceMs = nil; return }
-            let since = talk.idleSinceMs ?? now
-            talk.idleSinceMs = since
-            if now - since >= talk.limits.idleTurnMs { end(why: .silence) }
         default:
             (talk.quietSinceMs, talk.idleSinceMs) = (nil, nil)
         }

@@ -21,11 +21,12 @@ struct VoiceConversationTests {
         await hisEndButton()
         await interrupted()
         await aTurnThatTakesForever()
+        await aTurnAlreadyRunning()
         await otherSessionsNeverEndThemselves()
         await aTurnThatNeedsHim()
         await theLineThatNeverCame()
         await alreadyWaitingForHim()
-        print("VoiceConversation: ok (17 scenarios)")
+        print("VoiceConversation: ok (18 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -321,6 +322,32 @@ struct VoiceConversationTests {
         rig.clock.advance(by: 1_200)
         let ended = await result(rig)
         precondition(ended.why == .silence && ended.sent && rig.chat.stops == 0 && rig.chat.runningTurnID != nil, "the turn goes on")
+    }
+
+    /// His chat has a job running from before. That is no reason to listen for minutes when he says nothing.
+    static func aTurnAlreadyRunning() async {
+        let rig = Rig.conversation()
+        rig.chat.runningTurnID = "turn_old"
+        await rig.start()
+        rig.quiet(3_000)
+        precondition(rig.session.state == .waiting && rig.transport.calls("attach").count == 1, "the rest of its reply is spoken")
+        await rig.receive(reply(turn: "turn_old", utterance: "u_old"))
+        rig.play("u_old")
+        rig.clock.advance(by: 5_000)
+        precondition(rig.session.state.isSpeaking, "he is not cut off from it")
+        rig.play(nil)
+        rig.quiet(5_700)
+        precondition(rig.session.state.isActive)
+        rig.quiet(600)
+        let ended = await result(rig)
+        precondition(ended.why == .noSpeech && !ended.sent && rig.chat.stops == 0, "\(ended)")
+
+        let silent = Rig.conversation()
+        silent.chat.runningTurnID = "turn_old"
+        await silent.start()
+        silent.quiet(6_400)
+        let over = await result(silent)
+        precondition(over.why == .noSpeech && over.seconds < 6.5, "\(over)")
     }
 
     static func otherSessionsNeverEndThemselves() async {
