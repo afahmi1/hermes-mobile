@@ -222,23 +222,146 @@ struct WakePhrase: Sendable {
     }
 }
 
-/// Five takes are collected by the UI. A take is useful only if it passes the typed rules and is not a
-/// fragment (less than 60% of the typed length) or padded with other speech (more than twice the length).
+/// Decides when a teaching take is over: he spoke and went quiet, or the time is up. It looks at loudness only, against
+/// the loudest and quietest moments of the same take. Getting it wrong costs a second of waiting and nothing else: the
+/// detector finds the words inside the take with its own voice model.
+struct WakeTakeEnd: Sendable {
+    static let longest = 3.0
+    static let quietToEnd = 0.6
+    /// Speech stands at least this many dB above the quietest moment.
+    static let rise = 12.0
+    /// Shorter than this is a knock, or his tap on the glass.
+    static let shortest = 0.2
+    /// 20 ms at a time.
+    private static let step = 320
+
+    private var pending: [Float] = []
+    private var floor = Double.infinity, peak = -Double.infinity
+    private var steps = 0, loud = 0, quiet = 0
+
+    /// He said something, as far as loudness can tell.
+    var spoke: Bool { Self.seconds(loud) >= Self.shortest }
+
+    /// The next piece of the take, 16 kHz, any size. True once the take is over.
+    mutating func add(_ samples: [Float]) -> Bool {
+        pending += samples
+        var from = 0
+        defer { pending.removeFirst(from) }
+        while !isOver, from + Self.step <= pending.count {
+            hear(pending[from..<(from + Self.step)])
+            from += Self.step
+        }
+        return isOver
+    }
+
+    private var isOver: Bool { Self.seconds(steps) >= Self.longest || (spoke && Self.seconds(quiet) >= Self.quietToEnd) }
+
+    private mutating func hear(_ samples: ArraySlice<Float>) {
+        steps += 1
+        let power = samples.reduce(Float(0)) { $0 + $1 * $1 } / Float(samples.count)
+        // Exact silence is minus infinity, next to which every sound would look like speech.
+        let level = max(-70, 10 * log10(Double(max(power, 1e-12))))
+        floor = min(floor, level)
+        peak = max(peak, level)
+        if peak - floor >= Self.rise, level >= max(floor + Self.rise / 2, peak - 20) {
+            loud += 1
+            quiet = 0
+        } else if spoke {
+            quiet += 1
+        }
+    }
+
+    private static func seconds(_ steps: Int) -> Double { Double(steps * step) / Double(WakeGate.sampleRate) }
+}
+
+/// Teaching (docs/voice/STANDBY.md, section 7): the wake model spells what each take said, and a spelling that is like the
+/// typed phrase becomes another way to wake the phone.
 enum WakeEnrollment {
+    /// Why a take taught nothing.
+    enum Refusal: Equatable, Sendable {
+        /// No voice in it.
+        case nothingHeard
+        /// Words, but not the phrase: talk nearby, or he said something else.
+        case unlike
+        /// Nothing that can be a wake phrase. `spell` keeps the problem to itself, so it is nil for a take from there.
+        case unusable(WakePhraseCheck.Problem?)
+    }
+
+    enum Outcome: Equatable, Sendable {
+        /// A new spelling: the phone listens for it too.
+        case learned(String)
+        /// As he typed it, or as an earlier take spelled it: a good take with nothing to add.
+        case known(String)
+        case refused(Refusal)
+
+        /// What a good take was spelled as.
+        var spelling: String? {
+            switch self {
+            case .learned(let spelling), .known(let spelling): return spelling
+            case .refused: return nil
+            }
+        }
+    }
+
+    /// The least likeness a spelling needs. Measured with the app's own files (`Tests/WakeProbe/run-app.sh`, check
+    /// "teaching"): of 172 takes of the spike's four phrases in ten `say` voices it keeps 96.5%, and of 975 spellings of
+    /// people reading aloud, held against each phrase, 0.8%. A little higher and made-up names begin to drop out.
+    static let leastLikeness = 0.44
+
+    /// What one take gives, next to the spellings `known` so far. `heard` is what `spell` answered: nil for silence, and
+    /// nil too for words that fail the phrase check. `spoke` (`WakeTakeEnd`) tells these two apart.
+    static func outcome(phrase: String, known: [String] = [], heard: String?, spoke: Bool = true,
+                        problem: (String) -> WakePhraseCheck.Problem? = WakePhraseCheck.problem) -> Outcome {
+        let typed = WakeText.normalize(phrase), spelling = WakeText.normalize(heard ?? "")
+        if spelling.isEmpty { return .refused(spoke ? .unusable(nil) : .nothingHeard) }
+        if spelling == typed || known.contains(spelling) { return .known(spelling) }
+        if let problem = problem(spelling) { return .refused(.unusable(problem)) }
+        // Not a fragment, and not the phrase with more talk around it.
+        let count = spelling.filter(\.isLetter).count, letters = typed.filter(\.isLetter).count
+        guard count * 5 >= letters * 3, count <= letters * 2, likeness(spelling, typed) >= leastLikeness else { return .refused(.unlike) }
+        return .learned(spelling)
+    }
+
     static func variants(phrase: String, heard: [String], vocabulary: [Int: String], blank: Int) -> [String] {
         variants(phrase: phrase, heard: heard) { WakePhraseCheck.problem($0, vocabulary: vocabulary, blank: blank) }
     }
 
     /// The default accepts takes from `spell`, which has already run the model vocabulary check.
     static func variants(phrase: String, heard: [String], problem: (String) -> WakePhraseCheck.Problem? = WakePhraseCheck.problem) -> [String] {
-        let typed = WakeText.normalize(phrase)
-        let letters = typed.filter(\.isLetter).count
-        guard letters > 0 else { return [] }
-        var seen: Set<String> = [typed]
-        return heard.map(WakeText.normalize).filter { spelling in
-            let count = spelling.filter(\.isLetter).count
-            return count * 5 >= letters * 3 && count <= letters * 2 && seen.insert(spelling).inserted
-                && problem(spelling) == nil
+        heard.reduce(into: []) { known, take in
+            if case .learned(let spelling) = outcome(phrase: phrase, known: known, heard: take, problem: problem) { known.append(spelling) }
         }
+    }
+
+    /// How alike two phrases sound, judged by their letters: 1 for the same, 0 for nothing in common. The model writes a
+    /// name it does not know as words that sound like it ("hey zorvax" as "days or vs"), so it compares rough sounds. A
+    /// vowel for another vowel, or a consonant for one close to it, is half an error; anything else is a whole one.
+    static func likeness(_ one: String, _ other: String) -> Double {
+        let a = sounds(one), b = sounds(other)
+        guard !a.isEmpty, !b.isEmpty else { return 0 }
+        var row = (0...b.count).map(Double.init)
+        for (i, x) in a.enumerated() {
+            var next = [Double(i + 1)]
+            for (j, y) in b.enumerated() { next.append(min(row[j] + error(x, y), row[j + 1] + 1, next[j] + 1)) }
+            row = next
+        }
+        return 1 - row[b.count] / Double(max(a.count, b.count))
+    }
+
+    private static let vowels = Set<Character>("aeiouy")
+    private static let near = ["td", "kg", "mn", "bp", "bf", "pf", "rlw"].map(Set<Character>.init)
+    /// In this order.
+    private static let sameSound = [("ph", "f"), ("ck", "k"), ("sh", "s"), ("ch", "k"), ("th", "t"), ("wh", "w"), ("qu", "kw"), ("x", "ks"),
+                                    ("ce", "se"), ("ci", "si"), ("cy", "sy"), ("c", "k"), ("q", "k"), ("z", "s"), ("v", "f"), ("j", "g")]
+
+    private static func error(_ x: Character, _ y: Character) -> Double {
+        if x == y { return 0 }
+        return (vowels.contains(x) && vowels.contains(y)) || near.contains { $0.contains(x) && $0.contains(y) } ? 0.5 : 1
+    }
+
+    /// "Hey Zorvax" -> "heysorfaks".
+    private static func sounds(_ text: String) -> [Character] {
+        let single = WakeText.words(text).joined().filter(\.isLetter).reduce(into: "") { if $0.last != $1 { $0.append($1) } }
+        return Array(sameSound.reduce(single) { $0.replacingOccurrences(of: $1.0, with: $1.1) })
     }
 }

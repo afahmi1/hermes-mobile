@@ -53,8 +53,8 @@ struct AppProbe {
         return try String(contentsOf: path, encoding: .utf8).split(separator: "\n").map { try decoder.decode(type, from: Data($0.utf8)) }
     }
 
-    func write(_ trial: Trial) throws {
-        var data = try encoder.encode(trial)
+    func write(_ row: some Encodable) throws {
+        var data = try encoder.encode(row)
         data.append(10)
         try raw.write(contentsOf: data)
     }
@@ -93,6 +93,7 @@ struct AppProbe {
         case "missing": try await missing()
         case "download": try await download()
         case "enrollment": try await enrollment(clean)
+        case "teaching": try await teaching()
         case "compare": try await compare()
         case "hits", "readers": try await hits(check)
         case "same-breath": try await sameBreath(clean.filter { $0.phraseEndMs != nil })

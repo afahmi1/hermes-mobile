@@ -4,6 +4,10 @@ import Foundation
 struct WakePhraseTests {
     static func main() async throws {
         textAndEnrollment()
+        otherTalkTeachesNothing()
+        trueTakesTeach()
+        aTakeHasOneOutcome()
+        aTakeEndsByItself()
         scoring()
         gateAndSchedule()
         tuning()
@@ -35,6 +39,86 @@ struct WakePhraseTests {
         expect(WakeEnrollment.variants(phrase: "hey zorvax", heard: heard, vocabulary: english, blank: 0) == ["hazelvax", "hazel vex"])
         expect(WakeEnrollment.variants(phrase: "okay firebringer", heard: ["hazelvax"], vocabulary: english, blank: 0).isEmpty)
         expect(WakeEnrollment.variants(phrase: "hey zorvax", heard: [String(repeating: "x", count: 19)], vocabulary: english, blank: 0).isEmpty)
+    }
+
+    /// The lab found these two (REPORT-p2.md): long enough and spellable, so each became a spelling of "Hey Hermes".
+    static func otherTalkTeachesNothing() {
+        for talk in ["the weather is fine", "turn it up louder"] {
+            expect(WakeEnrollment.variants(phrase: "Hey Hermes", heard: [talk]).isEmpty, talk)
+            for phrase in ["Hey Hermes", "Hey Prometheus", "Hey Zorvax", "Okay Firebringer"] {
+                expect(WakeEnrollment.outcome(phrase: phrase, heard: talk) == .refused(.unlike), "\(talk) for \(phrase)")
+            }
+        }
+        // What the wake model wrote for people reading aloud.
+        for (phrase, talk) in [("Hey Hermes", "to their banks"), ("Hey Prometheus", "they be found here they"), ("Hey Zorvax", "by yourselves"),
+                               ("Okay Firebringer", "look a little closer"), ("Hey Prometheus", "went like the wind")] {
+            expect(WakeEnrollment.outcome(phrase: phrase, heard: talk) == .refused(.unlike), "\(talk) for \(phrase)")
+        }
+    }
+
+    /// What the wake model really wrote for the four phrases in the `say` voices.
+    static func trueTakesTeach() {
+        for (phrase, heard) in [("Hey Prometheus", ["hy prometheus", "a promesus", "pyrometheus", "kay from eus", "cameame promesus", "hyometeias"]),
+                                ("Hey Hermes", ["they hermes", "pay armies", "pay youres", "theyar mees", "okayay hermes"]),
+                                ("Hey Zorvax", ["gesorvax", "haz or vaxs", "these are facts", "pase or backs", "is all acts"]),
+                                ("Okay Firebringer", ["ok fibbreiner", "okayk fibrina", "okay faber", "okay i open up"])] {
+            for spelling in heard { expect(WakeEnrollment.outcome(phrase: phrase, heard: spelling) == .learned(spelling), "\(spelling) for \(phrase)") }
+            expect(WakeEnrollment.variants(phrase: phrase, heard: heard) == heard)
+        }
+    }
+
+    static func aTakeHasOneOutcome() {
+        func outcome(_ heard: String?, spoke: Bool = true, known: [String] = ["hey promethius"]) -> WakeEnrollment.Outcome {
+            WakeEnrollment.outcome(phrase: "Hey, Prometheus!", known: known, heard: heard, spoke: spoke)
+        }
+        expect(outcome("Hey Promethius", known: []) == .learned("hey promethius"))
+        expect(outcome("hey promethius") == .known("hey promethius") && outcome("HEY PROMETHEUS") == .known("hey prometheus"))
+        expect(outcome(nil, spoke: false) == .refused(.nothingHeard) && outcome("", spoke: false) == .refused(.nothingHeard))
+        expect(outcome(nil) == .refused(.unusable(nil)), "`spell` found words that cannot be a phrase, and does not say which rule")
+        expect(outcome("hey prom") == .refused(.unusable(.tooShort(letters: 7))) && outcome("what do you want there") == .refused(.unusable(.tooCommon)))
+        expect(outcome("hey prometheus what is on my calendar") == .refused(.unusable(.tooLong)))
+        expect(outcome("the weather is fine") == .refused(.unlike))
+        expect(WakeEnrollment.outcome(phrase: "Hey Hermes", heard: "hey hermies", problem: { _ in .unspellable }) == .refused(.unusable(.unspellable)))
+        // Letters only, whatever the case, the marks and the spaces; 1 for the same, 0 for nothing in common.
+        expect(WakeEnrollment.likeness("Hey, Zorvax!", "heyzor vax") == 1 && WakeEnrollment.likeness("fff", "aaa") == 0 && WakeEnrollment.likeness("", "a") == 0)
+        expect(WakeEnrollment.likeness("hey fotoks", "hey photox") == 1 && WakeEnrollment.likeness("hey bob", "hey pop") > WakeEnrollment.likeness("hey bob", "hey sos"))
+        expect(WakeEnrollment.likeness("hey hermes", "pay armies") == WakeEnrollment.likeness("pay armies", "hey hermes"))
+    }
+
+    /// Loudness only: his speech and then 0.6 s of quiet, or 3 s. The size of the pieces changes nothing.
+    static func aTakeEndsByItself() {
+        /// Seconds of noise at a level in dB.
+        func sound(_ parts: [(seconds: Double, level: Double)]) -> [Float] {
+            var random: UInt32 = 7
+            return parts.flatMap { part in
+                (0..<Int(part.seconds * 16_000)).map { _ -> Float in
+                    random = random &* 1_664_525 &+ 1_013_904_223
+                    return Float(pow(10, part.level / 20)) * (Float(random >> 8) / Float(1 << 23) - 1) * 1.73
+                }
+            }
+        }
+        func end(_ parts: [(Double, Double)], piece: Int = 1_600) -> (seconds: Double?, spoke: Bool) {
+            let samples = sound(parts.map { (seconds: $0.0, level: $0.1) })
+            var take = WakeTakeEnd()
+            for start in stride(from: 0, to: samples.count, by: piece) {
+                if take.add(Array(samples[start..<min(start + piece, samples.count)])) { return (Double(min(start + piece, samples.count)) / 16_000, take.spoke) }
+            }
+            return (nil, take.spoke)
+        }
+        let said = end([(0.5, -60), (1.1, -25), (3, -60)])
+        expect(said.spoke && abs(said.seconds! - 2.2) < 0.11, "\(said)")
+        for piece in [160, 320, 1_024, 4_800] {
+            let same = end([(0.5, -60), (1.1, -25), (3, -60)], piece: piece)
+            expect(same.spoke && abs(same.seconds! - 2.2) < 0.02 + Double(piece) / 16_000, "\(piece): \(same)")
+        }
+        // A gap between the words is not the end, a knock is not speech, and talk that goes on is cut at 3 s.
+        expect(abs(end([(0.3, -60), (0.4, -25), (0.4, -60), (0.5, -25), (3, -60)]).seconds! - 2.2) < 0.11)
+        let knock = end([(0.3, -60), (0.1, -15), (4, -60)]), talk = end([(6, -25)]), room = end([(0.2, -60), (6, -25)])
+        expect(!knock.spoke && abs(knock.seconds! - 3) < 0.11 && !talk.spoke && room.spoke && abs(room.seconds! - 3) < 0.11)
+        // Exact silence has no level. It must not turn the first faint sound into speech.
+        let silence = end([(4, -200)]), faint = end([(1, -200), (4, -65)])
+        expect(!silence.spoke && !faint.spoke && abs(faint.seconds! - 3) < 0.11)
+        expect(end([(0.5, -60), (1, -25), (0.4, -60)]).seconds == nil, "still open")
     }
 
     static func scoring() {
