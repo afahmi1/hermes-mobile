@@ -103,12 +103,11 @@ struct VoiceConversationTests {
 
     static func earconHoldsTheRecognizer() async {
         let rig = Rig.conversation(earcon: true)
-        rig.audio.holdsQueue = true
         let said = (0..<4_800).map(Float.init)
         rig.input?.yield(Array(said[0..<3_200]))
         let starting = Task { await rig.session.start() }
         await waitFor("everything else is ready") { rig.transport.calls("create").count == 1 }
-        precondition(rig.audio.begun == ["earcon"] && rig.audio.queuedBytes == VoiceEarcon.pcm.count && rig.audio.starts == 1)
+        precondition(rig.bell.begun == ["earcon"] && rig.bell.queuedBytes == VoiceEarcon.pcm.count && rig.bell.starts == 1)
         // He is already talking over the sound.
         rig.input?.yield(Array(said[3_200...]))
         for _ in 0..<10 {
@@ -117,18 +116,18 @@ struct VoiceConversationTests {
             precondition(!rig.recognizer.started && rig.ears.samples.isEmpty, "held back while the sound plays")
             guard case .preparing = rig.session.state else { preconditionFailure("\(rig.session.state)") }
         }
-        rig.audio.finishPlaying()
+        rig.bell.finishPlaying()
         await waitFor("listening") { rig.clock.advance(by: 20); return rig.session.state == .listening }
         await starting.value
         await waitFor("all he said") { rig.ears.samples.count == 4_800 }
         precondition(rig.ears.samples == said, "from the first sample, also what he said over the sound")
-        precondition(rig.audio.starts == 1, "one start for the sound and the replies")
+        precondition(rig.audio.starts == 1 && rig.audio.given.isEmpty, "its own player is for the replies: no second sound")
+        precondition(rig.bell.stops == 1 && !rig.bell.isRunning, "the sound's player is gone")
         rig.session.end()
         _ = await result(rig)
 
         // A player that never says it is done does not hold him up for long.
         let stuck = Rig.conversation(earcon: true)
-        stuck.audio.holdsQueue = true
         let going = Task { await stuck.session.start() }
         await waitFor("ready") { stuck.transport.calls("create").count == 1 }
         let from = stuck.clock.nowMs
@@ -139,28 +138,31 @@ struct VoiceConversationTests {
 
         let silent = Rig.conversation(earcon: false)
         await silent.start()
-        precondition(silent.audio.begun.isEmpty && silent.audio.queuedBytes == 0, "his setting: no sound")
+        precondition(silent.audio.begun.isEmpty && silent.audio.queuedBytes == 0 && silent.bell.starts == 0, "his setting: no sound")
         silent.session.end()
     }
 
     static func earconCutShort() async {
         // End while the sound plays: nothing is left behind, on the phone or on the Mac.
         let rig = Rig.conversation(earcon: true)
-        rig.audio.holdsQueue = true
         let starting = Task { await rig.session.start() }
         await waitFor("ready") { rig.transport.calls("create").count == 1 }
         rig.session.end()
         rig.clock.advance(by: 40)
         await starting.value
-        let ended = await result(rig)
-        precondition(ended.why == .user && !ended.sent && rig.transport.calls("delete").count == 1 && rig.ears.samples.isEmpty)
+        let ended = rig.session.conversationResult!
+        await rig.drain()
+        precondition(!rig.session.state.isActive && ended.why == .user && !ended.sent)
+        precondition(rig.transport.calls("delete").count == 1 && rig.ears.samples.isEmpty)
         precondition(rig.transport.calls("audio").isEmpty && !rig.recognizer.started)
+        precondition(!rig.bell.isRunning && rig.audio.starts == 0, "no sound goes on, and no other player began")
 
         // No player at all.
         let mute = Rig.conversation(earcon: true)
         mute.audio.startError = CocoaError(.featureUnsupported)
+        mute.bell.finishPlaying()
         await mute.start()
-        precondition(mute.session.conversationResult?.why == .error && mute.transport.calls("create").isEmpty)
+        precondition(mute.session.conversationResult?.why == .error && mute.transport.calls("delete").count == 1)
     }
 
     // MARK: how it ends

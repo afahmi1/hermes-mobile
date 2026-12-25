@@ -20,8 +20,9 @@ import standby_recording as recording
 ROOT = Path(__file__).resolve().parent.parent
 SCRATCH = Path.home() / ".hermes/cache/scratch"
 RATE = recording.RATE
-EARCON = 5_760  # frames of "I heard you" at 24 kHz, which the same player plays first
+EARCON = 5_760  # frames of "I heard you" at 24 kHz, which come first
 CANNOT = 7_200  # and of "I heard you, but I can't"
+SOON = 500  # milliseconds from the wake in which the player must have the first of them
 ASLEEP = 30  # seconds from the first wake that the Mac of `deadmac` still answers nothing
 STATES = ["arming", "listening", "conversation", "listening", "conversation", "listening"]
 FLAGS = ["-HMStandbyJoined", "1", "-HMStandbyEcho", "0.5", "-hm.dataConsent", "YES", "-hm.aiConsent.providers", '("?")']
@@ -132,22 +133,37 @@ def system_log(args, since):
 
 
 def conversations(text):
-    """The app's console, cut at its own lines: for each conversation its wake, voice states, end, and frames played."""
+    """The app's console, cut at its own lines: for each conversation its wake, first sound, voice states, end, and frames
+    played. A `sound` line also gets `frames`: how many the player had been given by then."""
     found, current = [], None
     for line in text.splitlines():
         if played := re.search(r"HMVoice played-back callback samples=(\d+)", line):
             if current is not None:
                 current["frames"] += int(played[1])
+        elif given := re.search(r"HMVoice buffer scheduled samples=(\d+)", line):
+            if current is not None:
+                current["given"] += int(given[1])
         elif made := re.search(r"HMStandby (\{.*\})\s*$", line):
             event = json.loads(made[1])
             if event["e"] == "wake":
-                current = {"wake": event, "voice": [], "frames": 0, "end": None}
+                current = {"wake": event, "sounds": [], "voice": [], "given": 0, "frames": 0, "end": None}
                 found.append(current)
+            elif event["e"] == "sound" and current is not None:
+                current["sounds"].append({**event, "frames": current["given"]})
             elif event["e"] == "voice" and current is not None:
                 current["voice"].append(event)
             elif event["e"] == "conversation" and current is not None:
                 current["end"], current["frames_by_end"] = event, current["frames"]
     return found
+
+
+def first_sound(talk, name, need):
+    """He hears at once that it heard him, and once. How many milliseconds after the wake the player had that sound."""
+    sounds = talk["sounds"]
+    need([sound["frames"] for sound in sounds] == [EARCON], name, "the first sound, by the app:", sounds)
+    took = max((max(sound["ms"], sound["t"] - talk["wake"]["t"]) for sound in sounds), default=None)
+    need(took is None or took <= SOON, name, "he heard nothing for", took, "ms after the wake")
+    return took
 
 
 def gave_up(talk, need):
@@ -163,8 +179,8 @@ def gave_up(talk, need):
     # The microphone went on all the while.
     need(abs(took["heard_s"] - took["by_the_clock_s"]) < 1, name, "Standby's input delivered", took["heard_s"], "of", took["by_the_clock_s"], "s")
     need(not talk["voice"], name, "a voice session began:", talk["voice"])
-    need(talk["frames"] == talk["frames_by_end"] == CANNOT, name, "played", talk["frames_by_end"], "frames by its end and", talk["frames"],
-         "in all, not", CANNOT)
+    need(talk["frames"] == talk["frames_by_end"] == EARCON + CANNOT, name, "played", talk["frames_by_end"], "frames by its end and",
+         talk["frames"], "in all, not", EARCON, "and", CANNOT)
     return took
 
 
@@ -190,6 +206,7 @@ def check(app, mac, args, marks, rules, check_batch, log, dead=False):
     need(len(messages) == len(answered), len(messages), "messages, not", len(answered), [message["text"] for message in messages])
     need(len({message["chat"] for message in messages}) == 1, "the second question went to another chat")
     waited = gave_up(talks[0], need) if dead and talks else {}
+    heard_after = [first_sound(talk, f"wake {number}:", need) for number, talk in enumerate(talks, 1)]
     echoed = (talks[0]["end"] or {}).get("echo_ms", 0) if dead and talks else 0
     # The voice player only plays: the one input is Standby's.
     players = re.findall(r"HMVoice engine started .* tap=(\w+)", console)
@@ -266,7 +283,8 @@ def check(app, mac, args, marks, rules, check_batch, log, dead=False):
         need(marks["phrase"].lower() not in text.lower(), "the phrase is in the", name)
         # The question nobody answered was never sent, so it is written down nowhere.
         need(not dead or "weather" not in text.lower(), "his unsent question is in the", name)
-    return problems, {"load": [round(value) for value in os.getloadavg()], **({"gave_up": waited} if dead else {}), "conversations": measured,
+    return problems, {"load": [round(value) for value in os.getloadavg()], "wake_to_first_sound_ms": heard_after,
+                      **({"gave_up": waited} if dead else {}), "conversations": measured,
                       "looks_at_other_talk": looks, "taught": [
         {key: line[key] for key in ("usable", "spellings")} for line in app.of("taught")], "rows": len(rows),
         "session_calls": [line["call"] for line in app.of("session")]}

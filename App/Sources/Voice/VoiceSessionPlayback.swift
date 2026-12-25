@@ -377,31 +377,6 @@ extension VoiceSession {
         conversation.startsFromLive()
     }
 
-    /// "I heard you", through the session's own player and as early as possible: the models are still loading.
-    func playEarcon() {
-        audioStarted = true
-        do {
-            try deps.audio.start(route: deps.route)
-        } catch {
-            deps.diagnostics?.problem(.audioStart)
-            return fail("The sound could not start: \(error.localizedDescription)")
-        }
-        deps.audio.beginUtterance(VoiceEarcon.utteranceID)
-        deps.audio.enqueue(pcm: VoiceEarcon.pcm)
-        deps.audio.finishUtterance()
-    }
-
-    /// Waits until that sound has left the speaker. What the microphone heard meanwhile waits in the stream, his words
-    /// included, and all of it is read afterwards. A player that never reports the end holds nothing up for long.
-    func earconToEnd() async {
-        let latest = now + VoiceEarcon.durationMs + 1_000
-        while case .preparing = state, deps.audio.hasQueuedAudio, now < latest {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                deps.clock.schedule(afterMs: 20) { done.resume() }
-            }
-        }
-    }
-
     /// On every tick and every voice-activity frame: is it over? The count starts when it begins to listen, and again
     /// when a reply has finished. His voice holds the end back, but only words he sends start the count again: a cough
     /// is not speech.

@@ -10,10 +10,12 @@ interruption: iOS takes the microphone at 2 s, gives it back 2 s later, and a wa
 background: another app comes to the front. Standby goes on, and its heartbeats pass the contract's field lists.
 away: the interruption of case two, with another app in front all the while.
 joined: everything at once (Tests/standby_joined.py). The app hears speech, the real detector finds the taught phrase in it,
-and two spoken questions are answered out loud by a scratch bridge. OUT has to be under ~/.hermes/cache/scratch, and
---models names copies of the wake and voice models. It takes two and a half minutes and runs only when asked for.
+and two spoken questions are answered out loud by a scratch bridge. The player has the "I heard you" sound within 0.5 s of
+each wake. OUT has to be under ~/.hermes/cache/scratch, and --models names copies of the wake and voice models. It takes
+two and a half minutes and runs only when asked for.
 deadmac: `joined` with a Mac that answers nothing from before the first wake until 30 s after it. That wake is over after 8 s
-with two falling notes, and the second one is an ordinary conversation. Needs what `joined` needs.
+with two falling notes, after the rising ones at the wake, and the second one is an ordinary conversation. Needs what
+`joined` needs.
 """
 import argparse
 import array

@@ -221,7 +221,8 @@ struct VoiceConversationLimits: Equatable, Sendable {
 @MainActor
 final class VoiceConversation {
     let audio: VoiceHandedAudio
-    let earcon: Bool
+    /// "I heard you", which plays since the wake. Nothing is read from `audio` before it is over.
+    var sound: VoiceSound?
     let limits: VoiceConversationLimits
     /// The Mac's time, of which the session's own request takes the rest. Nil: no limit.
     let mac: VoiceMacTime?
@@ -256,7 +257,6 @@ final class VoiceConversation {
 
     init(_ request: StandbyConversationRequest, phrases: [String] = [], limits: VoiceConversationLimits = .init(), mac: VoiceMacTime? = nil) {
         audio = VoiceHandedAudio(request.audio)
-        earcon = request.earcon
         self.limits = limits
         self.mac = mac
         tail = VoiceWakeTail(phrases: phrases)

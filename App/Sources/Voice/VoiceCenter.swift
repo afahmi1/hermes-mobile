@@ -149,7 +149,8 @@ struct VoiceConversationSetup {
     var clock: @MainActor () -> VoiceClock = { SystemVoiceClock() }
     /// The Mac's time ran out without an answer. The connection to it may be dead, and the next wake must not get it again.
     var macSilent: @MainActor () -> Void = {}
-    /// Plays the "I can't reach the Mac" sound when the conversation has no session to do it. Nil: no sound can be made now.
+    /// A player for "I heard you" and for "but I can't": at those moments there is no session to play them. Nil: no sound can
+    /// be made now.
     var player: @MainActor () -> VoiceAudio? = { nil }
 }
 
@@ -260,6 +261,17 @@ extension VoiceCenter {
         startRequest = wake
         macTime = mac
         func current() -> Bool { !Task.isCancelled && wake == startRequest }
+        // "I heard you" waits for nothing: the Mac can take seconds and so can the models, and he would say it again.
+        if request.earcon, current(), canStart(conversations) {
+            talk.sound = VoiceSound(VoiceEarcon.pcm, on: conversations.player(), clock)
+        }
+        defer { talk.sound?.stop() }
+        if let sound = talk.sound {
+            #if DEBUG && targetEnvironment(simulator) && os(iOS) && canImport(FluidAudio)
+            HMStandbyJoinedProbe.log("sound", ["ms": clock.nowMs - woke])
+            #endif
+            Task { await sound.toEnd() }  // its player goes then, however long the rest takes
+        }
         var result = await withTaskCancellationHandler {
             await converse(talk, conversations, mac, current: current)
         } onCancel: {
@@ -270,28 +282,17 @@ extension VoiceCenter {
         }
         // Not when he started voice himself, changed the Mac or turned Standby off meanwhile: he knows, and then no sound of
         // ours belongs there.
-        if result.why == .notReady, request.earcon, current(), let player = conversations.player() {
-            await playCannot(on: player, clock, while: current)
+        if result.why == .notReady, request.earcon, current() {
+            await talk.sound?.toEnd(while: current)  // it can be known before the first sound is over
+            if current() { await VoiceSound(VoiceEarcon.cannotPCM, on: conversations.player(), clock)?.toEnd(while: current) }
         }
         result.seconds = Double(clock.nowMs - woke) / 1_000
         return result
     }
 
-    /// "I heard you, but I can't." It is over, and the player gone, before Standby listens again.
-    private func playCannot(on player: VoiceAudio, _ clock: VoiceClock, while wanted: () -> Bool) async {
-        player.capturesMicrophone = false
-        defer { player.stop() }
-        do { try player.start(route: .automatic) } catch { return }
-        player.beginUtterance(VoiceEarcon.utteranceID)
-        player.enqueue(pcm: VoiceEarcon.cannotPCM)
-        player.finishUtterance()
-        // A player that never reports the end holds nothing up for long.
-        let latest = clock.nowMs + VoiceEarcon.cannotMs + 1_000
-        while player.hasQueuedAudio, clock.nowMs < latest, wanted() {
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                clock.schedule(afterMs: 20) { done.resume() }
-            }
-        }
+    /// What this phone knows by itself. Without it no conversation starts, whatever the Mac says.
+    private func canStart(_ setup: VoiceConversationSetup) -> Bool {
+        setup.host()?.voiceAccount != nil && makeMode(.standby).modelsReady
     }
 
     /// The chat Standby talks in now. "Talk to Hermes" opens the same one.

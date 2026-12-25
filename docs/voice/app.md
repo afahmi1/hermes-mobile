@@ -333,8 +333,13 @@ does not do this.
 Not covered: a phrase end that was put about half a second too early, and no pause. Then a stray word can stay at the
 start of the message ("easy as what time is it").
 
-**The sound.** `VoiceEarcon` makes two soft notes (240 ms, peak 0.12) in code. It plays first, while the models load. The
-recognizer gets nothing until it is over, and then everything, also what he said over it.
+**The sound.** `VoiceEarcon` makes two soft notes (240 ms, peak 0.12) in code. They start at the wake: before the Mac is
+asked for anything and before the models load, so he knows at once that the phone heard him. `VoiceSound` plays them on a
+`VoiceAudioEngine` of its own (`VoiceConversationSetup.player`), which makes no session call and is gone when they are over.
+The session's own player is for the replies. Each conversation has one such sound. There is none when the setting is off, or
+when this phone knows by itself that nothing can start: signed out, no models, or Standby no longer holds the audio session.
+The recognizer gets nothing until the sound is over, and then everything, also what he said over it. Debug builds on the
+simulator log how long after the wake the player had it (`HMStandby {"e":"sound","ms":…}`).
 
 **A Mac that does not answer.** From the wake, everything the Mac has to do before the session can listen gets 8 s, all of
 it together (`VoiceConversationLimits.macMs`, counted by `VoiceMacTime`): its features, the bots, the chat, the voice
@@ -538,6 +543,8 @@ checks are in `Tests/standby_joined.py`. It takes three minutes:
 python3 Tests/StandbyProbe.py ~/.hermes/cache/scratch/<new folder> --app "$APP" --udid "$(bash Tests/qa-sim.sh)" \
   --case joined --repeat 3
 ```
+
+In every conversation the player must have the first sound within 0.5 s of the wake.
 
 `--case deadmac` is the same with a Mac that answers nothing from before the first wake until 30 s after it (the scratch
 bridge is stopped as a process, so it takes connections and is silent). That wake has to be over 8 s later with the falling

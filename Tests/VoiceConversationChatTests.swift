@@ -11,6 +11,9 @@ struct VoiceConversationChatTests {
         await aPinnedChat()
         await notReady()
         await howItEndsFromOutside()
+        await heHearsAtOnceThatItHeardHim()
+        await noFirstSoundForNothing()
+        await theFirstSoundIsNotInTheWay()
         await theMacTakesItsTime()
         await theModelsAreNotTheMac()
         await theMacRefuses()
@@ -18,7 +21,7 @@ struct VoiceConversationChatTests {
         await heFindsOutByEar()
         await overtakenWhileItWaits()
         try await theRealChats()
-        print("VoiceConversationChat: ok (12 scenarios)")
+        print("VoiceConversationChat: ok (15 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -218,9 +221,93 @@ struct VoiceConversationChatTests {
         precondition(rig.cannot.count == 1 && rig.cannot[0].begun == [VoiceEarcon.utteranceID]
             && rig.cannot[0].queuedBytes == VoiceEarcon.cannotPCM.count, "\(what): he hears that it can't")
         precondition(!rig.cannot[0].capturesMicrophone && rig.cannot[0].starts == 1 && rig.cannot[0].stops == 1, "\(what): it only plays")
-        precondition(rig.audio.allSatisfy { !$0.isRunning } && rig.center.session == nil, what)
+        precondition((rig.audio + rig.sounds).allSatisfy { !$0.isRunning } && rig.center.session == nil, what)
         await waitFor("\(what): nothing waits for the Mac any more") { rig.mac.waiting == 0 }
         await waitFor("\(what): the microphone's stream is let go") { rig.streamsOpen == 0 }
+    }
+
+    // MARK: "I heard you"
+
+    /// At the wake, before the Mac is asked for anything and before the models are there, and never a second time.
+    static func heHearsAtOnceThatItHeardHim() async {
+        let rig = Fixture(oneClock: true)
+        let (result, run) = await wake(rig, takes: ["features": 3_000, "chat": 1_000, "voice": 1_000], models: 20_000)
+        precondition(rig.atFirstRequest == VoiceEarcon.pcm.count, "with the player before the first request: \(String(describing: rig.atFirstRequest))")
+        precondition(result == nil && rig.clock.nowMs == 25_000 && rig.soundsAt == [0], "at the wake, and none when it begins to listen: \(rig.soundsAt)")
+        precondition(rig.sounds[0].given == [VoiceEarcon.pcm] && rig.sounds[0].begun == [VoiceEarcon.utteranceID])
+        precondition(!rig.sounds[0].capturesMicrophone && rig.sounds[0].starts == 1 && rig.sounds[0].stops == 1, "it only plays, and is gone when it is over")
+        precondition(rig.audio.count == 1 && rig.audio[0].given.isEmpty && rig.audio[0].starts == 1, "the session's own player says replies only")
+        await rig.say("prometheus what time is it in tokyo")
+        precondition(rig.host.made?.sends.map(\.text) == ["what time is it in tokyo"])
+        rig.center.stop()
+        _ = await run.value
+        precondition(rig.sounds.count == 1)
+
+        let dead = Fixture(oneClock: true)
+        let (over, _) = await wake(dead, takes: ["features": never])
+        precondition(over == gaveUp(after: 8) && dead.soundsAt == [0, 8_000], "\(dead.soundsAt)")
+        precondition(dead.sounds.map(\.given) == [[VoiceEarcon.pcm], [VoiceEarcon.cannotPCM]], "up at the wake, down at eight seconds")
+    }
+
+    /// It says that a conversation comes. There is none where this phone knows that by itself, and none without his setting.
+    static func noFirstSoundForNothing() async {
+        for (what, change) in [("no app yet", { (rig: Fixture) in rig.gone = true }), ("signed out", { $0.host.voiceAccount = nil }),
+                               ("the models are not on the phone", { $0.installed = false })] {
+            let rig = Fixture(oneClock: true)
+            change(rig)
+            _ = await wake(rig, takes: ["features": 1_000])
+            precondition(rig.heard.isEmpty, what)
+            rig.center.stop()
+        }
+        let off = Fixture(oneClock: true)
+        let quiet = off.run(earcon: false)
+        await pass(off, 9_000) { off.result != nil || off.center.session?.state == .listening }
+        precondition(off.sounds.isEmpty && off.audio[0].given.isEmpty, "his setting: no sound")
+        off.center.stop()
+        _ = await quiet.value
+
+        let gone = Fixture(oneClock: true)
+        let run = gone.run(earcon: true)
+        run.cancel()
+        _ = await run.value
+        precondition(gone.sounds.isEmpty, "Standby was turned off before it began")
+    }
+
+    /// It is played to its end, but nothing waits for it that need not, and nobody hears two sounds at once.
+    static func theFirstSoundIsNotInTheWay() async {
+        let rig = Fixture(oneClock: true)
+        rig.soundsHold = true
+        rig.mac.takes = ["features": 100, "chat": never]
+        let run = rig.run(earcon: true)
+        await pass(rig, 200)
+        precondition(rig.host.asked.count == 1 && rig.sounds[0].isRunning, "the Mac is asked while it plays")
+        rig.center.gatewayWillChange()
+        let taken = await run.value
+        precondition(taken.why == .notReady && !rig.sounds[0].isRunning && rig.sounds.count == 1, "cut short: \(taken)")
+
+        let refused = Fixture(oneClock: true)
+        refused.soundsHold = true
+        refused.mac.refuses = "features"
+        let ending = refused.run(earcon: true)
+        await pass(refused, 150)
+        precondition(refused.sounds.count == 1 && refused.sounds[0].isRunning, "no way to the Mac is known before the first sound is over")
+        refused.sounds[0].finishPlaying()
+        refused.clock.advance(by: 20)
+        await pass(refused, 50)
+        precondition(refused.cannot.count == 1 && !refused.sounds[0].isRunning && refused.sounds[1].isRunning, "and then he hears it")
+        refused.sounds[1].finishPlaying()
+        refused.clock.advance(by: 20)
+        await pass(refused, 100) { refused.result != nil }
+        let over = await ending.value
+        precondition(over.why == .notReady && over.seconds <= 0.3, "\(over)")
+
+        // Without that player there is no sound. The conversation goes on.
+        let mute = Fixture(oneClock: true)
+        mute.soundsFail = true
+        let (listens, going) = await wake(mute, takes: [:])
+        precondition(listens == nil && mute.sounds.count == 1 && mute.sounds[0].given.isEmpty && !mute.sounds[0].isRunning)
+        mute.center.stop()
+        _ = await going.value
     }
 
     /// Eight seconds for everything the Mac is asked before the session can listen, together and not each.
@@ -229,7 +316,7 @@ struct VoiceConversationChatTests {
             let rig = Fixture(oneClock: true)
             let (result, run) = await wake(rig, takes: takes)
             precondition(result == nil && rig.clock.nowMs == 7_000, "seven seconds are fine: \(String(describing: result)) at \(rig.clock.nowMs), \(takes)")
-            precondition(rig.cannot.isEmpty && rig.waysLeft == 0 && rig.audio[0].begun == [VoiceEarcon.utteranceID])
+            precondition(rig.cannot.isEmpty && rig.waysLeft == 0 && rig.heard.count == 1)
             await pass(rig, 9_000) { rig.result != nil }
             let quiet = await run.value
             precondition(quiet.why == .noSpeech && quiet.seconds == Double(rig.clock.nowMs) / 1_000 && quiet.seconds > 13,
@@ -256,7 +343,7 @@ struct VoiceConversationChatTests {
         let late = Fixture(oneClock: true)
         let (over, _) = await wake(late, takes: ["features": 3_000, "voice": 6_000], models: 30_000)
         precondition(over == gaveUp(after: 38), "\(String(describing: over))")
-        precondition(late.audio[0].begun == [VoiceEarcon.utteranceID] && late.audio[0].stops == 1, "he had heard that it heard him")
+        precondition(late.soundsAt == [0, 38_000] && late.heard.count == 1, "he had heard that it heard him")
         await checkItIsOver(late, "after the models")
     }
 
@@ -292,10 +379,12 @@ struct VoiceConversationChatTests {
     /// The sound is played to its end before Standby gets the microphone's audio back, and never without his setting.
     static func heFindsOutByEar() async {
         let rig = Fixture(oneClock: true)
-        rig.cannotHolds = true
+        rig.soundsHold = true
         rig.mac.takes = ["features": never]
         let run = rig.run(earcon: true)
-        await pass(rig, 8_250)
+        await pass(rig, 250)
+        rig.sounds[0].finishPlaying()
+        await pass(rig, 8_000)
         precondition(rig.cannot.first?.isRunning == true && rig.cannot[0].hasQueuedAudio && rig.result == nil, "still playing")
         rig.cannot[0].finishPlaying()
         rig.clock.advance(by: 20)
@@ -305,20 +394,20 @@ struct VoiceConversationChatTests {
 
         // A player that never says it is done does not keep Standby from listening, and neither does one that cannot start.
         let stuck = Fixture(oneClock: true)
-        stuck.cannotHolds = true
+        stuck.soundsHold = true
         let (over, _) = await wake(stuck, takes: ["features": never])
         precondition(over?.why == .notReady && over!.seconds < 9.6 && !stuck.cannot[0].isRunning, "\(String(describing: over))")
         let mute = Fixture(oneClock: true)
-        mute.cannotFails = true
+        mute.soundsFail = true
         let (silent, _) = await wake(mute, takes: ["features": never])
-        precondition(silent == gaveUp(after: 8) && mute.cannot[0].queuedBytes == 0)
+        precondition(silent == gaveUp(after: 8) && mute.sounds.count == 2 && mute.sounds.allSatisfy { $0.given.isEmpty && !$0.isRunning })
 
         let off = Fixture(oneClock: true)
         off.mac.takes = ["features": never]
         let quiet = off.run(earcon: false)
         await pass(off, 9_000) { off.result != nil }
         let unheard = await quiet.value
-        precondition(unheard == gaveUp(after: 8) && off.cannot.isEmpty, "his setting: no sound")
+        precondition(unheard == gaveUp(after: 8) && off.sounds.isEmpty, "his setting: no sound")
 
         // The Mac answered and said no. That is an error as before, and the chat says what it was.
         let down = Fixture(oneClock: true)
@@ -342,6 +431,7 @@ struct VoiceConversationChatTests {
                 await waitFor("\(silent), \(what)") { rig.result != nil }
                 precondition(rig.result == gaveUp(after: 2) && rig.cannot.isEmpty && rig.waysLeft == 0 && rig.center.origin != .standby,
                              "\(silent), \(what): \(rig.result!)")
+                precondition(rig.sounds.allSatisfy { !$0.isRunning })
                 await waitFor("\(silent), \(what): nothing waits") { rig.mac.waiting == 0 && rig.streamsOpen == 0 }
                 rig.center.stop()
             }
@@ -430,12 +520,15 @@ struct VoiceConversationChatTests {
         var takes: [String: Int] = [:]
         var refuses: String?
         var failsVoice: Error?
+        /// Runs at every request, before anything else.
+        var asking: (() -> Void)?
         private var asked: [UUID: CheckedContinuation<Void, Error>] = [:]
         /// How many requests wait for an answer.
         var waiting: Int { asked.count }
         init(_ clock: ManualClock) { self.clock = clock }
 
         func answer(_ what: String) async throws {
+            asking?()
             if refuses == what { throw URLError(.cannotConnectToHost) }
             if what == "voice", let failsVoice { throw failsVoice }
             guard let ms = takes[what] else { return }
@@ -492,10 +585,15 @@ struct VoiceConversationChatTests {
         /// Nobody has anything to do before the clock goes on: the Mac is asked, the models load, he is listened to, the sound
         /// plays, or it is all over.
         var atRest: Bool {
-            result != nil || mac.waiting > 0 || models?.loading == true || center.session?.state == .listening || cannot.last?.hasQueuedAudio == true
+            result != nil || mac.waiting > 0 || models?.loading == true || center.session?.state == .listening || sounds.contains(where: \.hasQueuedAudio)
         }
-        /// The players that said that the Mac can't be reached.
-        var cannot: [FakeAudio] = [], cannotHolds = false, cannotFails = false
+        /// The players of the short sounds, when each was made, and how many bytes of sound they had when the Mac was first
+        /// asked for something.
+        var sounds: [FakeAudio] = [], soundsAt: [Int] = [], soundsHold = false, soundsFail = false
+        var atFirstRequest: Int?
+        /// Those that said "I heard you", and those that said that the Mac can't be reached.
+        var heard: [FakeAudio] { sounds.filter { $0.given == [VoiceEarcon.pcm] } }
+        var cannot: [FakeAudio] { sounds.filter { $0.given == [VoiceEarcon.cannotPCM] } }
         /// How often the app was told that a connection brought no answer.
         var waysLeft = 0
         var result: StandbyConversationResult?
@@ -506,6 +604,7 @@ struct VoiceConversationChatTests {
         init(oneClock: Bool = false) {
             self.oneClock = oneClock
             host.mac = mac
+            mac.asking = { [unowned self] in atFirstRequest = atFirstRequest ?? sounds.reduce(0) { $0 + $1.queuedBytes } }
         }
 
         lazy var center = VoiceCenter(makeMode: { [unowned self] _ in
@@ -531,9 +630,10 @@ struct VoiceConversationChatTests {
                                                  phrases: { ["Hey Prometheus"] }, now: { [unowned self] in now },
                                                  clock: { [clock] in clock }, macSilent: { [unowned self] in waysLeft += 1 }, player: { [unowned self] in
             let player = FakeAudio()
-            player.holdsQueue = cannotHolds
-            if cannotFails { player.startError = CocoaError(.featureUnsupported) }
-            cannot.append(player)
+            player.holdsQueue = soundsHold
+            if soundsFail { player.startError = CocoaError(.featureUnsupported) }
+            sounds.append(player)
+            soundsAt.append(clock.nowMs)
             return player
         }))
 

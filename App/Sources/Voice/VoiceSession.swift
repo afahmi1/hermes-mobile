@@ -44,8 +44,6 @@ final class VoiceSession {
     @ObservationIgnored var conversation: VoiceConversation? {
         didSet { deps.audio.capturesMicrophone = conversation == nil }
     }
-    /// The player was started before there was a voice session, for the "I heard you" sound.
-    @ObservationIgnored var audioStarted = false
     @ObservationIgnored var gate = VoiceBargeGate()
     @ObservationIgnored var tracker: VoiceEndpointTracker
     @ObservationIgnored var memory = VoiceSpokenMemory()
@@ -120,8 +118,6 @@ final class VoiceSession {
         guard microphoneAllowed else {
             return fail("Voice mode needs the microphone. Allow it in Settings > Privacy & Security > Microphone.", .microphone)
         }
-        if conversation?.earcon == true { playEarcon() }
-        guard case .preparing = state else { return }  // the player could not start
         do {
             try await deps.recognizer.prepare { [weak self] fraction in
                 guard let self, case .preparing = self.state else { return }
@@ -143,14 +139,15 @@ final class VoiceSession {
             return fail("Voice mode could not start: \(error.localizedDescription)")
         }
         guard case .preparing = state else { return forget(info.id) }  // ended while the bridge answered
-        if conversation != nil {
-            await earconToEnd()
+        if let sound = conversation?.sound {
+            // What the microphone heard meanwhile waits in the stream, his words included, and all of it is read afterwards.
+            await sound.toEnd { if case .preparing = state { true } else { false } }
             guard case .preparing = state else { return forget(info.id) }
         }
         voiceSessionID = info.id
         if talkMode == .handsFree { connectMicrophone() }
         do {
-            if !audioStarted { try deps.audio.start(route: deps.route) }
+            try deps.audio.start(route: deps.route)
         } catch {
             deps.diagnostics?.problem(.audioStart)
             fail("The microphone could not start: \(error.localizedDescription)")
@@ -198,8 +195,7 @@ final class VoiceSession {
         deps.recognizer.stop()
         // `start` can activate the audio session before throwing; an interruption can also leave it held.
         if voiceSessionID != nil { deps.diagnostics?.flush(ended: true) }
-        if voiceSessionID != nil || audioStarted { deps.audio.stop() }
-        audioStarted = false
+        if voiceSessionID != nil { deps.audio.stop() }
         if let conversation, let started = conversation.startedMs { conversation.seconds = Double(now - started) / 1_000 }
         micMuted = false
         isHoldingToTalk = false
