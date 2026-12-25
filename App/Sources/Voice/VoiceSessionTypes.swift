@@ -284,6 +284,12 @@ final class VoiceConversation {
         }
     }
 
+    /// The recognizer dropped what still waited: from now on it hears him as he talks.
+    func startsFromLive() {
+        caughtUp = true
+        recognizerForgot()
+    }
+
     /// A message of his is on its way (+1), or did not go out after all (-1).
     func sent(_ change: Int) {
         turns += change

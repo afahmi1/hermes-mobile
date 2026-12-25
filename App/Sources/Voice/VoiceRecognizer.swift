@@ -57,11 +57,14 @@ protocol VoiceRecognizer: AnyObject {
     func finishHeard()
     /// Forget the current utterance without a final.
     func reset()
+    /// The same, and everything it was given and has not heard yet: the next samples are the first it hears.
+    func forgetWaiting()
     func stop()
 }
 
 extension VoiceRecognizer {
     func finishHeard() { finishUtterance() }
+    func forgetWaiting() { reset() }
 }
 
 /// Where voice models live: Application Support (not Caches, so iOS does not purge them mid-session), excluded

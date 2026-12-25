@@ -191,15 +191,15 @@ final class RecordingRecognizer: VoiceRecognizer {
 }
 
 /// A recognizer with a queue, as the device's has one: what it was given waits in it. It takes a block at a time, and tells
-/// the words of a block before who talked in it. `finishUtterance()` waits behind all of it, `finishHeard()` does not.
-/// `said` is what can be heard, in milliseconds from the first sample.
+/// the words of a block before who talked in it. `finishUtterance()` and `reset()` wait behind all of it, `finishHeard()` does
+/// not, and `forgetWaiting()` empties it. `said` is what can be heard, in milliseconds from the first sample.
 @MainActor
 final class QueuedRecognizer: VoiceRecognizer {
-    private enum Command { case samples(Int), finish }
+    private enum Command { case samples(Int), finish, reset }
     var onEvent: ((VoiceRecognizerEvent) -> Void)?
     private nonisolated let lock = NSLock()
     private nonisolated(unsafe) var queue: [Command] = []
-    private let said: [(from: Int, to: Int, text: String)]
+    private var said: [(from: Int, to: Int, text: String)]
     private var finishNext = false, voiced = false, words = ""
     private var given = 0, finished = 0
     /// How far it has heard, in milliseconds.
@@ -209,10 +209,24 @@ final class QueuedRecognizer: VoiceRecognizer {
     func prepare(progress: @escaping @MainActor (Double) -> Void) async throws { progress(1) }
     func start() {}
     func stop() {}
-    func reset() {}
+    func reset() { lock.withLock { queue.append(.reset) } }
     nonisolated func feed(_ samples: [Float]) { lock.withLock { queue.append(.samples(samples.count)) } }
     func finishUtterance() { lock.withLock { queue.append(.finish) } }
     func finishHeard() { finishNext = true }
+    func forgetWaiting() {
+        given += waiting
+        lock.withLock { queue.removeAll() }
+        (heard, finishNext) = (given, false)
+        forget()
+    }
+
+    /// How much was given to it and not heard yet, in milliseconds.
+    var waiting: Int {
+        lock.withLock { queue.reduce(0) { if case .samples(let count) = $1 { return $0 + count / 16 } else { return $0 } } }
+    }
+
+    /// He says something now: it is in the next samples that are given.
+    func willBeSaid(_ text: String, ms: Int) { said.append((given + waiting, given + waiting + ms, text)) }
 
     /// Hears the next `ms`, or as much more as its next block is long. False when nothing waits.
     func work(ms: Int) -> Bool {
@@ -220,7 +234,10 @@ final class QueuedRecognizer: VoiceRecognizer {
         while given < until {
             guard let next = lock.withLock({ queue.isEmpty ? nil : queue.removeFirst() }) else { return false }
             if finishNext { finishNext = false; finish() }
-            guard case .samples(let count) = next else { finish(); continue }
+            guard case .samples(let count) = next else {
+                if case .finish = next { finish() } else { forget() }
+                continue
+            }
             given += count / 16
             let now = text(from: finished, to: given)
             if now != words { words = now; onEvent?(.partial(now)) }
@@ -242,6 +259,8 @@ final class QueuedRecognizer: VoiceRecognizer {
         (finished, words) = (given, "")
         onEvent?(.final(all))
     }
+
+    private func forget() { (finished, words, voiced) = (given, "", false) }
 
     private func text(from start: Int, to end: Int) -> String {
         said.flatMap { part -> [Substring] in

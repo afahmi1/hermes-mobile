@@ -367,6 +367,14 @@ extension VoiceSession {
         }
     }
 
+    /// A reply starts to play. In a conversation, what the recognizer was given and has not heard yet goes too: it was
+    /// recorded before the reply, and what comes while it plays is not kept (`VoiceHandedAudio`). After it he is heard live.
+    func forgetBeforeReply() {
+        guard let conversation else { return deps.recognizer.reset() }
+        deps.recognizer.forgetWaiting()
+        conversation.startsFromLive()
+    }
+
     /// "I heard you", through the session's own player and as early as possible: the models are still loading.
     func playEarcon() {
         audioStarted = true

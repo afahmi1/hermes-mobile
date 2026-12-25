@@ -515,8 +515,7 @@ final class VoiceSession {
         partial = ""
         inputLevel = 0
         activityLevel = 0
-        deps.recognizer.reset()
-        conversation?.recognizerForgot()
+        forgetBeforeReply()
         if case .hearing = state { settleState() }
     }
 

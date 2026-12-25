@@ -313,6 +313,11 @@ with the phrase then goes out as soon as the session is ready. It goes out when 
 recognizer has caught up, nothing counts as silence. Waiting audio is passed on in pieces of 160 ms, so words and voice
 frames come in the order he said them.
 
+That lasts until the first reply. When a reply starts to play, the recognizer drops what still waits, unheard
+(`forgetWaiting()`). What the microphone records during the reply is not kept either. After it he is heard live, and the 8 s
+of silence count from there. Without this, talk from before the reply became a new message after it, or kept the
+conversation open: with 44 s waiting it ended 31 s after the reply.
+
 **The phrase is not part of the message** (`VoiceWakeTail`). Two rules, for the first thing he says only:
 - Voice in the first two voice-activity frames (512 ms) is the end of the phrase, not speech. If he then pauses, the
   words heard before the pause are the phrase's, whatever they are. A word counts once a second quiet frame followed it.

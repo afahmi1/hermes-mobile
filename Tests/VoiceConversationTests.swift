@@ -17,6 +17,7 @@ struct VoiceConversationTests {
         await hisWordsAreStillWaiting()
         await hisFirstWordsInTheSameBlock()
         await hisQuestionDoesNotWaitForTheRest()
+        await oldTalkBehindAReply()
         await silenceAfterAReply()
         await aReplyStillOnItsWay()
         await goodbye()
@@ -29,7 +30,7 @@ struct VoiceConversationTests {
         await aTurnThatNeedsHim()
         await theLineThatNeverCame()
         await alreadyWaitingForHim()
-        print("VoiceConversation: ok (21 scenarios)")
+        print("VoiceConversation: ok (22 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -270,6 +271,65 @@ struct VoiceConversationTests {
         let sent = await firstMessage(blocks: [1_800] + Array(repeating: 100, count: 40),
                                       said: [(0, 200, "prometheus"), (1_000, 3_000, "how many bones are in the human hand")])
         precondition(sent.text == "how many bones are in the human hand", "\(sent)")
+    }
+
+    /// 44 seconds waited when the session was ready: his question, and after it talk with somebody else. The question is
+    /// answered. What was recorded before the answer was over is old by then, and nobody hears it any more: it becomes no
+    /// message, and it does not keep the conversation open.
+    static func oldTalkBehindAReply() async {
+        for goesOn in [false, true] {
+            let recognizer = QueuedRecognizer(said: [(0, 200, "prometheus"), (300, 2_300, "what time is it in Tokyo"),
+                                                     (24_000, 26_000, "are you coming to dinner"), (40_000, 42_000, "bring the walnuts")])
+            let rig = Rig.conversation(recognizer: recognizer)
+            var recorded = 0
+            func record(_ ms: Int) async {
+                recorded += ms * 16
+                rig.input?.yield([Float](repeating: 0, count: ms * 16))
+                await waitFor("it was read") { rig.conversation!.audio.readSamples == recorded || !rig.session.state.isActive }
+            }
+            /// The microphone goes on, and the recognizer hears twice as fast as he talks.
+            func pass(_ ms: Int) async {
+                for _ in 0..<(ms / 128) where rig.session.state.isActive {
+                    rig.clock.advance(by: 128)
+                    await record(128)
+                    _ = recognizer.work(ms: 256)
+                    await rig.drain()
+                }
+            }
+            rig.input?.yield([Float](repeating: 0, count: 44_000 * 16))
+            recorded = 44_000 * 16
+            await rig.start()
+            await waitFor("all of it was handed over") { rig.conversation!.audio.readSamples == recorded }
+            for _ in 0..<40 where rig.chat.sends.isEmpty { await pass(128) }
+            precondition(rig.chat.sends.count == 1 && recognizer.waiting > 35_000, "the question is out, and the rest waits")
+
+            await pass(1_024)
+            await rig.receive(reply(turn: "turn_a", utterance: "u_a"))
+            rig.play("u_a", ms: 200)
+            await pass(3_072)
+            precondition(rig.session.state.isSpeaking)
+            rig.chat.runningTurnID = nil
+            rig.play(nil)
+            let from = rig.clock.nowMs
+            precondition(rig.session.state == .listening)
+            if goesOn {
+                // Now he asks something else. That is live, and it is all that is heard.
+                await pass(1_024)
+                recognizer.willBeSaid("and in Paris", ms: 1_200)
+                for _ in 0..<40 where rig.chat.sends.count == 1 { await pass(128) }
+                precondition(VoiceIntent.normalize(rig.chat.sends.last!.text) == "and in paris" && rig.chat.sends.count == 2,
+                             "\(rig.chat.sends.map(\.text))")
+                precondition(rig.clock.nowMs - from < 5_000, "at once: \(rig.clock.nowMs - from)")
+                rig.session.end()
+                continue
+            }
+            for _ in 0..<400 where rig.session.state.isActive { await pass(128) }
+            let ended = await result(rig)
+            precondition(rig.chat.sends.count == 1 && rig.chat.steers.isEmpty,
+                         "old talk became a message: \(rig.chat.sends.map(\.text) + rig.chat.steers)")
+            precondition(ended.why == .silence && ended.turns == 1, "\(ended)")
+            precondition((8_000...8_600).contains(rig.clock.nowMs - from), "eight seconds after the reply: \(rig.clock.nowMs - from)")
+        }
     }
 
     static func silenceAfterAReply() async {

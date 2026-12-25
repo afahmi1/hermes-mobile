@@ -77,9 +77,8 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
 
     func start() {
         guard loop == nil, let asr, let vad else { return }
-        let (commands, input) = AsyncStream.makeStream(of: Command.self, bufferingPolicy: .unbounded)
-        gate.input = input
-        let endOfUtterance = self.endOfUtterance, finishNext = self.finishNext
+        let gate = self.gate, endOfUtterance = self.endOfUtterance, finishNext = self.finishNext
+        let commands = gate.open()
         endOfUtterance.set(false)
         finishNext.set(false)
         loop = Task.detached(priority: .userInitiated) { [weak self] in
@@ -95,7 +94,7 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
                 order.reset()
                 await self?.send([.final(text.trimmingCharacters(in: .whitespacesAndNewlines))])
             }
-            for await command in commands {
+            for await (take, command) in commands where gate.isCurrent(take) {
                 do {
                     if finishNext.take() { try await finish() }
                     switch command {
@@ -136,14 +135,19 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
         }
     }
 
-    nonisolated func feed(_ samples: [Float]) { gate.input?.yield(.samples(samples)) }
-    func finishUtterance() { gate.input?.yield(.finish) }
+    nonisolated func feed(_ samples: [Float]) { gate.send(.samples(samples)) }
+    func finishUtterance() { gate.send(.finish) }
     func finishHeard() { finishNext.set(true) }
-    func reset() { gate.input?.yield(.reset) }
+    func reset() { gate.send(.reset) }
+
+    func forgetWaiting() {
+        finishNext.set(false)
+        gate.skipWaiting()
+        reset()
+    }
 
     func stop() {
-        gate.input?.finish()
-        gate.input = nil
+        gate.close()
         loop?.cancel()
         loop = nil
         if let asr { Task { await asr.reset() } }
@@ -162,14 +166,30 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
     }
 }
 
-/// The running loop's input, readable from the audio thread; nil while recognition is stopped.
+/// The running loop's input, usable from the audio thread; nothing goes in while recognition is stopped. A stream cannot be
+/// emptied, so each command carries the take it belongs to, and the loop passes over those of an earlier take.
 private final class VoiceFeedGate: @unchecked Sendable {
+    typealias Sent = (take: Int, command: FluidVoiceRecognizer.Command)
     private let lock = NSLock()
-    private var value: AsyncStream<FluidVoiceRecognizer.Command>.Continuation?
-    var input: AsyncStream<FluidVoiceRecognizer.Command>.Continuation? {
-        get { lock.withLock { value } }
-        set { lock.withLock { value = newValue } }
+    private var input: AsyncStream<Sent>.Continuation?
+    private var take = 0
+
+    func open() -> AsyncStream<Sent> {
+        let (commands, input) = AsyncStream.makeStream(of: Sent.self, bufferingPolicy: .unbounded)
+        lock.withLock { self.input = input }
+        return commands
     }
+
+    func close() {
+        lock.withLock {
+            input?.finish()
+            input = nil
+        }
+    }
+
+    func send(_ command: FluidVoiceRecognizer.Command) { lock.withLock { _ = input?.yield((take, command)) } }
+    func skipWaiting() { lock.withLock { take += 1 } }
+    func isCurrent(_ sent: Int) -> Bool { lock.withLock { sent == take } }
 }
 
 /// Something the loop has to act on and has not yet. It is set from other actors (FluidAudio calls back from its own), so
