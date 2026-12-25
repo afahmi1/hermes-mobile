@@ -99,10 +99,11 @@ struct AppProbe {
         case "after-talk": try await afterTalk(clean)
         case "chunks": try await chunks(Self.spread(clean, count: 40))
         case "tail-on", "tail-off": try await hour(check, phrases.map { [$0] })
-        case "enrolled-hour":
+        case "enrolled-speech":
             // Each phrase with the spellings of all four voices, so more than any one person would arm.
             let (spellings, _) = try await spellings()
-            try await hour(check, phrases.map { phrase in [phrase] + spellings.keys.sorted().filter { $0.hasPrefix(phrase + "|") }.flatMap { spellings[$0]! } })
+            let sets = phrases.map { phrase in [phrase] + spellings.keys.sorted().filter { $0.hasPrefix(phrase + "|") }.flatMap { spellings[$0]! } }
+            try await hour(check, sets, limit: 24 * 3_600)
         default: throw AppProbeError("unknown check")
         }
     }
@@ -189,12 +190,12 @@ struct AppProbe {
         guard clips.count == 40, matched == clips.count else { throw AppProbeError("chunk-size wakes changed") }
     }
 
-    /// An hour of people reading, with every phrase and spelling armed at once.
-    private func hour(_ check: String, _ sets: [[String]]) async throws {
+    /// An hour of people reading, or all of it (2.35 h), with every phrase and spelling armed at once.
+    private func hour(_ check: String, _ sets: [[String]], limit: Int = 3_600) async throws {
         var tuning = WakeTuning.standard
         if check == "tail-off" { tuning.tailEvery = 0 }
         var samples = 0, looks = 0, count = 0, wakes = 0, lookCPU = 0.0, cpu = 0.0, open = 0.0, p50: [Double] = [], p90: [Double] = []
-        let goal = 60 * 60 * 16_000
+        let goal = limit * 16_000
         for clip in clips where clip.kind == "speech" && samples < goal {
             let input = Array(try audio(clip).prefix(goal - samples))
             let trial = try await replay(clip.id, input, armed: sets.flatMap { $0 }, tuning: tuning)
@@ -205,12 +206,16 @@ struct AppProbe {
                     let alone = try await replay("\(clip.id)#\(set[0].split(separator: " ").last!)", input, armed: set, tuning: tuning)
                     wakes += alone.wakes
                     try write(alone)
+                    guard alone.wakes > 0, set.count > 1 else { continue }
+                    let typed = try await replay("\(clip.id)#typed", input, armed: [set[0]], tuning: tuning)
+                    try write(typed)
+                    print("\(check) woke \(clip.id) phrase=\(set[0].replacingOccurrences(of: " ", with: "_")) wakes=\(alone.wakes) as_typed=\(typed.wakes)")
                 }
             }
             samples += trial.samples; looks += trial.looks; count += 1; lookCPU += trial.lookCPU; cpu += trial.cpu; open += trial.gateSeconds
             p50.append(Double(trial.lookMsP50)); p90.append(Double(trial.lookMsP90))
         }
-        guard samples == goal, looks > 0 else { throw AppProbeError("fewer than 60 minutes or no looks") }
+        guard samples >= 3_600 * 16_000, looks > 0 else { throw AppProbeError("fewer than 60 minutes or no looks") }
         let seconds = Double(samples) / 16_000
         print("\(check) n=\(count) phrases=\(sets.count) spellings=\(sets.reduce(0) { $0 + $1.count }) seconds=\(seconds) gate_open_pct=\(open * 100 / seconds) looks=\(looks) looks_per_s=\(Double(looks) / seconds) false_accepts=\(wakes) cpu_s_per_look=\(lookCPU / Double(looks)) look_ms_p50=\(Self.percentile(p50, 0.5)) look_ms_p90=\(Self.percentile(p90, 0.5)) cpu_pct_one_core=\(cpu * 100 / seconds)")
     }
