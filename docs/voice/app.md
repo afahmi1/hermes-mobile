@@ -66,6 +66,51 @@ their keys only when set; `PendingSend.voiceSession`, `PendingSend.voiceTiming` 
 reads `voice_v1`. From build 100 `BridgeCapabilities.voiceDrafts` reads `voice_draft_v1` (VoiceCenter hands it to
 `VoiceMode.draftsListed`), and `VoiceSendTiming.draft` becomes `voice.draft` on the send ("Drafts" below).
 
+## Wake detector
+
+Finds Standby's wake phrase ([STANDBY.md](STANDBY.md), section 7). `WakePhrase.swift` holds the text rules, the
+phrase check, the scoring and the enrollment rule, `WakeGate.swift` the voice gate and the look schedule,
+`WakeDetecting.swift` the seam, the tuning and a scripted detector. All three are pure.
+`Device/FluidWakeDetector.swift` runs the models. None of them touches the microphone or the audio session.
+
+- **Use.** `FluidWakeDetector()`, `await prepare(_:tuning:)`, then one task that awaits each `feed` in stream
+  order: 16 kHz mono, any chunk size, never from the real-time tap. `phraseEnd` is the index of the first sample
+  after the phrase. `reset()` forgets the audio, the counters and the cooldown and starts the count at 0; the
+  models stay loaded until the detector is let go. The caller keeps the audio for the run-up to the
+  conversation.
+- **Cost.** With the gate closed a `feed` runs the small voice model once per 256 ms, about 1 ms. A look runs
+  the speech model inside `feed`, about 60 ms on the Mac and slower on a phone, so whatever fills the queue must
+  not wait for it. A look comes at the first voice frame after 1.0, 1.5 ... 3.0 s of speech, then every
+  `tailEvery`, and once more when the gate closes.
+- **Models.** `isInstalled()` is true only for whole downloads. `downloadBytes` is the size for the question,
+  and `downloadModels(progress:)` is the only call that uses the network: it resumes after a cancel and fetches
+  broken files again. Without models `prepare` throws `Failure.modelsMissing`, `feed` and `spell` return nil and
+  nothing is created.
+- **First load.** Core ML compiles the speech model once per install and system version and keeps the result in
+  the app's caches: 2 s and 439 MB on the Mac. With no room to keep it, the Mac compiled at every load, held
+  about 1 GB instead of 60 MB and scored slightly differently, so the download refuses to start without that
+  room. Load in the foreground.
+- **Errors.** `prepare` runs each model once and throws if one cannot run. `feed` cannot throw: an error there
+  closes the gate and the detector goes on. It shows in `stats()` as `gateOpenSeconds` growing while `looks`
+  stands still.
+- **Enrollment.** Check the typed phrase with `phraseProblem(_:)`. Record five takes of the phrase alone, call
+  `spell` on each and pass the results to `WakeEnrollment.variants(phrase:heard:)`. Keep the spellings, not the
+  recordings.
+
+`bash Tests/WakeProbe/run-app.sh` compiles these four files on the Mac and feeds them the W1 corpus in
+microphone-sized chunks. It needs the spike's scratch folder and no phone, and it says nothing about a phone's
+speed, heat or battery.
+
+Measured that way on 2026-12-24 with the standard tuning: four enrolled voices woke it in 62 of 64 clean clips.
+As typed, `say` voices in ten conditions woke it in 390 of 1,600 (the spike's stored output for the same looks:
+377) and people in noise in 1,094 of 1,360 (1,089). An hour of people reading, four phrases armed, gave no false
+wake, with 0.98 looks per second and 9 to 11% of one core; without the tail 0.67 and 6 to 7%. The found end of
+the phrase was 76 ms from the true one at the median and 149 ms at the 90th percentile. After 3.5 to 6.5 s of
+talking, a phrase followed by a pause woke it in 71 of 160 streams, 34 without the look at the gate closing.
+
+One clip is a coin near the threshold: the score moves when the audio ends a tenth of a second later. Compare
+totals, not single clips.
+
 ## End of utterance
 
 From build 99. Before it a hands-free turn ended only on the silence hold.
