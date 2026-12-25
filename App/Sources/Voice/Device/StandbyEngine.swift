@@ -84,6 +84,8 @@ final class StandbyEngine: StandbyAudio {
 
     // MARK: what iOS says
 
+    func checkCall() { calls?.look() }
+
     func watch() {
         guard observers.isEmpty else { return }
         for (name, active) in [(UIApplication.didBecomeActiveNotification, true), (UIApplication.willResignActiveNotification, false)] {
@@ -137,7 +139,8 @@ private final class StandbyCalls: NSObject, CXCallObserverDelegate {
 
     nonisolated func callObserver(_ observer: CXCallObserver, callChanged call: CXCall) { MainActor.assumeIsolated { look() } }
 
-    private func look() {
+    /// Also when Standby asks: iOS may leave out the end of a call while it keeps the app suspended.
+    func look() {
         let now = observer.calls.contains { !$0.hasEnded }
         guard now != active else { return }
         active = now

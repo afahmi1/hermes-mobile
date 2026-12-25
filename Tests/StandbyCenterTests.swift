@@ -17,6 +17,7 @@ struct StandbyCenterTests {
         await audioAcrossTheBoundary()
         await interruptionLadder()
         await interruptionWithoutAnEnd()
+        await aCallWithoutAnEnd()
         await restartsBackOff()
         await heartbeatByAudio()
         await tuningFromTheMac()
@@ -31,7 +32,7 @@ struct StandbyCenterTests {
         await aLessonHeLeaves()
         await aLessonThatCannotStart()
         await teachAgainAndForget()
-        print("StandbyCenter: ok (26 scenarios: arming, needs, sign-out, wake to conversation, not ready, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
+        print("StandbyCenter: ok (27 scenarios: arming, needs, sign-out, wake to conversation, not ready, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
     }
 
     static func offDoesNothing() async {
@@ -378,6 +379,23 @@ extension StandbyCenterTests {
         precondition(rig.audio.resumedAt.count == 6, "no more tries once it listens")
     }
 
+    /// iOS left out the end of the call. It is asked each minute, and at once when he opens the app.
+    static func aCallWithoutAnEnd() async {
+        for opens in [false, true] {
+            let rig = Rig()
+            rig.center.appPhase(.active)
+            await rig.wait { rig.center.state == .listening }
+            rig.center.appPhase(.background)
+            rig.audio.onEvent?(.callBegan); rig.audio.onEvent?(.interruptionBegan)
+            await rig.pass(seconds: 125)
+            precondition(rig.center.state == .paused(.call) && rig.audio.resumedAt.isEmpty && rig.audio.callChecks == 2, "\(rig.audio.callChecks)")
+            rig.audio.callIsOver = true
+            if opens { rig.center.appPhase(.active) } else { await rig.pass(seconds: 60) }
+            await rig.wait { rig.center.state == .listening }
+            precondition(rig.audio.callChecks == 3 && rig.audio.resumedAt.count == 1 && rig.notices.isEmpty)
+        }
+    }
+
     static func restartsBackOff() async {
         let rig = Rig()
         rig.center.appPhase(.active)
@@ -669,6 +687,13 @@ extension StandbyCenterTests {
             if let armFault { if armFault != .notActive { onFault?(armFault, .arm) }; return armFault }
             (sink, heard) = (samples, 0)
             return nil
+        }
+        /// He has hung up, and iOS did not say so.
+        var callIsOver = false
+        private(set) var callChecks = 0
+        func checkCall() {
+            callChecks += 1
+            if callIsOver { onEvent?(.callEnded) }
         }
         /// As the engine does: every system call that failed is told, before the answer.
         var saysFaults = false

@@ -579,6 +579,7 @@ private final class DemoMicrophone: StandbyAudio {
     init(_ scene: WakePhraseDemo.Scene, tenth: Duration) { (self.scene, self.tenth) = (scene, tenth) }
 
     func watch() {}
+    func checkCall() {}
     func arm(_ recipe: StandbyRecipe, samples: @escaping @Sendable ([Float]) -> Void) async -> StandbyFault? {
         if scene == .failed { return StandbyFault(code: -1) }
         voice = Task { [tenth] in

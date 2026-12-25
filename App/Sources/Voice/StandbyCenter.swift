@@ -43,6 +43,8 @@ protocol StandbyAudio: AnyObject {
     func resume() async -> StandbyFault?
     /// P8: a new engine on the live session.
     func restart() async -> StandbyFault?
+    /// Tells `callEnded` if the call that was told is over by now.
+    func checkCall()
     func checkRoute()
     /// Stops the input and leaves the session alone (P3).
     func halt()
@@ -440,8 +442,8 @@ final class StandbyCenter {
     var heardSamples: Int64 { ring?.head ?? 0 }
     #endif
 
-    /// The conversation a wake started is over. Standby listens again. The Mac can take a minute to say that there is none,
-    /// and by then he may be in the next one: a late end is written down and ends nothing.
+    /// The conversation a wake started is over. Standby listens again. One that still waited for the Mac ends when the next
+    /// one takes its place: such a late end is written down and ends nothing.
     func conversationEnded(_ end: StandbyConversationEnd) {
         guard let talk = Self.own ?? talk else { return }
         let late = talk.id != self.talk?.id
@@ -522,6 +524,7 @@ extension StandbyCenter {
             later(Int(at * 1_000) - (deps.clock.nowMs - climbBegan), .resumeDue(id, step: step))
         case .retry(let id): retry(id)
         case .retryLater(let id, let wait): later(Int(wait * 1_000), .retryDue(id))
+        case .checkCall: deps.audio.checkCall()
         case .restart(let id): restart(id)
         case .restartLater(let id, let wait): later(Int(wait * 1_000), .restartDue(id))
         case .checkRoute: deps.audio.checkRoute()

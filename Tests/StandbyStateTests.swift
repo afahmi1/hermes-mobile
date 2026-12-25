@@ -138,7 +138,7 @@ struct StandbyStateTests {
 
         // What ends the wait, while the next try waits and while one runs. Only the ladder or nothing at all goes on from there.
         for running in [false, true] {
-            let ends: [(StandbyEvent, StandbyState)] = [(.callBegan, .paused(.call)), (.interruptionEnded, .paused(.interrupted)), (.appActive, .paused(.interrupted)),
+            let ends: [(StandbyEvent, StandbyState)] = [(.interruptionEnded, .paused(.interrupted)), (.appActive, .paused(.interrupted)),
                                                         (.turnedOff, .off), (.signedOut, .off), (.gatewayChanged, .off)]
             for (event, state) in ends {
                 var rig = Rig.listening()
@@ -163,6 +163,30 @@ struct StandbyStateTests {
         call.on(.interruptionBegan)
         precondition(call.last == [.retryLater(call.retry!, after: 60)] && call.on(.resumed(call.ladder!, step: 0, .failed)) == [])
         precondition(call.on(.retryDue(call.retry!)) == [.retry(call.retry!)])
+        // On the phone nothing is tried. Each minute asks iOS whether he still is: it may leave out the end of a call while it
+        // keeps the app suspended, and Standby would wait for it for good.
+        for (name, events) in [("taken first", [StandbyEvent.interruptionBegan, .callBegan]), ("it rang first", [.callBegan, .interruptionBegan])] {
+            var phone = Rig.listening()
+            phone.on(.beat(StandbyPulse())); phone.on(.appNotActive)
+            for event in events { phone.on(event) }
+            for minute in 1...100 {
+                guard let id = phone.retry else { preconditionFailure("\(name): nobody asks") }
+                phone.on(.retryDue(id))
+                precondition(phone.last == [.checkCall, .retryLater(phone.retry!, after: 60)] && phone.retry != id && phone.state == .paused(.call),
+                             "\(name), minute \(minute): \(phone.last)")
+                precondition(phone.on(.retryDue(id)) == [] && phone.on(.retried(id, ok: true)) == [], "an old one counts for nothing")
+            }
+            phone.on(.callEnded)
+            precondition(phone.last == [.stayAwake(true), .resume(phone.ladder!, step: 0)], "\(name): \(phone.last)")
+        }
+        // He opens the app: it asks at once, whatever Standby did when the phone rang.
+        for (name, start) in Rig.armed + [("off", Rig())] {
+            var rig = start
+            rig.on(.callBegan); rig.on(.appNotActive)
+            precondition(rig.on(.appActive).contains(.checkCall), "\(name): \(rig.last)")
+            rig.on(.callEnded); rig.on(.appNotActive)
+            precondition(!rig.on(.appActive).contains(.checkCall), "\(name): he is not on the phone")
+        }
         // The microphone was taken while Standby was still starting: it comes back to what was being started.
         var early = Rig.arming()
         early.on(.interruptionBegan); early.on(.armed(early.arm!)); early.on(.detectorReady(early.arm!))
@@ -210,7 +234,8 @@ struct StandbyStateTests {
         precondition(rig.on(.callEnded) == [.feed(true)] && rig.state == .listening)
         // Answered: iOS interrupts. The end of the interruption can be told before the end of the call.
         rig.on(.appNotActive); rig.on(.callBegan)
-        precondition(rig.on(.interruptionBegan) == [.halt, .stayAwake(true)] && rig.state == .paused(.call))
+        rig.on(.interruptionBegan)
+        precondition(rig.last == [.halt, .stayAwake(true), .retryLater(rig.retry!, after: 60)] && rig.state == .paused(.call))
         precondition(rig.on(.interruptionEnded) == [], "no attempt while the call is on")
         rig.on(.callEnded)
         precondition(rig.last == [.stayAwake(true), .resume(rig.ladder!, step: 0)])
@@ -223,7 +248,8 @@ struct StandbyStateTests {
         precondition(rig.state == .listening)
         // The input dies during a call without an interruption: leave it alone, come back after.
         rig.on(.callBegan)
-        precondition(rig.on(.stalled(at: 5)) == [.halt, .stayAwake(true)] && rig.state == .paused(.call))
+        rig.on(.stalled(at: 5))
+        precondition(rig.last == [.halt, .stayAwake(true), .retryLater(rig.retry!, after: 60)] && rig.state == .paused(.call))
         let before = rig.ladder
         rig.on(.callEnded)
         precondition(rig.ladder != before)
@@ -233,7 +259,8 @@ struct StandbyStateTests {
             busy.on(.stalled(at: 1))
             if !running { busy.on(.restarted(busy.restart!, ok: true)); busy.on(.stalled(at: 2)) }
             let old = busy.restart!
-            precondition(busy.on(.callBegan) == [.feed(false), .halt, .stayAwake(true)] && busy.state == .paused(.call))
+            busy.on(.callBegan)
+            precondition(busy.last == [.feed(false), .halt, .stayAwake(true), .retryLater(busy.retry!, after: 60)] && busy.state == .paused(.call))
             precondition(busy.on(.restartDue(old)) == [] && busy.on(.restarted(old, ok: false)) == [], "running: \(running)")
             busy.on(.callEnded)
             precondition(busy.last == [.stayAwake(true), .resume(busy.ladder!, step: 0)])
@@ -241,14 +268,15 @@ struct StandbyStateTests {
         // A call while the microphone is starting: the same, and what the start brings later still counts.
         var early = Rig.arming()
         let arm = early.arm!
-        precondition(early.on(.callBegan) == [.halt, .stayAwake(true)] && early.state == .paused(.call))
+        early.on(.callBegan)
+        precondition(early.last == [.halt, .stayAwake(true), .retryLater(early.retry!, after: 60)] && early.state == .paused(.call))
         early.on(.armed(arm)); early.on(.detectorReady(arm)); early.on(.callEnded)
         early.on(.resumed(early.ladder!, step: 0, .ok))
         precondition(early.state == .listening)
         // Not armed during a call. Armed after it, if the app is still open.
         var off = Rig()
         off.on(.turnedOn); off.on(.callBegan)
-        precondition(off.on(.appActive) == [] && off.state == .off)
+        precondition(off.on(.appActive) == [.checkCall] && off.state == .off)
         off.on(.callEnded)
         precondition(off.check != nil)
     }
@@ -575,6 +603,7 @@ extension StandbyStateTests {
                     case .restart(let id): answers.append(.restarted(id, ok: random.next(3) > 0))
                     case .retryLater(let id, _): answers.append(.retryDue(id))
                     case .retry(let id): answers.append(.retried(id, ok: random.next(3) == 0))
+                    case .checkCall: if random.next(2) == 0 { answers.append(.callEnded) }
                     case .prepare(let id): answers.append(random.next(8) > 0 ? .detectorReady(id) : .detectorFailed(id))
                     default: break
                     }
@@ -585,7 +614,8 @@ extension StandbyStateTests {
                     case .resume, .restart, .retry:
                         precondition(!after.inCall && after.enabled, "an engine started during a call on \(event)")
                     case .retryLater(_, let wait):
-                        precondition(wait == 60 && after.state == .paused(.interrupted) && !after.inCall)
+                        precondition(wait == 60 && after.state == .paused(after.inCall ? .call : .interrupted))
+                    case .checkCall: precondition(after.inCall)
                     case .disarm:
                         switch event {
                         case .turnedOff, .signedOut, .gatewayChanged, .notReady, .armFailed, .detectorFailed: break
@@ -634,7 +664,7 @@ extension StandbyStateTests {
         }
         // A walk that never gets anywhere proves nothing: every state and every effect, many times.
         let states: [StandbyState] = [.off, .arming, .listening, .conversation, .failed(.audio), .failed(.detector)] + StandbyState.Pause.allCases.map { .paused($0) }
-        let effects = ["check", "arm", "refresh", "feed", "prepare", "halt", "resume", "resumeLater", "restart", "restartLater", "retry", "retryLater", "checkRoute", "converse",
+        let effects = ["check", "arm", "refresh", "feed", "prepare", "halt", "resume", "resumeLater", "restart", "restartLater", "retry", "retryLater", "checkCall", "checkRoute", "converse",
                        "notice", "alarm", "stayAwake", "letGo", "disarm"]
         for name in states.map({ "\($0)" }) + effects { precondition(visits[name, default: 0] >= 200, "\(name) came up \(visits[name, default: 0]) times") }
     }

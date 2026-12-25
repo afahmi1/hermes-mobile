@@ -111,6 +111,8 @@ enum StandbyEffect: Equatable, Sendable {
     case resumeLater(Int, step: Int, at: Double)
     /// The same try as `resume`, of which only a success is worth telling.
     case retry(Int), retryLater(Int, after: Double)
+    /// Ask iOS whether he still is on the phone. Answer `callEnded` if he is not.
+    case checkCall
     case restart(Int), restartLater(Int, after: Double)
     case checkRoute
     case converse(WakeEvent)
@@ -204,10 +206,11 @@ struct StandbyMachine: Equatable, Sendable {
         case .gatewayChanged: return close(.gateway)
         case .appActive:
             appActive = true
+            let call: [StandbyEffect] = inCall ? [.checkCall] : []
             switch microphone {
-            case .closed, .gone: return look(.foreground)
-            case .opening, .live: return [.refresh(arming)]
-            case .lost: return inCall ? [] : climb()
+            case .closed, .gone: return call + look(.foreground)
+            case .opening, .live: return call + [.refresh(arming)]
+            case .lost: return inCall ? call : climb()
             }
         case .appNotActive:
             appActive = false
@@ -242,7 +245,7 @@ struct StandbyMachine: Equatable, Sendable {
         case .callBegan:
             (inCall, climbing, retrying) = (true, nil, nil)
             // No engine starts while he talks. A start or a restart under way is taken up again after the call.
-            return microphone == .opening || restarting != nil ? lose() : []
+            return microphone == .opening || microphone == .lost || restarting != nil ? lose() : []
         case .callEnded:
             guard inCall else { return [] }
             inCall = false
@@ -270,7 +273,9 @@ struct StandbyMachine: Equatable, Sendable {
             return climb()
         case .resumeDue(let id, let step): return id == climbing ? [.resume(id, step: step)] : []
         case .resumed(let id, let step, let result): return resumed(id, step, result)
-        case .retryDue(let id): return id == retrying ? [.retry(id)] : []
+        case .retryDue(let id):
+            guard id == retrying else { return [] }
+            return inCall ? [.checkCall] + waitForTheEnd() : [.retry(id)]
         case .retried(let id, let ok):
             guard id == retrying else { return [] }
             return ok ? regained() : waitForTheEnd()
@@ -362,9 +367,8 @@ struct StandbyMachine: Equatable, Sendable {
         }
     }
 
-    /// The end of a call is always told, so nothing is tried while he talks.
+    /// Nothing is tried while he is on the phone. But iOS may leave out the end of a call too, so each time that is asked.
     private mutating func waitForTheEnd() -> [StandbyEffect] {
-        guard !inCall else { return [] }
         let id = nextID()
         retrying = id
         return [.retryLater(id, after: Self.retryEvery)]
