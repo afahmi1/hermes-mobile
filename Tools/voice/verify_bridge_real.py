@@ -6,6 +6,9 @@ HERMES_MOBILE_STATE_DIR and TMPDIR set to scratch dirs and VOICE_PROBE_OUT set t
     python Tools/voice/verify_bridge_real.py
 It starts PrometheusVoice on a free port, drives voice turns through the real bridge handler with
 a fake gateway, and checks what reaches the phone's audio stream. Never touches 9131 or 9145.
+
+VOICE_PROBE_PORT=<port> uses the service already running there, as it is: nothing is started, warmed or stopped, and
+PVOICE_DATA must name its data folder. Right after that service's start the first reply meets a cold model.
 """
 import os, sys
 sys.path[:0] = [os.path.join(os.getcwd(), "Tests"), os.path.join(os.getcwd(), "Bridge")]
@@ -20,32 +23,44 @@ from test_voice_turns import VoiceTurns, gateway_event, complete, voice  # noqa:
 PV = Path(os.environ.get("PVOICE_REPO", "/Users/afahmi/PrometheusVoice"))
 OUT = Path(os.environ["VOICE_PROBE_OUT"])
 OUT.mkdir(parents=True, exist_ok=True)
+PORT = int(os.environ.get("VOICE_PROBE_PORT", "0"))
+if PORT in (9131, 9145):
+    sys.exit("That is the live bridge or speech service.")
 
 
 class RealSpeech(VoiceTurns):
     @classmethod
     def setUpClass(cls):
+        cls.proc = None
+        if PORT:
+            cls.data, cls.url = os.environ["PVOICE_DATA"], f"http://127.0.0.1:{PORT}"
+            return cls.loaded()
         s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
         cls.data = tempfile.mkdtemp(prefix="pv-real-")
         cls.proc = subprocess.Popen([str(PV / ".venv/bin/python"), "-m", "pvoice.server"], cwd=PV,
                                     env=dict(os.environ, PVOICE_PORT=str(port), PVOICE_DATA=cls.data),
                                     stdout=open(cls.data + "/server.log", "w"), stderr=subprocess.STDOUT)
         cls.url = f"http://127.0.0.1:{port}"
-        for _ in range(240):
-            try:
-                if json.load(urllib.request.urlopen(cls.url + "/health", timeout=2)).get("model_loaded"):
-                    break
-            except Exception:
-                pass
-            time.sleep(0.5)
-        else:
-            raise RuntimeError("speech service did not load")
+        cls.loaded()
         body = json.dumps({"text": "Warm up."}).encode()
         urllib.request.urlopen(urllib.request.Request(cls.url + "/v1/speak", data=body,
                                headers={"Content-Type": "application/json"}), timeout=60).read()
 
     @classmethod
+    def loaded(cls):
+        for _ in range(1200):
+            try:
+                if json.load(urllib.request.urlopen(cls.url + "/health", timeout=2)).get("model_loaded"):
+                    return
+            except Exception:
+                pass
+            time.sleep(0.1)
+        raise RuntimeError("speech service did not load")
+
+    @classmethod
     def tearDownClass(cls):
+        if cls.proc is None:
+            return
         cls.proc.terminate()
         try:
             cls.proc.wait(10)
@@ -98,6 +113,7 @@ class RealSpeech(VoiceTurns):
         turn = self.send_turn({"voice": {"session": session.id}, "submission_id": uuid4().hex})
         events, pcm, first = self.collect(audio, lambda e: e.get("type") == "turn_end")
         starts = [e for e in events if e.get("type") == "sentence_start"]
+        self.assertTrue(pcm, f"the reply was not spoken: turn_end {time.monotonic() - t0:.2f} s after the send, no audio")
         seconds = len(pcm) / 2 / 24000
         self.save("turn.wav", pcm)
         print(f"\nPROBE turn: first_audio_ms={(first - t0) * 1000:.0f} audio_s={seconds:.2f} "
@@ -108,12 +124,14 @@ class RealSpeech(VoiceTurns):
         self.assertTrue(all("raw" not in e and e.get("turn_id") == turn.id for e in starts))
         self.assertEqual(len(pcm) % 2, 0)
         self.assertTrue(4.0 <= seconds <= 40.0, seconds)
-        self.assertLess(first - t0, 3.0)
+        self.assertLess(first - t0, 10.0 if PORT else 3.0)
         self.assertEqual(events[-1], {"type": "turn_end", "turn_id": turn.id})
         self.wait_for(lambda: turn.done)
         deltas = [e for e in self.events(turn) if e.get("event") == "message.delta"]
         self.assertEqual(len(deltas), 3, "the text turn must be unchanged by voice")
         self.assertTrue(self.submits()[-1].get("voice_turn"))
+        self.wait_for(self.latency_rows)
+        print("PROBE row:", json.dumps(self.latency_rows()[-1]))
 
     def test_2_barge_then_interrupted_turn(self):
         long = ("I looked at three ways to do this. The first one reuses what the app already has, "
@@ -123,11 +141,9 @@ class RealSpeech(VoiceTurns):
         audio = self.audio(path)
         turn = self.send_turn({"voice": {"session": session.id}, "submission_id": uuid4().hex})
         # wait for the first audio, then talk over it
-        while True:
-            frame = self.next_frame(audio)
-            self.assertIsNotNone(frame)
-            if frame[0] == 2:
-                break
+        while (frame := self.next_frame(audio)) and frame[0] != 2:
+            self.assertNotEqual(frame[1].get("type"), "turn_end", "the reply was not spoken")
+        self.assertIsNotNone(frame)
         t0 = time.monotonic()
         status, body = self.req("POST", path + "/barge", {"heard_ms": 300})
         self.assertEqual((status, body.get("ok")), (200, True))

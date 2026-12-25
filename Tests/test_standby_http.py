@@ -2,6 +2,7 @@
 import _isolation  # noqa: F401  (must precede any bridge import; see Tests/_isolation.py)
 import json
 import os
+import time
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -157,6 +158,22 @@ class StandbyHTTP(VoiceHTTPHarness):
             self.assertEqual((200, {"v": 1, "tuning": {}}), self.req("GET", CONFIG), saved)
         for method in ("POST", "PUT", "DELETE"):
             self.assertEqual(404, self.req(method, CONFIG, {})[0], method)
+
+    def test_asking_for_the_tuning_warms_the_voice(self):
+        """The phone asks when it arms and when it is opened: before he speaks, so the model is ready when he does."""
+        for value, method, who, code in ((None, "GET", "phone", 404), ("1", "GET", None, 401), ("1", "POST", "phone", 404)):
+            self.switch(value)
+            self.assertEqual(code, self.req(method, CONFIG, {} if method == "POST" else None, who)[0])
+        time.sleep(0.1)
+        self.assertEqual(0, self.fake.warm_count())
+        self.fake.cold_s = 1.0
+        begin = time.monotonic()
+        self.assertEqual((200, {"v": 1, "tuning": {}}), self.req("GET", CONFIG))
+        self.assertLess(time.monotonic() - begin, 0.8)  # the answer does not wait for the model
+        self.wait_for(lambda: self.fake.cold_s == 0)
+        self.assertEqual(1, self.fake.warm_count())
+        os.environ["PVOICE_URL"] = "not-an-http-url"
+        self.assertEqual((200, {"v": 1, "tuning": {}}), self.req("GET", CONFIG))
 
     def test_a_silent_speech_service_loses_no_rows(self):
         """The features follow voice; the routes follow the switch, so a phone that is already armed keeps reporting."""

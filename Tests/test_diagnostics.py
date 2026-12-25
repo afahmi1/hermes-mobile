@@ -254,6 +254,29 @@ class VoiceLatency(unittest.TestCase):
         self.assertIn(" warm ", out.getvalue())
         self.assertIn("warmed 42", out.getvalue())
 
+    def test_reader_names_the_replies_without_sound(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        spoken = {**self.row(1000, 1100, 1500, 1520), "phone_pcm": "written"}
+        lost = {**self.row(1000, 1100, 1500, 1520), "phone_pcm": "none", "sentences": 0}
+        rows = [spoken, lost, {**lost, "speech_error": "timeout", "speech_warm": "timeout"}, {**lost, "reply_chars": 0},
+                {**spoken, "speech_error": "timeout"}, {**lost, "speech_error": "I can hear you."}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scratch.jsonl"
+
+            def table(rows):
+                path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                with redirect_stdout(StringIO()) as out:
+                    diag.main(["--kind", "voice-latency", "--path", str(path), "--days", "36500"])
+                lines = out.getvalue().splitlines()
+                head = lines[2].split()  # "started (UTC)" is two words, and so is the time below it
+                return [dict(zip(head, line.split())) for line in lines[3:3 + len(rows)]], lines[-1]
+            cells, last = table(rows)
+            self.assertEqual(["-", "?", "timeout", "-", "timeout", "?"], [c["unspoken"] for c in cells])
+            self.assertEqual("timeout", cells[2]["warm"])
+            self.assertEqual("Replies not spoken, or cut short: ? 2, timeout 2", last)
+            self.assertEqual("Replies not spoken, or cut short: none", table([spoken])[1])
+
     def test_reader_prints_rows_medians_and_worst_from_a_fixture(self):
         from contextlib import redirect_stdout
         from io import StringIO

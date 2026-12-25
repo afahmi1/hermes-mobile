@@ -52,7 +52,7 @@ class Gateway:
             client.events.put_nowait({"method": "event", "params": item})
 
 
-class VoiceTurns(VoiceHTTPHarness):
+class VoiceTurnHarness(VoiceHTTPHarness):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.object(voice, "KEEPALIVE_SECONDS", 0.05))
@@ -103,6 +103,21 @@ class VoiceTurns(VoiceHTTPHarness):
     def submits(self):
         return [params for method, params in self.gateway.calls if method == "prompt.submit"]
 
+    def latency_rows(self):
+        path = self.bridge.STATE_DIR / "diagnostics" / "voice-latency.jsonl"
+        try:
+            return [json.loads(line) for line in path.read_text().splitlines()]
+        except OSError:
+            return []
+
+    def one_row(self):
+        self.wait_for(lambda: len(self.latency_rows()) >= 1)
+        rows = self.latency_rows()
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+
+class VoiceTurns(VoiceTurnHarness):
     def test_unmarked_send_has_exact_base_params_fingerprint_and_retry(self):
         submission = "b4fdbbcb1a2546ffaf9981695e972bb5"
         turn = self.send_turn({"submission_id": submission})
@@ -237,6 +252,7 @@ class VoiceTurns(VoiceHTTPHarness):
                                  {"session_id": "chat", "execution_generation": 7, "text": "A typed steer."}])
 
     def test_slow_speech_times_out_without_delaying_push_or_sse(self):
+        self.enterContext(patch.object(voice, "SPEECH_WAIT", 2.0))
         entered, release = self.fake.stall("text")
         path, _ = self.create()
         audio = self.audio(path)
@@ -252,7 +268,7 @@ class VoiceTurns(VoiceHTTPHarness):
             turn.finish()
             self.assertEqual([e.get("delta") for e in self.events(turn) if e["event"] == "message.delta"],
                              ["First. ", "Second. "])
-            self.assertLess(time.monotonic() - before, 1.5)  # real upstream timeout is two seconds
+            self.assertLess(time.monotonic() - before, 1.5)  # the speech job waits two seconds
             self.assertFalse(release.is_set())
             self.assertEqual(self.next_live(audio), (1, {"type": "turn_end", "turn_id": turn.id}))
             job.thread.join(3)
@@ -280,19 +296,6 @@ class VoiceTurns(VoiceHTTPHarness):
     ORDER = ("request_received", "gateway_connected", "prompt_submitted", "first_event", "first_text_delta",
              "first_sentence_ready", "speech_request_sent", "speech_first_pcm", "phone_first_pcm_queued",
              "phone_first_pcm_written")
-
-    def latency_rows(self):
-        path = self.bridge.STATE_DIR / "diagnostics" / "voice-latency.jsonl"
-        try:
-            return [json.loads(line) for line in path.read_text().splitlines()]
-        except OSError:
-            return []
-
-    def one_row(self):
-        self.wait_for(lambda: len(self.latency_rows()) >= 1)
-        rows = self.latency_rows()
-        self.assertEqual(len(rows), 1)
-        return rows[0]
 
     def test_voice_turn_writes_one_ordered_content_free_row(self):
         path, session = self.create()
