@@ -96,8 +96,8 @@ phrase check, the scoring and the enrollment rule, `WakeGate.swift` the voice ga
   closes the gate and the detector goes on. It shows in `stats()` as `gateOpenSeconds` growing while `looks`
   stands still.
 - **Enrollment.** Check the typed phrase with `phraseProblem(_:)`. Record five takes of the phrase alone, call
-  `spell` on each and pass the results to `WakeEnrollment.variants(phrase:heard:)`. Keep the spellings, not the
-  recordings.
+  `spell` on each and give the answer to `WakeEnrollment.outcome(phrase:known:heard:spoke:)`. Keep the spellings, not
+  the recordings. "Wake phrase settings" below has the rule and who calls it.
 
 `bash Tests/WakeProbe/run-app.sh` compiles these four files on the Mac and feeds them the W1 corpus in
 microphone-sized chunks. It needs the spike's scratch folder and no phone, and it says nothing about a phone's
@@ -516,6 +516,56 @@ idle: under a load of 150 a look takes two seconds, and the wake comes too late.
 **Only his phone can show**: that nothing sounds different while it is armed (P5), that an activation or an engine start
 in the background is allowed after a real call, Siri or alarm (P1, P2, P4), that iOS keeps the app running for hours (P3),
 AirPods and CarPlay routes, battery, heat and memory.
+
+## Wake phrase settings
+
+Settings › Voice › Wake phrase turns Standby on and teaches it his voice ([STANDBY.md](STANDBY.md), sections 7 and 9).
+The section is not there unless the bridge lists `standby_v1`. While the Mac does not answer, only someone who has it on
+still sees it, so that he can turn it off.
+
+```
+WakePhrasePanel          pure, `StandbySettings.swift`: facts in, the words and the one button out
+WakePhraseStore          @MainActor @Observable, one for the app, so a download goes on when he leaves Settings
+StandbyTeacher           end of `StandbyCenter.swift`: a lesson of five good takes
+StandbySettingsSection   the section · `StandbyLabView.swift`: the teaching screen and the chat picker
+```
+
+- **The switch** asks for one missing thing at a time, each with one button, in the order of `StandbyNeed`: sign in, the
+  phrase, the microphone, voice mode's speech model, the listening model, AI consent for the target chat, the Mac. The
+  center arms after the last one, never before.
+- **The phrase** is checked when he leaves the field. Another phrase forgets what he taught, and he is asked first.
+- **A lesson** goes on where he stopped, or starts over once he has all five. One tap is one take, which ends 0.6 s after
+  he stops talking or after 3 s (`WakeTakeEnd`, loudness only). Takes read the ring of the microphone Standby holds: no
+  second input and no session call. With Standby off the lesson arms the same engine and lets go of it afterwards. The
+  state machine's `teaching` flag keeps the detector stopped, so saying the phrase starts nothing. It listens from the end
+  of the lesson on, and the last take is not heard again.
+- **A take counts** when its spelling passes the phrase check and sounds like the typed phrase: `WakeEnrollment.likeness`,
+  an edit distance over rough sounds, of at least 0.44. `run-app.sh` measured it (check `teaching`): it keeps 166 of 172
+  spelled takes of the four spike phrases (96.5%) and 30 of 3,900 comparisons with other talk (0.8%). 48 more of the 220
+  takes had no usable spelling to begin with (25 of 55 for "hey zorvax", 7 of 55 for "hey prometheus"); he says those again.
+- **What stays** is text on this phone: `hm.standby.takes`, one spelling per good take, and `hm.standby.variants`, which
+  follows from it. The sound is in memory until it is spelled. Nothing of it is logged or sent.
+- **Deleting the listening model** turns the wake phrase off first.
+
+`-HMStandbyDemo <scene>` (Debug builds, with `-HMDemo 1`) shows the section with a pretend phone, Mac and microphone around
+the real center and teacher: `off`, `signin`, `microphone`, `denied`, `speech`, `model`, `consent`, `mac`, `downloading`,
+`retry`, `untaught`, `teaching`, `listening`, `paused`, `failed`. `off` has everything still to settle, so its switch
+starts the walk. `-HMSettingsScroll wakePhrase` scrolls to it.
+
+Host suites `StandbySettings` (every state, missing item and scene), `StandbyCenter` and `StandbyState` (teaching) and
+`WakePhrase` (the take rules). UI class `HMUIWakePhraseTests`; with `TEST_RUNNER_HM_SHOTS=<folder>` its `testShots` saves
+every scene, light and dark. **Only his phone can show** how the model spells his voice and how often it then wakes.
+
+With nothing pretended but the Mac and the voice (a Debug build, about three minutes, copies of the models where `--models`
+points, and the app's data on that simulator is removed first):
+
+```bash
+python3 Tests/UI/wake_lesson.py <new folder> --app "$APP" --udid "$UDID"
+```
+
+A `say` voice stands in for the microphone and says the phrase all along. Two takes are taught while the wake phrase is off and
+three while it listens. It passes when no conversation started before the last take, the lesson read the one microphone, the
+phrase woke it right after and it listened again later, and nothing he taught was sent or kept as sound.
 
 ## What came from Zone
 
