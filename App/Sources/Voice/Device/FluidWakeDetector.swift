@@ -18,19 +18,24 @@ final class FluidWakeDetector: WakeDetecting {
         }
     }
 
+    /// What the download question shows: the files FluidAudio 0.17.7 fetches, 103.9 MB on 2026-12-24.
     static let downloadBytes: Int64 = 105_000_000
+    /// Core ML also keeps a compiled copy of the encoder in the app's caches: 439 MB on the Mac, not measured on a phone.
+    /// Where it could not be stored, the Mac compiled at every load and held about 1 GB instead of 60 MB.
+    static let compiledBytes: Int64 = 440_000_000
     private let input: AsyncStream<Command>.Continuation
+    private let directory: URL?
 
     init(modelDirectory: URL? = nil) {
         let (commands, input) = AsyncStream.makeStream(of: Command.self)
         self.input = input
-        Task.detached(priority: .utility) {
+        directory = modelDirectory
+        // The voice recognizer's priority. A look takes 60 ms on the Mac's performance cores and 440 ms on its efficiency
+        // cores, too slow for one every half second.
+        Task.detached(priority: .userInitiated) {
             var state: Stream?
             for await command in commands {
                 switch command {
-                case .download(let progress, let reply):
-                    do { try await WakeModels.download(at: modelDirectory, progress: progress); reply.resume() }
-                    catch { reply.resume(throwing: error) }
                 case .prepare(let phrases, let tuning, let reply):
                     state?.phrase = nil
                     state?.reset()
@@ -48,6 +53,9 @@ final class FluidWakeDetector: WakeDetecting {
                 case .stats(let reply): reply.resume(returning: state?.stats ?? WakeStats())
 #if HM_WAKE_PROBE
                 case .metrics(let reply): reply.resume(returning: state?.metrics ?? ProbeMetrics())
+                case .scoreWindow(let samples, let reply):
+                    do { reply.resume(returning: try await state?.scoreWindow(samples)) }
+                    catch { reply.resume(throwing: error) }
 #endif
                 }
             }
@@ -58,10 +66,13 @@ final class FluidWakeDetector: WakeDetecting {
 
     static func isInstalled(at root: URL? = nil) -> Bool { WakeModels.installed(at: root) }
 
-    /// Explicit user-facing download. The progress callback runs off-main; hop to MainActor for UI.
+    /// Explicit user-facing download, and the repair when the files turn out broken. It does not wait in line with the
+    /// audio, and cancelling keeps what has arrived for the next try. The progress callback runs off-main; hop to MainActor
+    /// for UI.
     func downloadModels(progress: @escaping @Sendable (Double) -> Void) async throws {
-        try await withCheckedThrowingContinuation { _ = input.yield(.download(progress, $0)) }
+        try await Self.downloads.run { [directory] in try await WakeModels.download(at: directory, progress: progress) }
     }
+    private static let downloads = WakeDownloads()
 
     static func phraseProblem(_ phrase: String, at root: URL? = nil) throws -> WakePhraseCheck.Problem? {
         if let problem = WakePhraseCheck.problem(phrase) { return problem }
@@ -83,19 +94,23 @@ final class FluidWakeDetector: WakeDetecting {
     func stats() async -> WakeStats { await withCheckedContinuation { _ = input.yield(.stats($0)) } }
 
     private enum Command: Sendable {
-        case download(@Sendable (Double) -> Void, CheckedContinuation<Void, Error>)
         case prepare(WakePhraseSet, WakeTuning, CheckedContinuation<Void, Error>)
         case feed([Float], CheckedContinuation<WakeEvent?, Never>)
         case spell([Float], CheckedContinuation<String?, Never>)
         case reset(CheckedContinuation<Void, Never>), stats(CheckedContinuation<WakeStats, Never>)
 #if HM_WAKE_PROBE
         case metrics(CheckedContinuation<ProbeMetrics, Never>)
+        case scoreWindow([Float], CheckedContinuation<Float?, Error>)
 #endif
     }
 
 #if HM_WAKE_PROBE
     struct ProbeMetrics: Sendable { var bestScore: Float?; var lookCPU: Double = 0; var failures = 0 }
     func probeMetrics() async -> ProbeMetrics { await withCheckedContinuation { _ = input.yield(.metrics($0)) } }
+    /// Re-score a historical input range to separate schedule differences from inference differences.
+    func probeScoreWindow(_ samples: [Float]) async throws -> Float? {
+        try await withCheckedThrowingContinuation { _ = input.yield(.scoreWindow(samples, $0)) }
+    }
 #endif
 
     private struct Stream {
@@ -111,6 +126,10 @@ final class FluidWakeDetector: WakeDetecting {
         var times: [Int] = []
 #if HM_WAKE_PROBE
         var metrics = ProbeMetrics()
+        func scoreWindow(_ samples: [Float]) async throws -> Float? {
+            guard !samples.isEmpty else { return nil }
+            return phrase?.best(try await models.rows(samples[...]))?.hit.score
+        }
 #endif
 
         mutating func prepare(_ phrases: WakePhraseSet, tuning: WakeTuning) throws {
@@ -144,7 +163,7 @@ final class FluidWakeDetector: WakeDetecting {
             guard let phrase else { return nil }
             var offset = 0, first: WakeEvent?
             let size = VadManager.chunkSize, pre = tuning.prerollFrames * size
-            let openLimit = max(Int(WakeGate.samples(tuning.windowSeconds)) + size, pre + size)
+            let openLimit = max(Int(WakeGate.samples(tuning.windowSeconds)), pre + size)
             while let frame = framer.take(from: samples, offset: &offset) {
                 let end = frame.start + Int64(size)
                 do {
@@ -158,7 +177,7 @@ final class FluidWakeDetector: WakeDetecting {
                     let origin = end - Int64(history.count)
                     if step == .open { schedule.begin(at: max(origin, frame.start - Int64(pre))) }
                     openSamples += Int64(size)
-                    while let range = schedule.due(through: end, closing: step == .close) {
+                    if let range = schedule.due(through: end, closing: step == .close) {
                         let start = ContinuousClock.now
 #if HM_WAKE_PROBE
                         let cpu = clock()
@@ -173,12 +192,12 @@ final class FluidWakeDetector: WakeDetecting {
                         let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
                         if times.count < 128 { times.append(ms) } else { times[looks % 128] = ms }
                         looks += 1
-                        guard let match, let event = WakeLooks.event(hit: match.hit, variant: match.variant, range: range,
-                                                                     threshold: tuning.threshold, look: looks, lookMs: ms) else { continue }
-                        if first == nil { first = event }
-                        wakes += 1
-                        gate.detected(at: end); schedule.end(); history.removeAll(keepingCapacity: true)
-                        break
+                        if let match, let event = WakeLooks.event(hit: match.hit, variant: match.variant, range: range,
+                                                                  threshold: tuning.threshold, look: looks, lookMs: ms) {
+                            if first == nil { first = event }
+                            wakes += 1
+                            gate.detected(at: end); schedule.end(); history.removeAll(keepingCapacity: true)
+                        }
                     }
                     if step == .close { schedule.end() }
                 } catch {
@@ -214,6 +233,21 @@ final class FluidWakeDetector: WakeDetecting {
     }
 }
 
+/// One download at a time, whoever asks: the next one waits and then finds the files in place.
+private actor WakeDownloads {
+    private var last: Task<Void, Error>?
+
+    func run(_ work: @escaping @Sendable () async throws -> Void) async throws {
+        let task = Task { [last] in
+            _ = await last?.result
+            try Task.checkCancellation()
+            try await work()
+        }
+        last = task
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+}
+
 private struct WakeModels {
     let vad: VadManager, mel: MLModel, encoder: MLModel, vocab: [Int: String]
     private static let ctcNames = [ModelNames.CTC.melSpectrogramPath, ModelNames.CTC.audioEncoderPath]
@@ -224,9 +258,15 @@ private struct WakeModels {
     private static func vadBase(_ root: URL) -> URL { root.appendingPathComponent("vad/Models") }
     private static func vadURL(_ root: URL) -> URL { vadBase(root).appendingPathComponent("\(Repo.vad.folderName)/\(ModelNames.VAD.sileroVadFile)") }
 
+    /// Whole models only. FluidAudio renames a file into place when all of it has arrived, so an interrupted download leaves
+    /// a model's folder behind without its last files.
     static func installed(at url: URL?) -> Bool {
         guard let root = root(url) else { return false }
-        return CtcModels.modelsExist(at: ctc(root)) && FileManager.default.fileExists(atPath: vadURL(root).path)
+        let folders = ctcNames.map { ctc(root).appendingPathComponent($0) } + [vadURL(root)]
+        let files = folders.flatMap { folder in ["coremldata.bin", "model.mil", "weights/weight.bin"].map { folder.appendingPathComponent($0) } }
+        return (files + [ctc(root).appendingPathComponent(ModelNames.CTC.vocabularyPath)]).allSatisfy {
+            FileManager.default.fileExists(atPath: $0.path)
+        }
     }
 
     static func vocabulary(at url: URL?) throws -> [Int: String] {
@@ -241,19 +281,26 @@ private struct WakeModels {
 
     static func download(at url: URL?, progress: @escaping @Sendable (Double) -> Void) async throws {
         guard var root = root(url) else { throw FluidWakeDetector.Failure.modelsMissing }
-        if installed(at: root) { progress(1); return }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         if url == nil {
             var values = URLResourceValues(); values.isExcludedFromBackup = true; try root.setResourceValues(values)
         }
-        if let available = try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
-           available < FluidWakeDetector.downloadBytes + 200 * 1_024 * 1_024 { throw FluidWakeDetector.Failure.noRoom }
+        let needed = FluidWakeDetector.downloadBytes + FluidWakeDetector.compiledBytes + 200 * 1_024 * 1_024
+        let room = try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        if !installed(at: root), let free = room?.volumeAvailableCapacityForImportantUsage, free < needed { throw FluidWakeDetector.Failure.noRoom }
         progress(0)
+        // Both calls load what they fetched, and fetch again what does not load.
         _ = try await VadManager(config: VadConfig(computeUnits: .cpuOnly), modelDirectory: vadBase(root).deletingLastPathComponent(),
-                                 progressHandler: { progress(min(0.01, max(0, $0.fractionCompleted * 0.01))) })
+                                 progressHandler: { progress(0.01 * share($0)) })
         _ = try await ModelHub.loadModels(.parakeetCtc110m, modelNames: ctcNames, directory: ctc(root).deletingLastPathComponent(),
-                                          computeUnits: .cpuOnly, progressHandler: { progress(0.01 + 0.99 * $0.fractionCompleted) })
+                                          computeUnits: .cpuOnly, progressHandler: { progress(0.01 + 0.99 * share($0)) })
         progress(1)
+    }
+
+    /// FluidAudio gives the second half of its bar to loading, which takes seconds; here the download gets 95%.
+    private static func share(_ update: DownloadProgress) -> Double {
+        let half = min(1, max(0, update.fractionCompleted)) * 2
+        return half <= 1 ? 0.95 * half : 0.95 + 0.05 * (half - 1)
     }
 
     static func load(at url: URL?) async throws -> Self {
@@ -263,9 +310,13 @@ private struct WakeModels {
         // ModelHub installs these exact artifacts. Use its local loading equivalent here so corruption cannot
         // trigger ModelHub's implicit repair/download without the user's approval.
         let vadModel = try MLModel(contentsOf: vadURL(root), configuration: config)
-        return Self(vad: VadManager(config: VadConfig(computeUnits: .cpuOnly), vadModel: vadModel),
-                    mel: try MLModel(contentsOf: ctc(root).appendingPathComponent(ctcNames[0]), configuration: config),
-                    encoder: try MLModel(contentsOf: ctc(root).appendingPathComponent(ctcNames[1]), configuration: config), vocab: vocab)
+        let models = Self(vad: VadManager(config: VadConfig(computeUnits: .cpuOnly), vadModel: vadModel),
+                          mel: try MLModel(contentsOf: ctc(root).appendingPathComponent(ctcNames[0]), configuration: config),
+                          encoder: try MLModel(contentsOf: ctc(root).appendingPathComponent(ctcNames[1]), configuration: config), vocab: vocab)
+        // One run of each. `feed` cannot report an error, so a phone that cannot run the models has to say so here.
+        _ = try await models.vad.processStreamingChunk([Float](repeating: 0, count: VadManager.chunkSize), state: .initial())
+        _ = try await models.rows([Float](repeating: 0, count: Int(WakeLooks.rowSamples))[...])
+        return models
     }
 
     func rows(_ samples: ArraySlice<Float>) async throws -> [[Float]] {

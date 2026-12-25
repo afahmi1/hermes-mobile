@@ -11,8 +11,8 @@ struct WakePhraseTests {
         print("WakePhrase: normalization, phrase rules, CTC, cooldown, timing, tuning and scripted seam passed")
     }
 
-    static func expect(_ condition: @autoclosure () -> Bool, line: UInt = #line) {
-        precondition(condition(), "WakePhraseTests.swift:\(line)")
+    static func expect(_ condition: @autoclosure () -> Bool, _ what: String = "", line: UInt = #line) {
+        precondition(condition(), "WakePhraseTests.swift:\(line) \(what)")
     }
 
     static func textAndEnrollment() {
@@ -54,6 +54,8 @@ struct WakePhraseTests {
         expect(repeated.best(rows([4, 5, 0, 5]))?.score == 0)
         expect(repeated.best(rows([4, 5, 5, 5]))!.score < -1)
         expect(CtcPhrase(phrase: "hey zoe", vocabulary: vocab, blank: 0) == nil)
+        expect(CtcPhrase(phrase: "unk", vocabulary: [1: "<unk>"], blank: 0) == nil)
+        expect(CtcPhrase.text([[0, 1]], vocabulary: [1: "<unk>"], blank: 0).isEmpty)
         expect(CtcPhrase(phrase: "...", vocabulary: vocab, blank: 0) == nil)
         expect(phrase.best(rows([1, 2])) == nil && phrase.best([]) == nil && phrase.best([[0]]) == nil)
         expect(CtcPhrase.text(rows([0, 3, 3, 0, 2, 4, 5, 5, 0, 5, 6]), vocabulary: vocab, blank: 0) == "Hey bbo")
@@ -79,21 +81,27 @@ struct WakePhraseTests {
         gate.reset()
         expect(!gate.isOpen)
 
-        func ends(_ tail: Double) -> [Int64] {
+        /// Where the looks end when the detector comes by every `step` samples, counted from the start of the speech.
+        func ends(_ tail: Double, step: Int) -> [Int64] {
             var tuning = WakeTuning.standard
             tuning.tailEvery = tail
             var looks = WakeLooks(tuning: tuning)
             looks.begin(at: 10_000)
-            var ranges: [Range<Int64>] = []
-            for now in stride(from: 10_000, through: 160_000, by: 4096) {
-                while let look = looks.due(through: Int64(now)) { ranges.append(look) }
-            }
+            let ranges = stride(from: 10_000, through: 160_000, by: step).compactMap { looks.due(through: Int64($0)) }
             expect(ranges.allSatisfy { $0.count <= 48_000 })
             expect(ranges.first?.lowerBound == 10_000)
             return ranges.map { $0.upperBound - 10_000 }
         }
-        expect(ends(2) == [16_000, 24_000, 32_000, 40_000, 48_000, 80_000, 112_000, 144_000])
-        expect(ends(0) == [16_000, 24_000, 32_000, 40_000, 48_000])
+        expect(ends(2, step: 160) == [16_000, 24_000, 32_000, 40_000, 48_000, 80_000, 112_000, 144_000])
+        expect(ends(0, step: 160) == [16_000, 24_000, 32_000, 40_000, 48_000])
+        // On the voice frames each look comes at the first one after its time and hears all of it.
+        expect(ends(2, step: 4_096) == [16_384, 24_576, 32_768, 40_960, 49_152, 81_920, 114_688, 147_456])
+        var often = WakeTuning.standard
+        often.lookEvery = 0.25
+        var twice = WakeLooks(tuning: often)
+        twice.begin(at: 0)
+        expect(twice.due(through: 20_480) == 0..<20_480, "1.0 and 1.25 s fall in one frame")
+        expect(twice.due(through: 20_480) == nil)
         var looks = WakeLooks(tuning: .standard)
         expect(looks.due(through: 20_000) == nil)
         looks.begin(at: 0)
@@ -101,6 +109,23 @@ struct WakePhraseTests {
         expect(looks.due(through: 12_288, closing: true) == nil)
         looks.end()
         expect(looks.due(through: 20_000) == nil)
+        // He talks, says the phrase and waits for the chime: the gate closes between two tail looks, and the last words
+        // still get one. Not when the tail is off, and not right after a look that already heard them.
+        let closings: [(Double, Range<Int64>?)] = [(2, 17_536..<65_536), (0, nil)]
+        for (tail, closes) in closings {
+            var tuning = WakeTuning.standard
+            tuning.tailEvery = tail
+            var looks = WakeLooks(tuning: tuning)
+            looks.begin(at: 0)
+            expect(looks.due(through: 49_152) == 1_152..<49_152)
+            expect(looks.due(through: 65_536) == nil)
+            expect(looks.due(through: 65_536, closing: true) == closes)
+            expect(looks.due(through: 65_536, closing: true) == nil)
+        }
+        looks.begin(at: 0)
+        expect(looks.due(through: 77_824) != nil)
+        expect(looks.due(through: 81_920) == 33_920..<81_920)
+        expect(looks.due(through: 86_016, closing: true) == nil)
         let range: Range<Int64> = 10_300..<20_000
         for (score, wakes) in [(Float(-0.4), true), (-0.399, true), (-0.401, false), (-999, false), (.infinity, false), (.nan, false)] {
             let event = WakeLooks.event(hit: .init(score: score, start: 1, end: 6), variant: 2,

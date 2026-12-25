@@ -112,7 +112,7 @@ struct CtcPhrase: Sendable {
         guard !text.isEmpty, blank >= 0 else { return nil }
         var arcs: [Arc] = []
         var silent = [blank]
-        for (symbol, piece) in vocabulary.sorted(by: { $0.key < $1.key }) where symbol >= 0 && symbol != blank {
+        for (symbol, piece) in vocabulary.sorted(by: { $0.key < $1.key }) where symbol >= 0 && symbol != blank && piece != "<unk>" {
             let spelled = piece.lowercased().filter { $0.isLetter || $0.isNumber }.map { $0 }
             if spelled.isEmpty { silent.append(symbol) }
             guard !spelled.isEmpty, spelled.count <= text.count else { continue }
@@ -135,7 +135,10 @@ struct CtcPhrase: Sendable {
         var text = "", last = blank
         for values in rows {
             guard let symbol = values.indices.max(by: { values[$0] < values[$1] }) else { continue }
-            if symbol != last, symbol != blank { text += vocabulary[symbol] ?? "" }
+            if symbol != last, symbol != blank {
+                guard let piece = vocabulary[symbol], piece != "<unk>" else { return "" }
+                text += piece
+            }
             last = symbol
         }
         return text.replacingOccurrences(of: "\u{2581}", with: " ").trimmingCharacters(in: .whitespaces)
@@ -223,6 +226,11 @@ struct WakePhrase: Sendable {
 /// fragment (less than 60% of the typed length) or padded with other speech (more than twice the length).
 enum WakeEnrollment {
     static func variants(phrase: String, heard: [String], vocabulary: [Int: String], blank: Int) -> [String] {
+        variants(phrase: phrase, heard: heard) { WakePhraseCheck.problem($0, vocabulary: vocabulary, blank: blank) }
+    }
+
+    /// The default accepts takes from `spell`, which has already run the model vocabulary check.
+    static func variants(phrase: String, heard: [String], problem: (String) -> WakePhraseCheck.Problem? = WakePhraseCheck.problem) -> [String] {
         let typed = WakeText.normalize(phrase)
         let letters = typed.filter(\.isLetter).count
         guard letters > 0 else { return [] }
@@ -230,7 +238,7 @@ enum WakeEnrollment {
         return heard.map(WakeText.normalize).filter { spelling in
             let count = spelling.filter(\.isLetter).count
             return count * 5 >= letters * 3 && count <= letters * 2 && seen.insert(spelling).inserted
-                && WakePhraseCheck.problem(spelling, vocabulary: vocabulary, blank: blank) == nil
+                && problem(spelling) == nil
         }
     }
 }
