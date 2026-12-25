@@ -68,6 +68,8 @@ enum StandbyEvent: Equatable, Sendable {
     case restartDue(Int), restarted(Int, ok: Bool)
     case resumeDue(Int, step: Int), resumed(Int, step: Int, Resume)
     case wake(WakeEvent), conversationEnded, signedOut, gatewayChanged
+    /// He teaches it his voice (`StandbyTeacher`), or is done.
+    case teaching(Bool)
 }
 
 enum StandbyEffect: Equatable, Sendable {
@@ -108,6 +110,9 @@ struct StandbyMachine: Equatable, Sendable {
     static let steadySeconds = 10.0
 
     private(set) var enabled = false, appActive = false, inCall = false, borrowed = false
+    /// The takes read the microphone and nothing listens for the phrase, so saying it wakes nothing. Nothing arms or
+    /// disarms by itself meanwhile: with Standby off the lesson has the engine.
+    private(set) var teaching = false
     private(set) var microphone = Microphone.closed
     private(set) var need: StandbyNeed?
     /// The request the current arming answers to.
@@ -129,7 +134,7 @@ struct StandbyMachine: Equatable, Sendable {
             if inCall { return .paused(.call) }
             if !detectorReady { return .arming }
             if conversing { return .conversation }
-            return borrowed ? .paused(.borrowerBusy) : .listening
+            return borrowed || teaching ? .paused(.borrowerBusy) : .listening
         }
     }
 
@@ -234,6 +239,10 @@ struct StandbyMachine: Equatable, Sendable {
         case .conversationEnded:
             conversing = false
             return []
+        case .teaching(let on):
+            guard teaching != on else { return [] }
+            teaching = on
+            return on ? [] : look(.foreground)
         }
     }
 
@@ -243,7 +252,7 @@ struct StandbyMachine: Equatable, Sendable {
     private var holds: Bool { microphone == .opening || microphone == .live || microphone == .lost }
 
     /// P1: only in the foreground. Not under a call, and not under voice mode or the recorder, which own the session then.
-    private var mayArm: Bool { enabled && appActive && !inCall && !borrowed && !holds }
+    private var mayArm: Bool { enabled && appActive && !inCall && !borrowed && !teaching && !holds }
 
     /// Starts a look at what Standby needs. A newer look replaces an older one, so an answer is never out of date.
     private mutating func look(_ why: StandbyArmReason) -> [StandbyEffect] {
@@ -261,7 +270,7 @@ struct StandbyMachine: Equatable, Sendable {
             return effects
         }
         // Something was withdrawn while armed. Not while he talks or records: the next opening looks again.
-        guard id == arming, holds, !borrowed, !conversing else { return [] }
+        guard id == arming, holds, !borrowed, !teaching, !conversing else { return [] }
         let effects = close(.notReady)
         need = missing
         return effects

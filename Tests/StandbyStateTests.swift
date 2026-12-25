@@ -16,6 +16,7 @@ struct StandbyStateTests {
         restartsBackOff()
         borrowers()
         wakeAndConversation()
+        teachingHasTheMicrophone()
         notReadyWhileArmed()
         mediaServicesReset()
         randomWalkKeepsTheRules()
@@ -304,6 +305,41 @@ extension StandbyStateTests {
         precondition(rig.state == .listening)
     }
 
+    /// He teaches it his voice: the takes read the live microphone and nothing listens for the phrase he keeps saying.
+    static func teachingHasTheMicrophone() {
+        let wake = WakeEvent(score: -0.1, phraseEnd: 48_000, variant: 0, look: 1, lookMs: 200)
+        var rig = Rig.listening()
+        let arm = rig.arm!
+        precondition(rig.on(.teaching(true)) == [.feed(false)] && rig.state == .paused(.borrowerBusy))
+        let meanwhile: [(StandbyEvent, String)] = [
+            (.teaching(true), "said twice"), (.wake(wake), "a wake that was on its way"), (.recheck, "armed as it is"), (.borrowerBegan, "a recording"),
+            (.borrowerEnded, "and its end"), (.notReady(arm, .bridge), "the next opening looks again"),
+        ]
+        for (event, what) in meanwhile { precondition(rig.on(event) == [] && rig.state == .paused(.borrowerBusy), what) }
+        precondition(rig.on(.appActive) == [.refresh(arm)] && rig.state == .paused(.borrowerBusy))
+        precondition(rig.on(.teaching(false)) == [.feed(true)] && rig.state == .listening && rig.on(.teaching(false)) == [])
+        // The microphone keeps its rules: a call takes it, and it comes back to the lesson.
+        rig.on(.teaching(true)); rig.on(.interruptionBegan)
+        precondition(rig.state == .paused(.interrupted))
+        rig.on(.interruptionEnded); rig.on(.resumed(rig.ladder!, step: 0, .ok))
+        precondition(rig.state == .paused(.borrowerBusy))
+        for (event, why) in [(StandbyEvent.turnedOff, StandbyDisarm.user), (.signedOut, .signedOut), (.gatewayChanged, .gateway)] {
+            var closed = rig
+            precondition(closed.on(event) == [.disarm(why)] && closed.on(.teaching(false)).allSatisfy { if case .check = $0 { return true } else { return false } })
+        }
+        // Off: the lesson arms the engine for itself, so Standby must not arm beside it. It looks again after.
+        var off = Rig()
+        off.on(.appActive); off.on(.turnedOn)
+        let check = off.check!
+        off.on(.teaching(true))
+        precondition(off.on(.ready(check)) == [] && off.on(.turnedOn) == [] && off.on(.appActive) == [] && off.on(.recheck) == [] && off.state == .off)
+        off.on(.teaching(false))
+        precondition(off.last == [.check(off.check!)] && off.check != check)
+        var never = Rig()
+        never.on(.appActive)
+        precondition(never.on(.teaching(true)) == [] && never.on(.teaching(false)) == [] && never.state == .off, "turned off stays off")
+    }
+
     static func notReadyWhileArmed() {
         var rig = Rig.listening()
         let arm = rig.arm!
@@ -346,7 +382,7 @@ extension StandbyStateTests {
                 let often: [StandbyEvent] = [
                     .turnedOn, .appActive, .appNotActive, .recheck, .interruptionBegan, .interruptionEnded, .callBegan, .callEnded, .callEnded,
                     .borrowerBegan, .borrowerEnded, .borrowerEnded, .routeChanged, .stalled(at: now), .stalled(at: now), .engineStopped(at: now),
-                    .wake(wake), .conversationEnded, .conversationEnded,
+                    .wake(wake), .conversationEnded, .conversationEnded, .teaching(true), .teaching(false), .teaching(false),
                 ]
                 // What ends everything, and answers nobody asked for or that come too late.
                 let seldom: [StandbyEvent] = [
@@ -373,7 +409,7 @@ extension StandbyStateTests {
                     if answers.count > 6 { answers.removeFirst() }
                     switch effect {
                     case .arm:
-                        precondition(after.appActive && after.enabled && !after.inCall && !after.borrowed, "P1, P2: armed on \(event)")
+                        precondition(after.appActive && after.enabled && !after.inCall && !after.borrowed && !after.teaching, "P1, P2: armed on \(event)")
                     case .resume, .restart:
                         precondition(!after.inCall && after.enabled, "an engine started during a call on \(event)")
                     case .disarm:

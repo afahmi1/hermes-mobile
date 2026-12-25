@@ -626,3 +626,214 @@ extension StandbyCenter {
         }
     }
 }
+
+// MARK: teaching it his voice
+
+/// A detector that can also spell one take: nil for silence, and for words that cannot be a wake phrase.
+protocol WakeSpelling: WakeDetecting {
+    func spell(_ samples: [Float]) async -> String?
+}
+
+/// He says the phrase five times and the phone learns how the wake model spells it in his voice (section 7). One take a
+/// tap, and a take ends by itself. A take reads the microphone Standby holds; while Standby is off the same engine is
+/// armed for the lesson and let go of after it. Nothing listens for the phrase meanwhile, so saying it starts nothing.
+/// What a take sounded like is in memory until it is spelled. The spelling stays on this phone and is never logged.
+@MainActor @Observable
+final class StandbyTeacher {
+    /// Good takes: those that taught it something, and those it knew already.
+    static let goal = 5
+
+    enum Stage: Equatable, Sendable { case closed, opening, ready, recording, spelling, done, stopped(Problem) }
+
+    /// Why a lesson could not start or go on.
+    enum Problem: Error, CaseIterable, Sendable { case phrase, microphoneOff, modelMissing, busy, model, microphone }
+
+    private(set) var stage = Stage.closed
+    /// What the take before gave. After a refused one he says it again.
+    private(set) var last: WakeEnrollment.Outcome?
+    /// The spelling of each good take, in order.
+    private(set) var takes: [String]
+
+    @ObservationIgnored private let center: StandbyCenter
+    @ObservationIgnored private var source: StandbyCenter.LessonSource?
+    @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var limit: (any VoiceTimer)?
+    /// "Teach again": what it knew stays until the first good take, so a lesson he leaves at once costs nothing.
+    @ObservationIgnored private var afresh = false
+    @ObservationIgnored private var changed = false
+
+    fileprivate init(_ center: StandbyCenter) {
+        self.center = center
+        takes = center.settings.takes
+    }
+
+    /// Opens the microphone once for all takes, because opening it can click in his music. Goes on where he stopped, or
+    /// starts over once he had all five.
+    func begin() {
+        guard !isOpen else { return }
+        (stage, last, afresh) = (.opening, nil, takes.count >= Self.goal)
+        work = Task { [weak self, center] in
+            do {
+                let source = try await center.openLesson { self?.stage == .opening }
+                guard let self, stage == .opening else { return }
+                (self.source, stage) = (source, .ready)
+            } catch {
+                guard let self, stage == .opening else { return }
+                end(.stopped(error as? Problem ?? .model))
+            }
+        }
+    }
+
+    /// He tapped: what he says next is the take.
+    func take() {
+        guard stage == .ready, let source else { return }
+        stage = .recording
+        let from = source.ring.head
+        limit = center.after(WakeTakeEnd.longest + 1.5) { [weak self] in self?.end(.stopped(.microphone)) }
+        work = Task { [weak self] in
+            let said = await Self.record(source.ring, from: from)
+            guard let self, stage == .recording else { return }
+            limit?.cancel()
+            guard let said else { return end(.stopped(.microphone)) }
+            stage = .spelling
+            let heard = await source.spell(said.samples)
+            guard stage == .spelling else { return }
+            judge(heard, spoke: said.spoke)
+        }
+    }
+
+    /// He leaves the screen or the app. What he taught it stays.
+    func close() { if isOpen { end(.closed) } else { stage = .closed } }
+
+    /// He deletes a spelling: every take that gave it goes, and he can say those again.
+    func forget(_ spelling: String) {
+        keep(takes.filter { $0 != spelling })
+        if stage == .done { stage = .closed }
+        if !isOpen { apply() }
+    }
+
+    /// He typed another phrase. What it learned belongs to the old one, unless only capitals or marks are different.
+    func change(phrase: String) {
+        close()
+        let same = WakeText.normalize(phrase) == WakeText.normalize(center.settings.phrase)
+        center.settings.phrase = phrase
+        if !same { (last, afresh) = (nil, false); keep([]) }
+        changed = true
+        apply()
+    }
+
+    private var isOpen: Bool { [.opening, .ready, .recording, .spelling].contains(stage) }
+
+    private func judge(_ heard: String?, spoke: Bool) {
+        let before = afresh ? [] : takes
+        let outcome = WakeEnrollment.outcome(phrase: center.settings.phrase, known: before, heard: heard, spoke: spoke)
+        last = outcome
+        stage = .ready
+        guard let spelling = outcome.spelling else { return }
+        afresh = false
+        keep(before + [spelling])
+        if takes.count >= Self.goal { end(.done) }
+    }
+
+    private func keep(_ takes: [String]) {
+        let known = center.settings.variants
+        center.settings.takes = takes
+        self.takes = takes
+        changed = changed || center.settings.variants != known
+    }
+
+    private func apply() {
+        if changed { center.phraseChanged() }
+        changed = false
+    }
+
+    private func end(_ stage: Stage) {
+        work?.cancel()
+        limit?.cancel()
+        (work, limit, source) = (nil, nil, nil)
+        self.stage = stage
+        center.closeLesson(before: apply)
+    }
+
+    /// Nil when the microphone went away before the take was over.
+    private nonisolated static func record(_ ring: StandbyRing, from index: Int64) async -> (samples: [Float], spoke: Bool)? {
+        var end = WakeTakeEnd(), samples: [Float] = []
+        for await piece in ring.stream(from: index) {
+            samples += piece
+            if end.add(piece) { return (samples, end.spoke) }
+        }
+        return nil
+    }
+}
+
+extension StandbyListener {
+    /// Nil too from a detector that cannot spell.
+    fileprivate func spell(_ samples: [Float]) async -> String? { await (detector as? any WakeSpelling)?.spell(samples) }
+}
+
+extension StandbyCenter {
+    /// For the teaching screen, which keeps it. It touches nothing before `begin()`.
+    func makeTeacher() -> StandbyTeacher { StandbyTeacher(self) }
+
+    /// What a lesson reads from: the microphone's audio and the model that spells it.
+    fileprivate struct LessonSource {
+        let ring: StandbyRing
+        let spell: ([Float]) async -> String?
+    }
+
+    fileprivate var settings: StandbySettings { deps.settings }
+
+    fileprivate func after(_ seconds: Double, _ action: @escaping @MainActor () -> Void) -> any VoiceTimer {
+        deps.clock.schedule(afterMs: Int(seconds * 1_000), action)
+    }
+
+    /// Standby's own microphone and model when it has them, so there is never a second input and no session call.
+    /// `wanted` turns false once he has left.
+    fileprivate func openLesson(wanted: @escaping () -> Bool) async throws -> LessonSource {
+        deps.audio.watch()  // it says so when a call is on already
+        if let problem = lessonProblem { throw problem }
+        send(.teaching(true))
+        while state == .arming, wanted() { try await Task.sleep(for: .milliseconds(20)) }
+        guard wanted() else { throw CancellationError() }
+        switch state {
+        case .off, .failed: return try await armForLesson(wanted)
+        case .paused(.borrowerBusy):
+            guard let ring, let listener else { throw StandbyTeacher.Problem.microphone }
+            return LessonSource(ring: ring) { await listener.spell($0) }
+        case .arming, .listening, .conversation, .paused: throw StandbyTeacher.Problem.busy
+        }
+    }
+
+    private var lessonProblem: StandbyTeacher.Problem? {
+        if !deps.checks.phraseUsable() { return .phrase }
+        if !deps.checks.microphoneAllowed() { return .microphoneOff }
+        if !deps.checks.wakeModelsInstalled() { return .modelMissing }
+        return machine.inCall || machine.borrowed || state == .conversation ? .busy : nil
+    }
+
+    /// Standby is off. The model comes first, so that the orange dot is on for the takes only. Until the lesson closes,
+    /// `ring` is the lesson's: the state machine has the microphone closed and arms nothing.
+    private func armForLesson(_ wanted: () -> Bool) async throws -> LessonSource {
+        guard let detector = deps.makeDetector() as? any WakeSpelling else { throw StandbyTeacher.Problem.model }
+        do { try await detector.prepare(deps.settings.phrases, tuning: tuning.wake) } catch { throw StandbyTeacher.Problem.model }
+        guard wanted() else { throw CancellationError() }
+        if let problem = lessonProblem { throw problem }
+        let ring = StandbyRing()
+        self.ring = ring
+        let fault = await deps.audio.arm(deps.settings.recipe(from: tuning)) { _ = ring.append($0) }
+        if fault != nil { throw StandbyTeacher.Problem.microphone }
+        return LessonSource(ring: ring) { await detector.spell($0) }
+    }
+
+    /// `apply` takes what he taught before anything listens again.
+    fileprivate func closeLesson(before apply: () -> Void) {
+        if machine.microphone == .closed, let ring {
+            ring.close()
+            self.ring = nil
+            deps.stopBorrowers()  // as in every disarm: whoever borrowed the session meanwhile stops before it goes
+            deps.audio.disarm()
+        }
+        apply()
+        send(.teaching(false))
+    }
+}

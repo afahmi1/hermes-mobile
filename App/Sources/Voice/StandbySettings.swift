@@ -122,3 +122,20 @@ extension StandbyTuning {
         return value.doubleValue
     }
 }
+
+// MARK: what teaching left
+
+extension StandbySettings {
+    private static let takesKey = "hm.standby.takes"
+
+    /// The spelling of each good take, in order, so that "3 of 5" is still true tomorrow. `variants`, which is what the
+    /// detector gets, follows from it: each spelling once, without the phrase as he typed it.
+    var takes: [String] {
+        get { defaults.stringArray(forKey: Self.takesKey) ?? variants }
+        nonmutating set {
+            defaults.set(newValue, forKey: Self.takesKey)
+            let typed = WakeText.normalize(phrase)
+            variants = newValue.reduce(into: []) { if $1 != typed, !$0.contains($1) { $0.append($1) } }
+        }
+    }
+}

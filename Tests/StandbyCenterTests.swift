@@ -19,7 +19,13 @@ struct StandbyCenterTests {
         await borrowersAndCalls()
         await anotherPhrase()
         await detectorFailure()
-        print("StandbyCenter: ok (14 scenarios: arming, needs, sign-out, wake to conversation, audio, ladder, heartbeat, tuning)")
+        await teachingWhileItListens()
+        await teachingWhileOff()
+        await takesThatTeachNothing()
+        await aLessonHeLeaves()
+        await aLessonThatCannotStart()
+        await teachAgainAndForget()
+        print("StandbyCenter: ok (20 scenarios: arming, needs, sign-out, wake to conversation, audio, ladder, heartbeat, tuning, teaching)")
     }
 
     static func offDoesNothing() async {
@@ -405,6 +411,18 @@ extension StandbyCenterTests {
         func halt() { log.append("halt") }
         func disarm() { log.append("disarm"); sink = nil }
 
+        /// A take: a moment of a quiet room, a second of him, and quiet again until the take is over.
+        func say(quiet: Double = 0.3, voice: Double = 1, after: Double = 0.8) {
+            for (seconds, level) in [(quiet, Float(0.001)), (voice, 0.2), (after, 0.001)] {
+                let samples = (0..<Int(seconds * 16_000)).map { $0 % 2 == 0 ? level : -level }
+                for start in stride(from: 0, to: samples.count, by: 1_600) {
+                    let piece = Array(samples[start..<min(start + 1_600, samples.count)])
+                    heard += Int64(piece.count)
+                    sink?(piece)
+                }
+            }
+        }
+
         func hear(_ count: Int) {
             let from = heard
             heard += Int64(count)
@@ -417,16 +435,19 @@ extension StandbyCenterTests {
 
 extension StandbyCenterTests {
     /// Remembers what it was prepared with. The wakes are the script's.
-    actor Detector: WakeDetecting {
+    actor Detector: WakeSpelling {
         private let script: ScriptedWakeDetector, error: Error?
-        private let prepared: @MainActor @Sendable (WakeTuning) -> Void
-        init(wakeAt: Int64?, error: Error?, prepared: @escaping @MainActor @Sendable (WakeTuning) -> Void) {
+        private let prepared: @MainActor @Sendable (WakePhraseSet, WakeTuning) -> Void
+        private let spelled: @MainActor @Sendable (Int) -> String?
+        init(wakeAt: Int64?, error: Error?, spelled: @escaping @MainActor @Sendable (Int) -> String?,
+             prepared: @escaping @MainActor @Sendable (WakePhraseSet, WakeTuning) -> Void) {
             script = ScriptedWakeDetector(events: wakeAt.map { [WakeEvent(score: -0.2, phraseEnd: $0, variant: 0, look: 2, lookMs: 180)] } ?? [])
-            (self.error, self.prepared) = (error, prepared)
+            (self.error, self.spelled, self.prepared) = (error, spelled, prepared)
         }
+        func spell(_ samples: [Float]) async -> String? { await spelled(samples.count) }
         func prepare(_ phrases: WakePhraseSet, tuning: WakeTuning) async throws {
             if let error { throw error }
-            await prepared(tuning)
+            await prepared(phrases, tuning)
             try await script.prepare(phrases, tuning: tuning)
         }
         func feed(_ samples: [Float]) async -> WakeEvent? { await script.feed(samples) }
@@ -448,7 +469,9 @@ extension StandbyCenterTests {
         var date = Date(timeIntervalSince1970: 1_798_160_000)
         var holdReads = false, heldRead: CheckedContinuation<BridgeCapabilities?, Never>?
         private(set) var reads = 0, tuningReads = 0, detectors = 0, stops = 0
-        private(set) var states: [StandbyState] = [], wakes: [WakeEvent] = [], prepared: [WakeTuning] = []
+        private(set) var states: [StandbyState] = [], wakes: [WakeEvent] = [], prepared: [WakeTuning] = [], phrases: [WakePhraseSet] = []
+        /// What the wake model makes of the next takes, and how many samples each had.
+        var spellings: [String?] = [], takes: [Int] = []
         private(set) var bodies: [[String: Any]] = [], notices: [Bool] = [], awake: [Bool] = []
 
         var rows: [[String: Any]] { bodies.flatMap { $0["rows"] as! [[String: Any]] } }
@@ -466,7 +489,11 @@ extension StandbyCenterTests {
                 audio: audio, settings: StandbySettings(defaults: defaults), clock: clock, reporter: reporter,
                 makeDetector: { [unowned self] in
                     detectors += 1
-                    return Detector(wakeAt: wakeAt, error: detectorError) { [weak self] in self?.prepared.append($0) }
+                    return Detector(wakeAt: wakeAt, error: detectorError, spelled: { [weak self] count in
+                        guard let self else { return nil }
+                        takes.append(count)
+                        return spellings.isEmpty ? nil : spellings.removeFirst()
+                    }, prepared: { [weak self] in self?.phrases.append($0); self?.prepared.append($1) })
                 },
                 checks: StandbyChecks(
                     signedIn: { [unowned self] in !lacking.contains(.signIn) }, phraseUsable: { [unowned self] in !lacking.contains(.phrase) },
@@ -534,5 +561,217 @@ extension StandbyCenterTests {
         func hear(seconds: Double) async {
             for _ in 0..<Int((seconds * 10).rounded()) { audio.hear(1_600); try? await Task.sleep(for: .milliseconds(1)) }
         }
+    }
+}
+
+// MARK: teaching it his voice
+
+extension StandbyCenterTests {
+    /// He taps and says it once.
+    static func take(_ teacher: StandbyTeacher, _ rig: Rig, _ line: Int = #line, _ sound: @MainActor (FakeMicrophone) -> Void = { $0.say() }) async {
+        await rig.wait(line) { teacher.stage == .ready }
+        teacher.take()
+        precondition(teacher.stage == .recording, "line \(line)")
+        await rig.settle()  // the take listens before he speaks
+        sound(rig.audio)
+        await rig.wait(line) { teacher.stage != .recording && teacher.stage != .spelling }
+    }
+
+    static func variants(_ rig: Rig) -> [String]? { rig.defaults.stringArray(forKey: "hm.standby.variants") }
+
+    /// Acceptance 2: one input, no session call, and the phrase he keeps saying starts no conversation.
+    static func teachingWhileItListens() async {
+        let rig = Rig(wakeAt: 8_000)  // the script wakes half a second into whatever the detector is fed
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        rig.spellings = ["hey promethius", "hey prometheus", "hey promethius", "hey promesus", "they prometheus"]
+        let teacher = rig.center.makeTeacher()
+        teacher.begin(); teacher.begin()
+        await rig.wait { teacher.stage == .ready }
+        precondition(rig.center.state == .paused(.borrowerBusy))
+        for (count, outcome) in [WakeEnrollment.Outcome.learned("hey promethius"), .known("hey prometheus"), .known("hey promethius"), .learned("hey promesus")].enumerated() {
+            await take(teacher, rig)
+            precondition(teacher.last == outcome && teacher.takes.count == count + 1 && teacher.stage == .ready, "\(count): \(String(describing: teacher.last))")
+        }
+        await take(teacher, rig)
+        precondition(teacher.stage == .done && teacher.takes == ["hey promethius", "hey prometheus", "hey promethius", "hey promesus", "they prometheus"])
+        precondition(variants(rig) == ["hey promethius", "hey promesus", "they prometheus"], "each once, and not what he typed")
+        precondition(rig.takes.count == 5 && rig.takes.allSatisfy { abs($0 - 30_400) <= 1_600 }, "a take ends 0.6 s after him: \(rig.takes)")
+        await rig.wait { rig.phrases.last?.variants == variants(rig) }
+        await rig.settle()
+        precondition(rig.wakes.isEmpty && rig.audio.log == ["arm par_mix"] && rig.detectors == 1, "\(rig.audio.log)")
+        precondition(rig.states == [.arming, .listening, .paused(.borrowerBusy), .listening])
+        await rig.hear(until: { rig.wakes.count == 1 })
+    }
+
+    static func teachingWhileOff() async {
+        let rig = Rig(enabled: false, wakeAt: 8_000)
+        rig.center.appPhase(.active)
+        rig.spellings = Array(repeating: "hey promethius", count: 5)
+        let teacher = rig.center.makeTeacher()
+        precondition(!rig.audio.watched && rig.audio.log.isEmpty && rig.detectors == 0, "the screen alone touches nothing")
+        teacher.begin()
+        for _ in 0..<5 { await take(teacher, rig) }
+        precondition(teacher.stage == .done && rig.audio.log == ["arm par_mix", "disarm"] && rig.stops == 1, "\(rig.audio.log)")
+        await rig.settle()
+        precondition(rig.center.state == .off && rig.states.isEmpty && rig.wakes.isEmpty && rig.detectors == 1 && variants(rig) == ["hey promethius"])
+        precondition(rig.reads == 0 && rig.bodies.isEmpty && rig.audio.log.count == 2, "it stays off, and nothing goes to the Mac")
+        // Turned on in the middle of a lesson: the lesson keeps the microphone, and Standby arms for itself after it.
+        let later = Rig(enabled: false)
+        later.center.appPhase(.active)
+        later.spellings = ["hey promethius"]
+        let other = later.center.makeTeacher()
+        other.begin()
+        await take(other, later)
+        later.center.setEnabled(true)
+        await later.settle()
+        precondition(later.audio.log == ["arm par_mix"] && later.center.state == .off)
+        other.close()
+        await later.wait { later.center.state == .listening }
+        precondition(later.audio.log == ["arm par_mix", "disarm", "arm par_mix"] && later.phrases.last?.variants == ["hey promethius"])
+    }
+
+    static func takesThatTeachNothing() async {
+        let rig = Rig(enabled: false)
+        rig.center.appPhase(.active)
+        rig.spellings = [nil, nil, "the weather is fine", "hey promethius"]
+        let teacher = rig.center.makeTeacher()
+        teacher.begin()
+        await take(teacher, rig) { $0.say(quiet: 3.2, voice: 0, after: 0) }
+        precondition(teacher.last == .refused(.nothingHeard) && abs(rig.takes[0] - 48_000) <= 1_600, "3 s and no longer")
+        await take(teacher, rig)
+        precondition(teacher.last == .refused(.unusable(nil)))
+        await take(teacher, rig)
+        precondition(teacher.last == .refused(.unlike) && teacher.takes.isEmpty && rig.defaults.object(forKey: "hm.standby.takes") == nil && variants(rig) == nil)
+        await take(teacher, rig)
+        precondition(teacher.last == .learned("hey promethius") && teacher.takes.count == 1 && teacher.stage == .ready)
+        // The microphone falls silent, as when another app takes it: the lesson says so and lets go.
+        teacher.take()
+        rig.clock.advance(by: 4_400)
+        precondition(teacher.stage == .recording)
+        rig.clock.advance(by: 100)
+        precondition(teacher.stage == .stopped(.microphone) && rig.audio.log == ["arm par_mix", "disarm"] && teacher.takes.count == 1)
+        rig.spellings = ["hey promesus"]
+        teacher.begin()
+        await take(teacher, rig)
+        precondition(teacher.takes == ["hey promethius", "hey promesus"], "and he goes on where he was")
+        teacher.close()
+        precondition(teacher.stage == .closed && rig.audio.log.suffix(2) == ["arm par_mix", "disarm"])
+    }
+
+    static func aLessonHeLeaves() async {
+        // While the microphone starts: what comes back late opens nothing.
+        let early = Rig(enabled: false)
+        early.center.appPhase(.active)
+        early.audio.slow = true
+        let first = early.center.makeTeacher()
+        first.begin()
+        await early.wait { early.audio.waiting != nil }
+        first.close()
+        precondition(first.stage == .closed && early.audio.log == ["arm par_mix", "disarm"])
+        early.audio.waiting?.resume()
+        await early.settle()
+        precondition(first.stage == .closed && early.audio.log == ["arm par_mix", "disarm"])
+        // In the middle of a take: it is not spelled.
+        early.audio.slow = false
+        first.begin()
+        await early.wait { first.stage == .ready }
+        first.take()
+        early.audio.say(after: 0.2)
+        first.close()
+        await early.settle()
+        precondition(first.stage == .closed && early.takes.isEmpty && early.audio.log.suffix(2) == ["arm par_mix", "disarm"])
+        // It was arming when he began: one arming serves both.
+        let arming = Rig()
+        arming.audio.slow = true
+        arming.center.appPhase(.active)
+        await arming.wait { arming.audio.waiting != nil }
+        let second = arming.center.makeTeacher()
+        second.begin()
+        await arming.settle()
+        precondition(second.stage == .opening && arming.center.state == .arming)
+        arming.audio.waiting?.resume()
+        await arming.wait { second.stage == .ready }
+        precondition(arming.audio.log == ["arm par_mix"] && arming.detectors == 1)
+        // He signs out during a take: Standby lets go, and the lesson with it.
+        second.take()
+        arming.center.gatewayWillChange(signingOut: true)
+        arming.lacking = [.signIn]
+        await arming.wait { second.stage == .stopped(.microphone) }
+        await arming.settle()
+        precondition(arming.audio.log == ["arm par_mix", "disarm"] && arming.center.state == .off && arming.center.need == .signIn)
+    }
+
+    static func aLessonThatCannotStart() async {
+        typealias Problem = StandbyTeacher.Problem
+        func stage(of rig: Rig, _ line: Int = #line) async -> StandbyTeacher.Stage {
+            let teacher = rig.center.makeTeacher()
+            teacher.begin()
+            await rig.wait(line) { teacher.stage != .opening }
+            return teacher.stage
+        }
+        for (need, problem) in [(StandbyNeed.phrase, Problem.phrase), (.microphone, .microphoneOff), (.wakeModels, .modelMissing)] {
+            let rig = Rig(enabled: false)
+            rig.center.appPhase(.active)
+            rig.lacking = [need]
+            let stage = await stage(of: rig)
+            precondition(stage == .stopped(problem) && rig.audio.log.isEmpty && rig.detectors == 0, "\(need)")
+        }
+        let call = Rig(enabled: false), voice = Rig(enabled: false)
+        call.audio.onEvent?(.callBegan)
+        voice.center.borrowersChanged(true)
+        for rig in [call, voice] {
+            let stage = await stage(of: rig)
+            precondition(stage == .stopped(.busy) && rig.audio.log.isEmpty)
+        }
+        let talking = Rig(wakeAt: 8_000)
+        talking.center.appPhase(.active)
+        await talking.wait { talking.center.state == .listening }
+        await talking.hear(until: { talking.wakes.count == 1 })
+        let during = await stage(of: talking)
+        precondition(during == .stopped(.busy) && talking.center.state == .conversation && talking.audio.log == ["arm par_mix"], "his conversation goes on")
+        let broken = Rig(enabled: false, detectorError: NSError(domain: "wake", code: 7))
+        broken.center.appPhase(.active)
+        let model = await stage(of: broken)
+        precondition(model == .stopped(.model) && broken.audio.log.isEmpty, "no microphone for a model that cannot spell")
+        let deaf = Rig(enabled: false)
+        deaf.center.appPhase(.active)
+        deaf.audio.armFault = StandbyFault(code: 561_017_449)
+        let microphone = await stage(of: deaf)
+        precondition(microphone == .stopped(.microphone) && deaf.audio.log == ["arm par_mix", "disarm"] && deaf.center.state == .off)
+    }
+
+    static func teachAgainAndForget() async {
+        let rig = Rig()
+        // An older build kept the spellings and not the takes: each counts as one.
+        rig.defaults.set(["hey promethius", "hey promesus"], forKey: "hm.standby.variants")
+        precondition(rig.center.makeTeacher().takes == ["hey promethius", "hey promesus"])
+        let old = ["hey promethius", "hey prometheus", "hey promethius", "hey promesus", "hey promesus"]
+        rig.defaults.set(old, forKey: "hm.standby.takes")
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        let teacher = rig.center.makeTeacher()
+        rig.spellings = ["turn it up louder", "they prometheus"]
+        teacher.begin()
+        await take(teacher, rig)
+        precondition(teacher.takes == old && variants(rig) == ["hey promethius", "hey promesus"], "nothing is lost before the first good take")
+        await take(teacher, rig)
+        precondition(teacher.takes == ["they prometheus"] && variants(rig) == ["they prometheus"])
+        teacher.close()
+        await rig.wait { rig.phrases.last?.variants == ["they prometheus"] && rig.center.state == .listening }
+        // Deleted: every take that gave it, at once.
+        rig.defaults.set(old, forKey: "hm.standby.takes")
+        let again = rig.center.makeTeacher()
+        again.forget("hey promethius")
+        precondition(again.takes == ["hey prometheus", "hey promesus", "hey promesus"] && variants(rig) == ["hey promesus"])
+        await rig.wait { rig.phrases.last?.variants == ["hey promesus"] }
+        // The same phrase in other clothes keeps what it learned. Another phrase does not.
+        again.change(phrase: "hey PROMETHEUS!")
+        precondition(again.takes.count == 3 && variants(rig) == ["hey promesus"] && rig.defaults.string(forKey: "hm.standby.phrase") == "hey PROMETHEUS!")
+        again.change(phrase: "Hey Hermes")
+        precondition(again.takes.isEmpty && variants(rig) == [])
+        await rig.wait { rig.phrases.last == WakePhraseSet(phrase: "Hey Hermes", variants: []) }
+        await rig.settle()
+        precondition(rig.audio.log == ["arm par_mix"] && rig.center.state == .listening && rig.detectors == 1)
     }
 }
