@@ -54,6 +54,8 @@ struct WakePhraseTests {
         expect(repeated.best(rows([4, 5, 0, 5]))?.score == 0)
         expect(repeated.best(rows([4, 5, 5, 5]))!.score < -1)
         expect(CtcPhrase(phrase: "hey zoe", vocabulary: vocab, blank: 0) == nil)
+        expect(CtcPhrase(phrase: "unk", vocabulary: [1: "<unk>"], blank: 0) == nil)
+        expect(CtcPhrase.text([[0, 1]], vocabulary: [1: "<unk>"], blank: 0).isEmpty)
         expect(CtcPhrase(phrase: "...", vocabulary: vocab, blank: 0) == nil)
         expect(phrase.best(rows([1, 2])) == nil && phrase.best([]) == nil && phrase.best([[0]]) == nil)
         expect(CtcPhrase.text(rows([0, 3, 3, 0, 2, 4, 5, 5, 0, 5, 6]), vocabulary: vocab, blank: 0) == "Hey bbo")
@@ -101,6 +103,23 @@ struct WakePhraseTests {
         expect(looks.due(through: 12_288, closing: true) == nil)
         looks.end()
         expect(looks.due(through: 20_000) == nil)
+        // He talks, says the phrase and waits for the chime: the gate closes between two tail looks, and the last words
+        // still get one. Not when the tail is off, and not right after a look that already heard them.
+        let closings: [(Double, Range<Int64>?)] = [(2, 17_536..<65_536), (0, nil)]
+        for (tail, closes) in closings {
+            var tuning = WakeTuning.standard
+            tuning.tailEvery = tail
+            var looks = WakeLooks(tuning: tuning)
+            looks.begin(at: 0)
+            while looks.due(through: 49_152) != nil {}
+            expect(looks.due(through: 65_536) == nil)
+            expect(looks.due(through: 65_536, closing: true) == closes)
+            expect(looks.due(through: 65_536, closing: true) == nil)
+        }
+        looks.begin(at: 0)
+        while looks.due(through: 77_824) != nil {}
+        expect(looks.due(through: 81_920, closing: true) == 32_000..<80_000)
+        expect(looks.due(through: 81_920, closing: true) == nil)
         let range: Range<Int64> = 10_300..<20_000
         for (score, wakes) in [(Float(-0.4), true), (-0.399, true), (-0.401, false), (-999, false), (.infinity, false), (.nan, false)] {
             let event = WakeLooks.event(hit: .init(score: score, start: 1, end: 6), variant: 2,

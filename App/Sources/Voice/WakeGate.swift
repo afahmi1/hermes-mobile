@@ -39,7 +39,9 @@ struct WakeGate: Sendable {
 }
 
 /// A look's range is on the sample clock, not the caller's tap or the VAD frame clock. The latter only determines
-/// when the detector knows a look is due. The final close look preserves short utterances, but never extends the cap.
+/// when the detector knows a look is due. The gate closing earns one more look: a short utterance may have had none, and
+/// someone who talks, says the phrase and then waits for the answer closes the gate between two tail looks (Mac probe,
+/// 145 such streams: 26 wakes without that look, 68 with it). With the tail off nothing looks after `stopAfter`.
 struct WakeLooks: Sendable {
     static let rowSamples: Int64 = 1_280
     private let first, every, stop, tail, window: Int64
@@ -71,7 +73,7 @@ struct WakeLooks: Sendable {
         if let scheduled = next, scheduled <= now {
             end = scheduled
             next = scheduled < cap ? min(cap, scheduled + every) : (tail == 0 ? nil : scheduled + tail)
-        } else if closing, now > began, now <= cap, last != now {
+        } else if closing, now > began, last != now, now <= cap || (tail > 0 && now - (last ?? began) >= every) {
             end = now
         } else {
             return nil
