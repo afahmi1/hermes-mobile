@@ -20,6 +20,7 @@ struct StandbyCenterTests {
         await anotherPhrase()
         await detectorFailure()
         await stoppedWithoutAWord()
+        await aDetectorThatDies()
         await teachingWhileItListens()
         await teachingWhileOff()
         await takesThatTeachNothing()
@@ -414,9 +415,7 @@ extension StandbyCenterTests {
         stuck.center.appPhase(.active)
         await stuck.wait { stuck.center.state == .listening }
         stuck.alarms = []
-        await stuck.hear(seconds: 1.5)
-        await stuck.settle()
-        await stuck.hear(seconds: 1)
+        await stuck.interval(heard: 1)
         await stuck.settle()
         precondition(stuck.alarms.isEmpty, "\(stuck.alarms)")
 
@@ -441,6 +440,67 @@ extension StandbyCenterTests {
         await slower.wait { slower.center.state == .listening && slower.tuningReads == 1 }
         await slower.settle()
         precondition(slower.alarms.first == .set(after: 1_200) && slower.alarms.last == .set(after: 6_000), "\(slower.alarms)")
+    }
+
+    /// Sections 7 and 15: failed looks are counted and reported, and Standby never says it listens over a dead detector.
+    static func aDetectorThatDies() async {
+        func errors(_ rig: Rig) -> [String] {
+            rig.rows.filter { $0["e"] as? String == "error" }.map { "\($0["fourcc"] ?? "") \($0["at"] ?? "")" }
+        }
+        // Some looks fail: a row for the heartbeat, and it goes on.
+        let some = Rig(beatEvery: 2, dying: .sometimes)
+        some.center.appPhase(.active)
+        await some.wait { some.center.state == .listening }
+        for count in 1...3 {
+            await some.interval()
+            await some.wait { some.beats.count == count && errors(some).count == count }
+        }
+        precondition(errors(some) == Array(repeating: "look detector", count: 3) && some.states == [.arming, .listening] && some.prepared.count == 1, "\(some.rows)")
+
+        // Every look fails, before and after it was made ready again: over, and he is told at once.
+        let dead = Rig(beatEvery: 2, dying: .always)
+        dead.center.appPhase(.active)
+        await dead.wait { dead.center.state == .listening }
+        dead.center.appPhase(.background)
+        await dead.interval()
+        await dead.wait { dead.prepared.count == 2 && dead.center.state == .listening }
+        precondition(dead.states == [.arming, .listening, .arming, .listening] && !dead.alarms.contains(.ring), "\(dead.states)")
+        await dead.interval()
+        await dead.wait { dead.center.state == .failed(.detector) }
+        precondition(dead.alarms.last == .ring && dead.alarms.filter { $0 == .ring }.count == 1 && dead.center.reason != nil && dead.notices.isEmpty)
+        precondition(dead.audio.log == ["arm par_mix", "disarm"] && dead.awake.last == false, "\(dead.audio.log)")
+        await dead.settle()
+        precondition(errors(dead) == ["look detector", "look detector"] && dead.rows.last?["e"] as? String == "disarm" && dead.rows.last?["why"] as? String == "failed")
+        // The next opening starts from the beginning.
+        dead.center.appPhase(.active)
+        await dead.wait { dead.center.state == .listening }
+        precondition(dead.detectors == 2)
+
+        // The new start helps. What failed before it is not held against it, though the next interval is quiet.
+        let saved = Rig(beatEvery: 2, dying: .untilPrepared)
+        saved.center.appPhase(.active)
+        await saved.wait { saved.center.state == .listening }
+        for count in 1...4 {
+            await saved.interval()
+            await saved.wait { saved.beats.count == count && saved.center.state == .listening }
+            await saved.settle()
+            precondition(saved.center.state == .listening, "\(count): \(saved.center.state)")
+        }
+        await saved.settle()
+        precondition(saved.prepared.count == 2 && errors(saved) == ["look detector"] && saved.states == [.arming, .listening, .arming, .listening],
+                     "\(saved.prepared.count) \(errors(saved)) \(saved.states) \(saved.beats.map { $0["looks"]! })")
+
+        // It hangs in an inference: no answer for a whole heartbeat is as good as a look that failed.
+        let hung = Rig(beatEvery: 2, stuckAfter: 1)
+        hung.center.appPhase(.active)
+        await hung.wait { hung.center.state == .listening }
+        await hung.interval(heard: 1)
+        for state in [StandbyState.listening, .arming, .failed(.detector)] {
+            await hung.settle()
+            precondition(hung.center.state == state, "\(hung.center.state), not \(state)")
+            await hung.hear(seconds: 2.1)
+        }
+        precondition(hung.alarms.last == .ring && errors(hung) == ["hang detector", "hang detector"], "\(errors(hung))")
     }
 
     @MainActor final class FakeMicrophone: StandbyAudio {
@@ -496,14 +556,17 @@ extension StandbyCenterTests {
 extension StandbyCenterTests {
     /// Remembers what it was prepared with. The wakes are the script's.
     actor Detector: WakeSpelling {
-        private let script: ScriptedWakeDetector, error: Error?, stuckAfter: Double?
+        /// A look every half second, and the inference of some or all of them throws.
+        enum Dying: Sendable { case sometimes, always, untilPrepared }
+        private let script: ScriptedWakeDetector, error: Error?, stuckAfter: Double?, dying: Dying?
+        private var prepares = 0, asked = 0
         private var stuck: [CheckedContinuation<Void, Never>] = []
         private let prepared: @MainActor @Sendable (WakePhraseSet, WakeTuning) -> Void
         private let spelled: @MainActor @Sendable (Int) -> String?
-        init(wakeAt: Int64?, error: Error?, stuckAfter: Double?, spelled: @escaping @MainActor @Sendable (Int) -> String?,
+        init(wakeAt: Int64?, error: Error?, stuckAfter: Double?, dying: Dying?, spelled: @escaping @MainActor @Sendable (Int) -> String?,
              prepared: @escaping @MainActor @Sendable (WakePhraseSet, WakeTuning) -> Void) {
             script = ScriptedWakeDetector(events: wakeAt.map { [WakeEvent(score: -0.2, phraseEnd: $0, variant: 0, look: 2, lookMs: 180)] } ?? [])
-            (self.error, self.stuckAfter, self.spelled, self.prepared) = (error, stuckAfter, spelled, prepared)
+            (self.error, self.stuckAfter, self.dying, self.spelled, self.prepared) = (error, stuckAfter, dying, spelled, prepared)
         }
         /// An inference that never comes back holds up everything asked after it.
         private func answer() async {
@@ -513,6 +576,7 @@ extension StandbyCenterTests {
         func spell(_ samples: [Float]) async -> String? { await spelled(samples.count) }
         func prepare(_ phrases: WakePhraseSet, tuning: WakeTuning) async throws {
             if let error { throw error }
+            prepares += 1
             await prepared(phrases, tuning)
             try await script.prepare(phrases, tuning: tuning)
         }
@@ -522,7 +586,21 @@ extension StandbyCenterTests {
             return wake
         }
         func reset() async { await script.reset() }
-        func stats() async -> WakeStats { await answer(); return await script.stats() }
+        var fed: Double { get async { await script.stats().fedSeconds } }
+        func stats() async -> WakeStats {
+            await answer()
+            var stats = await script.stats()
+            guard let dying else { return stats }
+            let looks = Int(stats.fedSeconds * 2)
+            switch dying {
+            case .sometimes: (stats.looks, stats.failures) = (looks / 2, looks - looks / 2)
+            case .always: stats.failures = looks
+            // One more look was under way each time it is asked. Made ready again it works, in a room that is quiet at first.
+            case .untilPrepared where prepares < 2: (stats.failures, asked) = (looks + asked, asked + 1)
+            case .untilPrepared: stats.looks = max(0, looks - 6)
+            }
+            return stats
+        }
     }
 
     @MainActor final class Rig {
@@ -538,6 +616,7 @@ extension StandbyCenterTests {
         var tuning = #"{"v":1,"tuning":{}}"#
         var date = Date(timeIntervalSince1970: 1_798_160_000)
         var holdReads = false, heldRead: CheckedContinuation<BridgeCapabilities?, Never>?
+        private(set) var detector: Detector?
         private(set) var reads = 0, tuningReads = 0, detectors = 0, stops = 0
         private(set) var states: [StandbyState] = [], wakes: [WakeEvent] = [], prepared: [WakeTuning] = [], phrases: [WakePhraseSet] = []
         /// What the wake model makes of the next takes, and how many samples each had.
@@ -549,7 +628,7 @@ extension StandbyCenterTests {
         var beats: [[String: Any]] { rows.filter { $0["e"] as? String == "beat" } }
 
         init(enabled: Bool = true, wakeAt: Int64? = nil, beatEvery: Double? = nil, detectorError: Error? = nil, stuckAfter: Double? = nil,
-             stored: String? = nil) {
+             dying: Detector.Dying? = nil, stored: String? = nil) {
             audio = FakeMicrophone(clock)
             defaults = UserDefaults(suiteName: suite)!
             defaults.set(enabled, forKey: "hm.standby.enabled")
@@ -561,11 +640,13 @@ extension StandbyCenterTests {
                 audio: audio, settings: StandbySettings(defaults: defaults), clock: clock, reporter: reporter,
                 makeDetector: { [unowned self] in
                     detectors += 1
-                    return Detector(wakeAt: wakeAt, error: detectorError, stuckAfter: stuckAfter, spelled: { [weak self] count in
+                    let made = Detector(wakeAt: wakeAt, error: detectorError, stuckAfter: stuckAfter, dying: dying, spelled: { [weak self] count in
                         guard let self else { return nil }
                         takes.append(count)
                         return spellings.isEmpty ? nil : spellings.removeFirst()
                     }, prepared: { [weak self] in self?.phrases.append($0); self?.prepared.append($1) })
+                    detector = made
+                    return made
                 },
                 checks: StandbyChecks(
                     signedIn: { [unowned self] in !lacking.contains(.signIn) }, phraseUsable: { [unowned self] in !lacking.contains(.phrase) },
@@ -633,6 +714,14 @@ extension StandbyCenterTests {
 
         func hear(seconds: Double) async {
             for _ in 0..<Int((seconds * 10).rounded()) { audio.hear(1_600); try? await Task.sleep(for: .milliseconds(1)) }
+        }
+
+        /// The audio up to the next heartbeat with `beatEvery` 2. The detector has heard so much of it before that comes.
+        func interval(heard: Double = 1.4) async {
+            let before = await detector!.fed
+            await hear(seconds: 1.5)
+            for _ in 0..<4_000 where await detector!.fed < before + heard { try? await Task.sleep(for: .microseconds(500)) }
+            await hear(seconds: 0.6)
         }
     }
 }

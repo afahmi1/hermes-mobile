@@ -24,6 +24,9 @@ struct StandbyFault: Error, Equatable, Sendable {
     static let categoryLost = Self("catl")
     /// The engine raised an Objective-C exception.
     static let raised = Self("excp")
+    /// Looks of the wake detector failed, or it has stopped answering.
+    static let looksFailed = Self("look")
+    static let noAnswer = Self("hang")
 
     var fourCC: String? {
         guard let bits = UInt32(exactly: code) else { return nil }

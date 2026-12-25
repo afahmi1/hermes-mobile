@@ -98,6 +98,7 @@ struct AppProbe {
         case "hits", "readers": try await hits(check)
         case "same-breath": try await sameBreath(clean.filter { $0.phraseEndMs != nil })
         case "after-talk": try await afterTalk(clean)
+        case "failures": try await failures(clean)
         case "chunks": try await chunks(Self.spread(clean, count: 40))
         case "tail-on", "tail-off": try await hour(check, phrases.map { [$0] })
         case "enrolled-speech":

@@ -39,6 +39,7 @@ final class FluidWakeDetector: WakeDetecting {
                 case .prepare(let phrases, let tuning, let reply):
                     state?.phrase = nil
                     state?.reset()
+                    if state?.failures.broken == true { state = nil }
                     do {
                         if let problem = WakePhraseCheck.problem(phrases.phrase) { throw Failure.phrase(problem) }
                         if state == nil { state = try await Stream(models: WakeModels.load(at: modelDirectory)) }
@@ -53,6 +54,7 @@ final class FluidWakeDetector: WakeDetecting {
                 case .stats(let reply): reply.resume(returning: state?.stats ?? WakeStats())
 #if HM_WAKE_PROBE
                 case .metrics(let reply): reply.resume(returning: state?.metrics ?? ProbeMetrics())
+                case .break(let part, let reply): state?.dead = part; reply.resume()
                 case .scoreWindow(let samples, let reply):
                     do { reply.resume(returning: try await state?.scoreWindow(samples)) }
                     catch { reply.resume(throwing: error) }
@@ -100,6 +102,7 @@ final class FluidWakeDetector: WakeDetecting {
         case reset(CheckedContinuation<Void, Never>), stats(CheckedContinuation<WakeStats, Never>)
 #if HM_WAKE_PROBE
         case metrics(CheckedContinuation<ProbeMetrics, Never>)
+        case `break`(ProbePart, CheckedContinuation<Void, Never>)
         case scoreWindow([Float], CheckedContinuation<Float?, Error>)
 #endif
     }
@@ -107,6 +110,9 @@ final class FluidWakeDetector: WakeDetecting {
 #if HM_WAKE_PROBE
     struct ProbeMetrics: Sendable { var bestScore: Float?; var lookCPU: Double = 0; var failures = 0 }
     func probeMetrics() async -> ProbeMetrics { await withCheckedContinuation { _ = input.yield(.metrics($0)) } }
+    enum ProbePart: Sendable { case gate, looks }
+    /// From now on the models that are loaded refuse to run, as Core ML can. Loaded anew they work.
+    func probeBreak(_ part: ProbePart) async { await withCheckedContinuation { _ = input.yield(.break(part, $0)) } }
     /// Re-score a historical input range to separate schedule differences from inference differences.
     func probeScoreWindow(_ samples: [Float]) async throws -> Float? {
         try await withCheckedThrowingContinuation { _ = input.yield(.scoreWindow(samples, $0)) }
@@ -124,8 +130,9 @@ final class FluidWakeDetector: WakeDetecting {
         var openSamples: Int64 = 0
         var looks = 0, wakes = 0
         var times: [Int] = []
+        var failures = WakeFailures()
 #if HM_WAKE_PROBE
-        var metrics = ProbeMetrics()
+        var metrics = ProbeMetrics(), dead: ProbePart?
         func scoreWindow(_ samples: [Float]) async throws -> Float? {
             guard !samples.isEmpty else { return nil }
             return phrase?.best(try await models.rows(samples[...]))?.hit.score
@@ -145,6 +152,7 @@ final class FluidWakeDetector: WakeDetecting {
         mutating func reset() {
             gate = WakeGate(tuning: tuning); schedule = WakeLooks(tuning: tuning); framer.reset()
             vadState = .initial(); history = []; openSamples = 0; looks = 0; wakes = 0; times = []
+            failures.reset()
 #if HM_WAKE_PROBE
             metrics = ProbeMetrics()
 #endif
@@ -156,7 +164,7 @@ final class FluidWakeDetector: WakeDetecting {
                 ordered.isEmpty ? 0 : ordered[Int((Double(ordered.count) * fraction).rounded(.up)) - 1]
             }
             return WakeStats(fedSeconds: Double(framer.fed) / 16_000, gateOpenSeconds: Double(openSamples) / 16_000,
-                             looks: looks, lookMsP50: percentile(0.5), lookMsP90: percentile(0.9), wakes: wakes)
+                             looks: looks, lookMsP50: percentile(0.5), lookMsP90: percentile(0.9), wakes: wakes, failures: failures.count)
         }
 
         mutating func feed(_ samples: [Float]) async -> WakeEvent? {
@@ -166,9 +174,14 @@ final class FluidWakeDetector: WakeDetecting {
             let openLimit = max(Int(WakeGate.samples(tuning.windowSeconds)), pre + size)
             while let frame = framer.take(from: samples, offset: &offset) {
                 let end = frame.start + Int64(size)
+                var looking = false
                 do {
+#if HM_WAKE_PROBE
+                    if dead == .gate { throw Failure.invalidOutput }
+#endif
                     let result = try await models.vad.processStreamingChunk(frame.samples, state: vadState)
                     vadState = result.state
+                    failures.gate(ok: true)
                     let step = gate.step(result.probability, from: frame.start)
                     history.append(contentsOf: frame.samples)
                     let limit = step == .idle ? pre : openLimit
@@ -182,7 +195,12 @@ final class FluidWakeDetector: WakeDetecting {
 #if HM_WAKE_PROBE
                         let cpu = clock()
 #endif
+                        looking = true
+#if HM_WAKE_PROBE
+                        if dead == .looks { throw Failure.invalidOutput }
+#endif
                         let rows = try await models.rows(history[Int(range.lowerBound - origin)..<Int(range.upperBound - origin)])
+                        failures.look(ok: true)
                         let match = phrase.best(rows)
 #if HM_WAKE_PROBE
                         metrics.lookCPU += Double(clock() - cpu) / Double(CLOCKS_PER_SEC)
@@ -203,6 +221,7 @@ final class FluidWakeDetector: WakeDetecting {
                 } catch {
                     // No stale VAD context or look can cross an inference error. Keep the stream clock intact.
                     vadState = .initial(); gate.reset(); schedule.end(); history = []
+                    if looking { failures.look(ok: false) } else { failures.gate(ok: false) }
 #if HM_WAKE_PROBE
                     metrics.failures += 1
 #endif

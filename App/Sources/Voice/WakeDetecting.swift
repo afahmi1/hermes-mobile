@@ -52,6 +52,36 @@ struct WakeStats: Equatable, Sendable {
     var lookMsP50: Int = 0
     var lookMsP90: Int = 0
     var wakes: Int = 0
+    /// Looks whose inference threw. A count, never text.
+    var failures: Int = 0
+}
+
+/// Counts what the models could not do. A gate that fails lets no look begin, and a dead gate must not pass for a quiet
+/// room: every second of sound it could not judge counts as a failed look.
+struct WakeFailures: Equatable, Sendable {
+    /// Frames of 256 ms: the second after which a look would have been due.
+    static let framesPerLook = 4
+
+    private(set) var count = 0
+    private var lookFailed = false
+    /// Frames in a row the gate could not judge.
+    private var unheard = 0
+
+    /// What failed last has not worked since. Such models are loaded anew before they are used again.
+    var broken: Bool { lookFailed || unheard >= Self.framesPerLook }
+
+    mutating func look(ok: Bool) {
+        lookFailed = !ok
+        if !ok { count += 1 }
+    }
+
+    mutating func gate(ok: Bool) {
+        unheard = ok ? 0 : unheard + 1
+        if !ok, unheard % Self.framesPerLook == 0 { count += 1 }
+    }
+
+    /// Counts from nothing again. The models are still the same ones.
+    mutating func reset() { count = 0 }
 }
 
 protocol WakeDetecting: Sendable {

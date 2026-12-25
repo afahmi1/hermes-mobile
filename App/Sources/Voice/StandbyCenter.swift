@@ -243,6 +243,9 @@ final class StandbyListener {
     /// Everything counted since the arming.
     func stats() async -> WakeStats { Self.sum(before, await detector.stats()) }
 
+    /// Up to the last time the detector was made ready or began to listen.
+    var earlierFailures: Int { before.failures }
+
     private func heard(_ wake: WakeEvent, in run: Int) {
         guard wanted, run == self.run else { return }
         wanted = false
@@ -259,7 +262,8 @@ final class StandbyListener {
 
     nonisolated private static func sum(_ a: WakeStats, _ b: WakeStats) -> WakeStats {
         WakeStats(fedSeconds: a.fedSeconds + b.fedSeconds, gateOpenSeconds: a.gateOpenSeconds + b.gateOpenSeconds, looks: a.looks + b.looks,
-                  lookMsP50: b.looks > 0 ? b.lookMsP50 : a.lookMsP50, lookMsP90: b.looks > 0 ? b.lookMsP90 : a.lookMsP90, wakes: a.wakes + b.wakes)
+                  lookMsP50: b.looks > 0 ? b.lookMsP50 : a.lookMsP50, lookMsP90: b.looks > 0 ? b.lookMsP90 : a.lookMsP90, wakes: a.wakes + b.wakes,
+                  failures: a.failures + b.failures)
     }
 }
 
@@ -348,6 +352,10 @@ final class StandbyCenter {
     @ObservationIgnored private var climbBegan = 0
     @ObservationIgnored private var timer: (any VoiceTimer)?
     @ObservationIgnored private var beaten: (at: Date, stats: WakeStats, readings: StandbyReadings)?
+    /// The arming whose detector was asked for its counts and has not answered.
+    @ObservationIgnored private var asking: UUID?
+    /// The failed looks that are dealt with: up to the last heartbeat, or up to the detector's last new start.
+    @ObservationIgnored private var failuresSeen = 0
 
     init(_ deps: StandbyDependencies) {
         self.deps = deps
@@ -488,6 +496,7 @@ extension StandbyCenter {
         case .arm(let id, let why): arm(id, why)
         case .refresh(let id): Task { await refresh(id) }
         case .feed(let on): if on { listener?.start() } else { listener?.stop() }
+        case .prepare(let id): if let listener { prepare(listener, id) }
         case .halt: deps.audio.halt()
         case .resume(let id, let step): resume(id, step)
         case .resumeLater(let id, let step, let at):
@@ -539,7 +548,7 @@ extension StandbyCenter {
         let recipe = deps.settings.recipe(from: tuning), ring = StandbyRing(beatEvery: deps.beatEvery ?? tuning.beatEvery)
         let listener = StandbyListener(deps.makeDetector(), ring: ring) { [weak self] in self?.send(.wake($0)) }
         let arming = Arming(began: deps.now())
-        (self.ring, self.listener, self.arming, lastArm, beaten) = (ring, listener, arming, arming.id, nil)
+        (self.ring, self.listener, self.arming, lastArm, beaten, failuresSeen) = (ring, listener, arming, arming.id, nil, 0)
         let heard: @Sendable ([Float]) -> Void = { [weak self] samples in
             if ring.append(samples) { Task { @MainActor in self?.beat() } }
         }
@@ -561,6 +570,7 @@ extension StandbyCenter {
         Task {
             do {
                 try await listener.prepare(deps.settings.phrases, tuning: tuning.wake)
+                if self.listener === listener { failuresSeen = max(failuresSeen, listener.earlierFailures) }
                 send(.detectorReady(id))
             } catch {
                 guard self.listener === listener else { return }
@@ -621,9 +631,12 @@ extension StandbyCenter {
 
     private func beat() {
         guard let listener, let arming else { return }
+        guard asking != arming.id else { return pulse(failures: 1, .noAnswer) }
+        asking = arming.id
         Task {
             let stats = await listener.stats()
             guard self.arming?.id == arming.id else { return }
+            asking = nil
             let now = deps.now(), readings = deps.audio.readings, vitals = deps.vitals()
             let last = beaten ?? (arming.began, WakeStats(), StandbyReadings())
             let looks = max(0, stats.looks - last.stats.looks), fed = stats.fedSeconds - last.stats.fedSeconds
@@ -636,12 +649,17 @@ extension StandbyCenter {
                 stage2Percent: Int((Double(looks * stats.lookMsP50) / 10 / passed).rounded()), buffers: readings.buffers - last.readings.buffers,
                 zeroBuffers: readings.zeroBuffers - last.readings.zeroBuffers, out: readings.out, otherAudio: readings.otherAudio,
                 memoryMB: vitals.memoryMB, wakes: max(0, stats.wakes - last.stats.wakes), state: state)))
-            pulse()
+            let failures = max(0, stats.failures - failuresSeen)
+            failuresSeen = max(failuresSeen, stats.failures)
+            pulse(looks: looks, failures: failures)
         }
     }
 
-    /// The microphone is live and the detector answers.
-    private func pulse() { send(.beat(StandbyPulse(every: deps.beatEvery ?? tuning.beatEvery))) }
+    /// The microphone is live, and this is what the detector did since the heartbeat before.
+    private func pulse(looks: Int = 0, failures: Int = 0, _ fault: StandbyFault = .looksFailed) {
+        if failures > 0 { report(.error(fault, at: .detector)) }
+        send(.beat(StandbyPulse(every: deps.beatEvery ?? tuning.beatEvery, looks: looks, failures: failures)))
+    }
 }
 
 // MARK: teaching it his voice

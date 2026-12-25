@@ -14,6 +14,7 @@
 #   readers      1,360 sentence openings by people in noise, the same way
 #   same-breath  found end of the phrase against the true one
 #   after-talk   talking, then the phrase, then waiting
+#   failures     models that refuse to run: counted, and loaded anew by the next start
 #   chunks       160, 1024 and 4800 samples at a time
 #   tail-off, tail-on   an hour of people reading: false accepts and cost
 #   enrolled-speech     all 2.35 hours, with every voice's enrolled spellings armed as well
@@ -24,7 +25,7 @@ repo="$(cd "$here/../.." && pwd)"
 spike="${1:-$HOME/.hermes/cache/scratch/wake-probe}"
 out="${2:-$HOME/.hermes/cache/scratch/standby-b2/probe}"
 shift "$(( $# < 2 ? $# : 2 ))"
-if (( $# == 0 )); then set -- missing enrollment teaching compare same-breath after-talk chunks tail-off tail-on enrolled-speech hits readers; fi
+if (( $# == 0 )); then set -- missing failures enrollment teaching compare same-breath after-talk chunks tail-off tail-on enrolled-speech hits readers; fi
 [[ -f "$spike/corpus/manifest.jsonl" && -d "$spike/models" ]] || { echo "Missing W1 corpus or models at $spike" >&2; exit 2; }
 spike="$(cd "$spike" && pwd)"
 mkdir -p "$out"/tmp
@@ -37,7 +38,7 @@ sources="$stage/Sources/WakeAppProbe"
 rm -rf "$sources"
 mkdir -p "$sources"
 cp "$here/AppProbe/Package.swift" "$here/Package.resolved" "$stage/"
-cp "$here/AppProbe/"{AppProbe,StoredCheck,AfterTalk,DownloadCheck,TeachCheck}.swift "$sources/"
+cp "$here/AppProbe/"{AppProbe,StoredCheck,AfterTalk,DownloadCheck,TeachCheck,FailureCheck}.swift "$sources/"
 for rel in WakePhrase.swift WakeGate.swift WakeDetecting.swift Device/FluidWakeDetector.swift; do
     original="$repo/App/Sources/Voice/$rel"
     cp "$original" "$sources/"
@@ -66,7 +67,7 @@ lock="$spike/.b2-model-run"
 for check in "$@"; do
     case "$check" in
         build) continue;;
-        missing|download|enrollment|teaching|compare|hits|readers|same-breath|after-talk|chunks|tail-on|tail-off|enrolled-speech) ;;
+        missing|failures|download|enrollment|teaching|compare|hits|readers|same-breath|after-talk|chunks|tail-on|tail-off|enrolled-speech) ;;
         *) echo "Unknown app check: $check" >&2; exit 2;;
     esac
     # Don't trust a shell that merely contains the pgrep string; verify executable names.

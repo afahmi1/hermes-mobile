@@ -21,6 +21,7 @@ struct StandbyStateTests {
         mediaServicesReset()
         alarmMovesWithTheHeartbeat()
         alarmOnceAndNeverBoth()
+        detectorThatFailsEveryLook()
         randomWalkKeepsTheRules()
         print("StandbyState: ok (section 6, P1 to P4, P8, 300,000 random steps)")
     }
@@ -424,6 +425,49 @@ extension StandbyStateTests {
     }
 }
 
+// MARK: a detector that dies in silence (sections 7 and 15)
+
+extension StandbyStateTests {
+    static func detectorThatFailsEveryLook() {
+        let good = StandbyPulse(looks: 3), mixed = StandbyPulse(looks: 1, failures: 9), quiet = StandbyPulse(), bad = StandbyPulse(failures: 2)
+        let set = StandbyEffect.alarm(.set(after: 1_200)), fine: [StandbyEffect] = [.alarm(.clear), set]
+        var rig = Rig.listening()
+        for pulse in [good, mixed, quiet] { precondition(rig.on(.beat(pulse)) == fine && rig.state == .listening, "\(pulse)") }
+        // Every look failed: one new start, and "listening" is not said before the detector is ready again.
+        precondition(rig.on(.beat(bad)) == [.feed(false), set, .prepare(rig.arm!)] && rig.state == .arming, "\(rig.last), \(rig.state)")
+        precondition(rig.on(.detectorReady(rig.arm!)) == [.feed(true)] && rig.state == .listening)
+        // A quiet room proves nothing, so the next failures still end it.
+        precondition(rig.on(.beat(quiet)) == fine)
+        var dead = rig
+        dead.on(.appNotActive)
+        precondition(dead.on(.beat(bad)) == [.feed(false), .disarm(.failed), .alarm(.ring)] && dead.state == .failed(.detector), "\(dead.last), \(dead.state)")
+        precondition(dead.on(.beat(bad)) == [], "said once")
+        // He opens the app: it starts from the beginning, and a detector that works again is given its second chance back.
+        dead.on(.appActive); dead.on(.ready(dead.check!)); dead.on(.armed(dead.arm!)); dead.on(.detectorReady(dead.arm!))
+        precondition(dead.on(.beat(bad)).last == .prepare(dead.arm!))
+        // A look that worked in between wipes the slate.
+        precondition(rig.on(.beat(mixed)) == fine && rig.on(.beat(bad)).last == .prepare(rig.arm!))
+        // The new start fails: that is the end of it, at once, wherever he is.
+        for open in [true, false] {
+            var rig = rig
+            if !open { rig.on(.appNotActive) }
+            precondition(rig.on(.detectorFailed(rig.arm!)) == [.disarm(.failed), .alarm(.ring)] && rig.state == .failed(.detector), "\(rig.last)")
+        }
+        // Not once the first start failed with the app open: the screen says it. He has left: he is told.
+        for open in [true, false] {
+            var rig = Rig.arming()
+            rig.on(.armed(rig.arm!)); rig.on(.beat(quiet))
+            if !open { rig.on(.appNotActive) }
+            precondition(rig.on(.detectorFailed(rig.arm!)) == [.disarm(.failed)] + (open ? [] : [.alarm(.ring)]), "\(rig.last)")
+        }
+        // While something else has the microphone nothing starts listening behind its back.
+        var borrowed = Rig.listening()
+        borrowed.on(.borrowerBegan)
+        precondition(borrowed.on(.beat(bad)) == [set, .prepare(borrowed.arm!)] && borrowed.on(.detectorReady(borrowed.arm!)) == [])
+        precondition(borrowed.on(.borrowerEnded) == [.feed(true)])
+    }
+}
+
 // MARK: any order of events
 
 extension StandbyStateTests {
@@ -437,6 +481,7 @@ extension StandbyStateTests {
             var rig = Rig(), noticed = false, now = 0.0, answers: [StandbyEvent] = []
             // The phone's side of the alarm. `counts`: it has listened, and nobody has turned it off since.
             var pending = false, shown = false, counts = false
+            var deafSince = 0  // failing heartbeats since the last look that worked
             for _ in 0..<1_000 {
                 now += Double(random.next(5))
                 let id = rig.recent(random.next(4))
@@ -445,7 +490,7 @@ extension StandbyStateTests {
                     .turnedOn, .appActive, .appNotActive, .recheck, .interruptionBegan, .interruptionEnded, .callBegan, .callEnded, .callEnded,
                     .borrowerBegan, .borrowerEnded, .borrowerEnded, .routeChanged, .stalled(at: now), .stalled(at: now), .engineStopped(at: now),
                     .wake(wake), .conversationEnded, .conversationEnded, .teaching(true), .teaching(false), .teaching(false),
-                    .beat(StandbyPulse()), .beat(StandbyPulse()),
+                    .beat(StandbyPulse()), .beat(StandbyPulse(looks: 2)), .beat(StandbyPulse(looks: 1, failures: 1)), .beat(StandbyPulse(failures: 1)),
                 ]
                 // What ends everything, and answers nobody asked for or that come too late.
                 let seldom: [StandbyEvent] = [
@@ -467,6 +512,7 @@ extension StandbyStateTests {
                     case .arm(let id, _): answers += [random.next(8) > 0 ? .armed(id) : .armFailed(id, notActive: false), .detectorReady(id)]
                     case .resume(let id, let step): answers.append(.resumed(id, step: step, [.ok, .failed, .failed, .hopeless][random.next(4)]))
                     case .restart(let id): answers.append(.restarted(id, ok: random.next(3) > 0))
+                    case .prepare(let id): answers.append(random.next(8) > 0 ? .detectorReady(id) : .detectorFailed(id))
                     default: break
                     }
                     if answers.count > 6 { answers.removeFirst() }
@@ -478,6 +524,7 @@ extension StandbyStateTests {
                     case .disarm:
                         switch event {
                         case .turnedOff, .signedOut, .gatewayChanged, .notReady, .armFailed, .detectorFailed: break
+                        case .beat(let pulse): precondition(pulse.looks == 0 && pulse.failures > 0 && after.state == .failed(.detector))
                         default: preconditionFailure("P3: \(event) released the session")
                         }
                         precondition(!after.state.isArmed)
@@ -499,6 +546,12 @@ extension StandbyStateTests {
                 precondition(effects.contains(.feed(true)) || effects.contains(.feed(false)) || (before.state == .listening) == (after.state == .listening))
                 if !after.enabled { precondition(after.state == .off, "off means off") }
                 switch event {
+                case .beat(let pulse) where before.state.isArmed && before.state != .paused(.needsForeground):
+                    deafSince = pulse.looks > 0 ? 0 : pulse.failures > 0 ? deafSince + 1 : deafSince
+                    precondition(deafSince < 2 || !after.state.isArmed, "listening over a dead detector: \(after.state)")
+                default: if !after.state.isArmed { deafSince = 0 }
+                }
+                switch event {
                 case .beat: counts = counts || after.state.isArmed && after.state != .paused(.needsForeground)
                 case .turnedOff, .signedOut, .gatewayChanged:
                     precondition(!pending && !shown, "he turned it off: \(event)")
@@ -516,7 +569,7 @@ extension StandbyStateTests {
         }
         // A walk that never gets anywhere proves nothing: every state and every effect, many times.
         let states: [StandbyState] = [.off, .arming, .listening, .conversation, .failed(.audio), .failed(.detector)] + StandbyState.Pause.allCases.map { .paused($0) }
-        let effects = ["check", "arm", "refresh", "feed", "halt", "resume", "resumeLater", "restart", "restartLater", "checkRoute", "converse",
+        let effects = ["check", "arm", "refresh", "feed", "prepare", "halt", "resume", "resumeLater", "restart", "restartLater", "checkRoute", "converse",
                        "notice", "alarm", "stayAwake", "letGo", "disarm"]
         for name in states.map({ "\($0)" }) + effects { precondition(visits[name, default: 0] >= 200, "\(name) came up \(visits[name, default: 0]) times") }
     }

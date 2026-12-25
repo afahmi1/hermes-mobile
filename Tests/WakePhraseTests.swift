@@ -10,6 +10,7 @@ struct WakePhraseTests {
         aTakeEndsByItself()
         scoring()
         gateAndSchedule()
+        failuresAreCounted()
         tuning()
         try await streamAndScript()
         print("WakePhrase: normalization, phrase rules, CTC, cooldown, timing, tuning and scripted seam passed")
@@ -17,6 +18,29 @@ struct WakePhraseTests {
 
     static func expect(_ condition: @autoclosure () -> Bool, _ what: String = "", line: UInt = #line) {
         precondition(condition(), "WakePhraseTests.swift:\(line) \(what)")
+    }
+
+    /// The detector reports what its models could not do (`WakeStats.failures`), a dead gate included.
+    static func failuresAreCounted() {
+        var failures = WakeFailures()
+        failures.gate(ok: true); failures.look(ok: true)
+        expect(failures.count == 0 && !failures.broken)
+        failures.look(ok: false)
+        failures.gate(ok: true)
+        expect(failures.count == 1 && failures.broken, "a gate that works does not make up for the look")
+        failures.look(ok: true)
+        expect(failures.count == 1 && !failures.broken)
+        // One lost frame is a quarter of a second nobody misses.
+        for _ in 0..<50 { for ok in [false, false, false, true] { failures.gate(ok: ok) } }
+        expect(failures.count == 1 && !failures.broken)
+        // The gate is dead: no look will ever begin, and each second says so.
+        for _ in 0..<12 { failures.gate(ok: false) }
+        expect(failures.count == 4 && failures.broken, "\(failures)")
+        failures.reset()
+        expect(failures.count == 0 && failures.broken, "counted from nothing, on the same models")
+        failures.gate(ok: true)
+        expect(!failures.broken)
+        expect(WakeStats(fedSeconds: 1, gateOpenSeconds: 1, looks: 1, lookMsP50: 1, lookMsP90: 1, wakes: 1).failures == 0)
     }
 
     static func textAndEnrollment() {

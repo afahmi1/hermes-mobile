@@ -51,9 +51,11 @@ enum StandbyArmReason: String, CaseIterable, Sendable { case user, foreground, i
 
 enum StandbyDisarm: String, CaseIterable, Sendable { case user, signedOut = "signed_out", gateway, notReady = "not_ready", failed }
 
-/// One heartbeat: the microphone delivers and the detector answers. `every`: seconds until the next one is due.
+/// One heartbeat: the microphone delivers and the detector answers. `every`: seconds until the next one is due. The counts
+/// are since the one before: looks that worked, and looks whose inference threw.
 struct StandbyPulse: Equatable, Sendable {
     var every = 600.0
+    var looks = 0, failures = 0
 }
 
 /// The one notification that speaks when Standby no longer can: "Wake phrase stopped listening." While it runs, each
@@ -98,6 +100,8 @@ enum StandbyEffect: Equatable, Sendable {
     /// He opened the app while armed: fetch the tuning and see that Standby is still allowed.
     case refresh(Int)
     case feed(Bool)
+    /// The detector fails every look: get it ready from the start. Answer `detectorReady` or `detectorFailed`.
+    case prepare(Int)
     /// Stop the input and leave the session as it is.
     case halt
     case resume(Int, step: Int)
@@ -137,6 +141,8 @@ struct StandbyMachine: Equatable, Sendable {
     /// The request the current arming answers to.
     private(set) var arming = 0
     private var detectorReady = false, conversing = false, noticed = false
+    /// A heartbeat found only failed looks and the detector was made ready again. Until a look works it is not to be trusted.
+    private var deaf = false
     private var failure: StandbyState.Failure?
     private var reason = StandbyArmReason.foreground
     private var serial = 0
@@ -212,18 +218,14 @@ struct StandbyMachine: Equatable, Sendable {
             return []
         case .armFailed(let id, let notActive):
             guard id == arming, microphone == .opening else { return [] }
-            let effects = close(.failed)
-            failure = notActive ? nil : .audio
-            return effects
+            return notActive ? close(.failed) : fail(.audio, aloud: !appActive)
         case .detectorReady(let id):
             guard id == arming, holds else { return [] }
             detectorReady = true
             return []
         case .detectorFailed(let id):
             guard id == arming, holds else { return [] }
-            let effects = close(.failed)
-            failure = .detector
-            return effects
+            return fail(.detector, aloud: deaf || !appActive)
         case .interruptionBegan: return lose()
         case .interruptionEnded:
             // No waiting for iOS's shouldResume hint: a mixable session may resume without it (P4).
@@ -271,11 +273,19 @@ struct StandbyMachine: Equatable, Sendable {
             guard teaching != on else { return [] }
             teaching = on
             return on ? [] : look(.foreground)
-        case .beat(let pulse):
-            guard holds else { return [] }
-            (alarmed, withdrawn, beatEvery) = (true, false, pulse.every)
-            return (state == .listening ? [.alarm(.clear)] : []) + [setAlarm]
+        case .beat(let pulse): return beat(pulse)
         }
+    }
+
+    /// Only a look that works shows that the detector does. A quiet room shows nothing.
+    private mutating func beat(_ pulse: StandbyPulse) -> [StandbyEffect] {
+        guard holds else { return [] }
+        (alarmed, withdrawn, beatEvery) = (true, false, pulse.every)
+        if pulse.looks > 0 { deaf = false }
+        guard pulse.looks == 0, pulse.failures > 0 else { return (state == .listening ? [.alarm(.clear)] : []) + [setAlarm] }
+        if deaf { return fail(.detector, aloud: true) }
+        (deaf, detectorReady) = (true, false)
+        return [setAlarm, .prepare(arming)]
     }
 
     // MARK: arming
@@ -315,12 +325,19 @@ struct StandbyMachine: Equatable, Sendable {
     /// He turned it off himself: then the alarm goes too. After anything else it stays until he is told.
     private mutating func close(_ why: StandbyDisarm) -> [StandbyEffect] {
         let wasOpen = microphone != .closed
-        (microphone, detectorReady, conversing) = (.closed, false, false)
+        (microphone, detectorReady, conversing, deaf) = (.closed, false, false, false)
         (checking, climbing, restarting, failure, need) = (nil, nil, nil, nil, nil)
         var effects: [StandbyEffect] = wasOpen ? [.disarm(why)] : []
         if noticed { noticed = false; effects.append(.notice(false)) }
         if alarmed, why == .user || why == .signedOut || why == .gateway { alarmed = false; effects.append(.alarm(.off)) }
         return effects
+    }
+
+    /// `aloud`: he is told at once. With the app open the screen says it, and the alarm of this visit stays set.
+    private mutating func fail(_ why: StandbyState.Failure, aloud: Bool) -> [StandbyEffect] {
+        let effects = close(.failed)
+        failure = why
+        return effects + (aloud && alarmed ? [.alarm(.ring)] : [])
     }
 
     // MARK: getting the microphone back (P4, P8)
