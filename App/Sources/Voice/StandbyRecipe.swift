@@ -51,6 +51,73 @@ enum StandbySessionPlan {
     }
 }
 
+/// One try to get the microphone back after an interruption (P4): which call comes next. The driver makes the calls and the
+/// host tests read them, so the order has one home.
+struct StandbyResumePlan: Equatable, Sendable {
+    enum Order: String, CaseIterable, Sendable {
+        /// The interruption has made the session inactive, so it is activated before an engine starts on it.
+        case activateFirst = "activate_first"
+        /// Build 101's order, to compare with on his phone: an engine on the session as it is, the activation only when that
+        /// fails, then a second engine.
+        case engineFirst = "engine_first"
+    }
+    enum Deactivation: String, CaseIterable, Sendable { case never, afterFailedStart = "after_failed_start" }
+    enum Call: String, CaseIterable, Sendable { case activate, start, deactivate }
+
+    static let startsAllowed = 1...6
+
+    var order = Order.activateFirst
+    /// How many tries of one interruption may end with an active session and an engine that does not start, while the app is
+    /// not active. Developers report that iOS then refuses every later start until the app is opened.
+    var starts = 3
+    var deactivation = Deactivation.never
+
+    /// Nil when the try is over. `more`: another try follows if the engine does not start.
+    func next(after calls: [StandbyTry.Call], more: Bool) -> Call? {
+        guard let last = calls.last else { return order == .activateFirst ? .activate : .start }
+        switch (last.call, last.fault == nil) {
+        case (.activate, true): return .start
+        case (.start, false) where !calls.contains { $0.call == .activate }: return .activate
+        case (.start, false) where more && deactivation == .afterFailedStart: return .deactivate
+        default: return nil
+        }
+    }
+
+    /// Makes the calls, one after the other. `perform` answers with what went wrong. `now` is in milliseconds.
+    func run(more: Bool, now: () -> Int, perform: (Call) -> StandbyFault?) -> StandbyTry {
+        var done = StandbyTry()
+        while let call = next(after: done.calls, more: more) {
+            let from = now(), fault = perform(call)
+            done.calls.append(StandbyTry.Call(call: call, fault: fault, ms: now() - from))
+        }
+        return done
+    }
+}
+
+/// What one try did: every call in its order, how it ended and how long it took.
+struct StandbyTry: Equatable, Sendable {
+    struct Call: Equatable, Sendable {
+        let call: StandbyResumePlan.Call
+        var fault: StandbyFault?
+        var ms = 0
+    }
+
+    var calls: [Call] = []
+    /// No call was made, because none could work: the session has lost its category (P2).
+    var hopeless: StandbyFault?
+
+    /// Giving the session back between two tries decides nothing.
+    private var last: Call? { calls.last { $0.call != .deactivate } }
+    var fault: StandbyFault? { hopeless ?? last?.fault }
+
+    /// `starts`: how many tries may end without an engine (`StandbyResumePlan.starts`).
+    func end(of starts: Int) -> StandbyEvent.Resume {
+        guard let fault else { return .ok }
+        if hopeless != nil { return .hopeless }
+        return last?.call == .activate ? .refused(held: fault.isHeld) : .notStarted(of: starts)
+    }
+}
+
 /// Counts what the tap delivers and says when the input has stalled: no buffer for 2 s, or only exact zeros for 5 s,
 /// which iOS hands out with no error when it mutes an app's microphone (P8).
 struct StandbyMeter: Equatable, Sendable {

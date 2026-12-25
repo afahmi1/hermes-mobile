@@ -39,8 +39,9 @@ protocol StandbyAudio: AnyObject {
     /// Foreground only (P1, P2). Takes the base hold, sets up the session and starts the input, which hands `samples`
     /// 16 kHz mono off the main thread, in order. Nil once the microphone delivers. On a fault it has let go of everything.
     func arm(_ recipe: StandbyRecipe, samples: @escaping @Sendable ([Float]) -> Void) async -> StandbyFault?
-    /// P4: a new engine on the live session, `setActive(true)` only if that fails.
-    func resume() async -> StandbyFault?
+    /// P4: one try to get the microphone back, with the plan's calls in the plan's order. `more`: another one follows if the
+    /// engine does not start. It tells no `onFault`: what went wrong is in the answer.
+    func resume(_ plan: StandbyResumePlan, more: Bool) async -> StandbyTry
     /// P8: a new engine on the live session.
     func restart() async -> StandbyFault?
     /// Tells `callEnded` if the call that was told is over by now.
@@ -354,8 +355,6 @@ final class StandbyCenter {
     @ObservationIgnored private var listener: StandbyListener?
     @ObservationIgnored private var talk: Talk?
     @ObservationIgnored private var climbBegan = 0
-    /// A try runs that nobody was told of.
-    @ObservationIgnored private var quiet = false
     @ObservationIgnored private var timer: (any VoiceTimer)?
     @ObservationIgnored private var beaten: (at: Date, stats: WakeStats, readings: StandbyReadings)?
     /// The arming whose detector was asked for its counts and has not answered.
@@ -368,10 +367,7 @@ final class StandbyCenter {
         tuning = StandbyTuning(answer: deps.settings.tuningData)
         machine = StandbyMachine(alarmed: deps.settings.enabled, beatEvery: deps.beatEvery ?? tuning.beatEvery)
         deps.audio.onEvent = { [weak self] in self?.heard($0) }
-        deps.audio.onFault = { [weak self] fault, site in
-            guard let self, !(quiet && site == .resume) else { return }
-            report(.error(fault, at: site))
-        }
+        deps.audio.onFault = { [weak self] fault, site in self?.report(.error(fault, at: site)) }
     }
 
     // MARK: what the app and the screens call
@@ -644,26 +640,29 @@ extension StandbyCenter {
 
     private func resume(_ id: Int, _ step: Int) {
         if step == 0 { climbBegan = deps.clock.nowMs }
-        let arm = arming?.id
+        attempt(step, isNews: { _ in true }, then: { .resumed(id, step: step, $0) })
+    }
+
+    /// While iOS has not said that the interruption is over it refuses most tries, and that is no news.
+    private func retry(_ id: Int) {
+        climbBegan = deps.clock.nowMs  // it can turn out to be a climb's first try
+        attempt(0, isNews: { if case .notStarted = $0 { return true } else { return $0 == .ok } }, then: { .retried(id, $0) })
+    }
+
+    private func attempt(_ step: Int, isNews: @escaping (StandbyEvent.Resume) -> Bool, then event: @escaping (StandbyEvent.Resume) -> StandbyEvent) {
+        let arm = arming?.id, plan = tuning.resume, more = machine.startsAgain(after: step, of: plan.starts)
         Task {
-            let fault = await deps.audio.resume()
+            let done = await deps.audio.resume(plan, more: more)
             guard arm == arming?.id else { return }
-            report(.resume(step: step, ok: fault == nil, code: fault?.code))
-            send(.resumed(id, step: step, fault == nil ? .ok : fault == .categoryLost ? .hopeless : .failed))
+            let end = done.end(of: plan.starts)
+            if isNews(end) { tell(done, step: step) }
+            send(event(end))
         }
     }
 
-    /// While iOS has not said that the interruption is over most tries fail, and that is no news: only success gets a row.
-    private func retry(_ id: Int) {
-        let arm = arming?.id
-        quiet = true
-        Task {
-            let fault = await deps.audio.resume()
-            quiet = false
-            guard arm == arming?.id else { return }
-            if fault == nil { report(.resume(step: 0, ok: true, code: nil)) }
-            send(.retried(id, ok: fault == nil))
-        }
+    private func tell(_ done: StandbyTry, step: Int) {
+        for fault in done.calls.compactMap(\.fault) + [done.hopeless].compactMap({ $0 }) { report(.error(fault, at: .resume)) }
+        report(.resume(step: step, ok: done.fault == nil, code: done.fault?.code))
     }
 
     private func restart(_ id: Int) {

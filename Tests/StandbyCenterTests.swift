@@ -344,7 +344,6 @@ extension StandbyCenterTests {
     /// iOS never says that the interruption is over: a try every 60 s that nobody hears of until one works.
     static func interruptionWithoutAnEnd() async {
         let rig = Rig()
-        rig.audio.saysFaults = true
         rig.center.appPhase(.active)
         await rig.wait { rig.center.state == .listening }
         rig.center.appPhase(.background)
@@ -695,13 +694,12 @@ extension StandbyCenterTests {
             callChecks += 1
             if callIsOver { onEvent?(.callEnded) }
         }
-        /// As the engine does: every system call that failed is told, before the answer.
-        var saysFaults = false
-        func resume() async -> StandbyFault? {
+        /// `resumeFault`: what iOS says to the activation. The engine starts once that is good.
+        func resume(_ plan: StandbyResumePlan, more: Bool) async -> StandbyTry {
             log.append("resume")
             resumedAt.append(clock.nowMs)
-            if saysFaults, let resumeFault { onFault?(resumeFault, .resume) }
-            return resumeFault
+            if resumeFault == .categoryLost { return StandbyTry(hopeless: .categoryLost) }
+            return plan.run(more: more, now: { 0 }) { $0 == .activate ? resumeFault : nil }
         }
         func restart() async -> StandbyFault? { log.append("restart"); restartedAt.append(clock.nowMs); return restartFault }
         func checkRoute() { log.append("route") }

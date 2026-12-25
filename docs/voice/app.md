@@ -528,10 +528,20 @@ StandbyCenter     (@MainActor @Observable, `AppModel.standby`): state, the reaso
   app while armed touches neither the session nor the engine; it only fetches the tuning and checks again.
 - **The engine** has an input tap and nothing else. `AudioEngineGuard` (an Objective-C target in
   `App/Packages/ZoneCoreVoice`) starts it, because AVAudioEngine raises exceptions Swift cannot catch.
-- **Coming back**: an interruption stops the engine and leaves the session alone. When it ends, or the call does, a new
-  engine starts on the live session. Only if that fails does `setActive(true)` run, the one activation allowed in the
-  background. Then 0.3, 1, 3, 10 and 30 s later, then `paused(needsForeground)` with one notice. A stall (no buffer for
-  2 s, only zeros for 5 s) or a stopped engine restarts at once, then after 1, 2, 4 ... 30 s.
+- **Coming back**: an interruption stops the engine and makes the session inactive. When it ends, or the call does, one try
+  is `setActive(true)`, the one activation allowed in the background, and then one new engine. No engine starts before the
+  activation is good, and `setCategory` is never called. `StandbyResumePlan` is that order as a pure value; the driver makes
+  the calls it names. The next tries come 0.3, 1, 3, 10 and 30 s after the first.
+  - iOS refuses the activation: the ladder goes on with activations only. After the last one it is `paused(needsForeground)`
+    with one notice. If the last answer was '!pri', something still has the microphone: Standby stays `paused(interrupted)`,
+    he is told once, and it tries again every 60 s and whenever iOS recommends to resume. A recommendation during the ladder
+    starts it over, once.
+  - The activation is good and the engine does not start: after three such tries (`resume_starts`) he is told in the same
+    moment, not after the rest of the ladder. The count is for one interruption with the app not active. With the app open,
+    and after an engine that failed with no interruption, the whole ladder is used.
+  - `resume_order`, `resume_starts` and `resume_deactivate` come from the Mac (bridge.md, Tuning) and hold from the next try.
+    `engine_first` with six starts is what build 101 did.
+- **A stall** (no buffer for 2 s, only zeros for 5 s) or a stopped engine restarts at once, then after 1, 2, 4 ... 30 s.
 - **Positions**: `WakeEvent.phraseEnd` and `audio(from:)` count the samples this arming heard. They do not jump across an
   interruption. A reader a minute behind is ended, not handed a hole.
 - **A wake** goes to `AppModel.converse(after:)` in `Device/StandbyEngine.swift`. It gives `standby.audio(after: wake)` to
@@ -540,9 +550,11 @@ StandbyCenter     (@MainActor @Observable, `AppModel.standby`): state, the reaso
 - **Keeping the app awake** means iOS no longer suspends it in the background. A loop in a view has to be tied to
   `scenePhase == .active`, or it runs all day.
 
-Host suites: `StandbyState`, `StandbyRecipe`, `StandbyAudio`, `StandbyCenter`, `StandbyDiagnostics`
-(`HM_SWIFT_SUITE=<name> bash Tests/run-swift.sh`). The diagnostics suite reads its field lists out of STANDBY.md, so
-the document and the app cannot drift apart.
+Host suites: `StandbyState`, `StandbyRecipe`, `StandbyAudio`, `StandbyCenter`, `StandbyDiagnostics`, `StandbyResume`,
+`StandbyDriver` (`HM_SWIFT_SUITE=<name> bash Tests/run-swift.sh`). The diagnostics suite reads its field lists out of
+STANDBY.md, so the document and the app cannot drift apart. `StandbyResume` writes down every call of the way back, with a
+phone that answers from a script. `StandbyDriver` compiles the driver's own text (`Device/StandbyEngine.swift`) with
+stand-ins for the audio session and the engine calls. To see it fail on an older tree, copy it and `run-swift.sh` there.
 
 Simulator, with the real center, engine and session (a Debug build; no Mac, models or speech service):
 
@@ -724,14 +736,16 @@ HMUIVoiceTests.swift` (five tests). Not rendered: accessibility-size snapshots.
 
 ## When Standby stops
 
-He leaves it on all day, so no way of stopping may be silent. There are two notifications. "Wake phrase is paused" means that
-the microphone did not come back after an interruption. "Wake phrase stopped listening" means everything else. He never gets both
-for one stop, a tap opens the app, and Standby never asks for the permission: without it only the settings screen tells him.
+He leaves it on all day, so no way of stopping may be silent. There are two notifications with the same words, "Wake phrase
+stopped listening. Open Prometheus to turn it back on." One comes when the microphone did not come back after an interruption
+("paused" below), the other for everything else ("stopped"). He never gets both for one stop, a tap opens the app, and Standby
+never asks for the permission: without it only the settings screen tells him.
 
 | What happens | What Standby does | What he is told |
 |---|---|---|
 | iOS suspends or ends the app | Nothing can run | "Stopped", 10 to 20 minutes later |
-| An interruption or a call is over | Resumes in place: 0.3, 1, 3, 10, 30 s | "Paused" if every try fails |
+| An interruption or a call is over | Resumes in place: at once, then after 0.3, 1, 3, 10, 30 s | "Paused" when no try is left: after the ladder, or at once after the third engine that does not start |
+| It is said to be over and something still has the microphone | The same, then one try every 60 s and at each recommendation of iOS | "Paused", once, after the ladder |
 | iOS never says that an interruption is over | One try every 60 s, none during a call | Nothing if one works, else "stopped" |
 | iOS suspends the app during a call and never says that the call ended | Asks whether it is over, each minute and when he opens the app, and then resumes | "Stopped" if the app did not run again in time |
 | Every look of the detector fails for a whole heartbeat, or it does not answer | Loads its models anew, once. If the next heartbeat is the same, it ends | "Stopped", at once |

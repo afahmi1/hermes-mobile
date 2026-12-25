@@ -11,6 +11,7 @@ struct StandbyStateTests {
         interruptionResumesInPlace()
         interruptionWithoutAnEnd()
         ladderThenOneNotice()
+        whatEachEndOfATryMeans()
         calls()
         disarmsForHimSignOutAndGateway()
         neverLetsGoWhileArmed()
@@ -126,14 +127,14 @@ struct StandbyStateTests {
         for minute in 1...100 {
             let id = rig.retry!
             precondition(rig.on(.retryDue(id)) == [.retry(id)] && rig.state == .paused(.interrupted), "minute \(minute)")
-            rig.on(.retried(id, ok: false))
+            rig.on(.retried(id, .refused(held: true)))
             precondition(rig.last == [.retryLater(rig.retry!, after: 60)] && rig.retry != id && rig.state == .paused(.interrupted),
                          "minute \(minute): it posts nothing, gives nothing up and sets nothing up anew (P1, P2): \(rig.last)")
-            precondition(rig.on(.retryDue(id)) == [] && rig.on(.retried(id, ok: true)) == [], "an old one counts for nothing")
+            precondition(rig.on(.retryDue(id)) == [] && rig.on(.retried(id, .ok)) == [], "an old one counts for nothing")
         }
         let last = rig.retry!
         rig.on(.retryDue(last))
-        precondition(rig.on(.retried(last, ok: true)) == [.stayAwake(false), .feed(true)] && rig.state == .listening)
+        precondition(rig.on(.retried(last, .ok)) == [.stayAwake(false), .feed(true)] && rig.state == .listening)
         precondition(rig.on(.retryDue(last)) == [] && rig.on(.interruptionEnded) == [], "nothing to resume")
 
         // What ends the wait, while the next try waits and while one runs. Only the ladder or nothing at all goes on from there.
@@ -147,7 +148,7 @@ struct StandbyStateTests {
                 if running { rig.on(.retryDue(id)) }
                 rig.on(event)
                 precondition(rig.state == state && !rig.last.contains { if case .retryLater = $0 { return true } else { return false } }, "\(event): \(rig.last)")
-                precondition(rig.on(.retryDue(id)) == [] && rig.on(.retried(id, ok: false)) == [] && rig.on(.retried(id, ok: true)) == [] && rig.state == state,
+                precondition(rig.on(.retryDue(id)) == [] && rig.on(.retried(id, .refused(held: true))) == [] && rig.on(.retried(id, .ok)) == [] && rig.state == state,
                              "\(event), running \(running)")
             }
         }
@@ -161,7 +162,7 @@ struct StandbyStateTests {
         call.on(.interruptionBegan); call.on(.callBegan); call.on(.callEnded)
         precondition(call.last == [.stayAwake(true), .resume(call.ladder!, step: 0)])
         call.on(.interruptionBegan)
-        precondition(call.last == [.retryLater(call.retry!, after: 60)] && call.on(.resumed(call.ladder!, step: 0, .failed)) == [])
+        precondition(call.last == [.stayAwake(true), .retryLater(call.retry!, after: 60)] && call.on(.resumed(call.ladder!, step: 0, .failed)) == [])
         precondition(call.on(.retryDue(call.retry!)) == [.retry(call.retry!)])
         // On the phone nothing is tried. Each minute asks iOS whether he still is: it may leave out the end of a call while it
         // keeps the app suspended, and Standby would wait for it for good.
@@ -174,7 +175,7 @@ struct StandbyStateTests {
                 phone.on(.retryDue(id))
                 precondition(phone.last == [.checkCall, .retryLater(phone.retry!, after: 60)] && phone.retry != id && phone.state == .paused(.call),
                              "\(name), minute \(minute): \(phone.last)")
-                precondition(phone.on(.retryDue(id)) == [] && phone.on(.retried(id, ok: true)) == [], "an old one counts for nothing")
+                precondition(phone.on(.retryDue(id)) == [] && phone.on(.retried(id, .ok)) == [], "an old one counts for nothing")
             }
             phone.on(.callEnded)
             precondition(phone.last == [.stayAwake(true), .resume(phone.ladder!, step: 0)], "\(name): \(phone.last)")
@@ -190,7 +191,7 @@ struct StandbyStateTests {
         // The microphone was taken while Standby was still starting: it comes back to what was being started.
         var early = Rig.arming()
         early.on(.interruptionBegan); early.on(.armed(early.arm!)); early.on(.detectorReady(early.arm!))
-        early.on(.retryDue(early.retry!)); early.on(.retried(early.retry!, ok: true))
+        early.on(.retryDue(early.retry!)); early.on(.retried(early.retry!, .ok))
         precondition(early.state == .listening)
     }
 
@@ -565,6 +566,7 @@ extension StandbyStateTests {
         let wake = WakeEvent(score: -0.1, phraseEnd: 1, variant: 0, look: 1, lookMs: 1)
         var random = Seeded(state: 20_261_224)
         var visits: [String: Int] = [:]
+        let ends: [StandbyEvent.Resume] = [.ok, .refused(held: true), .refused(held: true), .refused(held: false), .notStarted(of: 3), .notStarted(of: 6), .hopeless]
         for _ in 0..<300 {
             // Half of the time what comes next is an answer to something it asked for, as in the app.
             var rig = Rig(), noticed = false, now = 0.0, answers: [StandbyEvent] = []
@@ -585,7 +587,7 @@ extension StandbyStateTests {
                 let seldom: [StandbyEvent] = [
                     .turnedOff, .signedOut, .gatewayChanged, .mediaReset, .ready(id), .notReady(id, .bridge), .armed(id),
                     .armFailed(id, notActive: random.next(2) == 0), .detectorReady(id), .detectorFailed(id), .restartDue(id),
-                    .restarted(id, ok: random.next(3) > 0), .retryDue(id), .retried(id, ok: random.next(2) == 0), .resumeDue(id, step: step), .resumed(id, step: step, [.ok, .failed, .hopeless][random.next(3)]),
+                    .restarted(id, ok: random.next(3) > 0), .retryDue(id), .retried(id, ends[random.next(ends.count)]), .resumeDue(id, step: step), .resumed(id, step: step, ends[random.next(ends.count)]),
                 ]
                 let events = random.next(8) == 0 ? seldom : often
                 let event = answers.isEmpty || random.next(2) == 0 ? events[random.next(events.count)] : answers.remove(at: random.next(answers.count))
@@ -599,10 +601,10 @@ extension StandbyStateTests {
                     case .restartLater(let id, _): answers.append(.restartDue(id))
                     case .resumeLater(let id, let step, _): answers.append(.resumeDue(id, step: step))
                     case .arm(let id, _): answers += [random.next(8) > 0 ? .armed(id) : .armFailed(id, notActive: false), .detectorReady(id)]
-                    case .resume(let id, let step): answers.append(.resumed(id, step: step, [.ok, .failed, .failed, .hopeless][random.next(4)]))
+                    case .resume(let id, let step): answers.append(.resumed(id, step: step, ends[random.next(ends.count)]))
                     case .restart(let id): answers.append(.restarted(id, ok: random.next(3) > 0))
                     case .retryLater(let id, _): answers.append(.retryDue(id))
-                    case .retry(let id): answers.append(.retried(id, ok: random.next(3) == 0))
+                    case .retry(let id): answers.append(.retried(id, random.next(3) == 0 ? .ok : ends[random.next(ends.count)]))
                     case .checkCall: if random.next(2) == 0 { answers.append(.callEnded) }
                     case .prepare(let id): answers.append(random.next(8) > 0 ? .detectorReady(id) : .detectorFailed(id))
                     default: break
@@ -631,7 +633,7 @@ extension StandbyStateTests {
                     case .alarm(.clear): shown = false
                     case .alarm(.off): (pending, shown) = (false, false)
                     case .notice(true):
-                        precondition(!noticed && after.state == .paused(.needsForeground))
+                        precondition(!noticed && (after.state == .paused(.needsForeground) || after.state == .paused(.interrupted)))
                         noticed = true
                     case .notice(false): noticed = false
                     case .feed(let on): precondition(on == (after.state == .listening) && (before.state == .listening) != on)
@@ -667,6 +669,91 @@ extension StandbyStateTests {
         let effects = ["check", "arm", "refresh", "feed", "prepare", "halt", "resume", "resumeLater", "restart", "restartLater", "retry", "retryLater", "checkCall", "checkRoute", "converse",
                        "notice", "alarm", "stayAwake", "letGo", "disarm"]
         for name in states.map({ "\($0)" }) + effects { precondition(visits[name, default: 0] >= 200, "\(name) came up \(visits[name, default: 0]) times") }
+    }
+
+    // MARK: the way back (P4)
+
+    /// What the machine makes of each end of a try. The calls themselves are in StandbyResumeTests.
+    static func whatEachEndOfATryMeans() {
+        func away() -> Rig {
+            var rig = Rig.listening()
+            rig.on(.beat(StandbyPulse())); rig.on(.appNotActive); rig.on(.interruptionBegan); rig.on(.interruptionEnded)
+            return rig
+        }
+        let told: [StandbyEffect] = [.letGo, .stayAwake(false), .notice(true), .alarm(.off)]
+        // Starts used up: he is told in the same moment, and nothing waits for the rest of the ladder.
+        for limit in 1...6 {
+            var rig = away()
+            let id = rig.ladder!
+            for step in 0..<limit {
+                precondition(rig.state == .paused(.interrupted) && rig.machine.startsAgain(after: step, of: limit) == (step + 1 < limit))
+                rig.on(.resumed(id, step: step, .notStarted(of: limit)))
+                if step + 1 < limit { precondition(rig.last == [.resumeLater(id, step: step + 1, at: StandbyMachine.ladder[step])]); rig.on(.resumeDue(id, step: step + 1)) }
+            }
+            precondition(rig.last == told && rig.state == .paused(.needsForeground), "\(limit): \(rig.last)")
+        }
+        // A refused activation costs no start, and one that is still refused at the end of the ladder is final only when
+        // nothing holds the microphone.
+        for held in [true, false] {
+            var rig = away()
+            let id = rig.ladder!
+            for step in 0...5 {
+                if step > 0 { precondition(rig.on(.resumeDue(id, step: step)) == [.resume(id, step: step)]) }
+                rig.on(.resumed(id, step: step, .refused(held: held)))
+            }
+            if held {
+                precondition(rig.last == [.retryLater(rig.retry!, after: 60), .stayAwake(false), .notice(true), .alarm(.off)] && rig.state == .paused(.interrupted), "\(rig.last)")
+                // iOS recommends to resume after all. The next failure is not told again.
+                precondition(rig.on(.interruptionEnded) == [.stayAwake(true), .resume(rig.ladder!, step: 0)])
+                rig.on(.resumed(rig.ladder!, step: 5, .refused(held: true)))
+                precondition(rig.last == [.retryLater(rig.retry!, after: 60), .stayAwake(false), .alarm(.off)])
+                rig.on(.retryDue(rig.retry!))
+                precondition(rig.on(.retried(rig.retry!, .ok)) == [.stayAwake(false), .alarm(.set(after: 1_200)), .notice(false), .feed(true)] && rig.state == .listening)
+            } else { precondition(rig.last == told && rig.state == .paused(.needsForeground), "\(rig.last)") }
+        }
+        // A new recommendation while the ladder waits: it starts over, once a climb.
+        var hint = away()
+        let first = hint.ladder!
+        hint.on(.resumed(first, step: 0, .refused(held: true)))
+        precondition(hint.on(.interruptionEnded) == [.stayAwake(true), .resume(hint.ladder!, step: 0)] && hint.ladder != first)
+        precondition(hint.on(.resumeDue(first, step: 1)) == [], "the old ladder's time")
+        hint.on(.resumed(hint.ladder!, step: 0, .refused(held: true)))
+        precondition(hint.on(.interruptionEnded) == [], "P8: an answer to every refusal is no loop")
+        // While a try runs it waits for that one, so no engine is started over another.
+        var running = away()
+        let one = running.ladder!
+        precondition(running.on(.interruptionEnded) == [] && running.on(.appActive) == [])
+        var worked = running
+        precondition(worked.on(.resumed(one, step: 0, .ok)) == [.stayAwake(false), .feed(true)] && worked.state == .listening)
+        precondition(running.on(.resumed(one, step: 0, .refused(held: false))) == [.stayAwake(true), .resume(running.ladder!, step: 0)] && running.ladder != one)
+        // With the app open, and after an engine that failed by itself, starts are not counted.
+        for open in [true, false] {
+            var rig = open ? away() : Rig.listening()
+            if open { rig.on(.resumed(rig.ladder!, step: 0, .refused(held: false))); rig.on(.appActive) }
+            else { rig.on(.appNotActive); rig.on(.stalled(at: 1)); rig.on(.restarted(rig.restart!, ok: false)) }
+            let id = rig.ladder!
+            for step in 0..<5 {
+                rig.on(.resumed(id, step: step, .notStarted(of: 1)))
+                precondition(rig.last == [.resumeLater(id, step: step + 1, at: StandbyMachine.ladder[step])], "open \(open), step \(step): \(rig.last)")
+                rig.on(.resumeDue(id, step: step + 1))
+            }
+            rig.on(.resumed(id, step: 5, .notStarted(of: 1)))
+            precondition(rig.last.first == .letGo && rig.last.contains(.notice(true)) != open)
+        }
+        // Taken again in the middle: an interruption of its own, with its own time and its own starts.
+        var twice = away()
+        twice.on(.resumed(twice.ladder!, step: 0, .notStarted(of: 2)))
+        twice.on(.interruptionBegan)
+        precondition(twice.last == [.stayAwake(true), .retryLater(twice.retry!, after: 60)])
+        twice.on(.interruptionEnded)
+        precondition(twice.on(.resumed(twice.ladder!, step: 0, .notStarted(of: 2))) == [.resumeLater(twice.ladder!, step: 1, at: 0.3)])
+        // A quiet try finds the session free: the interruption is over, and this was the climb's first try.
+        var quiet = Rig.listening()
+        quiet.on(.appNotActive); quiet.on(.interruptionBegan); quiet.on(.retryDue(quiet.retry!))
+        quiet.on(.retried(quiet.retry!, .notStarted(of: 2)))
+        guard case .resumeLater(let climb, step: 1, at: 0.3) = quiet.last.last else { preconditionFailure("\(quiet.last)") }
+        quiet.on(.resumeDue(climb, step: 1))
+        precondition(quiet.on(.resumed(climb, step: 1, .notStarted(of: 2))) == [.letGo, .stayAwake(false), .notice(true)])
     }
 
     struct Seeded {
@@ -737,4 +824,9 @@ extension StandbyStateTests {
                     ("restarting", restarting), ("needs foreground", needsForeground())]
         }
     }
+}
+
+extension StandbyEvent.Resume {
+    /// iOS did not give the session back, and nothing else holds the microphone.
+    static let failed = Self.refused(held: false)
 }

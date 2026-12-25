@@ -59,7 +59,7 @@ final class StandbyEngine: StandbyAudio {
         return fault
     }
 
-    func resume() async -> StandbyFault? { await driver.resume() }
+    func resume(_ plan: StandbyResumePlan, more: Bool) async -> StandbyTry { await driver.resume(plan, more: more) }
     func restart() async -> StandbyFault? { await driver.restart() }
     #if DEBUG
     func isRunning() async -> Bool { await driver.isRunning() }
@@ -262,8 +262,8 @@ private final class StandbyDriver: @unchecked Sendable {
     init(_ foreground: StandbyForeground) { self.foreground = foreground }
 
     func arm(_ recipe: StandbyRecipe, _ intake: StandbyIntake) async -> StandbyFault? { await run { $0.armNow(recipe, intake) } }
-    func resume() async -> StandbyFault? { await run { $0.resumeNow() } }
-    func restart() async -> StandbyFault? { await run { $0.start(.engine) } }
+    func resume(_ plan: StandbyResumePlan, more: Bool) async -> StandbyTry { await run { $0.resumeNow(plan, more) } }
+    func restart() async -> StandbyFault? { await run { $0.told($0.start(), .engine) } }
     func checkRoute() { queue.async { self.checkRouteNow() } }
     func halt() { queue.async { self.stop() } }
     func disarm(_ done: @escaping @Sendable () -> Void) { queue.async { self.disarmNow(); done() } }
@@ -291,7 +291,7 @@ private final class StandbyDriver: @unchecked Sendable {
         }
         // He is in the app and nothing is lost by waiting, but a failure here costs him another visit. So a busy phone
         // gets time, and a second engine.
-        return start(.engine, patience: 4) == nil ? nil : start(.engine, patience: 4)
+        return told(start(patience: 4), .engine) == nil ? nil : told(start(patience: 4), .engine)
     }
 
     /// Called by `armNow` only, behind its guard.
@@ -308,15 +308,25 @@ private final class StandbyDriver: @unchecked Sendable {
         }
     }
 
-    /// P4: a new engine on the live session. Only if that fails `setActive(true)`, the one activation that may run while
-    /// the app is not active. Never `setCategory`: without its category the session is lost until he opens the app.
-    private func resumeNow() -> StandbyFault? {
+    /// P4: the plan's calls. This is the one activation that may run while the app is not active. Never `setCategory`: without
+    /// its category the session is lost until he opens the app.
+    private func resumeNow(_ plan: StandbyResumePlan, _ more: Bool) -> StandbyTry {
         guard let recipe, session.category == recipe.sessionCategory, session.categoryOptions.contains(.mixWithOthers) else {
-            return failed(StandbyFault.categoryLost, .resume)
+            return StandbyTry(hopeless: .categoryLost)
         }
-        if start(.resume) == nil { return nil }
-        do { try session.setActive(true) } catch { return failed(error, .resume) }
-        return start(.resume, patience: 3)
+        var active = false
+        return plan.run(more: more, now: { Int(ProcessInfo.processInfo.systemUptime * 1_000) }) { call in
+            do {
+                switch call {
+                case .activate:
+                    try session.setActive(true)
+                    (active, activated) = (true, true)
+                case .start: return start(patience: active ? 3 : 1.5)
+                case .deactivate: try session.setActive(false)
+                }
+                return nil
+            } catch { return StandbyFault(error) }
+        }
     }
 
     /// Only a session this driver activated is given back: voice mode's own is not touched.
@@ -348,8 +358,8 @@ private final class StandbyDriver: @unchecked Sendable {
     // MARK: the engine
 
     /// A new engine on the session as it is. It has started when the microphone delivered its first buffer, which took
-    /// 0.1 to 0.3 s on his phone. `patience`: how many seconds that may take.
-    private func start(_ site: StandbyFault.Site, patience: Double = 1.5) -> StandbyFault? {
+    /// 0.1 to 0.3 s on his phone. `patience`: how many seconds that may take. It tells nobody of a fault.
+    private func start(patience: Double = 1.5) -> StandbyFault? {
         stop()
         guard let intake else { return .noInput }
         let engine = AVAudioEngine(), (run, first) = intake.begin()
@@ -357,11 +367,11 @@ private final class StandbyDriver: @unchecked Sendable {
         Task { @MainActor in HMStandbyJoinedProbe.log("input", ["run": run]) }
         #endif
         do { try AudioEngineGuard.startInput(of: engine, tapSeconds: 0.1) { buffer, _ in intake.take(buffer, run: run) } }
-        catch { return failed(error, site) }
+        catch { return StandbyFault(error) }
         self.engine = engine
         guard first.wait(timeout: .now() + patience) == .success else {
             stop()
-            return failed(StandbyFault.noBuffers, site)
+            return .noBuffers
         }
         watch(engine, intake)
         return nil
@@ -396,6 +406,8 @@ private final class StandbyDriver: @unchecked Sendable {
         onFault(fault, site)
         return fault
     }
+
+    private func told(_ fault: StandbyFault?, _ site: StandbyFault.Site) -> StandbyFault? { fault.map { failed($0, site) } }
 }
 
 private extension StandbyRecipe {
@@ -545,17 +557,16 @@ private final class StandbyNotices {
     private var center: UNUserNotificationCenter { .current() }
 
     func paused(_ on: Bool) {
-        inOrder { on ? await self.add(Self.paused, "Wake phrase is paused", after: nil) : self.remove(Self.paused) }
+        inOrder { on ? await self.add(Self.paused, after: nil) : self.remove(Self.paused) }
     }
 
     func perform(_ alarm: StandbyAlarm) {
-        let title = "Wake phrase stopped listening"
         inOrder {
             switch alarm {
-            case .set(let seconds): await self.add(Self.stopped, title, after: seconds)
+            case .set(let seconds): await self.add(Self.stopped, after: seconds)
             case .ring:
                 self.center.removePendingNotificationRequests(withIdentifiers: [Self.stopped])
-                await self.add(Self.stopped, title, after: nil)
+                await self.add(Self.stopped, after: nil)
             case .clear: self.center.removeDeliveredNotifications(withIdentifiers: [Self.stopped])
             case .off: self.remove(Self.stopped)
             }
@@ -571,10 +582,10 @@ private final class StandbyNotices {
     }
 
     /// In place of the one with the same `id` that is still to come.
-    private func add(_ id: String, _ title: String, after seconds: Double?) async {
+    private func add(_ id: String, after seconds: Double?) async {
         guard [.authorized, .provisional, .ephemeral].contains(await center.notificationSettings().authorizationStatus) else { return }
         let content = UNMutableNotificationContent()
-        content.title = title
+        content.title = "Wake phrase stopped listening"  // the same words for both: he can do the same about both
         content.body = "Open Prometheus to turn it back on."
         let trigger = seconds.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
         try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))

@@ -106,7 +106,16 @@ struct StandbyRecipeTests {
             """)
         precondition(all.wake == WakeTuning(threshold: -0.6, firstLook: 1.5, lookEvery: 0.75, stopAfter: 4, tailEvery: 0, cooldown: 5, leadMs: 300,
                                             gateOpen: 0.6, gateClose: 0.2))
-        precondition(all.recipe == .parMix && all.beatEvery == 120)
+        precondition(all.recipe == .parMix && all.beatEvery == 120 && all.resume == StandbyResumePlan())
+        // The way back after an interruption: closed words, and the defaults for a Mac that says nothing or something else.
+        let plan = StandbyResumePlan()
+        precondition(plan.order == .activateFirst && plan.starts == 3 && plan.deactivation == .never)
+        precondition(parsed(#"{"resume_order":"engine_first","resume_starts":5,"resume_deactivate":"after_failed_start"}"#).resume
+            == StandbyResumePlan(order: .engineFirst, starts: 5, deactivation: .afterFailedStart))
+        for nothing in [#""resume_order":"start_first""#, #""resume_order":1"#, #""resume_starts":"5""#, #""resume_starts":true"#, #""resume_deactivate":true"#] {
+            precondition(parsed("{\(nothing)}") == .standard, nothing)
+        }
+        for (asked, used) in [("0", 1), ("-4", 1), ("1", 1), ("6", 6), ("7", 6), ("1e300", 6)] { precondition(parsed("{\"resume_starts\":\(asked)}").resume.starts == used, asked) }
         // The app clamps again, whatever the Mac let through.
         let wild = parsed("""
             {"threshold":-9,"first_look_s":0,"look_every_s":99,"stop_after_s":-1,"tail_every_s":0.2,"cooldown_s":1e300,"lead_ms":1e300,

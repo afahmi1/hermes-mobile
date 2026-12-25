@@ -80,6 +80,8 @@ struct StandbyTuning: Equatable, Sendable {
     /// Used from the next arming in the foreground (P2).
     var recipe: StandbyRecipe?
     var beatEvery = 600.0
+    /// How the microphone comes back after an interruption. Used from the next try on.
+    var resume = StandbyResumePlan()
 
     static let standard = Self()
 }
@@ -94,6 +96,10 @@ extension StandbyTuning {
         wake = Self.wake(keys)
         recipe = .named(keys["recipe"] as? String)
         if let seconds = Self.number(keys, "beat_every_s") { beatEvery = min(3_600, max(60, seconds)) }
+        if let order = (keys["resume_order"] as? String).flatMap(StandbyResumePlan.Order.init) { resume.order = order }
+        if let when = (keys["resume_deactivate"] as? String).flatMap(StandbyResumePlan.Deactivation.init) { resume.deactivation = when }
+        let starts = StandbyResumePlan.startsAllowed
+        if let count = Self.number(keys, "resume_starts") { resume.starts = Int(min(Double(starts.upperBound), max(Double(starts.lowerBound), count))) }
     }
 
     /// The one place where the Mac's names meet the detector's.
@@ -594,7 +600,7 @@ private final class DemoMicrophone: StandbyAudio {
         if scene == .paused { onEvent?(.callBegan) }
         return nil
     }
-    func resume() async -> StandbyFault? { nil }
+    func resume(_ plan: StandbyResumePlan, more: Bool) async -> StandbyTry { plan.run(more: more, now: { 0 }) { _ in nil } }
     func restart() async -> StandbyFault? { nil }
     func checkRoute() {}
     func halt() {}

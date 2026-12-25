@@ -31,6 +31,12 @@ for source in Tests/*Tests.swift; do
   [[ "$suite" == MediaImport || "$suite" == PixelSprites ]] && continue
   extra=()
   case "$suite" in Voice*|Standby*|Wake*) extra=("${voice[@]}" Tests/VoiceFakes.swift) ;; esac
+  if [[ "$suite" == StandbyDriver ]]; then  # the driver's own text behind the suite, which brings a stand-in for iOS
+    awk '/^private final class StandbyForeground/ { on = 1 } /^private extension StandbyPort/ { exit } on' \
+      App/Sources/Voice/Device/StandbyEngine.swift | cat "$source" - > "$out/StandbyDriverTests.swift"
+    source=$out/StandbyDriverTests.swift
+    if grep -q '^struct StandbyResumePlan' App/Sources/Voice/StandbyRecipe.swift; then extra+=(-D HM_RESUME_PLAN); fi
+  fi
   swiftc -parse-as-library -D HM_VOICE_DEMO "${lib[@]}" ${extra[@]+"${extra[@]}"} "$source" -o "$out/$suite"
   if [[ "$suite" == ComposerDraft ]]; then "$out/$suite" --write; fi
   "$out/$suite"

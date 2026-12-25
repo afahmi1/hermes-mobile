@@ -72,8 +72,16 @@ enum StandbyAlarm: Equatable, Sendable {
 
 /// Everything that can happen to Standby. A number names the request an answer belongs to, so a late one is ignored.
 enum StandbyEvent: Equatable, Sendable {
-    /// `hopeless`: no retry from here can work, because the session lost its category (P2).
-    enum Resume: Equatable, Sendable { case ok, failed, hopeless }
+    /// How one try to get the microphone back ended (P4).
+    enum Resume: Equatable, Sendable {
+        case ok
+        /// iOS did not activate the session, so no engine started. `held`: something else still has the microphone.
+        case refused(held: Bool)
+        /// The session is active and the engine did not start. While the app is not active an interruption gets `of` of these.
+        case notStarted(of: Int)
+        /// No try from here can work, because the session lost its category (P2).
+        case hopeless
+    }
 
     case turnedOn, turnedOff, appActive, appNotActive
     /// Something he needed may be settled: signed in, a permission given, a model downloaded, the Mac back.
@@ -87,7 +95,7 @@ enum StandbyEvent: Equatable, Sendable {
     case restartDue(Int), restarted(Int, ok: Bool)
     case resumeDue(Int, step: Int), resumed(Int, step: Int, Resume)
     /// The quiet tries while iOS has not said that an interruption is over (P4).
-    case retryDue(Int), retried(Int, ok: Bool)
+    case retryDue(Int), retried(Int, Resume)
     case wake(WakeEvent), conversationEnded, signedOut, gatewayChanged
     /// He teaches it his voice (`StandbyTeacher`), or is done.
     case teaching(Bool)
@@ -109,7 +117,7 @@ enum StandbyEffect: Equatable, Sendable {
     case resume(Int, step: Int)
     /// `at`: seconds after this climb's first attempt.
     case resumeLater(Int, step: Int, at: Double)
-    /// The same try as `resume`, of which only a success is worth telling.
+    /// The same try as `resume`, of which a refusal is not worth telling.
     case retry(Int), retryLater(Int, after: Double)
     /// Ask iOS whether he still is on the phone. Answer `callEnded` if he is not.
     case checkCall
@@ -157,6 +165,16 @@ struct StandbyMachine: Equatable, Sendable {
     private var checking: Int?, climbing: Int?, restarting: Int?
     /// The quiet try that waits or runs while an interruption has no end.
     private var retrying: Int?
+    /// The step of the climb that waits for its time. Nil while a try runs.
+    private var waiting: Int?
+    /// The ladder starts over once the try that runs now has failed.
+    private var again = false
+    /// A recommendation has started this climb's ladder over already.
+    private var prompted = false
+    /// iOS took the microphone. Otherwise the engine failed by itself, and its starts are not counted.
+    private var interrupted = false
+    /// The tries of this interruption that ended with an active session and no engine, while the app was not active.
+    private var failedStarts = 0
     private var restarts = 0, lastRestart: Double?
 
     /// An alarm may be set on this phone. As long as he counts on Standby and was not told that it stopped, one is.
@@ -210,7 +228,7 @@ struct StandbyMachine: Equatable, Sendable {
             switch microphone {
             case .closed, .gone: return call + look(.foreground)
             case .opening, .live: return call + [.refresh(arming)]
-            case .lost: return inCall ? call : climb()
+            case .lost: return inCall ? call : startOver()
             }
         case .appNotActive:
             appActive = false
@@ -225,7 +243,7 @@ struct StandbyMachine: Equatable, Sendable {
         case .notReady(let id, let missing): return notReady(id, missing)
         case .armed(let id):
             guard id == arming, microphone == .opening else { return [] }
-            (microphone, restarts, lastRestart) = (.live, 0, nil)
+            (microphone, restarts, lastRestart, prompted) = (.live, 0, nil, false)
             return []
         case .armFailed(let id, let notActive):
             guard id == arming, microphone == .opening else { return [] }
@@ -240,10 +258,14 @@ struct StandbyMachine: Equatable, Sendable {
         case .interruptionBegan: return lose()
         case .interruptionEnded:
             // No waiting for iOS's shouldResume hint: a mixable session may resume without it (P4).
-            if microphone == .lost, climbing == nil, !inCall { return climb() }
-            return look(.foreground)
+            guard microphone == .lost, !inCall else { return look(.foreground) }
+            guard climbing != nil else { return climb() }
+            // Once a climb: should iOS answer each refusal with a recommendation, that must not make a loop (P8).
+            guard !prompted else { return [] }
+            prompted = true
+            return startOver()
         case .callBegan:
-            (inCall, climbing, retrying) = (true, nil, nil)
+            (inCall, climbing, retrying, interrupted, failedStarts) = (true, nil, nil, true, 0)
             // No engine starts while he talks. A start or a restart under way is taken up again after the call.
             return microphone == .opening || microphone == .lost || restarting != nil ? lose() : []
         case .callEnded:
@@ -260,7 +282,7 @@ struct StandbyMachine: Equatable, Sendable {
         case .routeChanged: return microphone == .live ? [.checkRoute] : []
         case .mediaReset:
             // Every audio object is dead. The first attempt tells whether the session kept its category.
-            let effects = lose()
+            let effects = lose(interrupted: false)
             guard microphone == .lost, !inCall else { return effects }
             return effects.filter { $0 == .halt } + climb()
         case .stalled(let at), .engineStopped(let at): return restart(at)
@@ -269,16 +291,27 @@ struct StandbyMachine: Equatable, Sendable {
             guard id == restarting else { return [] }
             restarting = nil
             if ok { return [.stayAwake(false)] }
-            microphone = .lost
+            (microphone, interrupted, failedStarts) = (.lost, false, 0)
             return climb()
-        case .resumeDue(let id, let step): return id == climbing ? [.resume(id, step: step)] : []
+        case .resumeDue(let id, let step):
+            guard id == climbing, step == waiting else { return [] }
+            waiting = nil
+            return [.resume(id, step: step)]
         case .resumed(let id, let step, let result): return resumed(id, step, result)
         case .retryDue(let id):
             guard id == retrying else { return [] }
             return inCall ? [.checkCall] + waitForTheEnd() : [.retry(id)]
-        case .retried(let id, let ok):
+        case .retried(let id, let result):
             guard id == retrying else { return [] }
-            return ok ? regained() : waitForTheEnd()
+            switch result {
+            case .ok: return regained()
+            case .refused, .hopeless: return waitForTheEnd()
+            case .notStarted where inCall: return waitForTheEnd()
+            case .notStarted:
+                // iOS gave the session back without a word, so the interruption is over. This was the first try after it.
+                let climb = beginClimb()
+                return [.stayAwake(true)] + resumed(climb, 0, result)
+            }
         case .wake(let wake):
             guard state == .listening else { return [] }
             conversing = true
@@ -355,14 +388,17 @@ struct StandbyMachine: Equatable, Sendable {
 
     // MARK: getting the microphone back (P4, P8)
 
-    private mutating func lose() -> [StandbyEffect] {
+    /// `interrupted`: iOS took it, for another app or for a call.
+    private mutating func lose(interrupted: Bool = true) -> [StandbyEffect] {
         switch microphone {
         case .opening, .live:
-            (microphone, restarting) = (.lost, nil)
+            (microphone, restarting, self.interrupted, failedStarts) = (.lost, nil, interrupted, 0)
             return [.halt, .stayAwake(true)] + waitForTheEnd()
-        case .lost:
-            climbing = nil
-            return retrying == nil ? waitForTheEnd() : []
+        case .lost where climbing != nil:
+            // Taken again in the middle of the climb: an interruption of its own, with time and tries of its own.
+            (climbing, self.interrupted, failedStarts) = (nil, interrupted, 0)
+            return [.stayAwake(true)] + waitForTheEnd()
+        case .lost: return retrying == nil ? waitForTheEnd() : []
         case .closed, .gone: return []
         }
     }
@@ -370,30 +406,68 @@ struct StandbyMachine: Equatable, Sendable {
     /// Nothing is tried while he is on the phone. But iOS may leave out the end of a call too, so each time that is asked.
     private mutating func waitForTheEnd() -> [StandbyEffect] {
         let id = nextID()
-        retrying = id
+        (climbing, retrying, prompted) = (nil, id, false)
         return [.retryLater(id, after: Self.retryEvery)]
     }
 
-    private mutating func climb() -> [StandbyEffect] {
+    private mutating func climb() -> [StandbyEffect] { [.stayAwake(true), .resume(beginClimb(), step: 0)] }
+
+    private mutating func beginClimb() -> Int {
         let id = nextID()
-        (climbing, retrying) = (id, nil)
-        return [.stayAwake(true), .resume(id, step: 0)]
+        (climbing, retrying, waiting, again) = (id, nil, nil, false)
+        return id
+    }
+
+    /// Something new says that the microphone may be free, so the ladder starts over. Never with two tries at once: an engine
+    /// that is starting is not replaced by a second one.
+    private mutating func startOver() -> [StandbyEffect] {
+        guard climbing != nil, waiting == nil else { return climb() }
+        again = true
+        return []
     }
 
     private mutating func regained() -> [StandbyEffect] {
-        (microphone, restarts, lastRestart, retrying) = (.live, 0, nil, nil)
-        return [.stayAwake(false)]
+        (microphone, restarts, lastRestart, climbing, retrying, prompted) = (.live, 0, nil, nil, nil, false)
+        // He was told that it stopped, which took the alarm away. From here on it has to speak for the next time.
+        return [.stayAwake(false)] + (noticed && alarmed ? [setAlarm] : [])
+    }
+
+    /// Another try follows one that ended with an active session and no engine: the app is open, or it was no interruption, or
+    /// this one has such tries left.
+    func startsAgain(after step: Int, of limit: Int) -> Bool {
+        (again || step < Self.ladder.count) && (appActive || !interrupted || failedStarts + 1 < limit)
     }
 
     private mutating func resumed(_ id: Int, _ step: Int, _ result: StandbyEvent.Resume) -> [StandbyEffect] {
-        guard id == climbing else { return [] }
-        if result == .failed, step < Self.ladder.count { return [.resumeLater(id, step: step + 1, at: Self.ladder[step])] }
-        climbing = nil
-        if result == .ok { return regained() }
-        (microphone, detectorReady, conversing) = (.gone, false, false)
-        if appActive { return [.letGo, .stayAwake(false)] + look(.foreground) }
+        guard id == climbing, waiting == nil else { return [] }
+        switch result {
+        case .ok: return regained()
+        case .hopeless: return giveUp()
+        case .notStarted(let limit):
+            guard startsAgain(after: step, of: limit) else { return giveUp() }
+            if !appActive { failedStarts += 1 }
+        case .refused: break
+        }
+        if again { return climb() }
+        if step < Self.ladder.count {
+            waiting = step + 1
+            return [.resumeLater(id, step: step + 1, at: Self.ladder[step])]
+        }
+        // Something still has the microphone, so the interruption is not over, whatever iOS said. He is told, and the quiet
+        // tries go on: iOS may recommend to resume yet.
+        if result == .refused(held: true), !appActive { return waitForTheEnd() + [.stayAwake(false)] + tellHim() }
+        return giveUp()
+    }
+
+    private mutating func giveUp() -> [StandbyEffect] {
+        (microphone, detectorReady, conversing, climbing) = (.gone, false, false, nil)
+        return [.letGo, .stayAwake(false)] + (appActive ? look(.foreground) : tellHim())
+    }
+
+    /// Once, until it listens again. It takes the alarm's place.
+    private mutating func tellHim() -> [StandbyEffect] {
         defer { noticed = true }
-        return [.letGo, .stayAwake(false)] + (noticed ? [] : [.notice(true)]) + (alarmed ? [.alarm(.off)] : [])
+        return (noticed ? [] : [.notice(true)]) + (alarmed ? [.alarm(.off)] : [])
     }
 
     /// The first restart is at once, because iOS suspends an app with no input within seconds (P3). One that follows

@@ -30,6 +30,9 @@ struct StandbyFault: Error, Equatable, Sendable {
     /// The chat to talk in could not be made ready, so no conversation began.
     static let chatNotReady = Self("nrdy")
 
+    /// '!pri': something with a better claim, like a call, still has the microphone.
+    var isHeld: Bool { code == 561_017_449 }
+
     var fourCC: String? {
         guard let bits = UInt32(exactly: code) else { return nil }
         let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: bits >> UInt32($0)) }
