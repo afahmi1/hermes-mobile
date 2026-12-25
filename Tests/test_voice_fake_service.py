@@ -3,8 +3,11 @@ import _isolation  # noqa: F401
 import json
 import queue
 import re
+import select
+import socket
 import struct
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
@@ -26,6 +29,7 @@ class FakeSpeech:
         self.loaded = True
         self.down = False
         self.truncate_audio = False
+        self.truncate_at = None  # or only the piece with this index
         self.fail_text = False
         self.transform = lambda text: text
         self.gates = {}  # path action -> (entered, release); used for deterministic stalls
@@ -37,7 +41,28 @@ class FakeSpeech:
         self.warm_delay = 0.0
         self.warm_body = {"ok": True, "skipped": False, "ms": 41.6}
         self.warm_release = threading.Event()
+        # A cold model, as PrometheusVoice has one after days without work: `cold_s` seconds pass before its first
+        # audio, whoever asks first (0 while one waits: ready now). One model call runs at a time; every other request
+        # is answered at once meanwhile.
+        self.cold_s = 0.0
+        self.slot = threading.Lock()
+        self.over = threading.Event()  # this stand-in is closing
         self._lock = threading.Lock()
+
+    def generate(self, gone):
+        """One model call. False: its caller hung up, which stops it as in the service, and the model is still cold."""
+        while not self.slot.acquire(timeout=0.01):
+            if gone():
+                return False
+        try:
+            began = time.monotonic()
+            while time.monotonic() < began + self.cold_s:
+                if self.over.wait(0.01) or gone():
+                    return False
+            self.cold_s = 0.0
+            return True
+        finally:
+            self.slot.release()
 
     def warm_count(self):
         with self._lock:
@@ -73,6 +98,10 @@ class FakeSpeech:
                 self.wfile.write(payload)
                 self.close_connection = True
 
+            def gone(self):
+                return bool(select.select([self.connection], [], [], 0)[0]
+                            and not self.connection.recv(1, socket.MSG_PEEK))
+
             def chunk(self, wire):
                 self.wfile.write(f"{len(wire):x}\r\n".encode() + wire + b"\r\n")
                 self.wfile.flush()
@@ -84,13 +113,15 @@ class FakeSpeech:
                 self.end_headers()
                 index = 0
                 while (raw := state["pending"].get()) is not None:
+                    if not fake.generate(self.gone):
+                        return
                     msg = wire_event("sentence_start", index=index, utterance_id=f'{state["id"]}:{index}',
                                      raw=raw, spoken=fake.transform(raw))
                     # Chunk and frame boundaries deliberately differ.
                     self.chunk(msg[:3])
                     self.chunk(msg[3:])
                     fake.wait_on("pcm")
-                    if fake.truncate_audio:
+                    if fake.truncate_audio or index == fake.truncate_at:
                         self.chunk(framed(2, PCM)[:-1])
                         return
                     self.chunk(framed(2, PCM))
@@ -108,6 +139,11 @@ class FakeSpeech:
                 if path == ["v1", "warm"] and self.command == "POST":
                     if fake.warm_delay:
                         fake.warm_release.wait(fake.warm_delay)
+                    if fake.slot.locked():
+                        return self.reply(200, {"ok": True, "skipped": True, "ms": 0.0})
+                    if not fake.generate(self.gone):
+                        self.close_connection = True
+                        return
                     return self.reply(fake.warm_status, fake.warm_body if fake.warm_status == 200 else {"error": "Not found"})
                 fake.wait_on(action)
                 if fake.down:
@@ -153,7 +189,7 @@ class FakeSpeech:
                         pieces = _BOUNDARY.split(state["text"] + body.get("delta", ""))
                         done = body.get("done", False)
                         state["text"] = "" if done or body.get("flush") else pieces.pop()
-                        pieces = [part.strip() for part in pieces if part.strip()]
+                        pieces = [part.strip() for part in pieces if fake.transform(part.strip())]
                         for part in pieces:
                             state["pending"].put_nowait(part)
                         if done:
@@ -179,6 +215,7 @@ class FakeSpeech:
         return self
 
     def __exit__(self, *_):
+        self.over.set()
         self.warm_release.set()
         for _, release in self.gates.values():
             release.set()

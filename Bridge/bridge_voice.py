@@ -10,6 +10,7 @@ import re
 import select
 import socket
 import struct
+import sys
 import threading
 import time
 import weakref
@@ -27,6 +28,7 @@ _HEADER = struct.Struct(">BI")
 MAX_FRAME = 1024 * 1024
 DEFAULT_URL = "http://127.0.0.1:9145"
 CALL_TIMEOUT = 2.0
+SPEECH_WAIT = 10.0  # how long the service may be silent about a sentence it was given: a cold model, or a busy one
 HEALTH_TIMEOUT = 1.0
 HEALTH_TTL = 5.0
 RATE = 24000
@@ -36,7 +38,7 @@ POLL_SECONDS = 0.1
 MAX_READER_BYTES = 1024 * 1024
 MAX_SESSIONS = 64
 MAX_JOBS = 8
-MAX_TURN_EVENTS = 256
+MAX_TURN_EVENTS = 4096  # a fast model writes hundreds of deltas while its speech job waits for a cold service
 SIGNALS = frozenset({"interrupted", "repeat", "thumbs_up", "thumbs_down", "misheard"})
 SESSIONS_PATH = "/m/voice/sessions"
 SESSION_PATH = re.compile(SESSIONS_PATH + r"/(vs_[0-9a-f]+)(?:/(audio|attach|barge|say|feedback))?")
@@ -74,6 +76,23 @@ class FrameReader:
         return frames
 
 
+class SpeechStatus(OSError):
+    """The speech service answered, with an error."""
+
+    def __init__(self, status):
+        super().__init__("Speech service HTTP %s" % status)
+        self.status = status
+
+
+def speech_error(exc):
+    """The word of bridge_latency.SPEECH_ERRORS for an exception a speech job ended with."""
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, SpeechStatus):
+        return "status"
+    return "refused" if isinstance(exc, ConnectionRefusedError) else "stream"
+
+
 class SpeechService:
     """Direct HTTP (no proxy, credentials or redirects) to the configured speech service."""
 
@@ -96,7 +115,7 @@ class SpeechService:
             conn.request(method, self.path(path), None if body is None else json.dumps(body).encode(), headers)
             with conn.getresponse() as response:
                 if not 200 <= response.status < 300:
-                    raise OSError("Speech service HTTP %s" % response.status)
+                    raise SpeechStatus(response.status)
                 data = json.loads(response.read(65537))
         if not isinstance(data, dict):
             raise ValueError("Expected a speech service JSON object")
@@ -111,12 +130,12 @@ def service_url():
     return os.environ.get("PVOICE_URL") or DEFAULT_URL
 
 
-WARM_TIMEOUT = 3.0
+WARM_TIMEOUT = 30.0  # the service drops a warm whose caller hangs up, so a short limit leaves a cold model cold
 WARM_BACKOFF = 600.0
 
 
 class WarmCall:
-    """One `POST /v1/warm`. `label` is None until it returns, then warmed, skipped or unavailable."""
+    """One `POST /v1/warm`. `label` is None until it returns, then warmed, skipped, timeout or unavailable."""
 
     def __init__(self, label=None):
         self.label, self.ms = label, None
@@ -124,7 +143,8 @@ class WarmCall:
 
 class Warmer:
     """Fire-and-forget speech model warm-up. Never raises, never blocks, holds no session lock while it calls.
-    An error or an older service's 404 pauses calls for WARM_BACKOFF seconds. One call is in flight at a time."""
+    An older service's 404 pauses calls for WARM_BACKOFF seconds. Nothing else does: a service that was too slow, or
+    down a moment ago, is the one that needs the next call. One call is in flight at a time."""
 
     def __init__(self, clock=time.monotonic):
         self.clock = clock
@@ -148,7 +168,7 @@ class Warmer:
             return None
 
     def _run(self, service, call):
-        label, ms, failed = "unavailable", None, False
+        label, ms, unknown = "unavailable", None, False
         try:
             data = service.call("POST", "/v1/warm", {}, timeout=WARM_TIMEOUT)
             value = data.get("ms")
@@ -156,12 +176,14 @@ class Warmer:
                 ms = round(value)
             if data.get("ok") is True:
                 label = "skipped" if data.get("skipped") is True else "warmed"
-        except Exception:
-            failed = True
+        except TimeoutError:
+            label = "timeout"
+        except Exception as exc:
+            unknown = getattr(exc, "status", None) == 404
         try:
             call.ms = ms
             with self.lock:
-                if failed:
+                if unknown:
                     self.until = self.clock() + WARM_BACKOFF
                 self.current = None
             call.label = label  # last: readers treat a label as "done"
@@ -444,6 +466,7 @@ class VoiceSession:
 
     def _cancel_jobs(self):
         for job in self.jobs:
+            job.fail("stopped")
             job.stop()
         self.jobs.clear()
         self.cond.notify_all()
@@ -563,12 +586,13 @@ class VoiceSession:
             pass  # the flush has already happened, even if its feedback couldn't be recorded
 
     def deliver(self, job, wire, *, uid=None, pcm=False):
+        """True when the frame is on its way to the phone."""
         with self.cond:
             if self.closed or job.stopped.is_set() or not self.jobs or self.jobs[0] is not job:
-                return
+                return False
             reader = self.reader
             if reader is None or (pcm and not reader.pcm):
-                return
+                return False
             if uid is not None:
                 self.utterances[uid] = job.upstream_id
                 if len(self.utterances) > 128:
@@ -578,6 +602,7 @@ class VoiceSession:
             if pcm and job.lat is not None:
                 job.lat.mark("phone_first_pcm_queued")
             self.cond.notify_all()
+            return True
 
     def claim(self, sock):
         with self.cond:
@@ -610,7 +635,8 @@ class VoiceSession:
 
 
 class SpeechJob:
-    """One upstream session. A feeder owns its lifecycle; a cancellable reader drains frames."""
+    """One upstream session, opened with the first text. A feeder owns its lifecycle; a cancellable reader drains
+    frames. No text is sent twice: the service may have taken what timed out here, and he would hear it again."""
 
     turn_id = None
     lat = None  # a bridge_latency.Latency for a voice turn's job
@@ -619,7 +645,7 @@ class SpeechJob:
         self.session = session
         self.text, self.kind = text, kind
         self.service = session.service
-        self.upstream_id = None
+        self.upstream_id = self.path = self.pump = None
         self.audio_socket = None
         self.audio_done = threading.Event()
         self.stopped = threading.Event()
@@ -627,6 +653,10 @@ class SpeechJob:
         self.tags = deque()  # one tag per queued upstream sentence, in service order
         self.last_activity = self.pending_since = 0.0
         self.partial = self.awaiting_pcm = self.finishing = False
+        self.listening = False  # the service has accepted the audio stream
+        self.speaking = None  # the kind of the piece whose audio is coming in
+        self.made = self.heard = False  # audio of the reply itself: the service made some, the phone was sent some
+        self.error = None  # one of bridge_latency.SPEECH_ERRORS
         self.thread = threading.Thread(target=self.run, daemon=True, name="voice-feeder")
 
     def stop(self):
@@ -635,15 +665,30 @@ class SpeechJob:
             shutdown(self.audio_socket)
             self.state.notify_all()
 
+    def fail(self, why):
+        """`why`: a word or an exception. The first one is the cause; the ones after it follow from it."""
+        with self.state:
+            if self.error is None:
+                self.error = why if isinstance(why, str) else speech_error(why)
+
+    def owed(self):
+        """Called under self.state: the service has something to send."""
+        return self.finishing or self.tags or self.awaiting_pcm or self.partial
+
+    def left(self):
+        """Seconds the service still has, counted from the text it owes audio for or from the last it sent."""
+        return max(self.pending_since, self.last_activity) + SPEECH_WAIT - time.monotonic()
+
     def _sentence(self, data):
         raw, uid = data["raw"], data["utterance_id"]
         with self.state:
-            ready = self.state.wait_for(lambda: self.tags or self.stopped.is_set(), CALL_TIMEOUT)
+            ready = self.state.wait_for(lambda: self.tags or self.stopped.is_set(), SPEECH_WAIT)
             if self.stopped.is_set():
                 return
             if not ready:
                 raise ValueError("Unmatched speech sentence")
             kind, sent = self.tags.popleft()
+            self.speaking = kind
             self.awaiting_pcm = True
         # A flush separates bridge-written lines from reply text. Verify raw, not normalized speech,
         # against the tagged write (the service may split a long line into multiple pieces).
@@ -656,25 +701,28 @@ class SpeechJob:
             fields["turn_id"] = self.turn_id
         self.session.deliver(self, event("sentence_start", **fields), uid=uid)
 
-    def _read_audio(self, path):
+    def _read_audio(self):
         try:
             if self.stopped.is_set():
                 return
             with closing(self.service.connection()) as conn:
-                conn.request("GET", self.service.path(path + "/audio"))
+                conn.request("GET", self.service.path(self.path + "/audio"))
                 sock = conn.sock
                 if sock is None:
                     raise OSError("Speech audio socket unavailable")
+                # A busy service can be late with its headers, and a live body is silent while Hermes is thinking.
+                # The feeder bounds both, and only while audio is expected.
+                sock.settimeout(None)
                 with self.state:
                     if self.stopped.is_set():
                         return
                     self.audio_socket = sock
                 with conn.getresponse() as response:
                     if response.status != 200:
-                        raise OSError("Speech audio unavailable")
-                    # GET setup is bounded by the HTTP timeout. A live body can be silent while
-                    # Hermes is thinking; the feeder bounds stalls only when audio is expected.
-                    sock.settimeout(None)
+                        raise SpeechStatus(response.status)
+                    with self.state:
+                        self.listening = True
+                        self.state.notify_all()
                     decoder = FrameReader()
                     while not self.stopped.is_set() and (chunk := response.read1(65536)):
                         frames = decoder.feed(chunk)
@@ -695,72 +743,85 @@ class SpeechJob:
                                     self.lat.mark("speech_first_pcm")
                                 with self.state:
                                     self.awaiting_pcm = False
-                                self.session.deliver(self, frame(kind, payload), pcm=True)
-        except Exception:
-            pass  # an upstream failure stops only this job
+                                sent = self.session.deliver(self, frame(kind, payload), pcm=True)
+                                if self.speaking == "reply":
+                                    self.made, self.heard = True, self.heard or sent
+                    raise OSError("Speech audio ended early")
+        except Exception as exc:
+            self.fail(exc)  # an upstream failure stops only this job
         finally:
             with self.state:
                 self.audio_socket = None
-            self.audio_done.set()
+                self.audio_done.set()
+                self.state.notify_all()
 
-    def send_text(self, path, text="", *, kind="reply", flush=False, done=False):
+    def _post(self, path, body):
+        return self.service.call("POST", path, body, timeout=max(0.1, self.left()))
+
+    def _open(self):
+        """The upstream session, with its audio stream up before any text goes in."""
+        sid = self._post("/v1/sessions", self.session.options)["session_id"]
+        if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
+            raise ValueError("Invalid upstream speech session ID")
+        self.upstream_id, self.path = sid, "/v1/sessions/" + sid
+        pump = threading.Thread(target=self._read_audio, daemon=True, name="voice-upstream")
+        pump.start()
+        self.pump = pump
+        with self.state:
+            if not self.state.wait_for(lambda: self.listening or self.audio_done.is_set() or self.stopped.is_set(),
+                                       max(0.1, self.left())):
+                raise TimeoutError("Speech audio did not open")
+
+    def send_text(self, text="", *, kind="reply", flush=False, done=False, ready=None):
+        """`ready`: when the text came. SPEECH_WAIT counts from there, not from when the service took it."""
+        if self.path is None and not text.strip():
+            return  # nothing was said yet, so there is nothing to flush or to end
+        with self.state:
+            if not self.owed():
+                self.pending_since = time.monotonic() if ready is None else ready
+        if self.path is None:
+            self._open()
         if self.stopped.is_set() or self.audio_done.is_set():
             raise OSError("Speech is no longer streaming")
         if self.lat is not None and text.strip():
             self.lat.mark("speech_request_sent")
-        result = self.service.call("POST", path + "/text", {"delta": text, "flush": flush, "done": done})
-        count = result["queued"]
+        count = self._post(self.path + "/text", {"delta": text, "flush": flush, "done": done})["queued"]
         if type(count) is not int or not 0 <= count <= 65536:
             raise ValueError("Invalid speech queue count")
         with self.state:
-            if (count or done) and not (self.tags or self.awaiting_pcm or self.partial):
-                self.pending_since = time.monotonic()
             self.tags.extend([(kind, text if kind != "reply" else "")] * count)
             self.finishing = done
             self.state.notify_all()
 
     def check_audio(self):
         with self.state:
-            if (self.finishing or self.tags or self.awaiting_pcm or self.partial) and (
-                    time.monotonic() >= max(self.pending_since, self.last_activity) + CALL_TIMEOUT):
+            if self.owed() and self.left() <= 0:
                 raise TimeoutError("Speech audio stalled")
 
-    def produce(self, path):
-        self.send_text(path, self.text, kind=self.kind, done=True)
+    def produce(self):
+        self.send_text(self.text, kind=self.kind, done=True)
 
     def run(self):
-        pump = None
-        path = None
         session = self.session
         try:
             with session.cond:
                 session.cond.wait_for(lambda: self.stopped.is_set() or (session.jobs and session.jobs[0] is self))
-            if self.stopped.is_set():
-                return
-            sid = self.service.call("POST", "/v1/sessions", session.options)["session_id"]
-            if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
-                raise ValueError("Invalid upstream speech session ID")
-            self.upstream_id = sid
-            path = "/v1/sessions/" + sid
-            if self.stopped.is_set():
-                return
-            thread = threading.Thread(target=self._read_audio, args=(path,), daemon=True, name="voice-upstream")
-            thread.start()
-            pump = thread
-            self.produce(path)
-            while not self.stopped.is_set() and not self.audio_done.wait(POLL_SECONDS):
+            self.last_activity = time.monotonic()  # its turn now: the wait behind another job is not the service's
+            if not self.stopped.is_set():
+                self.produce()
+            while self.path and not self.stopped.is_set() and not self.audio_done.wait(POLL_SECONDS):
                 self.check_audio()
-        except Exception:
-            pass  # the text turn and phone session outlive a failed synthesis job
+        except Exception as exc:
+            self.fail(exc)  # the text turn and phone session outlive a failed synthesis job
         finally:
             self.stop()
-            if path:
+            if self.path:
                 try:
-                    self.service.call("DELETE", path)
+                    self.service.call("DELETE", self.path)
                 except Exception:
                     pass
-            if pump:
-                pump.join()
+            if self.pump:
+                self.pump.join()
             session._finish(self)
 
 
@@ -780,12 +841,13 @@ class TurnSpeech(SpeechJob):
             except queue.Full:
                 self.overflow.set()
 
-    def produce(self, path):
+    def produce(self):
         while not self.stopped.is_set() and not self.audio_done.is_set():
             if self.overflow.is_set():
-                raise OSError("Voice turn event queue overflow")
+                raise TimeoutError("Speech is too far behind the reply")
             self.check_audio()
             wait = min(POLL_SECONDS, max(0.0, self.policy.deadline() - time.monotonic()))
+            at = None
             try:
                 name, fields, at = self.inbox.get(timeout=wait)
             except queue.Empty:
@@ -801,14 +863,38 @@ class TurnSpeech(SpeechJob):
                 if self.lat is not None and item.kind == "reply" and item.text.strip():
                     self.lat.mark("first_sentence_ready")
                     self.lat.chars += len(item.text)
-                self.send_text(path, item.text, kind=item.kind, flush=item.flush, done=item.done)
+                self.send_text(item.text, kind=item.kind, flush=item.flush, done=item.done, ready=at)
             if self.policy.finished:
                 return
+
+    def unspoken(self):
+        """Why the phone got no sound of this reply, or lost the end of it: one of bridge_latency.SPEECH_ERRORS. None
+        for a spoken reply, a turn without one, and one he talked over or left once he had heard some of it."""
+        if self.error not in (None, "stopped"):
+            return self.error
+        # A job stopped while it waited behind another has not looked at its text yet.
+        text = self.policy.has_reply or any(name == "message.delta" for name, _, _ in list(self.inbox.queue))
+        if self.heard or not text:
+            return None
+        return self.error or ("unread" if self.made else "empty")
+
+    def report(self):
+        try:
+            why = self.unspoken()
+            if why is None:
+                return
+            if self.lat is not None:
+                self.lat.unspoken(why)
+            print("%s voice: the reply of %s was %s: %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), self.turn_id,
+                  "cut short" if self.heard else "not spoken", why), file=sys.stderr, flush=True)
+        except Exception:
+            pass
 
     def run(self):
         try:
             super().run()
         finally:
+            self.report()
             if self.lat is not None:
                 self.lat.flush(self.turn)  # the speech job is over: file I/O is off the turn path
             with self.turn.cond:
@@ -893,6 +979,14 @@ class Sessions:
 
 
 SESSIONS = Sessions()
+
+
+def warm_up():
+    """The phone armed its wake phrase or was opened: he may speak next. Returns at once and never raises."""
+    try:
+        SESSIONS.warm.fire(SpeechService(service_url()))
+    except Exception:
+        pass
 
 
 def prepare_send(request, owner, received=None, sink=None):

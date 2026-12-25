@@ -14,7 +14,7 @@ prints a summary per app build: what an improvement to scroll feel should move.
 Use --kind voice to read one content-free snapshot per voice session (voice.jsonl).
 
 Use --kind voice-latency to read the bridge's own per-turn timings (voice-latency.jsonl): the last 20 voice turns as
-a table (ms since the phone's send arrived), then the median and worst of the main gaps.
+a table (ms since the phone's send arrived), then the median and worst of the main gaps and the replies without sound.
 
 Use --kind standby for one summary of what the wake-phrase standby did on the phone (standby.jsonl): hours armed, wakes,
 pauses and resumes, battery, memory, and the ear test's answers. --days counts back from now by the phone's own times.
@@ -30,6 +30,8 @@ import statistics
 import sys
 import threading
 import time
+
+from bridge_latency import SPEECH_ERRORS
 
 try:
     import fcntl
@@ -371,7 +373,7 @@ def _stage_ms(row, stage):
 
 def _warm_cell(row):
     label = row.get("speech_warm")
-    if label not in ("warmed", "skipped", "unavailable", "pending"):
+    if label not in ("warmed", "skipped", "timeout", "unavailable", "pending"):
         return "-"
     ms = row.get("speech_warm_ms")
     return "%s %d" % (label, ms) if isinstance(ms, int) and not isinstance(ms, bool) else label
@@ -381,6 +383,13 @@ def _label_cell(row, key, allowed):
     """A fixed label from the row, or - for anything else (the row is read, never trusted)."""
     value = row.get(key)
     return value if isinstance(value, str) and value in allowed else "-"
+
+
+def _unspoken_cell(row):
+    """Why the reply was not spoken, or not to its end. ? is a reply without sound in a row older than these words."""
+    why, chars = _label_cell(row, "speech_error", SPEECH_ERRORS), row.get("reply_chars")
+    unheard = row.get("phone_pcm") == "none" and isinstance(chars, int) and chars > 0
+    return "?" if why == "-" and unheard else why
 
 
 def _draft_cell(row):
@@ -399,12 +408,12 @@ def render_latency(rows):
     if not rows:
         return "No voice latency rows yet. Send a spoken turn from the phone; the bridge writes one row per turn."
     head = ["started (UTC)"] + [name for _, name in LATENCY_COLUMNS]
-    head += ["warm", "lane", "draft", "tools", "sent_ms", "hold_ms"]
+    head += ["unspoken", "warm", "lane", "draft", "tools", "sent_ms", "hold_ms"]
     table = [head]
     for r in rows:
         start = str(r.get("started_at", "?")).replace("T", " ")[5:19]
         cells = [start] + [("-" if (v := _stage_ms(r, stage)) is None else str(v)) for stage, _ in LATENCY_COLUMNS]
-        cells += [_warm_cell(r), _label_cell(r, "lane", LANE_LABELS), _draft_cell(r), str(r.get("tools", "-")),
+        cells += [_unspoken_cell(r), _warm_cell(r), _label_cell(r, "lane", LANE_LABELS), _draft_cell(r), str(r.get("tools", "-")),
                   str(r.get("speech_end_to_send_ms", "-")), str(r.get("hold_ms", "-"))]
         table.append(cells)
     widths = [max(len(row[i]) for row in table) for i in range(len(head))]
@@ -418,6 +427,8 @@ def render_latency(rows):
             out.append("  %s  median %d  worst %d  (n=%d)" % (name.ljust(label), statistics.median(gaps), max(gaps), len(gaps)))
         else:
             out.append("  %s  no data" % name.ljust(label))
+    unspoken = Counter(cell for cell in map(_unspoken_cell, rows) if cell != "-")
+    out += ["", "Replies not spoken, or cut short: " + (", ".join("%s %d" % n for n in unspoken.most_common()) or "none")]
     return "\n".join(out)
 
 
