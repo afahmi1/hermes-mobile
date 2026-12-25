@@ -641,7 +641,7 @@ protocol WakeSpelling: WakeDetecting {
 @MainActor @Observable
 final class StandbyTeacher {
     /// Good takes: those that taught it something, and those it knew already.
-    static let goal = 5
+    nonisolated static let goal = 5
 
     enum Stage: Equatable, Sendable { case closed, opening, ready, recording, spelling, done, stopped(Problem) }
 
@@ -659,7 +659,7 @@ final class StandbyTeacher {
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var limit: (any VoiceTimer)?
     /// "Teach again": what it knew stays until the first good take, so a lesson he leaves at once costs nothing.
-    @ObservationIgnored private var afresh = false
+    private var afresh = false
     @ObservationIgnored private var changed = false
 
     fileprivate init(_ center: StandbyCenter) {
@@ -722,7 +722,11 @@ final class StandbyTeacher {
         apply()
     }
 
-    private var isOpen: Bool { [.opening, .ready, .recording, .spelling].contains(stage) }
+    /// The microphone is on, or about to be.
+    var isOpen: Bool { [.opening, .ready, .recording, .spelling].contains(stage) }
+
+    /// The takes of this lesson: none yet when he teaches it again.
+    var shown: [String] { afresh && isOpen ? [] : takes }
 
     private func judge(_ heard: String?, spoke: Bool) {
         let before = afresh ? [] : takes
@@ -774,6 +778,12 @@ extension StandbyListener {
 extension StandbyCenter {
     /// For the teaching screen, which keeps it. It touches nothing before `begin()`.
     func makeTeacher() -> StandbyTeacher { StandbyTeacher(self) }
+
+    /// What holds Standby up though nothing is missing. It starts by itself when that is over.
+    var waitsFor: StandbyState.Pause? {
+        guard machine.microphone == .closed else { return nil }
+        return machine.inCall ? .call : machine.borrowed ? .borrowerBusy : nil
+    }
 
     /// What a lesson reads from: the microphone's audio and the model that spells it.
     fileprivate struct LessonSource {
