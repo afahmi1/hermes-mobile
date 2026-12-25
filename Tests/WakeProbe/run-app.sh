@@ -15,6 +15,7 @@
 #   after-talk   talking, then the phrase, then waiting
 #   chunks       160, 1024 and 4800 samples at a time
 #   tail-off, tail-on   an hour of people reading: false accepts and cost
+#   enrolled-hour       the same hour with every voice's enrolled spellings armed as well
 #   download     only when named: fetches the models for real (104 MB), cuts it off, starts again
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -22,7 +23,7 @@ repo="$(cd "$here/../.." && pwd)"
 spike="${1:-$HOME/.hermes/cache/scratch/wake-probe}"
 out="${2:-$HOME/.hermes/cache/scratch/standby-b2/probe}"
 shift "$(( $# < 2 ? $# : 2 ))"
-if (( $# == 0 )); then set -- missing enrollment compare same-breath after-talk chunks tail-off tail-on hits readers; fi
+if (( $# == 0 )); then set -- missing enrollment compare same-breath after-talk chunks tail-off tail-on enrolled-hour hits readers; fi
 [[ -f "$spike/corpus/manifest.jsonl" && -d "$spike/models" ]] || { echo "Missing W1 corpus or models at $spike" >&2; exit 2; }
 spike="$(cd "$spike" && pwd)"
 mkdir -p "$out"/tmp
@@ -64,7 +65,7 @@ lock="$spike/.b2-model-run"
 for check in "$@"; do
     case "$check" in
         build) continue;;
-        missing|download|enrollment|compare|hits|readers|same-breath|after-talk|chunks|tail-on|tail-off) ;;
+        missing|download|enrollment|compare|hits|readers|same-breath|after-talk|chunks|tail-on|tail-off|enrolled-hour) ;;
         *) echo "Unknown app check: $check" >&2; exit 2;;
     esac
     # Don't trust a shell that merely contains the pgrep string; verify executable names.

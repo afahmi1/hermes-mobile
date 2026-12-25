@@ -98,7 +98,11 @@ struct AppProbe {
         case "same-breath": try await sameBreath(clean.filter { $0.phraseEndMs != nil })
         case "after-talk": try await afterTalk(clean)
         case "chunks": try await chunks(Self.spread(clean, count: 40))
-        case "tail-on", "tail-off": try await hour(check)
+        case "tail-on", "tail-off": try await hour(check, phrases.map { [$0] })
+        case "enrolled-hour":
+            // Each phrase with the spellings of all four voices, so more than any one person would arm.
+            let (spellings, _) = try await spellings()
+            try await hour(check, phrases.map { phrase in [phrase] + spellings.keys.sorted().filter { $0.hasPrefix(phrase + "|") }.flatMap { spellings[$0]! } })
         default: throw AppProbeError("unknown check")
         }
     }
@@ -128,9 +132,11 @@ struct AppProbe {
         print("missing n=2 never_downloaded=refused interrupted_download=refused")
     }
 
-    private func enrollment(_ clean: [Clip]) async throws {
-        func key(_ clip: Clip) -> String { (clip.phrase ?? "") + "|" + (clip.voice ?? "") }
-        let takes = Dictionary(grouping: clips.filter { $0.kind == "enroll" && Self.enrolledVoices.contains($0.voice ?? "") }, by: key)
+    private static func key(_ clip: Clip) -> String { (clip.phrase ?? "") + "|" + (clip.voice ?? "") }
+
+    /// What each of the four voices would have saved for each phrase, and how many of the 80 takes gave a spelling.
+    private func spellings() async throws -> (variants: [String: [String]], usable: Int) {
+        let takes = Dictionary(grouping: clips.filter { $0.kind == "enroll" && Self.enrolledVoices.contains($0.voice ?? "") }, by: Self.key)
         guard takes.count == 16, takes.values.allSatisfy({ $0.count == 5 }) else { throw AppProbeError("missing W1 enrollment takes") }
         var variants: [String: [String]] = [:], spelled = 0
         for group in takes.keys.sorted() {
@@ -139,11 +145,16 @@ struct AppProbe {
             spelled += heard.count
             variants[group] = WakeEnrollment.variants(phrase: takes[group]![0].phrase!, heard: heard)
         }
+        return (variants, spelled)
+    }
+
+    private func enrollment(_ clean: [Clip]) async throws {
+        let (variants, spelled) = try await spellings()
         let own = clean.filter { Self.enrolledVoices.contains($0.voice ?? "") }
         guard own.count == 64 else { throw AppProbeError("missing enrolled clean clips") }
         var wakes = 0
         for clip in own {
-            let row = try await replay(clip.id, audio(clip), armed: [clip.phrase!] + variants[key(clip), default: []])
+            let row = try await replay(clip.id, audio(clip), armed: [clip.phrase!] + variants[Self.key(clip), default: []])
             wakes += row.wakes > 0 ? 1 : 0
             try write(row)
         }
@@ -178,20 +189,20 @@ struct AppProbe {
         guard clips.count == 40, matched == clips.count else { throw AppProbeError("chunk-size wakes changed") }
     }
 
-    /// An hour of people reading, with the four typed phrases armed at once.
-    private func hour(_ check: String) async throws {
+    /// An hour of people reading, with every phrase and spelling armed at once.
+    private func hour(_ check: String, _ sets: [[String]]) async throws {
         var tuning = WakeTuning.standard
         if check == "tail-off" { tuning.tailEvery = 0 }
         var samples = 0, looks = 0, count = 0, wakes = 0, lookCPU = 0.0, cpu = 0.0, open = 0.0, p50: [Double] = [], p90: [Double] = []
         let goal = 60 * 60 * 16_000
         for clip in clips where clip.kind == "speech" && samples < goal {
             let input = Array(try audio(clip).prefix(goal - samples))
-            let trial = try await replay(clip.id, input, armed: phrases, tuning: tuning)
+            let trial = try await replay(clip.id, input, armed: sets.flatMap { $0 }, tuning: tuning)
             try write(trial)
-            // The four phrases share a look and a cooldown, so a stream that woke is counted again one phrase at a time.
+            // They share a look and a cooldown, so a stream that woke is counted again one phrase at a time.
             if trial.wakes > 0 {
-                for phrase in phrases {
-                    let alone = try await replay("\(clip.id)#\(phrase.split(separator: " ").last!)", input, armed: [phrase], tuning: tuning)
+                for set in sets {
+                    let alone = try await replay("\(clip.id)#\(set[0].split(separator: " ").last!)", input, armed: set, tuning: tuning)
                     wakes += alone.wakes
                     try write(alone)
                 }
@@ -201,7 +212,7 @@ struct AppProbe {
         }
         guard samples == goal, looks > 0 else { throw AppProbeError("fewer than 60 minutes or no looks") }
         let seconds = Double(samples) / 16_000
-        print("\(check) n=\(count) phrases=\(phrases.count) seconds=\(seconds) gate_open_pct=\(open * 100 / seconds) looks=\(looks) looks_per_s=\(Double(looks) / seconds) false_accepts=\(wakes) cpu_s_per_look=\(lookCPU / Double(looks)) look_ms_p50=\(Self.percentile(p50, 0.5)) look_ms_p90=\(Self.percentile(p90, 0.5)) cpu_pct_one_core=\(cpu * 100 / seconds)")
+        print("\(check) n=\(count) phrases=\(sets.count) spellings=\(sets.reduce(0) { $0 + $1.count }) seconds=\(seconds) gate_open_pct=\(open * 100 / seconds) looks=\(looks) looks_per_s=\(Double(looks) / seconds) false_accepts=\(wakes) cpu_s_per_look=\(lookCPU / Double(looks)) look_ms_p50=\(Self.percentile(p50, 0.5)) look_ms_p90=\(Self.percentile(p90, 0.5)) cpu_pct_one_core=\(cpu * 100 / seconds)")
     }
 
     static func score(_ score: Float?) -> String { score.map { String(format: "%.3f", $0) } ?? "none" }
