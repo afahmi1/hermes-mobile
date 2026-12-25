@@ -9,6 +9,7 @@ struct StandbyDiagnosticsTests {
         try contract.matchesTheEnums()
         try everyRow(contract)
         try oddValues(contract)
+        try theMacTakesEveryNumber()
         try batches(contract)
         await sharingSwitch()
         await threeTriesThenDrop()
@@ -69,6 +70,63 @@ struct StandbyDiagnosticsTests {
         try contract.check(fields)
         precondition(fields["batt"] as? Int == 100 && fields["gate_pct"] as? Int == 100 && fields["stage2_pct"] as? Int == 0 && fields["up"] as? Int == 0)
         precondition(fields["chg"] == nil && fields["out"] == nil && fields["mem_mb"] == nil, "what the phone does not know is left out")
+    }
+
+    /// One value outside the bridge's bounds refuses the whole report, and with it everything else that happened. The bridge's
+    /// own check reads these rows (Bridge/bridge_diagnostics.py).
+    static func theMacTakesEveryNumber() throws {
+        let now = 1_798_160_000
+        var bodies: [[String: Any]] = [], names: [String] = []
+        func post(_ name: String, _ event: StandbyRow.Event, version: String = "1.1.1") {
+            let row = StandbyBatch.Queued(arm: arm, row: StandbyRow(time: now, event: event))
+            bodies.append(StandbyBatch.next([row], version: version, build: version == "1.1.1" ? "101" : version)!.body)
+            names.append(name)
+        }
+        for value in [Int.max, .min, -1, 60_001, 0, 5] {
+            var beat = StandbyBeat(up: value, battery: value, charging: true, thermal: .fair, lowPower: false, gatePercent: value, looks: value,
+                                   lookMsP50: value, lookMsP90: value, stage2Percent: value, buffers: value, zeroBuffers: value, out: .speaker,
+                                   otherAudio: false, memoryMB: value, wakes: value, state: .listening)
+            post("beat \(value)", .beat(beat))
+            beat.lookMsP50 = 0
+            post("beat, half of it, \(value)", .beat(beat))
+            for score in [-Float.greatestFiniteMagnitude, -100.5, 0.000_6, .greatestFiniteMagnitude, .nan, -.infinity, -0.4] {
+                post("wake \(value) \(score)", .wake(WakeEvent(score: score, phraseEnd: 1, variant: value, look: value, lookMs: value), sent: false))
+            }
+            post("arm \(value)", .arm(recipe: .parMix, out: .speaker, input: .micBuiltIn, rate: value, why: .user))
+            post("resume \(value)", .resume(step: value, ok: false, code: value))
+            post("conv \(value)", .conversation(StandbyConversationEnd(why: .user, turns: value, seconds: value)))
+            post("stall \(value)", .stall(value))
+            post("restart \(value)", .restart(value))
+            post("error \(value)", .error(StandbyFault(code: value), at: .play))
+            post("ear \(value)", .ear(StandbyEar(recipe: .parMix, answer: .same, differences: [], sham: true, part: value, out: nil)))
+        }
+        for version in ["1.2-beta", "", String(repeating: "1.", count: 20), "unknown"] { post("version \(version)", .stall(1), version: version) }
+        let refused = try zip(names, bridge(bodies, now: now)).filter { !$1 }.map(\.0)
+        precondition(refused.isEmpty, "the bridge refuses \(refused.count) of \(names.count): \(refused.prefix(8))")
+
+        // At the bound, and not dropped or set to zero.
+        func fields(_ event: StandbyRow.Event) -> [String: Any] { StandbyRow(time: 1, event: event).fields }
+        let slow = fields(.wake(WakeEvent(score: 3, phraseEnd: 0, variant: 0, look: 1, lookMs: 75_000), sent: false))
+        precondition(slow["look_ms"] as? Int == 60_000 && slow["score"] as? Double == 0)
+        precondition(fields(.resume(step: 9, ok: true, code: nil))["step"] as? Int == 5 && fields(.conversation(StandbyConversationEnd(why: .user, seconds: 90_000)))["secs"] as? Int == 86_400)
+    }
+
+    /// Python's word for each report, from the code the Mac runs.
+    static func bridge(_ bodies: [[String: Any]], now: Int) throws -> [Bool] {
+        let code = "import json, sys; sys.path.insert(0, 'Bridge'); import bridge_diagnostics as d\n"
+            + "for body in json.load(sys.stdin): print(int(bool(d.clean_standby(body, \(now)))))"
+        let python = Process(), input = Pipe(), output = Pipe()
+        python.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        python.arguments = ["python3", "-B", "-c", code]
+        (python.standardInput, python.standardOutput) = (input, output)
+        try python.run()
+        let data = try JSONSerialization.data(withJSONObject: bodies)
+        DispatchQueue.global().async { input.fileHandleForWriting.write(data); try? input.fileHandleForWriting.close() }
+        let answer = output.fileHandleForReading.readDataToEndOfFile()
+        python.waitUntilExit()
+        let words = String(decoding: answer, as: UTF8.self).split(separator: "\n")
+        precondition(python.terminationStatus == 0 && words.count == bodies.count, "the bridge's check did not run: exit \(python.terminationStatus)")
+        return words.map { $0 == "1" }
     }
 
     // MARK: batches

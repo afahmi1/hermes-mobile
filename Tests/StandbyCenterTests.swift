@@ -11,6 +11,7 @@ struct StandbyCenterTests {
         await armsWhenTheAppOpens()
         await signOutAndGateway()
         await wakeConversationAndBack()
+        await aConversationThatCannotStart()
         await audioAcrossTheBoundary()
         await interruptionLadder()
         await interruptionWithoutAnEnd()
@@ -28,7 +29,7 @@ struct StandbyCenterTests {
         await aLessonHeLeaves()
         await aLessonThatCannotStart()
         await teachAgainAndForget()
-        print("StandbyCenter: ok (23 scenarios: arming, needs, sign-out, wake to conversation, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
+        print("StandbyCenter: ok (24 scenarios: arming, needs, sign-out, wake to conversation, not ready, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
     }
 
     static func offDoesNothing() async {
@@ -206,6 +207,27 @@ extension StandbyCenterTests {
         rig.center.conversationEnded(StandbyConversationEnd(why: .user, turns: 1, seconds: 4))
         await rig.settle()
         precondition(rig.center.state == .off && rig.rows.filter { $0["e"] as? String == "conv" }.count == 2)
+    }
+
+    /// Section 15: his chat is not ready, so the log says that, not only that something went wrong.
+    static func aConversationThatCannotStart() async {
+        let rig = Rig(wakeAt: 16_000)
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        for (result, faults) in [(StandbyConversationResult.notReady, ["nrdy conversation"]),
+                                 (StandbyConversationResult(why: .error, sent: true, turns: 1, seconds: 12.6), [])] {
+            let before = rig.rows.count, wakes = rig.wakes.count
+            await rig.hear(until: { rig.wakes.count == wakes + 1 })
+            rig.center.conversationEnded(StandbyConversationEnd(result))
+            precondition(rig.center.state == .listening)
+            await rig.settle()
+            let rows = rig.rows.suffix(from: before).filter { $0["e"] as? String != "beat" }
+            precondition(rows.map { $0["e"] as! String } == ["wake", "conv"] + faults.map { _ in "error" }, "\(rows)")
+            precondition(rows[rows.startIndex]["sent"] as? Bool == result.sent)
+            let conv = rows[rows.startIndex + 1]
+            precondition(conv["why"] as? String == "error" && conv["turns"] as? Int == result.turns && conv["secs"] as? Int == Int(result.seconds.rounded()))
+            precondition(rows.dropFirst(2).map { "\($0["fourcc"] ?? "") \($0["at"] ?? "")" } == faults)
+        }
     }
 
     static func audioAcrossTheBoundary() async {

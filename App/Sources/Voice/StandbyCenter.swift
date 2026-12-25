@@ -440,6 +440,7 @@ final class StandbyCenter {
         self.talk = nil
         report(.wake(talk.wake, sent: end.turns > 0), arm: talk.arm, at: talk.time)
         report(.conversation(end), arm: talk.arm)
+        if let fault = end.fault { report(.error(fault, at: .conversation), arm: talk.arm) }
         send(.conversationEnded)
     }
 }

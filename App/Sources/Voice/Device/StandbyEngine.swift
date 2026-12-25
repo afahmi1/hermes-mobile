@@ -498,9 +498,7 @@ extension AppModel {
         HMStandbyJoinedProbe.log("conversation", ["why": result.why.rawValue, "turns": result.turns, "sent": result.sent, "seconds": result.seconds,
                                                   "echo_ms": HMStandbyEcho.shared?.heardMs ?? 0])
         #endif
-        standby.conversationEnded(StandbyConversationEnd(
-            why: .init(rawValue: result.why.rawValue) ?? .error,  // `not_ready` has no value of its own in the rows
-            turns: result.turns, seconds: Int(result.seconds.rounded())))
+        standby.conversationEnded(StandbyConversationEnd(result))
     }
 
     /// He allowed everyone who would receive what he says to Standby: the pinned chat's providers, or those of the bot a

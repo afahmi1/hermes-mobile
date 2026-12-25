@@ -27,6 +27,8 @@ struct StandbyFault: Error, Equatable, Sendable {
     /// Looks of the wake detector failed, or it has stopped answering.
     static let looksFailed = Self("look")
     static let noAnswer = Self("hang")
+    /// The chat to talk in could not be made ready, so no conversation began.
+    static let chatNotReady = Self("nrdy")
 
     var fourCC: String? {
         guard let bits = UInt32(exactly: code) else { return nil }
@@ -43,6 +45,16 @@ struct StandbyConversationEnd: Equatable, Sendable {
     /// Messages that went out.
     var turns = 0
     var seconds = 0
+    /// What kept it from starting.
+    var fault: StandbyFault?
+}
+
+extension StandbyConversationEnd {
+    /// The rows have no word for "not ready". It is an error, with the fault beside it.
+    init(_ result: StandbyConversationResult) {
+        self.init(why: Why(rawValue: result.why.rawValue) ?? .error, turns: result.turns, seconds: Int(result.seconds.rounded()),
+                  fault: result.why == .notReady ? .chatNotReady : nil)
+    }
 }
 
 /// The state of things every `beat_every_s` of audio. Counts and percentages are since the beat before.
@@ -100,35 +112,44 @@ struct StandbyRow: Equatable, Sendable {
     let time: Int
     let event: Event
 
+    /// What the Mac takes for each number (STANDBY_EVENTS in Bridge/bridge_diagnostics.py). One value outside refuses the
+    /// whole report with everything that is in it, so all of them are brought inside here.
+    private enum Bound {
+        static let count = 0...10_000_000_000, percent = 0...100, ms = 0...60_000, step = 0...5, part = 1...2
+        static let rate = 0...384_000, talk = 0...86_400, armed = 0...366 * 86_400, megabytes = 0...65_536
+    }
+
     var fields: [String: Any] {
         var out: [String: Any] = ["t": time]
         func put(_ name: String, _ value: Any?) { if let value { out[name] = value } }
-        func percent(_ value: Int) -> Int { min(100, max(0, value)) }
+        func put(_ name: String, _ value: Int?, in bound: ClosedRange<Int>) { put(name, value.map { min(bound.upperBound, max(bound.lowerBound, $0)) }) }
         switch event {
         case .arm(let recipe, let route, let input, let rate, let why):
             put("e", "arm"); put("recipe", recipe.id); put("out", route?.rawValue); put("in", input?.rawValue)
-            put("rate", max(0, rate)); put("why", why.rawValue)
+            put("rate", rate, in: Bound.rate); put("why", why.rawValue)
         case .disarm(let why): put("e", "disarm"); put("why", why.rawValue)
         case .pause(let why): put("e", "pause"); put("why", why.rawValue)
-        case .resume(let step, let ok, let code): put("e", "resume"); put("step", step); put("ok", ok); put("code", code)
+        case .resume(let step, let ok, let code): put("e", "resume"); put("step", step, in: Bound.step); put("ok", ok); put("code", code)
         case .wake(let wake, let sent):
-            put("e", "wake"); put("look", wake.look); put("look_ms", wake.lookMs); put("variant", wake.variant); put("sent", sent)
+            put("e", "wake"); put("look", wake.look, in: Bound.count); put("look_ms", wake.lookMs, in: Bound.ms)
+            put("variant", wake.variant, in: Bound.count); put("sent", sent)
             // JSON has no word for a score that is not a number, and JSONSerialization raises on one.
-            if wake.score.isFinite { put("score", (Double(wake.score) * 1_000).rounded() / 1_000) }
-        case .conversation(let end): put("e", "conv"); put("why", end.why.rawValue); put("turns", end.turns); put("secs", end.seconds)
-        case .stall(let n): put("e", "stall"); put("n", n)
-        case .restart(let n): put("e", "restart"); put("n", n)
+            if wake.score.isFinite { put("score", (min(0, max(-100, Double(wake.score))) * 1_000).rounded() / 1_000) }
+        case .conversation(let end):
+            put("e", "conv"); put("why", end.why.rawValue); put("turns", end.turns, in: Bound.count); put("secs", end.seconds, in: Bound.talk)
+        case .stall(let n): put("e", "stall"); put("n", n, in: Bound.count)
+        case .restart(let n): put("e", "restart"); put("n", n, in: Bound.count)
         case .error(let fault, let site): put("e", "error"); put("code", fault.code); put("fourcc", fault.fourCC); put("at", site.rawValue)
         case .beat(let beat):
-            put("e", "beat"); put("up", max(0, beat.up)); put("batt", beat.battery.map(percent)); put("chg", beat.charging)
-            put("therm", beat.thermal.rawValue); put("lpm", beat.lowPower); put("gate_pct", percent(beat.gatePercent))
-            put("looks", max(0, beat.looks)); put("look_ms_p50", beat.lookMsP50); put("look_ms_p90", beat.lookMsP90)
-            put("stage2_pct", percent(beat.stage2Percent)); put("bufs", beat.buffers); put("zero_bufs", beat.zeroBuffers)
-            put("out", beat.out?.rawValue); put("other", beat.otherAudio); put("mem_mb", beat.memoryMB)
-            put("wakes", max(0, beat.wakes)); put("state", beat.state.name)
+            put("e", "beat"); put("up", beat.up, in: Bound.armed); put("batt", beat.battery, in: Bound.percent); put("chg", beat.charging)
+            put("therm", beat.thermal.rawValue); put("lpm", beat.lowPower); put("gate_pct", beat.gatePercent, in: Bound.percent)
+            put("looks", beat.looks, in: Bound.count); put("look_ms_p50", beat.lookMsP50, in: Bound.ms); put("look_ms_p90", beat.lookMsP90, in: Bound.ms)
+            put("stage2_pct", beat.stage2Percent, in: Bound.percent); put("bufs", beat.buffers, in: Bound.count)
+            put("zero_bufs", beat.zeroBuffers, in: Bound.count); put("out", beat.out?.rawValue); put("other", beat.otherAudio)
+            put("mem_mb", beat.memoryMB, in: Bound.megabytes); put("wakes", beat.wakes, in: Bound.count); put("state", beat.state.name)
         case .ear(let ear):
             put("e", "ear"); put("recipe", ear.recipe.id); put("ans", ear.answer.rawValue); put("diffs", ear.differences.map(\.rawValue))
-            put("sham", ear.sham); put("part", ear.part); put("out", ear.out?.rawValue)
+            put("sham", ear.sham); put("part", ear.part, in: Bound.part); put("out", ear.out?.rawValue)
         }
         return out
     }
@@ -144,9 +165,11 @@ struct StandbyBatch {
 
     static func next(_ queue: [Queued], version: String, build: String) -> Self? {
         guard let arm = queue.first?.arm else { return nil }
+        // The Mac takes digits and dots here, and nothing else but this one word.
+        func release(_ text: String) -> String { text.range(of: "^[0-9.]{1,24}$", options: .regularExpression) == nil ? "unknown" : text }
         var rows = queue.prefix(maxRows).prefix { $0.arm == arm }.map(\.row.fields)
         while !rows.isEmpty {
-            let body: [String: Any] = ["v": 1, "arm": arm.uuidString, "version": version, "build": build, "rows": rows]
+            let body: [String: Any] = ["v": 1, "arm": arm.uuidString, "version": release(version), "build": release(build), "rows": rows]
             // The same call that encodes the request, so this is the size on the wire.
             if let data = try? JSONSerialization.data(withJSONObject: body), data.count < sizeLimit { return Self(body: body, count: rows.count) }
             rows.removeLast()
