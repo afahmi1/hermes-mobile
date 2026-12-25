@@ -16,7 +16,9 @@ final class VoiceCenter {
     private(set) var available = false
     private(set) var draftsListed = false
     @ObservationIgnored private var capabilityRead: Task<BridgeCapabilities?, Never>?
-    @ObservationIgnored private var startRequest = UUID()
+    /// A new one each time voice starts or stops: a conversation that still waits for the Mac then has nothing to wait for.
+    @ObservationIgnored private var startRequest = UUID() { didSet { macTime?.giveUp() } }
+    @ObservationIgnored private var macTime: VoiceMacTime?
     @ObservationIgnored private let makeMode: (Origin) -> VoiceMode
     @ObservationIgnored private let readCapabilities: () async throws -> BridgeCapabilities
     @ObservationIgnored private let standbyReady: (VoiceChat) -> Bool
@@ -45,6 +47,10 @@ final class VoiceCenter {
         let caps = await request.value
         guard capabilityRead == request else { return }  // already published, or the gateway changed
         capabilityRead = nil
+        publish(caps)
+    }
+
+    private func publish(_ caps: BridgeCapabilities?) {
         available = caps?.voice == true
         draftsListed = caps?.voiceDrafts == true
         owner?.mode.draftsListed = draftsListed
@@ -132,6 +138,10 @@ struct VoiceConversationSetup {
     }
     var limits = VoiceConversationLimits()
     var now: () -> Date = { Date() }
+    /// Counts the Mac's time and how long it all took. One per conversation.
+    var clock: @MainActor () -> VoiceClock = { SystemVoiceClock() }
+    /// Plays the "I can't reach the Mac" sound when the conversation has no session to do it. Nil: no sound can be made now.
+    var player: @MainActor () -> VoiceAudio? = { nil }
 }
 
 /// Which chat Standby talks in, and the new one it made last. The settings screen writes `setting`.
@@ -181,18 +191,91 @@ struct VoiceConversationChats {
     private static func recentKey(_ account: String) -> String { "device." + account + ".standby.recentChat" }
 }
 
+/// What the Mac may still take before a conversation listens (`VoiceConversationLimits.macMs`), all requests together. It
+/// runs only while one of them is out.
+@MainActor
+final class VoiceMacTime {
+    struct Over: LocalizedError { let errorDescription: String? = "The Mac did not answer in time." }
+
+    private let clock: VoiceClock
+    private var leftMs: Int
+    private var end: (@MainActor (Error) -> Void)?
+
+    init(ms: Int, clock: VoiceClock) { (leftMs, self.clock) = (ms, clock) }
+
+    /// The Mac's answer. Throws `Over` when it does not come in time. The request is then cancelled, and so it is when the
+    /// waiting task is cancelled. Nobody waits for one that does not listen to that.
+    func spend<Answer>(_ ask: @escaping @MainActor () async throws -> Answer) async throws -> Answer {
+        guard leftMs > 0 else { throw Over() }
+        let began = clock.nowMs, request = Task { @MainActor in try await ask() }
+        defer { leftMs -= clock.nowMs - began; end = nil }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Answer, Error>) in
+                var waiting: CheckedContinuation<Answer, Error>? = done, timer: VoiceTimer?
+                @MainActor func finish(_ result: Result<Answer, Error>) {
+                    timer?.cancel()
+                    waiting?.resume(with: result)
+                    waiting = nil
+                }
+                @MainActor func stop(_ error: Error) {
+                    request.cancel()
+                    finish(.failure(error))
+                }
+                end = stop
+                timer = clock.schedule(afterMs: leftMs) { stop(Over()) }
+                Task { @MainActor in finish(await request.result) }
+            }
+        } onCancel: {
+            Task { @MainActor in giveUp() }
+        }
+    }
+
+    /// Somebody else took over: nobody needs the answer any more.
+    func giveUp() { end?(CancellationError()) }
+}
+
 extension VoiceCenter {
     /// Runs one hands-free conversation in the Standby target chat and returns when it is over. Cancelling the task that
     /// waits here ends it. A second one while the first runs is for the caller to refuse.
+    /// `seconds` in the result is all of it, from the wake.
     func runStandbyConversation(_ request: StandbyConversationRequest) async -> StandbyConversationResult {
         guard let conversations else { return .notReady }
-        let talk = VoiceConversation(request, phrases: conversations.phrases(), limits: conversations.limits)
-        return await withTaskCancellationHandler {
-            await converse(talk, conversations)
+        let clock = conversations.clock(), woke = clock.nowMs, wake = UUID()
+        let mac = VoiceMacTime(ms: conversations.limits.macMs, clock: clock)
+        let talk = VoiceConversation(request, phrases: conversations.phrases(), limits: conversations.limits, mac: mac)
+        startRequest = wake
+        macTime = mac
+        func current() -> Bool { !Task.isCancelled && wake == startRequest }
+        var result = await withTaskCancellationHandler {
+            await converse(talk, conversations, mac, current: current)
         } onCancel: {
             Task { @MainActor [weak self] in
                 guard let self, self.owner?.mode.conversation === talk else { return }
                 self.stop()
+            }
+        }
+        // Not when he started voice himself, changed the Mac or turned Standby off meanwhile: he knows, and then no sound of
+        // ours belongs there.
+        if result.why == .notReady, request.earcon, current(), let player = conversations.player() {
+            await playCannot(on: player, clock, while: current)
+        }
+        result.seconds = Double(clock.nowMs - woke) / 1_000
+        return result
+    }
+
+    /// "I heard you, but I can't." It is over, and the player gone, before Standby listens again.
+    private func playCannot(on player: VoiceAudio, _ clock: VoiceClock, while wanted: () -> Bool) async {
+        player.capturesMicrophone = false
+        defer { player.stop() }
+        do { try player.start(route: .automatic) } catch { return }
+        player.beginUtterance(VoiceEarcon.utteranceID)
+        player.enqueue(pcm: VoiceEarcon.cannotPCM)
+        player.finishUtterance()
+        // A player that never reports the end holds nothing up for long.
+        let latest = clock.nowMs + VoiceEarcon.cannotMs + 1_000
+        while player.hasQueuedAudio, clock.nowMs < latest, wanted() {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                clock.schedule(afterMs: 20) { done.resume() }
             }
         }
     }
@@ -204,16 +287,17 @@ extension VoiceCenter {
         return conversations.chats.place(bots: bots, account: host.voiceAccount, now: conversations.now(), lastTurn: host.lastTurn)
     }
 
-    private func converse(_ talk: VoiceConversation, _ setup: VoiceConversationSetup) async -> StandbyConversationResult {
-        let wake = UUID()
-        startRequest = wake
-        func current() -> Bool { !Task.isCancelled && wake == startRequest }
-        await refreshCapabilities()
+    private func converse(_ talk: VoiceConversation, _ setup: VoiceConversationSetup, _ mac: VoiceMacTime,
+                          current: () -> Bool) async -> StandbyConversationResult {
+        // Asked anew for each wake: a read a screen started can be one that hangs since the Mac went away, and giving this one
+        // up must not take the answer from that screen.
+        guard let caps = try? await mac.spend({ [readCapabilities] in try await readCapabilities() }), current() else { return .notReady }
+        publish(caps)
         // Nothing is made, on the phone or on the Mac, before it is clear that a conversation can start.
-        guard current(), available, let host = setup.host() else { return .notReady }
+        guard available, let host = setup.host() else { return .notReady }
         let account = host.voiceAccount, mode = makeMode(.standby)
-        guard mode.modelsReady, let place = await conversationPlace(), current(),
-              let chat = await host.voiceChat(place), current(), standbyReady(chat) else { return .notReady }
+        guard mode.modelsReady, let place = try? await mac.spend({ await self.conversationPlace() }), current(),
+              let chat = try? await mac.spend({ await host.voiceChat(place) }), current(), standbyReady(chat) else { return .notReady }
         mode.conversation = talk
         let result = await withCheckedContinuation { (done: CheckedContinuation<StandbyConversationResult, Never>) in
             mode.onFinished = { done.resume(returning: $0.conversationResult ?? .notReady) }

@@ -9,6 +9,8 @@ final class FakeTransport: VoiceTransport, @unchecked Sendable {
     private var log: [Call] = []
     private var streams: [AsyncThrowingStream<Data, Error>.Continuation] = []
     var createError: Error?
+    /// What the Mac does before it answers a create: it can take its time, or never get to it.
+    var creating: (@MainActor () async throws -> Void)?
 
     var calls: [Call] { lock.withLock { log } }
     func calls(_ name: String) -> [Call] { calls.filter { $0.name == name } }
@@ -20,6 +22,7 @@ final class FakeTransport: VoiceTransport, @unchecked Sendable {
 
     func createVoiceSession(voice: String?, tone: String?) async throws -> VoiceSessionInfo {
         note("create")
+        if let creating { try await creating() }
         if let createError { throw createError }
         return VoiceSessionInfo(id: "vs_test", rate: 24_000, format: "s16le", channels: 1)
     }

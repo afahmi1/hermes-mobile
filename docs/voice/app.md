@@ -325,6 +325,19 @@ start of the message ("easy as what time is it").
 **The sound.** `VoiceEarcon` makes two soft notes (240 ms, peak 0.12) in code. It plays first, while the models load. The
 recognizer gets nothing until it is over, and then everything, also what he said over it.
 
+**A Mac that does not answer.** From the wake, everything the Mac has to do before the session can listen gets 8 s, all of
+it together (`VoiceConversationLimits.macMs`, counted by `VoiceMacTime`): its features, the bots, the chat, the voice
+session. A request that is still out then is cancelled and the conversation ends as `not_ready`. Without the limit one
+silent request took 41 s: the app gives a GET 20 s and then tries it once more. The time the speech models take to load is
+the phone's own and is not counted. A wake asks for the features with a request of its own. It does not join one that a
+screen started, because that one can hang since the Mac went away.
+
+When a conversation ends as `not_ready`, he hears the same two notes falling (`VoiceEarcon.cannotPCM`, 300 ms), so he knows
+that the phone heard him and could not go on. A player of the same kind plays them, with no session call, and Standby
+listens again when they are over. There is no sound when the setting for the first one is off, when Standby no longer holds
+the audio session, or when he started voice himself, changed the Mac or turned Standby off in the meantime. `seconds` in
+the result is all of it, from the wake to the end, for every way a conversation can end.
+
 **How it ends.** Times are in `VoiceConversationLimits`, on the session's clock. The end waits for the voice-activity
 frame that was being recorded, so speech that began in time is not cut off.
 
@@ -333,10 +346,10 @@ frame that was being recorded, so speech that began in time is not cut off.
 | `no_speech` | 6 s of listening and nothing said, also in a chat where a turn from before still runs. Noise without words does not start the count again. |
 | `silence` | 8 s after a reply has finished. Also after the closing line below, or 5 minutes of a running turn in which nobody said anything. The turn goes on. |
 | `goodbye` | a goodbye phrase. When nothing plays and no turn runs, any stop phrase ("never mind", "stop"). |
-| `error` | the voice session, the recognizer, the player or a send failed. |
+| `error` | the voice session, the recognizer, the player or a send failed: the Mac answered with an error, or something broke later. |
 | `user` | End in the chat, or voice mode started in another chat. |
 | `interrupted` | a call, Siri or an alarm; the handed-in audio ended; the gateway changed; the waiting task was cancelled. |
-| `not_ready` | nothing started: signed out, no bots, no `voice_v1`, no AI consent for that chat's provider, no models. |
+| `not_ready` | nothing started: signed out, no bots, no `voice_v1`, no AI consent for that chat's provider, no models, or a Mac that cannot be reached or needs more than its 8 s. He hears two falling notes. |
 
 A reply has finished when no turn runs, the Mac sent `turn_end` and the player is empty. If `turn_end` never comes, 15 s
 after the turn ended counts as finished.
@@ -510,6 +523,10 @@ checks are in `Tests/standby_joined.py`. It takes three minutes:
 python3 Tests/StandbyProbe.py ~/.hermes/cache/scratch/<new folder> --app "$APP" --udid "$(bash Tests/qa-sim.sh)" \
   --case joined --repeat 3
 ```
+
+`--case deadmac` is the same with a Mac that answers nothing from before the first wake until 30 s after it (the scratch
+bridge is stopped as a process, so it takes connections and is silent). That wake has to be over 8 s later with the falling
+notes played to their last frame, and the second one has to be an ordinary conversation.
 
 The new folder has to be under `~/.hermes/cache/scratch`, the only place the scratch bridge writes to. `--models <folder>`
 names copies of `ctc/`, `vad/` and `parakeet-eou/`, which are put into the app if it has none. The Mac has to be fairly

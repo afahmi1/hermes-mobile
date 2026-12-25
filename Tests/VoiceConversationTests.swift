@@ -77,9 +77,14 @@ struct VoiceConversationTests {
     // MARK: the "I heard you" sound
 
     static func earconSound() {
-        let pcm = VoiceEarcon.pcm
+        checkSound(VoiceEarcon.pcm, ms: VoiceEarcon.durationMs, hz: (659, 988))
+        // "I heard you, but I can't" is the same two notes the other way round: down, where the first goes up.
+        checkSound(VoiceEarcon.cannotPCM, ms: VoiceEarcon.cannotMs, hz: (988, 659))
+    }
+
+    static func checkSound(_ pcm: Data, ms: Int, hz: (Double, Double)) {
         let samples = pcm.withUnsafeBytes { raw in raw.bindMemory(to: Int16.self).map { Double(Int16(littleEndian: $0)) / 32_768 } }
-        precondition(samples.count == VoiceEarcon.durationMs * 24 && (150...400).contains(VoiceEarcon.durationMs))
+        precondition(samples.count == ms * 24 && (150...400).contains(ms))
         let peak = samples.map(abs).max()!
         precondition(peak > 0.05 && peak < 0.15, "quiet: \(peak)")
         precondition(abs(samples.first!) < 0.001 && abs(samples.last!) < 0.001, "no click at either end")
@@ -89,7 +94,7 @@ struct VoiceConversationTests {
             return Double(crossings) * 24_000 / Double(part.count)
         }
         let first = pitch(samples[0..<2_000]), second = pitch(samples[(samples.count - 3_000)...])
-        precondition(abs(first - 659) < 30 && abs(second - 988) < 30, "\(first) then \(second) Hz")
+        precondition(abs(first - hz.0) < 30 && abs(second - hz.1) < 30, "\(first) then \(second) Hz")
     }
 
     static func earconHoldsTheRecognizer() async {

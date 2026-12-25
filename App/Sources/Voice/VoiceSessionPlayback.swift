@@ -354,6 +354,19 @@ extension VoiceSession {
                                          turns: conversation.turns, seconds: conversation.seconds)
     }
 
+    /// The voice session on the Mac. A conversation waits for it as long as the Mac's time lasts. No answer, or no way there,
+    /// means that it was not ready, as if the first request had failed. An answer that is an error is one.
+    func openVoiceSession() async throws -> VoiceSessionInfo {
+        let create = { [deps] in try await deps.transport.createVoiceSession(voice: deps.voice, tone: deps.tone) }
+        guard let conversation, let mac = conversation.mac else { return try await create() }
+        do {
+            return try await mac.spend(create)
+        } catch where !(error is APIError) {
+            conversation.why = conversation.why ?? .notReady
+            throw error
+        }
+    }
+
     /// "I heard you", through the session's own player and as early as possible: the models are still loading.
     func playEarcon() {
         audioStarted = true

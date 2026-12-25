@@ -134,7 +134,7 @@ final class VoiceSession {
         guard case .preparing = state else { return }  // ended while preparing
         let info: VoiceSessionInfo
         do {
-            info = try await deps.transport.createVoiceSession(voice: deps.voice, tone: deps.tone)
+            info = try await openVoiceSession()
         } catch APIError.http(503, let message) {
             guard case .preparing = state else { return }
             return fail(message.isEmpty ? "The speech service on the Mac is not running." : message, .speechService)

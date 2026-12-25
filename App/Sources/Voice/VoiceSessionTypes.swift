@@ -177,7 +177,7 @@ struct VoiceSpokenSentence: Equatable, Sendable {
 struct StandbyConversationRequest {
     /// 16 kHz mono. It starts 200 ms before the phrase ended and goes on live, with no gap.
     var audio: AsyncStream<[Float]>
-    /// Play the short "I heard you" sound first.
+    /// Play the short "I heard you" sound first, or the one for "but I can't" when nothing can start.
     var earcon: Bool
 }
 
@@ -188,6 +188,7 @@ struct StandbyConversationResult: Equatable, Sendable {
     var sent: Bool
     /// How many of his messages went out: new turns, and words for a turn that was running.
     var turns: Int
+    /// From the wake to the end.
     var seconds: Double
 
     /// Nothing was started and nothing was said.
@@ -196,6 +197,9 @@ struct StandbyConversationResult: Equatable, Sendable {
 
 /// When a conversation is over by itself, in milliseconds on the session's clock.
 struct VoiceConversationLimits: Equatable, Sendable {
+    /// What the Mac may take from the wake until the session can listen, all it is asked for together. The phone's own work,
+    /// loading the speech models above all, does not count.
+    var macMs = 8_000
     /// He has said nothing this long after it began to listen.
     var noSpeechMs = 6_000
     /// Silence after a reply has finished.
@@ -217,6 +221,8 @@ final class VoiceConversation {
     let audio: VoiceHandedAudio
     let earcon: Bool
     let limits: VoiceConversationLimits
+    /// The Mac's time, of which the session's own request takes the rest. Nil: no limit.
+    let mac: VoiceMacTime?
     /// Until the first thing he says is done.
     private(set) var tail: VoiceWakeTail?
     private var heard = ""
@@ -242,10 +248,11 @@ final class VoiceConversation {
     var closingSinceMs: Int?
     var closingHeard = false
 
-    init(_ request: StandbyConversationRequest, phrases: [String] = [], limits: VoiceConversationLimits = .init()) {
+    init(_ request: StandbyConversationRequest, phrases: [String] = [], limits: VoiceConversationLimits = .init(), mac: VoiceMacTime? = nil) {
         audio = VoiceHandedAudio(request.audio)
         earcon = request.earcon
         self.limits = limits
+        self.mac = mac
         tail = VoiceWakeTail(phrases: phrases)
     }
 

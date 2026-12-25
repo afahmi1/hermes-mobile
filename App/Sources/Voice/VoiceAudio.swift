@@ -181,7 +181,8 @@ final class VoiceHandedAudio: @unchecked Sendable {
     /// words of a block before it tells who talked when, so a long one is passed on in pieces: 160 ms, what it takes at a time.
     static let pieceSamples = 2_560
 
-    private let stream: AsyncStream<[Float]>
+    /// Nil once stopped. Letting go of it tells whoever records that nobody listens, also when nothing was ever read.
+    private var stream: AsyncStream<[Float]>?
     private let lock = NSLock()
     private var taker: Sink?
     private var reader: Task<Void, Never>?
@@ -200,7 +201,8 @@ final class VoiceHandedAudio: @unchecked Sendable {
 
     /// `ended` runs when the stream is over without `stop()`: whoever records has lost the microphone.
     func begin(ended: @escaping @MainActor () -> Void) {
-        let task = Task.detached(priority: .userInitiated) { [stream, weak self] in
+        guard let stream = lock.withLock({ stream }) else { return }
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
             for await samples in stream { self?.pass(samples) }
             guard !Task.isCancelled else { return }
             await ended()
@@ -210,7 +212,7 @@ final class VoiceHandedAudio: @unchecked Sendable {
 
     func stop() {
         let task = lock.withLock { () -> Task<Void, Never>? in
-            defer { reader = nil; taker = nil }
+            defer { reader = nil; taker = nil; stream = nil }
             return reader
         }
         task?.cancel()
@@ -234,9 +236,13 @@ final class VoiceHandedAudio: @unchecked Sendable {
 enum VoiceEarcon {
     static let utteranceID = "earcon"
     static let notes: [(hz: Double, ms: Int)] = [(659.26, 90), (987.77, 150)]  // E5, B5
+    /// "I heard you, but I can't": the same two notes falling, and a little slower.
+    static let cannotNotes: [(hz: Double, ms: Int)] = [(987.77, 110), (659.26, 190)]
     static let peak = 0.12
     static let durationMs = notes.reduce(0) { $0 + $1.ms }
     static let pcm = notes.reduce(into: Data()) { $0.append(note($1.hz, ms: $1.ms)) }
+    static let cannotMs = cannotNotes.reduce(0) { $0 + $1.ms }
+    static let cannotPCM = cannotNotes.reduce(into: Data()) { $0.append(note($1.hz, ms: $1.ms)) }
 
     /// Up in 8 ms and down to nothing by its end, so neither edge clicks.
     private static func note(_ hz: Double, ms: Int) -> Data {
