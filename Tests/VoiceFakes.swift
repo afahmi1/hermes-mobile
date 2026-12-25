@@ -120,8 +120,14 @@ final class FakeChat: VoiceChat {
     var needsPerson = false
     var place: VoicePlace? = VoicePlace(bot: "default", session: "chat_test")
     var accepts = true
+    /// What the Mac does before it takes a message: it can take its time, or never get to it. A throw is a send that failed,
+    /// also one that was cancelled. `handedOver` has every message it was asked to take, `sends` only those it took.
+    var taking: (@MainActor () async throws -> Void)?
+    var handedOver: [String] = []
     func sendVoiceTurn(_ text: String, voiceSession: String, timing: VoiceSendTiming?) async -> Bool {
         guard accepts else { return false }
+        handedOver.append(text)
+        if let taking { do { try await taking() } catch { return false } }
         sends.append((text, voiceSession))
         timings.append(timing)
         runningTurnID = nextTurn

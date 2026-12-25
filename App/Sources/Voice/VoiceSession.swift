@@ -441,8 +441,15 @@ final class VoiceSession {
                 timing?.draft = draft
             }
             conversation?.sent(+1)
-            run { [weak self, chat] in
-                let sent = await chat.sendVoiceTurn(words, voiceSession: id, timing: timing)
+            run { [weak self, chat, talk = conversation, clock = deps.clock] in
+                let send = { @MainActor in await chat.sendVoiceTurn(words, voiceSession: id, timing: timing) }
+                let sent: Bool
+                if let talk {
+                    guard let taken = await talk.handOver(clock, send, late: { self?.notTaken(talk) }) else { return }
+                    sent = taken
+                } else {
+                    sent = await send()
+                }
                 if !sent { self?.conversation?.sent(-1) }
                 guard let self, case .sending = self.state else { return }
                 if !sent {

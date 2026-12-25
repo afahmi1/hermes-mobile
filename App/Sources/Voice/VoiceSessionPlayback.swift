@@ -369,6 +369,19 @@ extension VoiceSession {
         }
     }
 
+    /// The Mac did not take his question in time: it sleeps, or the phone is out of its reach. The question is taken back, so
+    /// that it does not go out later by itself, and nothing he said after it is kept. Nothing more is asked of the Mac: it
+    /// lets go by itself of a voice session that nobody listens to. If he ended the conversation before, his question stays on
+    /// its way, as one from a chat does.
+    func notTaken(_ talk: VoiceConversation) {
+        guard state.isActive, conversation === talk else { return }
+        talk.takeBack()
+        deps.diagnostics?.problem(.send)
+        talk.why = talk.why ?? .error
+        shutDown(state: .idle, notice: "That didn’t send: your Mac didn’t answer. Your words are in the message box.")
+        draftCalls.values.forEach { $0.cancel() }
+    }
+
     /// A reply starts to play. In a conversation, what the recognizer was given and has not heard yet goes too: it was
     /// recorded before the reply, and what comes while it plays is not kept (`VoiceHandedAudio`). After it he is heard live.
     func forgetBeforeReply() {

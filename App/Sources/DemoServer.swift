@@ -143,6 +143,9 @@ final class DemoURLProtocol: URLProtocol {
         #endif
         // Voice mode's routes (Voice/VoiceDemoBridge.swift). Every request is noted there for the voice tests.
         VoiceDemoBridge.record(method: method, path: path, body: requestBody)
+        #if HM_VOICE_DEMO
+        if VoiceDemoBridge.takesNothing, method == "POST", path.hasPrefix("/m/chat/") { return }
+        #endif
         if path.hasPrefix("/m/voice/"), VoiceDemoBridge.handle(self, method: method, path: path, body: jsonBody()) { return }
 
         if method == "GET", path.hasPrefix("/m/turns/"), path.hasSuffix("/events") {

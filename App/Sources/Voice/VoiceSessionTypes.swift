@@ -200,6 +200,8 @@ struct VoiceConversationLimits: Equatable, Sendable {
     /// What the Mac may take from the wake until the session can listen, all it is asked for together. The phone's own work,
     /// loading the speech models above all, does not count.
     var macMs = 8_000
+    /// What the Mac may take to take a message of his, from the moment it is handed over. How long the turn runs does not count.
+    var takeMs = 8_000
     /// He has said nothing this long after it began to listen.
     var noSpeechMs = 6_000
     /// Silence after a reply has finished.
@@ -234,6 +236,10 @@ final class VoiceConversation {
 
     var startedMs: Int?
     var turns = 0
+    /// His messages that the Mac has not taken yet, in order.
+    private var onItsWay: [Task<Bool, Never>] = []
+    /// It did not take one in time, so this is over (`VoiceSession.notTaken`).
+    private(set) var macSilent = false
     /// Why it ended; the first reason counts.
     var why: StandbyConversationResult.Why?
     var seconds = 0.0
@@ -301,6 +307,34 @@ final class VoiceConversation {
         turns += change
         replyDue = change > 0
         steerSinceMs = nil
+    }
+
+    /// A message of his goes to the Mac. `send` is true once the Mac has it, and gets `takeMs` for that; then `late` runs. One
+    /// message goes after the other: what he says while the first is on its way waits here, so that it can still be
+    /// forgotten. Nil when they were taken back.
+    func handOver(_ clock: VoiceClock, _ send: @escaping @MainActor () async -> Bool, late: @escaping @MainActor () -> Void) async -> Bool? {
+        let before = onItsWay.last
+        let sending = Task { @MainActor () -> Bool in
+            _ = await before?.value
+            guard !macSilent else { return false }
+            let timer = clock.schedule(afterMs: limits.takeMs, late)
+            defer { timer.cancel() }
+            return await send()
+        }
+        onItsWay.append(sending)
+        let sent = await sending.value
+        onItsWay.removeAll { $0 == sending }
+        return macSilent ? nil : sent
+    }
+
+    /// The Mac takes none of them any more, and none of them counts as sent.
+    func takeBack() {
+        macSilent = true
+        for sending in onItsWay {
+            sending.cancel()
+            sent(-1)
+        }
+        mac?.silent()
     }
 
     /// The recognizer starts from nothing again: what it had made of the phrase is gone too.

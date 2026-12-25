@@ -85,6 +85,12 @@ enum VoiceDemoBridge {
 
     static var recorded: [Request] { lock.withLock { log } }
 
+    #if HM_VOICE_DEMO
+    /// Set by the host tests, and only there: a Mac that went silent. It hears a message, or that a chat is wanted, and never
+    /// answers.
+    nonisolated(unsafe) static var takesNothing = false
+    #endif
+
     /// What the demo bridge did with drafts, oldest first: `open <id>`, `cancel <id>`, and for every voice send
     /// `used <id>`, `mismatch <id>` or `none`, as the real bridge's latency row names them.
     static var draftEvents: [String] { lock.withLock { draftLog } }

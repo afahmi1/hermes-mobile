@@ -23,6 +23,14 @@ extension ChatModel: VoiceChat {
         let typed = !composerIsBlank
         if typed, !(await allowAI()) { return false }
         await send(text, fromQueue: typed, voiceSession: voiceSession, voiceTiming: timing)
+        // Nobody waits for it any more: the Mac did not take it in time (`VoiceSession.notTaken`). A send that was not
+        // confirmed goes out again when the chat is opened. This one must not, so its words go to the message box. Taking a
+        // send back restores only what had been typed, or puts the words beside it: with nothing typed they are missing.
+        if Task.isCancelled, !isRunning {
+            if hasUnconfirmedSend { await Task { await cancelUnconfirmedSend() }.value }
+            if composerIsBlank { draft = text }
+            return false
+        }
         return error == nil
     }
 
