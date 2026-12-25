@@ -10,6 +10,7 @@ import time
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Status"))
@@ -185,9 +186,15 @@ class RunningAgentTests(unittest.TestCase):
 
     def test_a_poll_opens_the_store_once_read_only_and_closes_it(self):
         """Opening a store reads its whole schema: over 1 ms on a real one, and the list is polled every few seconds."""
-        opened, connect = [], sqlite3.connect
-        self.enterContext(patch.object(sqlite3, "connect", lambda target, **options: opened.append(
-            (target, connect(target, **options))) or opened[-1][1]))
+        opened = []
+
+        def connect(target, **options):
+            opened.append((target, sqlite3.connect(target, **options)))
+            return opened[-1][1]
+
+        # Swapped in this module only: other tests leave threads behind that open stores of their own.
+        self.enterContext(patch.object(bridge_agent_status, "sqlite3",
+                                       SimpleNamespace(**{**vars(sqlite3), "connect": connect})))
         for n in range(3):
             self.one_shot("local-%d" % n, after=n + 0.1)
         self.assertEqual(len(self.with_leases(*(self.run_lease(n) for n in range(3)))), 3)
