@@ -22,12 +22,15 @@ struct VoiceConversationTests {
         await hisEndButton()
         await interrupted()
         await aTurnThatTakesForever()
+        await talkNearALongJob()
+        await hisWordsKeepTheMicrophoneOpen()
+        await listeningGoesOnAfterTheReply()
         await aTurnAlreadyRunning()
         await otherSessionsNeverEndThemselves()
         await aTurnThatNeedsHim()
         await theLineThatNeverCame()
         await alreadyWaitingForHim()
-        print("VoiceConversation: ok (19 scenarios)")
+        print("VoiceConversation: ok (22 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -52,10 +55,10 @@ struct VoiceConversationTests {
     }
 
     /// One spoken sentence of a turn, and the end of that turn's speech.
-    static func reply(turn: String, utterance: String) -> Data {
+    static func reply(turn: String, utterance: String, ends: Bool = true) -> Data {
         let start = #"{"type":"sentence_start","index":0,"utterance_id":"\#(utterance)","turn_id":"\#(turn)","kind":"reply","spoken":"It is nine in the morning."}"#
-        return VoiceDemoStream.frame(type: 1, payload: Data(start.utf8)) + VoiceDemoStream.frame(type: 2, payload: Data(count: 9_600))
-            + VoiceDemoStream.frame(type: 1, payload: Data(#"{"type":"turn_end","turn_id":"\#(turn)"}"#.utf8))
+        let end = VoiceDemoStream.frame(type: 1, payload: Data(#"{"type":"turn_end","turn_id":"\#(turn)"}"#.utf8))
+        return VoiceDemoStream.frame(type: 1, payload: Data(start.utf8)) + VoiceDemoStream.frame(type: 2, payload: Data(count: 9_600)) + (ends ? end : Data())
     }
 
     /// A question and its whole reply, played to the end.
@@ -360,6 +363,126 @@ struct VoiceConversationTests {
         rig.clock.advance(by: 1_200)
         let ended = await result(rig)
         precondition(ended.why == .silence && ended.sent && rig.chat.stops == 0 && rig.chat.runningTurnID != nil, "the turn goes on")
+    }
+
+    // MARK: steering (section 8)
+
+    /// What a turn that runs got from him, and whether the microphone is listened to.
+    static func hears(_ rig: Rig) -> Bool { rig.conversation!.audio.sink != nil }
+
+    /// He gave it a long job and put the phone in his pocket: 8 s after his last words, talk around it is nobody's message.
+    static func talkNearALongJob() async {
+        let rig = await started()
+        await rig.say("check the logs for today")
+        precondition(rig.session.state == .waiting && hears(rig))
+        rig.quiet(8_600)
+        precondition(rig.session.state == .waiting && !hears(rig), "8 s without a word: it no longer listens")
+        for words in ["did you feed the cat", "stop", "goodbye"] {
+            await rig.say(words)
+            precondition(rig.session.state == .waiting && rig.chat.steers.isEmpty && rig.chat.sends.count == 1 && rig.chat.stops == 0, "\(words): \(rig.session.state)")
+        }
+        // A word from the Mac in between is not the reply.
+        rig.play("u_status")
+        rig.play(nil)
+        precondition(!hears(rig))
+        await rig.say("we should leave at six")
+        precondition(rig.chat.steers.isEmpty && rig.session.state == .waiting && !hears(rig))
+        // The turn is over in the chat, and the sound of its reply is on its way.
+        rig.chat.runningTurnID = nil
+        rig.quiet(3_000)
+        await rig.say("where are the keys")
+        precondition(rig.chat.steers.isEmpty && rig.chat.sends.count == 1 && !hears(rig), "still nobody's message")
+        // Nothing of all that is left for the recognizer.
+        await rig.receive(reply(turn: "turn_a", utterance: "u_reply"))
+        rig.play("u_reply", ms: 200)
+        rig.play(nil)
+        precondition(rig.session.state == .listening && hears(rig), "the reply has been said: it listens as before")
+        await rig.say("and yesterday?")
+        precondition(rig.chat.sends.map(\.text) == ["Check the logs for today.", "And yesterday?"], "\(rig.chat.sends)")
+        rig.session.end()
+
+        // Started from a screen, nothing of this applies.
+        let screen = Rig()
+        await screen.start()
+        await screen.say("check the logs for today")
+        screen.quiet(60_000)
+        await screen.say("only the errors")
+        precondition(screen.chat.steers.count == 1)
+        screen.session.end()
+    }
+
+    static func hisWordsKeepTheMicrophoneOpen() async {
+        let rig = await started()
+        await rig.say("check the logs for today")
+        // Each steer gives him 8 s more, and he is never cut off in the middle of one.
+        for words in ["only the errors", "and the crash reports", "from this morning on"] {
+            rig.quiet(7_400)
+            await rig.say(words)  // it goes on past the 8 s
+        }
+        precondition(rig.chat.steers.count == 3 && rig.session.state == .waiting && hears(rig), "\(rig.chat.steers)")
+        // A cough is not a word.
+        rig.quiet(6_000)
+        rig.recognizer.emit(.speechStarted)
+        rig.clock.advance(by: 256)
+        rig.recognizer.emit(.activity(voiced: true, durationMs: 256))
+        rig.quiet(1_500)
+        await rig.drain()
+        precondition(rig.chat.steers.count == 3)
+        rig.quiet(1_400)
+        precondition(!hears(rig))
+        // 5 minutes after his last word it is over, as before.
+        rig.clock.advance(by: 300_000)
+        let ended = await result(rig)
+        precondition(ended.why == .silence && ended.turns == 4 && rig.chat.runningTurnID != nil, "\(ended)")
+    }
+
+    static func listeningGoesOnAfterTheReply() async {
+        // He presses the bar's stop button: he is there, and it listens to him.
+        let rig = await started()
+        await rig.say("read me the news")
+        rig.quiet(8_600)
+        await rig.receive(reply(turn: "turn_a", utterance: "u_1", ends: false))
+        rig.play("u_1")
+        precondition(!hears(rig))
+        rig.session.stopReplyAndListen()
+        precondition(hears(rig))
+        await rig.say("only the weather")
+        precondition(rig.chat.steers.count == 1)
+        rig.quiet(8_600)
+        precondition(!hears(rig), "and 8 s later no more")
+        // His own switch still counts: he turned the microphone off meanwhile, so the end of the reply does not open it.
+        rig.session.setMicMuted(true)
+        rig.chat.runningTurnID = nil
+        await rig.receive(reply(turn: "turn_a", utterance: "u_2"))
+        rig.play("u_2")
+        rig.play(nil)
+        precondition(rig.session.state == .listening && !hears(rig))
+        rig.session.setMicMuted(false)
+        precondition(hears(rig))
+        rig.session.end()
+
+        // The turn ends without a word from the Mac. It listens again all the same, and then it is over by itself.
+        let mute = await started()
+        await mute.say("check the logs for today")
+        mute.quiet(8_600)
+        mute.chat.runningTurnID = nil
+        mute.quiet(14_000)
+        precondition(!hears(mute))
+        mute.quiet(1_600)
+        precondition(hears(mute) && mute.session.state == .listening)
+        await mute.say("anything?")
+        precondition(mute.chat.sends.count == 2)
+        mute.session.end()
+
+        // A reply in parts: 8 s after his words the microphone stays closed in the gaps too, and a short one is never missed.
+        let parts = await started()
+        await parts.say("tell me a story")
+        parts.quiet(2_000)
+        parts.play("u_1")
+        parts.clock.advance(by: 7_000)
+        parts.play(nil)
+        precondition(!hears(parts), "the turn goes on")
+        parts.session.end()
     }
 
     /// His chat has a job running from before. That is no reason to listen for minutes when he says nothing.

@@ -200,6 +200,8 @@ struct VoiceConversationLimits: Equatable, Sendable {
     var noSpeechMs = 6_000
     /// Silence after a reply has finished.
     var silenceMs = 8_000
+    /// While a turn runs: so long after his last words to it, what the microphone hears is no longer for it.
+    var steerMs = 8_000
     /// Nobody has said a thing for this long while a turn runs. The turn goes on; its reply comes as a notification.
     var idleTurnMs = 300_000
     /// How long after a turn ended the Mac may still be sending its last words, if it never says that it is done.
@@ -234,6 +236,10 @@ final class VoiceConversation {
     var frameAtMs = 0
     /// Since when a turn runs with nothing heard and nothing spoken.
     var idleSinceMs: Int?
+    /// Since when the turn that runs has had no words from him.
+    var steerSinceMs: Int?
+    /// The microphone is not listened to until the reply has been said.
+    var ignoresMicrophone = false
     /// The Mac still has to say that its speech about a turn is over (`turn_end`).
     var replyDue = false
     /// When the chat had no running turn any more while that was still due.
@@ -281,6 +287,7 @@ final class VoiceConversation {
     func sent(_ change: Int) {
         turns += change
         replyDue = change > 0
+        steerSinceMs = nil
     }
 
     /// The recognizer starts from nothing again: what it had made of the phrase is gone too.

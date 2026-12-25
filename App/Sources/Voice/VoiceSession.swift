@@ -253,7 +253,7 @@ final class VoiceSession {
     func handle(_ heard: VoiceRecognizerEvent) {
         guard let event = conversation == nil ? heard : conversation?.own(heard) else { return }
         guard state.isActive, heldSince == nil else { return }
-        if conversation?.closingSinceMs != nil, !event.isFailure { return }
+        if conversation?.closingSinceMs != nil || conversation?.ignoresMicrophone == true, !event.isFailure { return }
         if micMuted, !event.isFailure { return }
         if !echoCancellation, playbackPosition != nil, !event.isFailure { return }
         if talkMode == .holdToTalk, !event.isFailure {
@@ -484,7 +484,8 @@ final class VoiceSession {
 
     /// The microphone's samples go to the recognizer and the level meter.
     func connectMicrophone() {
-        guard captureLatch == nil, echoCancellation || playbackPosition == nil, conversation?.closingSinceMs == nil else { return }
+        guard captureLatch == nil, echoCancellation || playbackPosition == nil,
+              conversation?.closingSinceMs == nil, conversation?.ignoresMicrophone != true else { return }
         let latch = VoiceCaptureLatch()
         captureLatch = latch
         let recognizer = deps.recognizer, meter = levelMeter
@@ -504,7 +505,8 @@ final class VoiceSession {
         conversation?.audio.sink = nil
     }
 
-    func suspendMicrophoneForPlayback() {
+    /// While a reply plays, and for a conversation from Standby while a long turn runs. What he was saying is dropped.
+    func suspendMicrophone() {
         guard captureLatch != nil else { return }
         disconnectMicrophone()
         resetEndpoint()

@@ -187,7 +187,7 @@ extension VoiceSession {
             // After a barge, the next reply can be barged again.
             if gate.tripped { gate.rearm() }
             if let sentence = sentences[position.utteranceID] { memory.started(sentence.text, at: now) }
-            if !echoCancellation, talkMode == .handsFree { suspendMicrophoneForPlayback() }
+            if !echoCancellation, talkMode == .handsFree { suspendMicrophone() }
         } else if position == nil, playingUtterance != nil {
             playbackStopped()
         }
@@ -213,6 +213,7 @@ extension VoiceSession {
         reported = nil
         memory.stopped(at: now)
         gate.cancelCandidate()
+        if let conversation, !replyIsDue(conversation), !deps.audio.hasQueuedAudio { listenAgain(conversation) }
         if wasPlaying, !echoCancellation, talkMode == .handsFree, !micMuted, heldSince == nil { connectMicrophone() }
     }
 
@@ -253,6 +254,7 @@ extension VoiceSession {
     func stopReplyAndListen() {
         guard state.isActive, heldSince == nil else { return }
         stopSpeaking()
+        if let conversation { listenAgain(conversation) }
         state = tracker.isHearing ? .hearing(partial: partial) : .listening
     }
 
@@ -387,6 +389,7 @@ extension VoiceSession {
         if let since = talk.closingSinceMs { return checkClosingLine(talk, since: since) }
         if chat.needsPerson { return sayItNeedsHim(talk) }
         talk.turnStoppedMs = talk.replyDue && chat.runningTurnID == nil ? talk.turnStoppedMs ?? now : nil
+        checkSteering(talk)
         switch state {
         case .waiting where talk.turns > 0:
             talk.quietSinceMs = nil
@@ -414,6 +417,39 @@ extension VoiceSession {
         default:
             (talk.quietSinceMs, talk.idleSinceMs) = (nil, nil)
         }
+    }
+
+    /// While a turn runs his words are for it, for as long as he goes on: 8 s after the last ones the microphone is ignored
+    /// until the reply has been said. So talk near a pocketed phone during a long job never becomes a message. As with the
+    /// silence after a reply, his voice holds this back and only words he sends start the count again.
+    private func checkSteering(_ talk: VoiceConversation) {
+        guard talk.turns > 0, replyIsDue(talk) else {
+            if !deps.audio.hasQueuedAudio, playbackPosition == nil { listenAgain(talk) }
+            return
+        }
+        let since = talk.steerSinceMs ?? now, due = since + talk.limits.steerMs
+        talk.steerSinceMs = since
+        guard now >= due, !talk.ignoresMicrophone, !tracker.isHearing, !awaitingFinal else { return }
+        if case .sending = state { return }
+        // As below: what he said in time can still be ahead of the recognizer.
+        if talk.lagMs > 0, now - max(talk.frameAtMs, since) < talk.limits.stuckMs { return }
+        guard talk.frameAtMs >= due || now >= due + 2 * VoiceWakeTail.endMs else { return }
+        talk.ignoresMicrophone = true
+        suspendMicrophone()
+    }
+
+    /// The turn runs, or it is over in the chat and the Mac may still be making the sound of its reply.
+    private func replyIsDue(_ talk: VoiceConversation) -> Bool {
+        if let turn = chat.runningTurnID { return !endedTurns.contains(turn) }
+        return talk.replyDue && now - (talk.turnStoppedMs ?? now) < talk.limits.lateReplyMs
+    }
+
+    /// The reply has been said, or he asked for the word.
+    private func listenAgain(_ talk: VoiceConversation) {
+        talk.steerSinceMs = nil
+        guard talk.ignoresMicrophone else { return }
+        talk.ignoresMicrophone = false
+        if !micMuted, heldSince == nil { connectMicrophone() }
     }
 
     static let needsHimLine = "That needs your OK in the app."
