@@ -2748,6 +2748,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, problem)
             return self.send(200, {"ok": True})
         if path == bridge_standby.CONFIG_PATH and self.command == "GET" and bridge_standby.enabled(STATE_DIR):
+            bridge_voice.warm_up()
             return self.send(200, {"v": 1, "tuning": bridge_standby.tuning(STATE_DIR / bridge_standby.FILE)})
         if path == "/m/projects":
             return self.projects_route(u)

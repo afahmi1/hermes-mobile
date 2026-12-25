@@ -18,6 +18,10 @@ STAGES = (
 PHONE_FIELDS = ("speech_end_to_send_ms", "hold_ms")
 PHONE_LIMIT = 60000
 DRAFT_LABELS = ("used", "mismatch", "none")
+# Why a reply was not spoken. The first four are the speech service's: it was silent too long, nothing listens there, it
+# answered with an error, its audio broke off. Then: he talked over the reply or left before its first sound, no phone
+# was reading the audio, the text had nothing to say in it.
+SPEECH_ERRORS = ("timeout", "refused", "status", "stream", "stopped", "unread", "empty")
 _LABEL = re.compile(r"[A-Za-z0-9 ._:/@+-]{1,64}")
 FAILURES = 0  # swallowed recorder failures since the bridge started
 
@@ -56,6 +60,7 @@ class Latency:
         self.model = self.provider = None  # the serving route, from live session.usage only
         self.session_model = self.session_provider = None  # the chat's own setting, from the receipt and the final usage
         self.warm = None  # a bridge_voice.WarmCall
+        self.speech_error = None  # one of SPEECH_ERRORS
         # The fast voice lane's (lane, lane_error), fixed labels from bridge_lane; one tuple, swapped whole.
         self.lane_fields = (None, None)
         self.lane_saved = None  # a fast reply: "yes" | "no", whether its exchange was recorded in the chat
@@ -72,6 +77,10 @@ class Latency:
             self.draft_lead = lead_ms if self.draft == "used" and phone_ms(lead_ms) else None
         except Exception:
             _failed()
+
+    def unspoken(self, why):
+        """Never raises: a word outside the list is dropped."""
+        self.speech_error = why if isinstance(why, str) and why in SPEECH_ERRORS else None
 
     def lane_result(self, lane=None, error=None):
         """Never raises. A row written before the lane's answer keeps whatever was set then (`pending`)."""
@@ -143,6 +152,8 @@ class Latency:
             "end": "finished" if "turn_finished" in ms else "cut",
             "write_failures": FAILURES,
         }
+        if self.speech_error:
+            out["speech_error"] = self.speech_error
         out.update(self.phone)
         if model:
             out["model"] = model
