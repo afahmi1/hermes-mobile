@@ -385,6 +385,19 @@ extension StandbyCenterTests {
         rig.center.setEnabled(true)
         await rig.wait { rig.center.state == .listening }
         precondition(rig.audio.log.last == "arm par_mix_hq")
+        // The Mac may ask for a longer lead than the conversation can take the phrase out of (section 8).
+        for (asked, used) in [(500, 300), (301, 300), (300, 300), (0, 0)] {
+            let long = Rig(stored: #"{"v":1,"tuning":{"lead_ms":\#(asked)}}"#)
+            long.features = ["standby_v1"]
+            long.center.appPhase(.active)
+            await long.wait { long.center.state == .listening }
+            long.audio.hear(16_000)
+            let stream = long.center.audio(after: WakeEvent(score: 0, phraseEnd: 12_000, variant: 0, look: 1, lookMs: 1))
+            long.center.setEnabled(false)
+            var start: Float?
+            for await piece in stream { start = start ?? piece.first }
+            precondition(start == Float(12_000 - used * 16), "\(asked) ms: from \(String(describing: start))")
+        }
         // A Mac without the route is not asked for it, and a failed request keeps what is known.
         let old = Rig(stored: #"{"v":1,"tuning":{"threshold":-0.5}}"#)
         old.features = ["standby_v1"]

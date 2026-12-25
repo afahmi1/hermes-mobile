@@ -424,9 +424,13 @@ final class StandbyCenter {
     /// still hold, then live, without a gap or a repeat. Ends when Standby stops or loses the microphone for good.
     func audio(from index: Int64) -> AsyncStream<[Float]> { ring?.stream(from: index) ?? AsyncStream { $0.finish() } }
 
+    /// The Mac may ask for more. But the conversation takes the phrase out of the first 512 ms it hears (`VoiceWakeTail`), so
+    /// with a longer lead a part of the phrase could end up in his message (section 8).
+    private static let longestLeadMs = 300
+
     /// What a conversation's recognizer should hear: from a little before the end of the phrase (`lead_ms`).
     func audio(after wake: WakeEvent) -> AsyncStream<[Float]> {
-        audio(from: wake.phraseEnd - Int64(tuning.wake.leadMs * StandbyRing.rate / 1_000))
+        audio(from: wake.phraseEnd - Int64(min(Self.longestLeadMs, tuning.wake.leadMs) * StandbyRing.rate / 1_000))
     }
 
     #if DEBUG
