@@ -88,6 +88,7 @@ struct SettingsView: View {
                         .accessibilityHint("Choose or change the PIN that protects archiving projects and bots")
                 }.hmRows()
                 VoiceSettingsSection(available: capabilities?.voice == true)
+                StandbySettingsSection(capabilities: capabilities)
                 ProviderUsageSection()
                 DraftsSection(confirmDelete: $confirmDeleteDrafts)
                 DiagnosticsSection()

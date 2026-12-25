@@ -422,6 +422,13 @@ final class WakePhraseStore {
     /// Opening the app is what starts it again, and he has it open.
     func again() { center.appPhase(.active) }
 
+    /// The teaching screen's button. iOS asks about the microphone once, so that comes first.
+    func teach() async {
+        if phone.microphone() == .notAsked { await phone.askMicrophone() }
+        look()
+        teacher.begin()
+    }
+
     // MARK: the models
 
     func download(_ model: Model) {
@@ -452,6 +459,7 @@ final class WakePhraseStore {
             deleteProblem = "The listening model couldn’t be deleted: \(error.localizedDescription)"
         }
         look()
+        if deleteProblem == nil, files[.listening] == .installed { deleteProblem = "The listening model couldn’t be deleted." }
     }
 
     private func arrived(_ part: Double, of model: Model) {
