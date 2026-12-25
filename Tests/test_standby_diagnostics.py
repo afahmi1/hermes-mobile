@@ -51,7 +51,7 @@ LIMITS = {  # (lowest, highest) allowed; one step outside is refused
     ("resume", "step"): (0, 5), ("ear", "part"): (1, 2), ("beat", "batt"): (0, 100), ("beat", "gate_pct"): (0, 100),
     ("beat", "stage2_pct"): (0, 100), ("wake", "score"): (-100, 0), ("wake", "look_ms"): (0, 60000),
     ("beat", "look_ms_p50"): (0, 60000), ("beat", "look_ms_p90"): (0, 60000),
-    ("resume", "code"): (-2 ** 31, 2 ** 32 - 1), ("error", "code"): (-2 ** 31, 2 ** 32 - 1),
+    ("resume", "code"): (-2 ** 63, 2 ** 63 - 1), ("error", "code"): (-2 ** 63, 2 ** 63 - 1),
 }
 NOT_NEGATIVE = [("arm", "rate"), ("wake", "look"), ("wake", "variant"), ("conv", "turns"), ("conv", "secs"),
                 ("stall", "n"), ("restart", "n"), ("beat", "up"), ("beat", "looks"), ("beat", "bufs"),

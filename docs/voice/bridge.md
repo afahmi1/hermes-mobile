@@ -353,8 +353,8 @@ out a second time.
   of it is stored. The only strings outside the fixed lists are `recipe` (at most 24 lower-case letters, digits and
   underscores) and `fourcc` (4 printable ASCII characters).
 - Bounds the contract leaves open: `t` within a day of the Mac's clock, `score` -100 to 0, look times 0 to 60000 ms,
-  `code` any 32-bit number, signed or not, `secs` up to a day, `up` up to a year. `t`, counts, steps and codes are whole
-  numbers; a measurement may have decimals.
+  `code` any 64-bit integer, `secs` up to a day, `up` up to a year. `t`, counts, steps and codes are whole numbers; a
+  measurement may have decimals.
 - Each row is one line of `<STATE_DIR>/diagnostics/standby.jsonl` (0600, trimmed to its newer half past 512 KB): the
   bridge's own time as `received`, then `arm`, `version` and `build`, then the row. The other kinds call that time `at`;
   here `at` is a field of the `error` rows.
