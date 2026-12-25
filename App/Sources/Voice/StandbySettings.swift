@@ -88,3 +88,37 @@ struct StandbyTuning: Equatable, Sendable {
 
     static let standard = Self()
 }
+
+extension StandbyTuning {
+    /// Reads the answer of `GET /m/standby/config`. A key this build does not know, a value of the wrong type and an
+    /// answer of another version all count as the default.
+    init(answer: Data?) {
+        self = .standard
+        guard let answer, let root = (try? JSONSerialization.jsonObject(with: answer)) as? [String: Any],
+              (root["v"] as? NSNumber)?.intValue == 1, let keys = root["tuning"] as? [String: Any] else { return }
+        wake = Self.wake(keys)
+        recipe = .named(keys["recipe"] as? String)
+        if let seconds = Self.number(keys, "beat_every_s") { beatEvery = min(3_600, max(60, seconds)) }
+    }
+
+    /// The one place where the Mac's names meet the detector's.
+    private static func wake(_ keys: [String: Any]) -> WakeTuning {
+        var out = WakeTuning.standard
+        if let value = number(keys, "threshold") { out.threshold = Float(value) }
+        if let value = number(keys, "first_look_s") { out.firstLook = value }
+        if let value = number(keys, "look_every_s") { out.lookEvery = value }
+        if let value = number(keys, "stop_after_s") { out.stopAfter = value }
+        if let value = number(keys, "tail_every_s") { out.tailEvery = value }
+        if let value = number(keys, "cooldown_s") { out.cooldown = value }
+        if let value = number(keys, "lead_ms") { out.leadMs = Int(min(500, max(0, value))) }
+        if let value = number(keys, "gate_open") { out.gateOpen = Float(value) }
+        if let value = number(keys, "gate_close") { out.gateClose = Float(value) }
+        return out.clamped()
+    }
+
+    /// `true` is a number to Foundation, and not one here.
+    private static func number(_ keys: [String: Any], _ name: String) -> Double? {
+        guard let value = keys[name] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
+        return value.doubleValue
+    }
+}

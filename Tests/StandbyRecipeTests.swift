@@ -9,7 +9,8 @@ struct StandbyRecipeTests {
         sessionWrites()
         meter()
         settings()
-        print("StandbyRecipe: ok (recipes, session writes, stall meter, settings)")
+        tuning()
+        print("StandbyRecipe: ok (recipes, session writes, stall meter, settings, tuning)")
     }
 
     static func recipes() throws {
@@ -90,5 +91,31 @@ struct StandbyRecipeTests {
         precondition(settings.recipe(from: tuning) == .parMixHQ)
         precondition(StandbyTarget("new") == StandbyTarget(profile: nil, session: nil) && StandbyTarget("") == StandbyTarget("new"))
         precondition(StandbyTarget("career/20261224_a/b") == StandbyTarget(profile: "career", session: "20261224_a/b"))
+    }
+
+    static func tuning() {
+        func parsed(_ tuning: String, v: String = "1") -> StandbyTuning { StandbyTuning(answer: Data("{\"v\":\(v),\"tuning\":\(tuning)}".utf8)) }
+        for nothing in [StandbyTuning(answer: nil), StandbyTuning(answer: Data("not json".utf8)), StandbyTuning(answer: Data("[1]".utf8)),
+                        parsed("{}"), parsed("[]"), parsed("{\"threshold\":-1}", v: "2"), parsed("{\"later_key\":4}")] {
+            precondition(nothing == .standard)
+        }
+        let all = parsed("""
+            {"threshold":-0.6,"first_look_s":1.5,"look_every_s":0.75,"stop_after_s":4,"tail_every_s":0,"cooldown_s":5,"lead_ms":300,
+             "gate_open":0.6,"gate_close":0.2,"beat_every_s":120,"recipe":"par_mix_hq"}
+            """)
+        precondition(all.wake == WakeTuning(threshold: -0.6, firstLook: 1.5, lookEvery: 0.75, stopAfter: 4, tailEvery: 0, cooldown: 5, leadMs: 300,
+                                            gateOpen: 0.6, gateClose: 0.2))
+        precondition(all.recipe == .parMixHQ && all.beatEvery == 120)
+        // The app clamps again, whatever the Mac let through.
+        let wild = parsed("""
+            {"threshold":-9,"first_look_s":0,"look_every_s":99,"stop_after_s":-1,"tail_every_s":0.2,"cooldown_s":1e300,"lead_ms":1e300,
+             "gate_open":7,"gate_close":-7,"beat_every_s":1,"recipe":"par_voicechat"}
+            """)
+        precondition(wild.wake == WakeTuning(threshold: -2, firstLook: 0.5, lookEvery: 2, stopAfter: 1, tailEvery: 1, cooldown: 10, leadMs: 500,
+                                             gateOpen: 0.95, gateClose: 0.05))
+        precondition(wild.recipe == nil && wild.beatEvery == 60 && parsed("{\"beat_every_s\":1e9}").beatEvery == 3_600)
+        // A value of the wrong type is a default, not a zero.
+        let types = parsed("{\"threshold\":\"-1\",\"lead_ms\":true,\"gate_open\":null,\"recipe\":7,\"cooldown_s\":[3]}")
+        precondition(types == .standard)
     }
 }

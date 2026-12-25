@@ -1,0 +1,260 @@
+import Foundation
+
+/// The diagnostics rows against the contract's own text (docs/voice/STANDBY.md, section 10): every event, field and
+/// fixed value is read from the document, so a name that drifts on either side fails here.
+@main @MainActor
+struct StandbyDiagnosticsTests {
+    static func main() async throws {
+        let contract = try Contract()
+        try contract.matchesTheEnums()
+        try everyRow(contract)
+        try oddValues(contract)
+        try batches(contract)
+        await sharingSwitch()
+        await threeTriesThenDrop()
+        await boundedQueue()
+        print("StandbyDiagnostics: ok (\(contract.fields.count) events from the contract, batches, sharing, retries)")
+    }
+
+    static let arm = UUID()
+
+    static func rows() -> [StandbyRow] {
+        let beat = StandbyBeat(up: 86_400, battery: 71, charging: false, thermal: .serious, lowPower: true, gatePercent: 12, looks: 1_234,
+                               lookMsP50: 210, lookMsP90: 480, stage2Percent: 7, buffers: 864_000, zeroBuffers: 3, out: .btA2DP,
+                               otherAudio: true, memoryMB: 312, wakes: 9, state: .paused(.borrowerBusy))
+        var events: [StandbyRow.Event] = [
+            .arm(recipe: .parMixHQ, out: .speaker, input: .micBuiltIn, rate: 48_000, why: .foreground), .beat(beat),
+            .resume(step: 5, ok: false, code: 560_557_684), .resume(step: 0, ok: true, code: nil), .stall(3), .restart(4),
+            .wake(WakeEvent(score: -0.321_49, phraseEnd: 48_000, variant: 2, look: 3, lookMs: 214), sent: true),
+            .error(StandbyFault(code: 560_557_684), at: .resume), .error(StandbyFault(code: -50), at: .engine),
+            .ear(StandbyEar(recipe: .parMix, answer: .different, differences: StandbyEar.Difference.allCases, sham: false, part: 2, out: .speaker)),
+        ]
+        events += StandbyDisarm.allCases.map { .disarm($0) } + StandbyState.Pause.allCases.map { .pause($0) }
+        events += StandbyConversationEnd.Why.allCases.map { .conversation(StandbyConversationEnd(why: $0, turns: 3, seconds: 41)) }
+        return events.map { StandbyRow(time: 1_798_160_000, event: $0) }
+    }
+
+    static func everyRow(_ contract: Contract) throws {
+        var seen: Set<String> = []
+        for row in rows() {
+            try contract.check(row.fields)
+            seen.insert(row.fields["e"] as! String)
+        }
+        precondition(seen == Set(contract.fields.keys), "a row for every event: \(Set(contract.fields.keys).symmetricDifference(seen))")
+        // Every beat field is filled, so the Mac's reader has all of them.
+        let beat = rows().first { $0.fields["e"] as? String == "beat" }!.fields
+        precondition(Set(beat.keys).subtracting(["t", "e"]) == contract.fields["beat"]!)
+        precondition(beat["state"] as? String == "paused" && beat["therm"] as? String == "serious" && beat["out"] as? String == "bt_a2dp")
+        let wake = StandbyRow(time: 1, event: .wake(WakeEvent(score: -0.321_49, phraseEnd: 48_000, variant: 2, look: 3, lookMs: 214), sent: false))
+        precondition(wake.fields["score"] as? Double == -0.321 && wake.fields["sent"] as? Bool == false)
+        precondition(wake.fields["phraseEnd"] == nil, "no position in his audio leaves the phone")
+    }
+
+    static func oddValues(_ contract: Contract) throws {
+        // '!int' and '!rec' read as four letters. A code that is not four letters goes without them.
+        precondition(StandbyFault(code: 560_557_684).fourCC == "!int" && StandbyFault(code: 561_145_187).fourCC == "!rec")
+        precondition(StandbyFault(code: -50).fourCC == nil && StandbyFault(code: 0).fourCC == nil && StandbyFault(code: .max).fourCC == nil)
+        for own in [StandbyFault.notActive, .noInput, .noBuffers, .categoryLost, .raised] {
+            precondition(own.fourCC?.count == 4 && StandbyFault(code: own.code) == own)
+        }
+        precondition(StandbyFault(NSError(domain: NSOSStatusErrorDomain, code: 560_557_684)).code == 560_557_684)
+        // JSONSerialization raises on a number that is not one, and that would end the app.
+        for score in [Float.nan, .infinity, -.infinity] {
+            let row = StandbyRow(time: 1, event: .wake(WakeEvent(score: score, phraseEnd: 0, variant: 0, look: 1, lookMs: 1), sent: false))
+            precondition(row.fields["score"] == nil && JSONSerialization.isValidJSONObject(row.fields))
+        }
+        let wild = StandbyBeat(up: -5, battery: 140, charging: nil, thermal: .nominal, lowPower: false, gatePercent: 1_000, looks: -1, lookMsP50: 0,
+                               lookMsP90: 0, stage2Percent: -3, buffers: 0, zeroBuffers: 0, out: nil, otherAudio: false, memoryMB: nil, wakes: 0, state: .off)
+        let fields = StandbyRow(time: 1, event: .beat(wild)).fields
+        try contract.check(fields)
+        precondition(fields["batt"] as? Int == 100 && fields["gate_pct"] as? Int == 100 && fields["stage2_pct"] as? Int == 0 && fields["up"] as? Int == 0)
+        precondition(fields["chg"] == nil && fields["out"] == nil && fields["mem_mb"] == nil, "what the phone does not know is left out")
+    }
+
+    // MARK: batches
+
+    static func batches(_ contract: Contract) throws {
+        // 400 mixed rows, then a second arming: whole, in order, each batch one arming, 24 rows and 4,095 bytes at most.
+        let all = rows(), other = UUID()
+        var queue = (0..<400).map { StandbyBatch.Queued(arm: arm, row: StandbyRow(time: $0, event: all[$0 % all.count].event)) }
+        queue += (400..<410).map { StandbyBatch.Queued(arm: other, row: StandbyRow(time: $0, event: .stall($0))) }
+        var times: [Int] = [], arms: [String] = [], largest = 0
+        while let batch = StandbyBatch.next(queue, version: "1.1.1", build: "101") {
+            queue.removeFirst(batch.count)
+            let data = try JSONSerialization.data(withJSONObject: batch.body)
+            let body = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+            let sent = body["rows"] as! [[String: Any]]
+            precondition(Set(body.keys) == ["v", "arm", "version", "build", "rows"] && body["v"] as? Int == 1)
+            precondition(body["version"] as? String == "1.1.1" && body["build"] as? String == "101" && UUID(uuidString: body["arm"] as! String) != nil)
+            precondition(data.count < 4_096 && !sent.isEmpty && sent.count <= 24 && sent.count == batch.count)
+            for row in sent { try contract.check(row) }
+            times += sent.map { $0["t"] as! Int }
+            arms.append(body["arm"] as! String)
+            largest = max(largest, sent.count)
+        }
+        precondition(times == Array(0..<410) && arms.last == other.uuidString && arms.filter { $0 == other.uuidString }.count == 1)
+        let beats = (0..<24).map { _ in StandbyBatch.Queued(arm: arm, row: all[1]) }
+        precondition(StandbyBatch.next(beats, version: "1", build: "1")!.count < 24, "24 full beats are over the size: split")
+        let small = (0..<30).map { StandbyBatch.Queued(arm: arm, row: StandbyRow(time: $0, event: .stall($0))) }
+        precondition(StandbyBatch.next(small, version: "1", build: "1")!.count == 24 && largest <= 24)
+        precondition(StandbyBatch.next([], version: "1", build: "1") == nil)
+    }
+
+    // MARK: sending
+
+    static func sharingSwitch() async {
+        let mac = Mac()
+        mac.sharing = false
+        let reporter = mac.reporter()
+        reporter.add(rows()[0], arm: arm)
+        reporter.flush()
+        mac.sharing = true
+        reporter.flush()
+        await mac.settle()
+        precondition(mac.bodies.isEmpty, "nothing is kept while sharing is off")
+        reporter.add(rows()[0], arm: arm)
+        mac.sharing = false  // turned off with a row waiting
+        reporter.flush()
+        mac.sharing = true
+        reporter.flush()
+        await mac.settle()
+        precondition(mac.bodies.isEmpty)
+        reporter.add(rows()[0], arm: arm)
+        reporter.flush()
+        await mac.settle()
+        precondition(mac.bodies.count == 1)
+        reporter.add(rows()[1], arm: arm)
+        reporter.forget()
+        reporter.flush()
+        await mac.settle()
+        precondition(mac.bodies.count == 1, "rows for the old Mac never go to the new one")
+    }
+
+    static func threeTriesThenDrop() async {
+        let mac = Mac()
+        mac.failures = 2
+        let reporter = mac.reporter()
+        reporter.add(StandbyRow(time: 1, event: .stall(1)), arm: arm)
+        reporter.flush()
+        await mac.settle()
+        precondition(mac.bodies.count == 3 && mac.waits == [1, 2] && Set(mac.bodies.map(\.first)) == [1], "the third try got through")
+        (mac.failures, mac.bodies) = (3, [])
+        reporter.add(StandbyRow(time: 2, event: .stall(2)), arm: arm)
+        mac.onWait = { [unowned mac] in  // a row that arrives while the first batch is failing
+            mac.onWait = nil
+            reporter.add(StandbyRow(time: 3, event: .stall(3)), arm: arm)
+            reporter.flush()
+        }
+        reporter.flush()
+        await mac.settle()
+        precondition(mac.bodies.map(\.first) == [2, 2, 2, 3], "dropped after three, and the next batch goes on: \(mac.bodies)")
+    }
+
+    static func boundedQueue() async {
+        let mac = Mac(), reporter = mac.reporter()
+        for time in 0..<250 { reporter.add(StandbyRow(time: time, event: .stall(time)), arm: arm) }
+        reporter.flush()
+        await mac.settle()
+        precondition(mac.bodies.map(\.count).reduce(0, +) == 200 && mac.bodies.first?.first == 50, "the newest 200 are kept")
+    }
+
+    /// The signed-in Mac's side: fails as often as told, and remembers each post's first time and row count.
+    @MainActor final class Mac {
+        var sharing = true, failures = 0
+        var bodies: [(first: Int, count: Int)] = []
+        var waits: [Int] = []
+        var onWait: (() -> Void)?
+        private var idle = 0
+
+        func reporter() -> StandbyReporter {
+            StandbyReporter(version: "1.1.1", build: "101", post: { [unowned self] in
+                guard sharing else { return nil }
+                return { body in
+                    await MainActor.run {
+                        let rows = body["rows"] as! [[String: Any]]
+                        self.bodies.append((rows[0]["t"] as! Int, rows.count))
+                        self.idle = 0
+                    }
+                    if await MainActor.run(body: { self.failures > 0 }) {
+                        await MainActor.run { self.failures -= 1 }
+                        throw APIError.badResponse
+                    }
+                }
+            }, wait: { [unowned self] attempt in waits.append(attempt); onWait?() })
+        }
+
+        /// Sends run in tasks. Give them the main actor until none has posted for a while.
+        func settle() async {
+            idle = 0
+            while idle < 50 { idle += 1; await Task.yield(); try? await Task.sleep(for: .microseconds(200)) }
+        }
+    }
+}
+
+/// Section 10 as data: the fields of each event and the fixed values of a field, from the contract's bullets.
+struct Contract {
+    var fields: [String: Set<String>] = [:]
+    var values: [String: [String: Set<String>]] = [:]
+    var ports: Set<String> = []
+
+    init() throws {
+        let text = try String(contentsOfFile: "docs/voice/STANDBY.md", encoding: .utf8)
+        let section = text.components(separatedBy: "\n## 10.")[1].components(separatedBy: "\n## 11.")[0]
+        // A bullet and its continuation lines are one line here.
+        let joined = section.replacingOccurrences(of: #"\n +(?=[^ \-])"#, with: " ", options: .regularExpression)
+        for line in joined.components(separatedBy: "\n") {
+            if line.hasPrefix("- `out` and `in` are port types") { ports = Self.names(line.components(separatedBy: ":")[1]); continue }
+            guard line.hasPrefix("  - `"), let colon = line.firstIndex(of: ":") else { continue }
+            let rest = String(line[line.index(after: colon)...])
+            for event in Self.names(Self.outside(String(line[..<colon]))) {
+                fields[event] = Self.names(Self.outside(rest))
+                let pattern = try NSRegularExpression(pattern: "`([a-z0-9_]+)` \\(([^)]*)\\)")
+                for match in pattern.matches(in: rest, range: NSRange(rest.startIndex..., in: rest)) {
+                    let inside = Self.names(String(rest[Range(match.range(at: 2), in: rest)!]))
+                    if !inside.isEmpty { values[event, default: [:]][String(rest[Range(match.range(at: 1), in: rest)!])] = inside }
+                }
+            }
+        }
+        precondition(fields.count == 11 && ports.count == 15 && fields["beat"]!.count == 17, "read \(fields)")
+    }
+
+    /// Without what stands in brackets.
+    private static func outside(_ text: String) -> String { text.replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression) }
+
+    private static func names(_ text: String) -> Set<String> {
+        let parts = text.components(separatedBy: "`")
+        return Set(stride(from: 1, to: parts.count, by: 2).map { parts[$0] })
+    }
+
+    func matchesTheEnums() throws {
+        precondition(Set(StandbyPort.allCases.map(\.rawValue)) == ports)
+        precondition(Set(StandbyArmReason.allCases.map(\.rawValue)) == values["arm"]!["why"])
+        precondition(Set(StandbyDisarm.allCases.map(\.rawValue)) == values["disarm"]!["why"])
+        precondition(Set(StandbyState.Pause.allCases.map(\.rawValue)) == values["pause"]!["why"])
+        precondition(Set(StandbyConversationEnd.Why.allCases.map(\.rawValue)) == values["conv"]!["why"])
+        precondition(Set(StandbyFault.Site.allCases.map(\.rawValue)) == values["error"]!["at"])
+        precondition(Set(StandbyBeat.Thermal.allCases.map(\.rawValue)) == values["beat"]!["therm"])
+        precondition(Set(StandbyEar.Answer.allCases.map(\.rawValue)) == values["ear"]!["ans"])
+        precondition(Set(StandbyEar.Difference.allCases.map(\.rawValue)) == values["ear"]!["diffs"])
+    }
+
+    /// One row the way the bridge reads it: known names and values only, whole numbers, and no free text at all.
+    func check(_ row: [String: Any]) throws {
+        let event = row["e"] as! String
+        guard let known = fields[event] else { preconditionFailure("unknown event \(event)") }
+        precondition(row["t"] is Int, "t is a whole number")
+        for (name, value) in row where name != "t" && name != "e" {
+            precondition(known.contains(name), "\(event) has no field \(name)")
+            let texts = (value as? [String]) ?? (value as? String).map { [$0] } ?? []
+            if name == "out" || name == "in" { precondition(texts.count == 1 && ports.contains(texts[0])) }
+            else if name == "recipe" { precondition(texts[0].range(of: "^[a-z0-9_]{1,24}$", options: .regularExpression) != nil) }
+            else if name == "fourcc" { precondition(texts[0].range(of: "^[ -~]{4}$", options: .regularExpression) != nil) }
+            else if name == "state" { precondition(["off", "arming", "listening", "conversation", "paused", "failed"].contains(texts[0])) }
+            else if let allowed = values[event]?[name] { precondition(!texts.isEmpty && Set(texts).isSubset(of: allowed), "\(event).\(name) \(texts)") }
+            else {
+                precondition(texts.isEmpty && value is NSNumber, "\(event).\(name) is text")
+                if name != "score" { precondition((value as! NSNumber).doubleValue == Double((value as! NSNumber).intValue), "\(event).\(name)") }
+            }
+        }
+    }
+}
