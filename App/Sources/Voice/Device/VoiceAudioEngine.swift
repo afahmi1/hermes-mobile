@@ -99,12 +99,12 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
         if !engine.isRunning { try startGraph() }
         else { isRunning = true; scheduleWaiting() }
         #if DEBUG
-        NSLog("HMVoice engine started isRunning=%@ engine=%@ output=%@ input=%@ volume=%.2f mode=%@ a2dp=%@ hfp=%@ processing=%@", String(isRunning),
+        NSLog("HMVoice engine started isRunning=%@ engine=%@ output=%@ input=%@ volume=%.2f mode=%@ a2dp=%@ hfp=%@ processing=%@ tap=%@", String(isRunning),
               String(engine.isRunning), audioSession.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ","),
               audioSession.currentRoute.inputs.map(\.portType.rawValue).joined(separator: ","), audioSession.outputVolume,
               audioSession.mode.rawValue, String(audioSession.categoryOptions.contains(.allowBluetoothA2DP)),
               String(audioSession.categoryOptions.contains(.allowBluetoothHFP)),
-              String(plan.installsTap && engine.inputNode.isVoiceProcessingEnabled))
+              String(plan.installsTap && engine.inputNode.isVoiceProcessingEnabled), String(tapInstalled))
         #endif
         if observers.isEmpty { observe() }
         if plan.installsTap { startStallWatch() }
@@ -335,6 +335,11 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
 
     #if DEBUG && targetEnvironment(simulator)
     private func installProbeTap(_ mixer: AVAudioMixerNode) {
+        if let echo = HMStandbyEcho.shared {
+            mixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in echo.played(buffer) }
+            probeTapInstalled = true
+            return
+        }
         guard VoiceSimulatorProbe.utterance != nil,
               UserDefaults.standard.bool(forKey: "HMVoiceProbeMixer") else { return }
         let format = mixer.outputFormat(forBus: 0)

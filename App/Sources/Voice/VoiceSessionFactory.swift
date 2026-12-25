@@ -84,8 +84,8 @@ extension VoiceCenter {
     #if os(iOS) && canImport(FluidAudio)
     static func app() -> VoiceCenter {
         let center = VoiceCenter(makeMode: { origin in
-            VoiceMode(make: { VoiceSession.make(chat: $0, drafts: $1, allowMicrophonePrompt: origin == .screen) },
-                      modelsInstalled: {
+            let mode = VoiceMode(make: { VoiceSession.make(chat: $0, drafts: $1, allowMicrophonePrompt: origin == .screen) },
+                                 modelsInstalled: {
                 #if DEBUG
                 if DemoMode.isOn, VoiceDemoBridge.advertised { return !UserDefaults.standard.bool(forKey: "HMDemoVoiceFirstRun") }
                 #if targetEnvironment(simulator)
@@ -94,6 +94,10 @@ extension VoiceCenter {
                 #endif
                 return VoiceModelStore.isInstalled()
             })
+            #if DEBUG && targetEnvironment(simulator)
+            HMStandbyJoinedProbe.follow(mode)
+            #endif
+            return mode
         }, readCapabilities: { try await API.shared.capabilities() }, standbyReady: { chat in
             guard API.shared.isSignedIn, AVAudioApplication.shared.recordPermission == .granted,
                   let chat = chat as? ChatModel else { return false }
