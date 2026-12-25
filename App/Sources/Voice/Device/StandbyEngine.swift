@@ -472,13 +472,17 @@ extension StandbyCenter {
 }
 
 extension AppModel {
-    /// What a wake starts. The next phase puts the conversation here; it reads `standby.audio(after: wake)`. Until then
-    /// it is over at once and Standby listens on.
+    /// What a wake starts: one hands-free conversation in the Standby target chat (docs/voice/app.md). Standby listens
+    /// again when it is over.
     func converse(after wake: WakeEvent) async {
         #if DEBUG
         NSLog("HMStandby wake look=%d ms=%d score=%.2f", wake.look, wake.lookMs, wake.score)
         #endif
-        standby.conversationEnded(StandbyConversationEnd(why: .noSpeech))
+        let result = await voiceCenter.runStandbyConversation(
+            StandbyConversationRequest(audio: standby.audio(after: wake), earcon: StandbySettings().earcon))
+        standby.conversationEnded(StandbyConversationEnd(
+            why: .init(rawValue: result.why.rawValue) ?? .error,  // `not_ready` has no value of its own in the rows
+            turns: result.turns, seconds: Int(result.seconds.rounded())))
     }
 
     /// He allowed everyone who would receive what he says to Standby: the pinned chat's providers, or those of the bot a
