@@ -536,6 +536,10 @@ StandbyCenter     (@MainActor @Observable, `AppModel.standby`): state, the reaso
 - **Arming** happens with the app active and everything in `StandbyChecks` settled, else `need` names the first thing
   missing. The order is base hold, session (`StandbySessionPlan`), input-only engine, first buffer, detector. Opening the
   app while armed touches neither the session nor the engine; it only fetches the tuning and checks again.
+- **Fewer interruptions**: while armed, the session asks not to be interrupted by system alerts
+  (`setPrefersNoInterruptionsFromSystemAlerts`), and takes that back when Standby lets go. By Apple's header a call that rings
+  as a banner then takes the microphone only when he accepts it. One that fills the screen still takes it. A phone that
+  refuses the wish writes an error row and Standby arms all the same.
 - **The engine** has an input tap and nothing else. `AudioEngineGuard` (an Objective-C target in
   `App/Packages/ZoneCoreVoice`) starts it, because AVAudioEngine raises exceptions Swift cannot catch.
 - **Coming back**: an interruption stops the engine and makes the session inactive. When it ends, or the call does, one try

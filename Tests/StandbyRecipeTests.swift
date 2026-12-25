@@ -37,8 +37,8 @@ struct StandbyRecipeTests {
     static func sessionWrites() {
         // P2: the category only when it differs. P6: haptics and system sounds stay. The microphone is asked for again
         // after activation, when iOS lists every input.
-        precondition(StandbySessionPlan.arm(categoryDiffers: true) == [.setCategory, .allowHaptics, .preferMicrophone, .activate, .preferMicrophone])
-        precondition(StandbySessionPlan.arm(categoryDiffers: false) == [.allowHaptics, .preferMicrophone, .activate, .preferMicrophone])
+        precondition(StandbySessionPlan.arm(categoryDiffers: true) == [.setCategory, .allowHaptics, .refuseAlerts, .preferMicrophone, .activate, .preferMicrophone])
+        precondition(StandbySessionPlan.arm(categoryDiffers: false) == [.allowHaptics, .refuseAlerts, .preferMicrophone, .activate, .preferMicrophone])
         // P1, P2: these two wait for the foreground. The rest may run anywhere.
         precondition(StandbySessionPlan.Call.allCases.filter(\.needsForeground) == [.setCategory, .activate])
         // Asking for an input is optional. Without the category or the activation there is nothing to hold.

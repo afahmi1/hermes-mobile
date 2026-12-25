@@ -35,6 +35,9 @@ enum StandbySessionPlan {
         case setCategory
         /// Without it the phone loses haptics and key clicks while the microphone is held (P6).
         case allowHaptics
+        /// A call that rings as a banner, and other alerts, then leave the microphone alone. A call he takes still gets it, and so
+        /// does one that fills the screen while it rings. It is a wish about interruptions and changes nothing he can hear.
+        case refuseAlerts
         case preferMicrophone
         case activate
 
@@ -47,7 +50,7 @@ enum StandbySessionPlan {
     /// `categoryDiffers`: category, mode or options are not already the recipe's (P2). The microphone is asked for
     /// before activation, so the route does not move twice, and again after it, when iOS lists every input.
     static func arm(categoryDiffers: Bool) -> [Call] {
-        (categoryDiffers ? [.setCategory] : []) + [.allowHaptics, .preferMicrophone, .activate, .preferMicrophone]
+        (categoryDiffers ? [.setCategory] : []) + [.allowHaptics, .refuseAlerts, .preferMicrophone, .activate, .preferMicrophone]
     }
 }
 

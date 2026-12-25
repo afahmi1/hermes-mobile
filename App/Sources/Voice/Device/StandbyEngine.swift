@@ -264,7 +264,7 @@ private final class StandbyDriver: @unchecked Sendable {
     private var engine: AVAudioEngine?
     private var stallWatch: DispatchSourceTimer?
     private var configuration: NSObjectProtocol?
-    private var activated = false
+    private var activated = false, refusesAlerts = false
     /// The input iOS stayed with when asked for another one. Asking again would only repeat the refusal.
     private var refused: String?
 
@@ -308,6 +308,9 @@ private final class StandbyDriver: @unchecked Sendable {
         switch call {
         case .setCategory: try session.setCategory(recipe.sessionCategory, mode: recipe.sessionMode, options: recipe.sessionOptions)
         case .allowHaptics: try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        case .refuseAlerts:
+            try session.setPrefersNoInterruptionsFromSystemAlerts(true)
+            refusesAlerts = true
         case .preferMicrophone:
             guard let wanted = microphone(for: recipe), session.preferredInput?.uid != wanted.uid else { return }
             try session.setPreferredInput(wanted)
@@ -346,7 +349,11 @@ private final class StandbyDriver: @unchecked Sendable {
             try? session.setPreferredInput(nil)
             try? session.setAllowHapticsAndSystemSoundsDuringRecording(false)
         }
-        (recipe, intake, refused, activated) = (nil, nil, nil, false)
+        // Also when the arming failed after it: the wish belongs to Standby and not to what uses the session next.
+        if refusesAlerts {
+            do { try session.setPrefersNoInterruptionsFromSystemAlerts(false) } catch { _ = failed(error, .engine) }
+        }
+        (recipe, intake, refused, activated, refusesAlerts) = (nil, nil, nil, false, false)
     }
 
     /// Something was plugged in, connected or taken away: stay on the recipe's microphone.
@@ -871,6 +878,13 @@ private enum HMStandbySessionWatch {
             typealias Call = @convention(c) (AVAudioSession, Selector, Double, Fault) -> Bool
             let block: @convention(block) (AVAudioSession, Double, Fault) -> Bool = {
                 told("setPreferredIOBufferDuration"); return unsafeBitCast(old, to: Call.self)($0, name, $1, $2)
+            }
+            return unsafeBitCast(block, to: AnyObject.self)
+        }
+        watch("setPrefersNoInterruptionsFromSystemAlerts:error:") { old, name in
+            typealias Call = @convention(c) (AVAudioSession, Selector, Bool, Fault) -> Bool
+            let block: @convention(block) (AVAudioSession, Bool, Fault) -> Bool = {
+                told($1 ? "refuseAlerts" : "allowAlerts"); return unsafeBitCast(old, to: Call.self)($0, name, $1, $2)
             }
             return unsafeBitCast(block, to: AnyObject.self)
         }

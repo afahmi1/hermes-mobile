@@ -12,7 +12,8 @@ struct StandbyDriverTests {
         await theSessionComesFirst()
         await aRefusalStartsNothing()
         await aStartThatFails()
-        print("StandbyDriver: ok (the order of the real calls after an interruption)")
+        await alertsLeaveTheMicrophoneAlone()
+        print("StandbyDriver: ok (the order of the real calls after an interruption, and what an arming asks for and takes back)")
     }
 
     /// An engine that starts on the session the interruption has just made inactive fails, as his phone said on 2026-12-25.
@@ -49,6 +50,40 @@ struct StandbyDriverTests {
         #endif
     }
 
+    /// While armed, a banner call and other alerts do not take the microphone. It is taken back at the end, also of an arming
+    /// that failed, and a phone that says no is written down and armed all the same.
+    static func alertsLeaveTheMicrophoneAlone() async {
+        let faults = Faults()
+        func armed(_ refusal: Int = 0) async -> (StandbyDriver, StandbyFault?) {
+            Phone.reset()
+            faults.all = []
+            Phone.refusal = refusal
+            let foreground = StandbyForeground()
+            foreground.isActive = true
+            let driver = StandbyDriver(foreground)
+            driver.onFault = { fault, site in faults.all.append("\(site) \(fault.code)") }
+            return (driver, await driver.arm(.parMix, StandbyIntake { _ in }))
+        }
+        func disarm(_ driver: StandbyDriver) async { await withCheckedContinuation { done in driver.disarm { done.resume() } } }
+        let (driver, fault) = await armed()
+        precondition(fault == nil && Phone.log == ["category", "haptics true", "alerts refused", "activate", "start"], "nothing else is asked of the session: \(Phone.log)")
+        Phone.log = []
+        await disarm(driver)
+        precondition(Phone.log == ["deactivate", "haptics false", "alerts allowed"] && faults.all.isEmpty, "\(Phone.log)")
+        let (failing, no) = await armed(-50)
+        precondition(no?.code == -50 && Phone.log.contains("alerts refused"))
+        await disarm(failing)
+        precondition(Phone.log.last == "alerts allowed", "\(Phone.log)")
+        Phone.alertsFault = -12_345
+        let (deaf, none) = await armed()
+        precondition(none == nil && faults.all == ["arm -12345"] && Phone.log.last == "start", "\(faults.all), \(Phone.log)")
+        await disarm(deaf)
+        precondition(!Phone.log.contains("alerts allowed"), "it was never refused")
+        Phone.alertsFault = 0
+    }
+
+    final class Faults: @unchecked Sendable { var all: [String] = [] }
+
     /// Armed with the app open, then taken by iOS while another app is in front.
     fileprivate static func interrupted() async -> StandbyDriver {
         Phone.reset()
@@ -80,7 +115,7 @@ enum Phone {
     nonisolated(unsafe) static var log: [String] = []
     nonisolated(unsafe) static var active = false
     /// What an activation and an engine start say, 0 for nothing wrong.
-    nonisolated(unsafe) static var refusal = 0, engineFault = 0
+    nonisolated(unsafe) static var refusal = 0, engineFault = 0, alertsFault = 0
     static let session = AVAudioSession.sharedInstance()
 
     static func reset() {
@@ -131,6 +166,7 @@ final class AVAudioSession: @unchecked Sendable {
     }
     func setPreferredInput(_ input: AVAudioSessionPortDescription?) throws { preferredInput = input }
     func setAllowHapticsAndSystemSoundsDuringRecording(_ on: Bool) throws { try Phone.call("haptics \(on)", 0) }
+    func setPrefersNoInterruptionsFromSystemAlerts(_ on: Bool) throws { try Phone.call(on ? "alerts refused" : "alerts allowed", Phone.alertsFault) }
 }
 
 /// The engine's calls, without an engine: the first buffer comes at once.
