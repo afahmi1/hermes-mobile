@@ -367,12 +367,12 @@ hung until the request gave up after 60 s, without a sound, while the phone was 
 - The voice session on the Mac is not closed from here: nobody would answer. The bridge drops one without a listener after 120 s.
 
 **A Mac that goes silent in a reply.** Its stream of sound carries a keepalive at least every 10 s. After 45 s without
-anything the request for it gives up. A new one would take as long, so a conversation is over then: as `error`, with the
-falling notes, on a connection the next wake does not get. What the reply had said by then stays in the chat, and the turn
-on the Mac is left alone. A stream that fails at once is tried again four times in 7.5 s, and then it ends the same way.
-Voice mode started from a screen makes those four tries in both cases, as before. When the chat already had the whole text
-of the reply and only its sound is missing, the conversation ends sooner: 15 s for the sound and 8 s of silence, as
-`silence`, without the falling notes.
+anything the request for it gives up, and a conversation is over then: as `error`, with the falling notes, on a connection
+the next wake does not get. Four more tries only made him wait longer, 83 s in all in the simulator. What the reply had said
+by then stays in the chat, and the turn on the Mac is left alone. A stream that fails at once is tried again four times in
+7.5 s, and then it ends the same way. Voice mode started from a screen makes those four tries in both cases, as before. When
+the chat already had the whole text of the reply and only its sound is missing, the conversation ends sooner: 15 s for the
+sound and 8 s of silence, as `silence`, without the falling notes.
 
 When a conversation ends as `not_ready`, or because the Mac did not take a question or fell silent, he hears the same two
 notes falling (`VoiceEarcon.cannotPCM`, 300 ms), so he knows that the phone heard him and could not go on. A player of the

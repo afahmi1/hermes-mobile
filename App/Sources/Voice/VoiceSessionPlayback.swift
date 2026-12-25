@@ -58,7 +58,7 @@ extension VoiceSession {
         if case APIError.http(404, _)? = error {
             return shutDown(state: .idle, notice: "Voice mode ended: the Mac closed the voice session.")
         }
-        // 45 s without even a keepalive: the Mac is gone, and every new try would take as long. A conversation has no screen
+        // 45 s without even a keepalive: the Mac is gone, and more tries only make him wait longer. A conversation has no screen
         // that shows it, so it is over then, and he hears that.
         let silent = conversation != nil && (error as? URLError)?.code == .timedOut
         guard !silent, reconnects < Self.reconnectDelaysMs.count else {

@@ -567,7 +567,7 @@ struct VoiceConversationChatTests {
     }
 
     /// The Mac has his question, and then not even its keepalive comes any more. The request for the sound gives up after 45 s,
-    /// and a new one would take as long, so there is none. One that fails at once is tried again, as before. Either way he
+    /// and more tries only make him wait longer, so there are none. One that fails at once is tried again, as before. Either way he
     /// hears in the end that the Mac is gone, and it does not say that he ended it.
     static func theMacGoesSilentInAReply() async {
         for (code, tries) in [(URLError.Code.timedOut, 1), (.networkConnectionLost, 5)] {
