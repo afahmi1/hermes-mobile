@@ -732,7 +732,7 @@ def _interruption_lines(one):
     def call(c):
         name = "%s " % c["call"] if c["call"] else ""
         said = "ok" if c["said"] == "ok" else "'%s'" % c["said"] if isinstance(c["said"], str) else "error %s" % c["said"]
-        spent = " in %d to %d ms" % tuple(c["ms"]) if c["ms"] else ""
+        spent = " in %s ms" % " to ".join("%d" % ms for ms in sorted(set(c["ms"]))) if c["ms"] else ""
         return "%s%s%s x%d%s" % (name, said, " (%s)" % c["domain"] if c["domain"] else "", c["count"], spent)
     calls = ", ".join(map(call, one["calls"]))
     if calls and not any(c["call"] for c in one["calls"]):

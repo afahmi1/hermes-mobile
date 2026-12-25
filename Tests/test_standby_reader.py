@@ -216,7 +216,7 @@ class Reader(unittest.TestCase):
 Interruptions
   AT+100, armed for 1 min 40 s: call. Back after 1 min 1 s.
     what iOS said: not in these rows
-    2 tries from 1 min 0 s to 1 min 1 s (activate_first, starts 3, deactivate never): activate '!pri' (osstatus) x1 in 20 to 20 ms, activate ok x1 in 20 to 20 ms, start ok x1 in 20 to 20 ms
+    2 tries from 1 min 0 s to 1 min 1 s (activate_first, starts 3, deactivate never): activate '!pri' (osstatus) x1 in 20 ms, activate ok x1 in 20 ms, start ok x1 in 20 ms
   AT+900, armed for 15 min 0 s: interrupted. No end in the log.
     what iOS said: not in these rows
     no try in these rows
