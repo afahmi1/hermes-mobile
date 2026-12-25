@@ -39,6 +39,13 @@ final class VoiceSession {
 
     @ObservationIgnored let chat: VoiceChat
     @ObservationIgnored let deps: VoiceSessionDependencies
+    /// Set before `start` when Standby started this session (docs/voice/STANDBY.md, section 8); nil in every other one.
+    /// It is hands-free, its audio is handed in, and it ends by itself.
+    @ObservationIgnored var conversation: VoiceConversation? {
+        didSet { deps.audio.capturesMicrophone = conversation == nil }
+    }
+    /// The player was started before there was a voice session, for the "I heard you" sound.
+    @ObservationIgnored var audioStarted = false
     @ObservationIgnored var gate = VoiceBargeGate()
     @ObservationIgnored var tracker: VoiceEndpointTracker
     @ObservationIgnored var memory = VoiceSpokenMemory()
@@ -86,8 +93,10 @@ final class VoiceSession {
     }
 
     var now: Int { deps.clock.nowMs }
-    var talkMode: VoiceTalkMode { deps.talkMode }
-    var echoCancellation: Bool { deps.echoCancellation && deps.audio.allowsEchoCancellation }
+    /// When the audio the recognizer reports on now was recorded: now, except while a conversation catches up.
+    var heardNow: Int { now - (conversation?.lagMs ?? 0) }
+    var talkMode: VoiceTalkMode { conversation == nil ? deps.talkMode : .handsFree }
+    var echoCancellation: Bool { conversation == nil && deps.echoCancellation && deps.audio.allowsEchoCancellation }
     var reportsPlayback: Bool { deps.audio is VoicePlaybackReporting }
     /// Where playback is, as the session sees it: the player's own report in order, or its position right now.
     var playbackPosition: VoicePlaybackPosition? { reportsPlayback ? reported : deps.audio.position }
@@ -100,6 +109,7 @@ final class VoiceSession {
         deps.diagnostics?.reset()
         notice = nil
         failure = nil
+        conversation?.startedMs = now
         state = .preparing(progress: 0)
         deps.recognizer.onEvent = { [weak self] event in self?.handle(event) }
         deps.audio.onEvent = { [weak self] event in self?.handle(event) }
@@ -110,6 +120,8 @@ final class VoiceSession {
         guard microphoneAllowed else {
             return fail("Voice mode needs the microphone. Allow it in Settings > Privacy & Security > Microphone.", .microphone)
         }
+        if conversation?.earcon == true { playEarcon() }
+        guard case .preparing = state else { return }  // the player could not start
         do {
             try await deps.recognizer.prepare { [weak self] fraction in
                 guard let self, case .preparing = self.state else { return }
@@ -131,27 +143,36 @@ final class VoiceSession {
             return fail("Voice mode could not start: \(error.localizedDescription)")
         }
         guard case .preparing = state else { return forget(info.id) }  // ended while the bridge answered
+        if conversation != nil {
+            await earconToEnd()
+            guard case .preparing = state else { return forget(info.id) }
+        }
         voiceSessionID = info.id
         if talkMode == .handsFree { connectMicrophone() }
         do {
-            try deps.audio.start(route: deps.route)
+            if !audioStarted { try deps.audio.start(route: deps.route) }
         } catch {
             deps.diagnostics?.problem(.audioStart)
             fail("The microphone could not start: \(error.localizedDescription)")
             return forget(info.id)
         }
         deps.recognizer.start()
+        // Read from here on, from the first sample: the recognizer runs and the "I heard you" sound is over.
+        conversation?.audio.begin { [weak self] in self?.end(why: .interrupted) }
         openStream()
         state = .listening
+        conversation?.quietSinceMs = now
         scheduleTick()
         // Started during a running turn: speak the rest of its reply.
         if let turn = chat.runningTurnID { attach(turn) }
         deps.onStart?(self)
     }
 
-    /// Ends voice mode (the end control, a goodbye). The chat and any running turn carry on.
-    func end(notice: String? = nil) {
+    /// Ends voice mode (the end control, a goodbye). The chat and any running turn carry on. `why` is for whoever
+    /// started a conversation from Standby.
+    func end(notice: String? = nil, why: StandbyConversationResult.Why = .user) {
         guard state.isActive || voiceSessionID != nil else { return }
+        conversation?.why = conversation?.why ?? why
         let id = voiceSessionID
         shutDown(state: .idle, notice: notice)
         if let id { forget(id) }
@@ -173,12 +194,13 @@ final class VoiceSession {
         tickTimer?.cancel()
         tickTimer = nil
         disconnectMicrophone()
+        conversation?.audio.stop()
         deps.recognizer.stop()
         // `start` can activate the audio session before throwing; an interruption can also leave it held.
-        if voiceSessionID != nil {
-            deps.diagnostics?.flush(ended: true)
-            deps.audio.stop()
-        }
+        if voiceSessionID != nil { deps.diagnostics?.flush(ended: true) }
+        if voiceSessionID != nil || audioStarted { deps.audio.stop() }
+        audioStarted = false
+        if let conversation, let started = conversation.startedMs { conversation.seconds = Double(now - started) / 1_000 }
         micMuted = false
         isHoldingToTalk = false
         inputLevel = 0
@@ -228,8 +250,10 @@ final class VoiceSession {
 
     // MARK: listening
 
-    func handle(_ event: VoiceRecognizerEvent) {
+    func handle(_ heard: VoiceRecognizerEvent) {
+        guard let event = conversation == nil ? heard : conversation?.own(heard) else { return }
         guard state.isActive, heldSince == nil else { return }
+        if conversation?.closingSinceMs != nil, !event.isFailure { return }
         if micMuted, !event.isFailure { return }
         if !echoCancellation, playbackPosition != nil, !event.isFailure { return }
         if talkMode == .holdToTalk, !event.isFailure {
@@ -258,6 +282,8 @@ final class VoiceSession {
             if voiced, playbackPosition == nil, !awaitingFinal { state = .hearing(partial: partial) }
             if !voiced { updateSilenceHold() }
             checkEndpoint()
+            conversation?.frameAtMs = now
+            checkConversation()
         case .partial(let text):
             guard tracker.isHearing || isHoldingToTalk else { return }
             partial = text
@@ -272,7 +298,7 @@ final class VoiceSession {
             // what it is worth (complete words, the pace's floor of silence) and a voiced frame takes it back.
             guard deps.endOfUtteranceAssist, talkMode == .handsFree, tracker.isHearing else { return }
             deps.diagnostics?.count(.endOfUtteranceSignals)
-            tracker.endOfUtterance(at: now)
+            tracker.endOfUtterance(at: heardNow)
             updateSilenceHold()
             checkEndpoint()
         case .final(let text):
@@ -293,14 +319,14 @@ final class VoiceSession {
 
     func checkEndpoint() {
         guard talkMode == .handsFree, tracker.isHearing, !awaitingFinal,
-              tracker.hasEnded(at: now, transcript: partial) else { return }
-        requestFinal(endedEarly: tracker.endedEarly(at: now, transcript: partial))
+              tracker.hasEnded(at: heardNow, transcript: partial) else { return }
+        requestFinal(endedEarly: tracker.endedEarly(at: heardNow, transcript: partial))
     }
 
     /// A voiced frame: it starts an utterance or carries one on, restarts the hold and takes back an
     /// end-of-utterance signal that was waiting.
     func heardVoice() {
-        let time = now
+        let time = heardNow
         if let lastVoice = tracker.lastVoiceMs {
             if tracker.endOfUtteranceMs != nil, time - lastVoice < tracker.pace.endOfUtteranceFloorMs {
                 deps.diagnostics?.count(.endOfUtteranceCancelled)
@@ -340,7 +366,7 @@ final class VoiceSession {
 
     func updateSilenceHold() {
         guard talkMode == .handsFree, case .hearing = state, !awaitingFinal, let hold = tracker.silenceHold(transcript: partial),
-              now < hold.deadlineMs else { return }
+              heardNow < hold.deadlineMs else { return }
         if silenceHold != hold { silenceHold = hold }
     }
 
@@ -380,10 +406,14 @@ final class VoiceSession {
         case .ignore:
             settleState()
         case .stopSpeaking:
+            // Said to a phone that is silent anyway, "stop" or "never mind" is about the conversation itself.
+            if conversation != nil, playbackPosition == nil, !deps.audio.hasQueuedAudio, chat.runningTurnID == nil {
+                return end(why: .goodbye)
+            }
             stopReplyAndListen()
         case .endVoice:
             stopSpeaking()
-            end()
+            end(why: .goodbye)
         case .stopTask:
             stopSpeaking()
             state = .listening
@@ -391,12 +421,15 @@ final class VoiceSession {
         case .steer(let words):
             state = .sending(text: words)
             if let turn = chat.runningTurnID, turn != attachedTurn { attach(turn) }
+            conversation?.sent(+1)
             run { [weak self, chat, voiceSessionID] in
                 let sent = await chat.steerSpoken(words, voiceSession: voiceSessionID)
+                if !sent { self?.conversation?.sent(-1) }
                 guard let self, case .sending = self.state else { return }
                 if !sent {
                     self.deps.diagnostics?.problem(.steer)
                     self.notice = "That didn’t reach the running reply. It’s still in the chat to retry."
+                    if self.conversation != nil { return self.end(notice: self.notice, why: .error) }
                 }
                 self.settleState()
             }
@@ -410,12 +443,15 @@ final class VoiceSession {
                 timing = timing ?? VoiceSendTiming()
                 timing?.draft = draft
             }
+            conversation?.sent(+1)
             run { [weak self, chat] in
                 let sent = await chat.sendVoiceTurn(words, voiceSession: id, timing: timing)
+                if !sent { self?.conversation?.sent(-1) }
                 guard let self, case .sending = self.state else { return }
                 if !sent {
                     self.deps.diagnostics?.problem(.send)
                     self.notice = "That didn’t send. Your words are in the chat."
+                    if self.conversation != nil { return self.end(notice: self.notice, why: .error) }
                 }
                 self.settleState()
             }
@@ -437,6 +473,7 @@ final class VoiceSession {
     func attach(_ turn: String) {
         guard let id = voiceSessionID else { return }
         attachedTurn = turn
+        conversation?.replyDue = true
         run { [weak self, transport = deps.transport] in
             do { try await transport.attachVoice(session: id, turnID: turn) }
             catch { if self?.voiceSessionID == id { self?.deps.diagnostics?.problem(.attach) } }
@@ -447,22 +484,24 @@ final class VoiceSession {
 
     /// The microphone's samples go to the recognizer and the level meter.
     func connectMicrophone() {
-        guard captureLatch == nil, echoCancellation || playbackPosition == nil else { return }
+        guard captureLatch == nil, echoCancellation || playbackPosition == nil, conversation?.closingSinceMs == nil else { return }
         let latch = VoiceCaptureLatch()
         captureLatch = latch
         let recognizer = deps.recognizer, meter = levelMeter
-        deps.audio.onSamples = { samples in
+        let take: @Sendable ([Float]) -> Void = { samples in
             latch.admit {
                 recognizer.feed(samples)
                 meter.feed(samples)
             }
         }
+        if let conversation { conversation.audio.sink = take } else { deps.audio.onSamples = take }
     }
 
     func disconnectMicrophone() {
         captureLatch?.close()
         captureLatch = nil
         deps.audio.onSamples = nil
+        conversation?.audio.sink = nil
     }
 
     func suspendMicrophoneForPlayback() {
@@ -476,6 +515,7 @@ final class VoiceSession {
         inputLevel = 0
         activityLevel = 0
         deps.recognizer.reset()
+        conversation?.recognizerForgot()
         if case .hearing = state { settleState() }
     }
 
@@ -495,6 +535,7 @@ final class VoiceSession {
         submittedPartial = ""
         partial = ""
         deps.recognizer.reset()
+        conversation?.recognizerForgot()
         gate.rearm()
         inputLevel = 0
         activityLevel = 0

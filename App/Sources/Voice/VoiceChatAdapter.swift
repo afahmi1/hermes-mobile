@@ -17,9 +17,18 @@ extension ChatModel: VoiceChat {
     func sendVoiceTurn(_ text: String, voiceSession: String, timing: VoiceSendTiming?) async -> Bool {
         // A turn still starting has no run id yet: the words guide it instead of being refused.
         if isRunning { return await steerSpoken(text, voiceSession: voiceSession) }
-        await send(text, voiceSession: voiceSession, voiceTiming: timing)
+        // A send clears the message box it came from, and these words never came from there. On the screen voice mode
+        // starts only with an empty box. A conversation from Standby can find words of his in it: they stay, as they do
+        // for a queued message, which asks no consent of its own, so that is asked here.
+        let typed = !composerIsBlank
+        if typed, !(await allowAI()) { return false }
+        await send(text, fromQueue: typed, voiceSession: voiceSession, voiceTiming: timing)
         return error == nil
     }
+
+    var needsPerson: Bool { approval != nil || question != nil }
+
+    var place: VoicePlace? { sessionId.map { VoicePlace(bot: profile, session: $0) } }
 
     func steerSpoken(_ text: String, voiceSession: String?) async -> Bool {
         await enqueue(text, mode: "steer", attachments: [], spoken: true, voiceSession: voiceSession)
@@ -31,6 +40,44 @@ extension ChatModel: VoiceChat {
         guard runPhase == .idle, outgoing.isEmpty, let sessionId else { return nil }
         return (profile, sessionId)
     }
+}
+
+/// The chats of a conversation from Standby (docs/voice/STANDBY.md, section 8), with no screen open.
+extension AppModel: VoiceConversationHost {
+    var voiceAccount: String? { inboxAccount }
+
+    func voiceBots() async -> [String] {
+        guard API.shared.isSignedIn else { return [] }
+        if bots.isEmpty { await refreshBots() }
+        return bots.map(\.id)
+    }
+
+    func voiceChat(_ place: VoicePlace) async -> VoiceChat? {
+        if let session = place.session { return opened(place.bot, session) }
+        // A bot has one unsent new chat, and it may be on his screen with words in its message box. Those stay there, as
+        // the next new chat's: the conversation then gets a chat of its own, made on the Mac first.
+        let fresh = chat(for: ChatRef(profile: place.bot, sessionId: nil))
+        if fresh.composerIsBlank, !fresh.isRunning { return fresh }
+        guard let session = try? await API.shared.createSession(profile: place.bot, draftID: UUID()) else { return nil }
+        return opened(place.bot, session)
+    }
+
+    func lastTurn(_ place: VoicePlace) -> Date? {
+        guard let chat = openChats.first(where: { $0.1.place == place })?.1 else { return nil }
+        return chat.isRunning ? Date() : chat.runStarted
+    }
+
+    /// The chat as its screen opens it: what was said there, and a turn already running in it.
+    private func opened(_ bot: String, _ session: String) -> ChatModel {
+        let chat = chat(for: ChatRef(profile: bot, sessionId: session))
+        Task { await chat.load(quiet: true) }
+        return chat
+    }
+}
+
+extension ChatModel {
+    /// Nothing of his is waiting in the message box.
+    var composerIsBlank: Bool { draftIsBlank && draftAttachments.isEmpty }
 }
 
 /// The personal vocabulary pass on a final transcript (docs/voice/CONTRACT.md: "the personal vocabulary pass

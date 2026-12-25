@@ -87,3 +87,68 @@ enum VoiceIntent: Equatable, Sendable {
         return text
     }
 }
+
+/// Keeps the wake phrase out of his first message. The audio handed to a conversation starts 200 ms before the phrase
+/// ended (docs/voice/STANDBY.md, section 8), so the recognizer hears the end of it and sometimes makes a word of that
+/// ("yes", "theus"). Two rules:
+/// - Voice in the first two voice-activity frames is the end of the phrase, not speech. If he then pauses, the words
+///   heard before the pause came from the phrase, whatever words they are. A word counts as heard before the pause once
+///   another quiet frame has followed it: his own first word can come in a frame that still reads as silence.
+/// - If he talks straight on there is no pause to go by. Then the phrase, or the end of it, goes by its spelling.
+struct VoiceWakeTail: Equatable {
+    /// Two frames of 256 ms: the 200 ms before the phrase's end and as much again for its echo and a late estimate.
+    static let endMs = 512
+
+    private let phrases: [String]
+    private var passedMs = 0
+    private var phraseWords = 0
+    private var wordsAtLastPause = 0
+    /// He is talking: his first words have begun.
+    private(set) var isOver = false
+
+    /// The typed phrase, and the spellings the model gave his voice when he taught it.
+    init(phrases: [String]) { self.phrases = phrases.map(VoiceIntent.normalize).filter { !$0.isEmpty } }
+
+    /// One voice-activity frame, with the words heard so far. True when it is him talking.
+    mutating func frame(voiced: Bool, durationMs: Int, heard: String) -> Bool {
+        passedMs += durationMs
+        if !isOver {
+            if !voiced { (phraseWords, wordsAtLastPause) = (wordsAtLastPause, heard.split(whereSeparator: \.isWhitespace).count) }
+            isOver = voiced && passedMs > Self.endMs
+        }
+        return voiced && isOver
+    }
+
+    /// The recognizer says speech began. True when that is him: the end of the phrase has passed.
+    mutating func began() -> Bool {
+        isOver = isOver || passedMs >= Self.endMs
+        return isOver
+    }
+
+    /// The words without the phrase at their start.
+    func trim(_ text: String) -> String {
+        let words = text.split(whereSeparator: \.isWhitespace).dropFirst(phraseWords)
+        return words.dropFirst(spelled(words.map(String.init))).joined(separator: " ")
+    }
+
+    /// How many of the first words spell the phrase or the end of it.
+    private func spelled(_ words: [String]) -> Int {
+        let heard = words.prefix(4).map(Self.letters)
+        for phrase in phrases {
+            let parts = phrase.split(separator: " ").map(String.init)
+            let ends = parts.indices.map { parts[$0...].joined() }  // "heyprometheus", "prometheus"
+            for count in heard.indices.map({ $0 + 1 }) {
+                let start = heard.prefix(count).joined()
+                guard start.count >= 4 else { continue }
+                if ends.contains(start) || parts.last?.hasSuffix(start) == true { return count }
+                // A recognizer that misspells a name mostly changes its vowels ("apromethus").
+                let bones = Self.consonants(start)
+                if bones.count >= 4, ends.contains(where: { Self.consonants($0) == bones && abs($0.count - start.count) <= 2 }) { return count }
+            }
+        }
+        return 0
+    }
+
+    private static func letters(_ word: String) -> String { VoiceIntent.normalize(word).filter { $0.isLetter || $0.isNumber } }
+    private static func consonants(_ word: String) -> String { word.filter { !"aeiou".contains($0) } }
+}

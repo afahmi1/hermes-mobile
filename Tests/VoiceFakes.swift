@@ -29,12 +29,14 @@ final class FakeTransport: VoiceTransport, @unchecked Sendable {
         lock.withLock { streams.append(continuation) }
         return stream
     }
-    func attachVoice(session: String, turnID: String) async throws { note("attach", [turnID]) }
-    func bargeVoice(session: String, utteranceID: String?, heardMs: Int?) async throws {
+    // On the main actor, where the session makes these calls: the log keeps the order they were made in. Off it, two calls
+    // from two tasks could be noted either way round (VoiceMode's feedback scenario failed one run in ten).
+    @MainActor func attachVoice(session: String, turnID: String) async throws { note("attach", [turnID]) }
+    @MainActor func bargeVoice(session: String, utteranceID: String?, heardMs: Int?) async throws {
         note("barge", [utteranceID, heardMs.map(String.init)])
     }
-    func sayVoice(session: String, text: String, kind: VoiceSayKind) async throws { note("say", [text, kind.rawValue]) }
-    func voiceFeedback(session: String, signal: VoiceFeedbackSignal, utteranceID: String?, note text: String?) async throws {
+    @MainActor func sayVoice(session: String, text: String, kind: VoiceSayKind) async throws { note("say", [text, kind.rawValue]) }
+    @MainActor func voiceFeedback(session: String, signal: VoiceFeedbackSignal, utteranceID: String?, note text: String?) async throws {
         note("feedback", [signal.rawValue, utteranceID])
     }
     func deleteVoiceSession(session: String) async throws { note("delete", [session]) }
@@ -79,6 +81,12 @@ final class FakeAudio: VoiceAudio {
     var begun: [String] = []
     var queuedBytes = 0
     var startError: Error?
+    /// False when the session's samples are handed in: the engine only plays.
+    var capturesMicrophone = true
+    /// On: what was queued counts as queued until `finishPlaying()`, as in a real player. Off, as before: only `position`.
+    var holdsQueue = false
+    var hasQueuedAudio: Bool { position != nil || (holdsQueue && queuedBytes > 0) }
+    func finishPlaying() { queuedBytes = 0; position = nil }
     func start(route: VoiceAudioRoute) throws {
         if let startError { throw startError }
         starts += 1
@@ -103,7 +111,12 @@ final class FakeChat: VoiceChat {
     var nextTurn = "turn_a"
     /// Where a draft goes: this chat on the Mac. Nil is a chat with no id there yet, or one that is busy.
     var draftChat: (profile: String, session: String)? = ("default", "chat_test")
+    /// An approval or a question waits for him.
+    var needsPerson = false
+    var place: VoicePlace? = VoicePlace(bot: "default", session: "chat_test")
+    var accepts = true
     func sendVoiceTurn(_ text: String, voiceSession: String, timing: VoiceSendTiming?) async -> Bool {
+        guard accepts else { return false }
         sends.append((text, voiceSession))
         timings.append(timing)
         runningTurnID = nextTurn
@@ -154,6 +167,26 @@ final class ManualClock: VoiceClock {
     }
 }
 
+/// Passes everything on to a scripted recognizer and keeps the samples it was fed, in order.
+@MainActor
+final class RecordingRecognizer: VoiceRecognizer {
+    private let script: ScriptedVoiceRecognizer
+    private nonisolated let lock = NSLock()
+    private nonisolated(unsafe) var fed: [Float] = []
+    init(_ script: ScriptedVoiceRecognizer) { self.script = script }
+    var onEvent: ((VoiceRecognizerEvent) -> Void)? {
+        get { script.onEvent }
+        set { script.onEvent = newValue }
+    }
+    nonisolated var samples: [Float] { lock.withLock { fed } }
+    nonisolated func feed(_ samples: [Float]) { lock.withLock { fed += samples } }
+    func prepare(progress: @escaping @MainActor (Double) -> Void) async throws { try await script.prepare(progress: progress) }
+    func start() { script.start() }
+    func finishUtterance() { script.finishUtterance() }
+    func reset() { script.reset() }
+    func stop() { script.stop() }
+}
+
 /// One session with its fakes, and the helpers the scenarios speak through.
 @MainActor
 final class Rig {
@@ -175,6 +208,23 @@ final class Rig {
     var report: [String: Any] = [:]
     lazy var diagnostics = VoiceDiagnostics { [unowned self] body in self.report = body }
 
+    /// Set by `Rig.conversation`: Standby started this session, `input` is its microphone and `ears` keeps what reached
+    /// the recognizer.
+    private(set) var conversation: VoiceConversation?
+    private(set) var input: AsyncStream<[Float]>.Continuation?
+    lazy var ears = RecordingRecognizer(recognizer)
+
+    /// A conversation from Standby. His talk-mode setting is Hold to talk, to show that it does not count here.
+    static func conversation(earcon: Bool = false, phrases: [String] = ["Hey Prometheus"], pace: VoiceReplyPace = .default,
+                             talkMode: VoiceTalkMode = .holdToTalk) -> Rig {
+        let rig = Rig(pace: pace, talkMode: talkMode)
+        let (audio, input) = AsyncStream.makeStream(of: [Float].self, bufferingPolicy: .unbounded)
+        rig.input = input
+        rig.conversation = VoiceConversation(StandbyConversationRequest(audio: audio, earcon: earcon), phrases: phrases)
+        rig.session.conversation = rig.conversation
+        return rig
+    }
+
     init(pace: VoiceReplyPace = .default, talkMode: VoiceTalkMode = .handsFree, echoCancellation: Bool = true,
          endOfUtteranceAssist: Bool = true, drafts: Bool = false) {
         self.pace = pace
@@ -185,7 +235,7 @@ final class Rig {
     }
 
     lazy var session = VoiceSession(chat: chat, dependencies: VoiceSessionDependencies(
-        transport: transport, audio: audio, recognizer: recognizer, clock: clock, diagnostics: diagnostics,
+        transport: transport, audio: audio, recognizer: ears, clock: clock, diagnostics: diagnostics,
         textPass: { VoiceTextPass.apply($0, personalWords: ["Zayd"]) },
         appIsActive: { [unowned self] in self.appActive },
         requestMicrophone: { [unowned self] in self.micAllowed }, replyPace: pace, talkMode: talkMode,
