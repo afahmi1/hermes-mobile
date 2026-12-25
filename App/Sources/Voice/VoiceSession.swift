@@ -361,7 +361,8 @@ final class VoiceSession {
         submittedPartial = fallback
         awaitingFinal = true
         resetEndpoint()
-        deps.recognizer.finishUtterance()
+        // What a conversation recorded after these words, while it got ready, is not part of them.
+        if let conversation, conversation.lagMs > 0 { deps.recognizer.finishHeard() } else { deps.recognizer.finishUtterance() }
     }
 
     func updateSilenceHold() {

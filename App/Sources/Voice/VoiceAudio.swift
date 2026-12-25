@@ -177,6 +177,9 @@ final class VoiceCaptureLatch: @unchecked Sendable {
 /// microphone is closed: that block is gone, so what the phone heard of its own reply is never listened to later.
 final class VoiceHandedAudio: @unchecked Sendable {
     typealias Sink = @Sendable ([Float]) -> Void
+    /// The first block can hold seconds. The recognizer finishes an utterance only between two blocks, and it tells all the
+    /// words of a block before it tells who talked when, so a long one is passed on in pieces: 160 ms, what it takes at a time.
+    static let pieceSamples = 2_560
 
     private let stream: AsyncStream<[Float]>
     private let lock = NSLock()
@@ -214,11 +217,14 @@ final class VoiceHandedAudio: @unchecked Sendable {
     }
 
     private func pass(_ samples: [Float]) {
-        let sink = lock.withLock { () -> Sink? in
-            if taker != nil { taken += samples.count }
-            return taker
+        for start in stride(from: 0, to: samples.count, by: Self.pieceSamples) {
+            let piece = Array(samples[start..<min(start + Self.pieceSamples, samples.count)])
+            let sink = lock.withLock { () -> Sink? in
+                if taker != nil { taken += piece.count }
+                return taker
+            }
+            sink?(piece)
         }
-        sink?(samples)
         lock.withLock { read += samples.count }
     }
 }

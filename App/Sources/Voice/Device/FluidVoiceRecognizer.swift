@@ -39,7 +39,9 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
     /// The command queue of the running loop; a new one per `start()`, because a stream ends with its consumer.
     private let gate = VoiceFeedGate()
     /// The model's end-of-utterance, set by its callback and passed on by the loop.
-    private let endOfUtterance = VoiceEndOfUtteranceSignal()
+    private let endOfUtterance = VoiceSignal()
+    /// `finishHeard()`: the loop finishes before it takes the next command.
+    private let finishNext = VoiceSignal()
 
     init() {}
 
@@ -77,16 +79,25 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
         guard loop == nil, let asr, let vad else { return }
         let (commands, input) = AsyncStream.makeStream(of: Command.self, bufferingPolicy: .unbounded)
         gate.input = input
-        let endOfUtterance = self.endOfUtterance
+        let endOfUtterance = self.endOfUtterance, finishNext = self.finishNext
         endOfUtterance.set(false)
+        finishNext.set(false)
         loop = Task.detached(priority: .userInitiated) { [weak self] in
             var state = await vad.makeStreamState()
             var pending: [Float] = []
             var voiced = false
             var order = VoiceEouOrder()
             let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+            func finish() async throws {
+                let text = try await asr.finish()
+                await asr.reset()
+                endOfUtterance.set(false)
+                order.reset()
+                await self?.send([.final(text.trimmingCharacters(in: .whitespacesAndNewlines))])
+            }
             for await command in commands {
                 do {
+                    if finishNext.take() { try await finish() }
                     switch command {
                     case .samples(let samples):
                         if let buffer = Self.buffer(samples, format: format) { _ = try await asr.process(audioBuffer: buffer) }
@@ -109,11 +120,7 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
                             await self?.send([.endOfUtterance])
                         }
                     case .finish:
-                        let text = try await asr.finish()
-                        await asr.reset()
-                        endOfUtterance.set(false)
-                        order.reset()
-                        await self?.send([.final(text.trimmingCharacters(in: .whitespacesAndNewlines))])
+                        try await finish()
                     case .reset:
                         await asr.reset()
                         endOfUtterance.set(false)
@@ -131,6 +138,7 @@ final class FluidVoiceRecognizer: VoiceRecognizer {
 
     nonisolated func feed(_ samples: [Float]) { gate.input?.yield(.samples(samples)) }
     func finishUtterance() { gate.input?.yield(.finish) }
+    func finishHeard() { finishNext.set(true) }
     func reset() { gate.input?.yield(.reset) }
 
     func stop() {
@@ -164,9 +172,9 @@ private final class VoiceFeedGate: @unchecked Sendable {
     }
 }
 
-/// An end-of-utterance the model reported and the loop has not passed on yet. FluidAudio calls back from its own
-/// actor, so the flag is locked.
-private final class VoiceEndOfUtteranceSignal: @unchecked Sendable {
+/// Something the loop has to act on and has not yet. It is set from other actors (FluidAudio calls back from its own), so
+/// the flag is locked.
+private final class VoiceSignal: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
     var isSet: Bool { lock.withLock { value } }

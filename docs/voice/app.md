@@ -308,7 +308,10 @@ plays are thrown away. They are not kept for later.
 
 **Catching up.** The recognizer works through waiting audio faster than he said it. Until it has caught up, the end of
 his sentence is judged on the time the audio was recorded, not on the time it was read. A request said in one breath
-with the phrase then goes out as soon as the session is ready.
+with the phrase then goes out as soon as the session is ready. It goes out when the recognizer has heard its end
+(`finishHeard()`), with nothing in it of what still waits, and that is heard next as if it were said now. Until the
+recognizer has caught up, nothing counts as silence. Waiting audio is passed on in pieces of 160 ms, so words and voice
+frames come in the order he said them.
 
 **The phrase is not part of the message** (`VoiceWakeTail`). Two rules, for the first thing he says only:
 - Voice in the first two voice-activity frames (512 ms) is the end of the phrase, not speech. If he then pauses, the
@@ -451,7 +454,7 @@ transcripts keep the disk cache.
 ## Standby (the wake phrase)
 
 The app half of [STANDBY.md](STANDBY.md), phase B1: it holds the microphone from the background, runs the detector and
-says when the phrase was said. The screens and the conversation are phase B3. Nothing of it runs unless
+says when the phrase was said. What follows is "Conversation from Standby" above. Nothing of it runs unless
 `hm.standby.enabled` is on and the bridge lists `standby_v1`.
 
 ```

@@ -53,9 +53,15 @@ protocol VoiceRecognizer: AnyObject {
     nonisolated func feed(_ samples: [Float])
     /// The session's endpoint fired: finish this utterance and report `.final`.
     func finishUtterance()
+    /// The same for a recognizer that is behind: it finishes with what it has heard so far, before the audio that still waits.
+    func finishHeard()
     /// Forget the current utterance without a final.
     func reset()
     func stop()
+}
+
+extension VoiceRecognizer {
+    func finishHeard() { finishUtterance() }
 }
 
 /// Where voice models live: Application Support (not Caches, so iOS does not purge them mid-session), excluded

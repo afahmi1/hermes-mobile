@@ -15,6 +15,8 @@ struct VoiceConversationTests {
         await nobodySpeaks()
         await noiseIsNotSpeech()
         await hisWordsAreStillWaiting()
+        await hisFirstWordsInTheSameBlock()
+        await hisQuestionDoesNotWaitForTheRest()
         await silenceAfterAReply()
         await aReplyStillOnItsWay()
         await goodbye()
@@ -27,7 +29,7 @@ struct VoiceConversationTests {
         await aTurnThatNeedsHim()
         await theLineThatNeverCame()
         await alreadyWaitingForHim()
-        print("VoiceConversation: ok (19 scenarios)")
+        print("VoiceConversation: ok (21 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -230,6 +232,39 @@ struct VoiceConversationTests {
         stuck.clock.advance(by: 2_000)
         let over = await result(stuck)
         precondition(over.why == .noSpeech && !over.sent)
+    }
+
+    /// What waited until the session was ready, in blocks of so many milliseconds. The recognizer hears it twice as fast as
+    /// it was said, until his first message goes out. That message, and how much was heard by then.
+    static func firstMessage(blocks: [Int], said: [(from: Int, to: Int, text: String)]) async -> (text: String, heard: Int) {
+        let recognizer = QueuedRecognizer(said: said)
+        let rig = Rig.conversation(recognizer: recognizer)
+        for ms in blocks { rig.input?.yield([Float](repeating: 0, count: ms * 16)) }
+        await rig.start()
+        await waitFor("all of it was handed over") { rig.conversation!.audio.readSamples == blocks.reduce(0, +) * 16 }
+        while rig.chat.sends.isEmpty, recognizer.work(ms: 256) {
+            rig.clock.advance(by: 128)
+            await rig.drain()
+        }
+        await rig.drain()
+        defer { rig.session.end() }
+        return (VoiceIntent.normalize(rig.chat.sends.first?.text ?? "nothing"), recognizer.heard)
+    }
+
+    /// His question at the beginning of what waited, and what he said to somebody else after it. The question goes out once
+    /// the recognizer has heard its end. It does not wait for the rest of the audio, and the rest is not in it.
+    static func hisQuestionDoesNotWaitForTheRest() async {
+        let sent = await firstMessage(blocks: [15_000], said: [(0, 200, "prometheus"), (300, 2_300, "what time is it in Tokyo"),
+                                                                 (8_000, 10_000, "are you coming to dinner")])
+        precondition(sent.text == "what time is it in tokyo", "his question alone: \(sent)")
+        precondition(sent.heard < 5_000, "his question ended at 2300 ms, and it went out after \(sent.heard)")
+    }
+
+    /// The wake came late, so the end of the phrase, his pause and his first words are one block. None of them is lost.
+    static func hisFirstWordsInTheSameBlock() async {
+        let sent = await firstMessage(blocks: [1_800] + Array(repeating: 100, count: 40),
+                                      said: [(0, 200, "prometheus"), (1_000, 3_000, "how many bones are in the human hand")])
+        precondition(sent.text == "how many bones are in the human hand", "\(sent)")
     }
 
     static func silenceAfterAReply() async {
