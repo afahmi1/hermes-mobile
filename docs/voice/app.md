@@ -241,6 +241,71 @@ stored rows and a screenshot. Run it like the playback probe (`--app`, `--udid`,
 - Snapshots: `Tests/UI/voice-snapshots.sh [dir]` renders every bar state and the failure lines, light and dark, at
   375 and 440 pt, on Mac Catalyst (no simulator). Catalyst ignores Dynamic Type, so it renders no AX sizes.
 
+## Conversation from Standby
+
+What the phone does after it hears the wake phrase (docs/voice/STANDBY.md, section 8). No screen is involved.
+`VoiceCenter.runStandbyConversation(_:)` takes the audio, runs one hands-free session with origin `standby` and returns
+when it is over. It uses the same `VoiceMode` and `VoiceSession` as a session started from a chat, so opening that chat
+shows the voice bar. In every other session `VoiceSession.conversation` is nil, and nothing below applies.
+
+**Audio.** The microphone belongs to Standby. Its samples come as an `AsyncStream<[Float]>` (16 kHz mono) that starts
+200 ms before the phrase ended. `VoiceHandedAudio` reads it with one task: every block once, in order. Reading starts
+when the recognizer runs, so what he says while the models load waits in the stream. `VoiceAudioEngine` with
+`capturesMicrophone` off only plays: no tap, no audio-session call, no watch for a stalled input, and it never touches
+its input node (`VoiceAudioSessionPlan.handedIn`). There is no echo cancellation, so blocks that arrive while a reply
+plays are thrown away. They are not kept for later.
+
+**Catching up.** The recognizer works through waiting audio faster than he said it. Until it has caught up, the end of
+his sentence is judged on the time the audio was recorded, not on the time it was read. A request said in one breath
+with the phrase then goes out as soon as the session is ready.
+
+**The phrase is not part of the message** (`VoiceWakeTail`). Two rules, for the first thing he says only:
+- Voice in the first two voice-activity frames (512 ms) is the end of the phrase, not speech. If he then pauses, the
+  words heard before the pause are the phrase's, whatever they are. A word counts once a second quiet frame followed it.
+- If he talks straight on, the phrase or the end of it goes by its spelling: the typed phrase and the taught spellings,
+  the same consonants with other vowels ("apromethus"), or at least four letters of the last word's end ("theus").
+
+Not covered: a phrase end that was put about half a second too early, and no pause. Then a stray word can stay at the
+start of the message ("easy as what time is it").
+
+**The sound.** `VoiceEarcon` makes two soft notes (240 ms, peak 0.12) in code. It plays first, while the models load. The
+recognizer gets nothing until it is over, and then everything, also what he said over it.
+
+**How it ends.** Times are in `VoiceConversationLimits`, on the session's clock. The end waits for the voice-activity
+frame that was being recorded, so speech that began in time is not cut off.
+
+| `why` | when |
+|---|---|
+| `no_speech` | 6 s of listening and nothing said. Noise without words does not start the count again. |
+| `silence` | 8 s after a reply has finished. Also after the closing line below, or 5 minutes of a running turn in which nobody said anything. The turn goes on. |
+| `goodbye` | a goodbye phrase. When nothing plays and no turn runs, any stop phrase ("never mind", "stop"). |
+| `error` | the voice session, the recognizer, the player or a send failed. |
+| `user` | End in the chat, or voice mode started in another chat. |
+| `interrupted` | a call, Siri or an alarm; the handed-in audio ended; the gateway changed; the waiting task was cancelled. |
+| `not_ready` | nothing started: signed out, no bots, no `voice_v1`, no AI consent for that chat's provider, no models. |
+
+A reply has finished when no turn runs, the Mac sent `turn_end` and the player is empty. If `turn_end` never comes, 15 s
+after the turn ended counts as finished.
+
+**A turn that needs him.** When the chat has an open approval or question, the Mac's own spoken prompt is cut, the
+session says "That needs your OK in the app." through `say`, takes nothing he says for the answer, and ends. The
+notification that opens the chat is the chat's own (`ChatModel.notify`), so there is one, from the phone or from the Mac.
+
+**The chat** (`VoiceConversationChats`, setting `hm.standby.chat`). `new`: a new chat on the bot `default`, or on the
+first bot. The same chat goes on for 15 minutes after its last turn. `<bot>/<session>`: always that chat. If the one
+unsent new chat has words in its message box, the conversation gets a chat of its own. A message he says never clears
+what he typed.
+
+**"Talk to Hermes"** (`TalkToHermesIntent`) opens the same chat and starts voice mode there as a tap would. iOS lists App
+Shortcuts from the installed app, so it cannot be hidden on a bridge without `voice_v1`. There it only opens the chat.
+
+**Debug.** `-HMStandbyConversation 1`, with `HMStandbyConversationWav=<16 kHz mono WAV>` in the launch environment, runs
+one conversation at launch with that file as the microphone and prints `HMStandby conversation {json}`. It needs the
+voice models in the app's container and a scripted bridge (`Tests/voice_draft_bridge.py`). Simulator Debug builds only.
+
+Tests: `VoiceHandedAudio`, `VoiceConversation`, `VoiceConversationChat`. Not tested on a phone: playing in the background
+on Standby's session, and how loud the sound is.
+
 ## Simulator demo
 
 Debug builds launched with `-HMDemo 1 -HMDemoVoice 1`: the demo bridge lists `voice_v1`, answers every voice
