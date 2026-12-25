@@ -1,0 +1,52 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  relay:
+    name: Push relay
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node --test Relay/tests/relay.test.mjs
+
+  bridge:
+    name: Bridge
+    # macOS, because some of these tests use codesign, plutil and the macOS media tools.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      # The bridge runs on Hermes's own Python. Pinned so a Hermes change can't break an unrelated pull request.
+      HERMES_COMMIT: 393773ea0e62ad029b56b7346e20848124806782
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install Hermes
+        run: |
+          mkdir -p "$HOME/.hermes/hermes-agent" && cd "$HOME/.hermes/hermes-agent"
+          git init -q
+          git remote add origin https://github.com/NousResearch/hermes-agent
+          git fetch -q --depth 1 origin "$HERMES_COMMIT"
+          git checkout -q FETCH_HEAD
+          python -m venv venv
+          venv/bin/pip install -q -e .
+          brew list ffmpeg >/dev/null 2>&1 || brew install -q ffmpeg
+      - name: Run the bridge tests
+        working-directory: Tests
+        run: '"$HOME/.hermes/hermes-agent/venv/bin/python" -m unittest discover -p "test_*.py"'
