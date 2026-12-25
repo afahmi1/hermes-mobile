@@ -197,7 +197,7 @@ struct WakePhrasePanel: Equatable, Sendable {
         case .missing: return Step(text: "\(model == .speech ? "Voice mode’s" : "The") \(model.name) isn’t on this iPhone yet.", action: "Download")
         case .downloading(let part): return Step(text: "Downloading the \(model.name): \(Int((part * 100).rounded(.down)))%", action: "Stop", progress: part)
         case .failed(let why): return Step(text: why, action: "Try Again")
-        case .installed: return Step(text: model == .speech ? "On this iPhone" : "About 550 MB on this iPhone", action: "Delete")
+        case .installed: return Step(text: model == .speech ? "On this iPhone" : "About 550 MB", action: "Delete")
         }
     }
 
@@ -237,9 +237,10 @@ struct WakePhrasePanel: Equatable, Sendable {
 
     var teachLine: String {
         if !canTeach { return "Needs the listening model first." }
-        if takes.isEmpty { return "Only typed, it works less often. Say it five times and it learns how you sound." }
-        let learned = Self.rows(phrase: phrase, takes: takes).filter { $0.kind == .learned }.map { "“\($0.spelling)”" }
-        return learned.isEmpty ? "It hears it just as you typed it." : "Also listens for " + learned.joined(separator: ", ") + "."
+        if takes.isEmpty { return "Without this it hears you less often. Say it five times and it learns how you sound." }
+        // Only how many: spelled out they are a paragraph of odd words, and the teaching screen shows each with its delete button.
+        let learned = Self.rows(phrase: phrase, takes: takes).filter { $0.kind == .learned }.count
+        return learned == 0 ? "It hears it just as you typed it." : "It also listens for \(learned == 1 ? "one way" : "\(learned) ways") you say it."
     }
 
     /// The five rows of the teaching screen.
@@ -325,6 +326,18 @@ extension StandbyTeacher {
     }
 
     var waiting: String { stage == .recording ? "Listening…" : stage == .spelling ? "One moment…" : "Getting ready…" }
+
+    /// He taught it all five, and no lesson is on. Then nothing on the screen waits for him.
+    var hasAll: Bool { (stage == .closed || stage == .done) && takes.count >= Self.goal }
+
+    /// One line under the button, when there is something to say. `listening`: a wake would be acted on right now.
+    nonisolated static func note(_ stage: Stage, listening: Bool) -> String? {
+        switch stage {
+        case .stopped(let problem): return problem.text
+        case .done: return "That’s all five. " + (listening ? "Say it now to try it." : "It knows how you say it.")
+        case .closed, .opening, .ready, .recording, .spelling: return nil
+        }
+    }
 
     /// The row of the take he is at.
     var hint: String {

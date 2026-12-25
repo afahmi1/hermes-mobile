@@ -41,8 +41,18 @@ final class HMUIWakePhraseTests: XCTestCase {
         return control
     }
 
-    /// SwiftUI makes the whole row the switch; its knob is at the right end.
-    private func flip(_ id: String) { show(id).coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
+    /// SwiftUI makes the whole row the switch; its knob is at the right end. A busy Mac can lose a synthesized touch (once in
+    /// nine runs, and the recording shows not even a pressed switch), so one that changed nothing is sent once more. A switch
+    /// that does not work fails all the same.
+    private func flip(_ id: String) {
+        let control = show(id), before = control.value as? String
+        for _ in 0..<2 {
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            let end = Date().addingTimeInterval(6)
+            while Date() < end { if element(id).value as? String != before { return }; usleep(100_000) }
+        }
+        XCTFail("\(id) stays \(before ?? "nil")")
+    }
 
     private func openTeaching() {
         show("wake.teach").tap()
@@ -101,6 +111,7 @@ final class HMUIWakePhraseTests: XCTestCase {
             waitFor(row, text)
         }
         waitFor("teach.button", "Teach Again")
+        waitFor("teach.note", "That’s all five. Say it now to try it.")
         app.navigationBars.buttons.firstMatch.tap()
         waitFor("wake.teach", "5 of 5")
         waitFor("wake.line", "Listening for")
@@ -108,14 +119,17 @@ final class HMUIWakePhraseTests: XCTestCase {
 
     func testDeleteASpelling() {
         launch("listening")
-        waitFor("wake.teach", "“hey promethius”, “hey promesus”, “they prometheus”", 20)
+        waitFor("wake.teach", "It also listens for 3 ways you say it.", 20)
         openTeaching()
+        for (row, spelling) in [(1, "hey promethius"), (2, "hey promesus"), (4, "they prometheus")] {
+            XCTAssertTrue(element("teach.row.\(row)").label.contains("“\(spelling)”"), spelling)
+            XCTAssertEqual(app.buttons["teach.delete.\(row)"].label, "Delete “\(spelling)”")
+        }
         XCTAssertFalse(app.buttons["teach.delete.3"].exists, "nothing was learned from the one he typed")
         app.buttons["teach.delete.1"].tap()
         wait("both takes of it are gone") { self.element("teach.row.1").label.contains("hey promesus") && self.element("teach.row.4").label.contains("Take 4") }
         app.navigationBars.buttons.firstMatch.tap()
-        waitFor("wake.teach", "3 of 5")
-        XCTAssertFalse(element("wake.teach").label.contains("promethius"))
+        waitFor("wake.teach", "3 of 5, It also listens for 2 ways you say it.")
     }
 
     func testAnotherPhraseIsCheckedAndAsksFirst() {
@@ -172,21 +186,21 @@ final class HMUIWakePhraseTests: XCTestCase {
                 waitFor(id, text, 20)
                 usleep(900_000)  // the scroll to the section
                 try save(scene)
+                if scene == "listening" { _ = show("wake.truths"); try save("listening-end") }
             }
             launch("teaching")
             waitFor("wake.teach", "2 of 5", 20)
             openTeaching()
             try save("teach-start")
             element("teach.button").tap()
-            for name in ["teach-listening", "teach-refused"] {
+            for (name, row, text) in [("teach-listening", "teach.row.3", "Same as before"), ("teach-refused", "teach.row.4", "Not clear"),
+                                      ("", "teach.row.4", "Just as you typed it"), ("teach-done", "teach.note", "all five")] {
                 waitFor("teach.button", "Tap, Then Say It")
                 element("teach.button").tap()
-                if name == "teach-listening" { try save(name) } else { waitFor("teach.row.4", "Not clear"); try save(name) }
+                if name == "teach-listening" { try save(name) }
+                waitFor(row, text)
+                if ["teach-refused", "teach-done"].contains(name) { try save(name) }
             }
-            launch("listening")
-            waitFor("wake.teach", "5 of 5", 20)
-            openTeaching()
-            try save("teach-done")
             launch("model")
             waitFor("wake.step", "listening model", 20)
             element("wake.stepAction").tap()
@@ -196,14 +210,32 @@ final class HMUIWakePhraseTests: XCTestCase {
             show("wake.chat").tap()
             XCTAssertTrue(element("wakeChat.recent").waitForExistence(timeout: 10))
             try save("chat")
-            launch("teaching", scroll: "wakePhrase", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-            waitFor("wake.switch", "Listen for a wake phrase", 20)
-            usleep(900_000)
-            for page in 1...4 { try save("largest-\(page)"); app.swipeUp(velocity: 350) }
-            openTeaching()
-            try save("largest-teach-1")
-            app.swipeUp(velocity: 350)
-            try save("largest-teach-2")
         }
+    }
+
+    /// The largest type, page by page to the end of the section: nothing cut, nothing behind dots. For looking at too.
+    func testShotsInTheLargestType() throws {
+        guard let folder = ProcessInfo.processInfo.environment["HM_SHOTS"] else { throw XCTSkip("HM_SHOTS is not set") }
+        let largest = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        func save(_ name: String) throws {
+            usleep(900_000)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("largest-\(name)-light.png"))
+        }
+        launch("denied", scroll: "wakePhrase", largest)
+        waitFor("wake.switch", "Listen for a wake phrase", 20)
+        _ = show("wake.stepAction")
+        try save("step")
+        launch("teaching", scroll: "wakePhrase", largest)
+        waitFor("wake.switch", "Listen for a wake phrase", 20)
+        usleep(900_000)
+        for page in 1...10 {
+            try save("\(page)")
+            let end = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'FluidInference'")).firstMatch
+            if end.exists, end.frame.maxY < app.frame.maxY - 90 { break }
+            app.swipeUp(velocity: 600)
+        }
+        launch("teaching", largest)
+        openTeaching()
+        for page in 1...4 { try save("teach-\(page)"); app.swipeUp(velocity: 250) }
     }
 }

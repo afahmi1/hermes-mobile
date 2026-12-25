@@ -78,7 +78,7 @@ struct StandbySettingsTests {
             panel.files[model] = .failed("No.")
             precondition(panel.row(model).text == "No.")
         }
-        precondition(Panel().row(.listening).text == "About 550 MB on this iPhone" && Panel().row(.listening).action == "Delete")
+        precondition(Panel().row(.listening).text == "About 550 MB" && Panel().row(.listening).action == "Delete")
         precondition(Panel.question(.listening).message.hasPrefix("104 MB to download, about 550 MB on the phone") && Panel.question(.speech).message.contains("230 MB"))
     }
 
@@ -87,10 +87,12 @@ struct StandbySettingsTests {
         precondition(panel.taught == "Not yet" && panel.canTeach && panel.teachLine.contains("less often"))
         precondition(Panel.rows(phrase: "Hey Prometheus", takes: []).map(\.kind) == [.next, .later, .later, .later, .later])
         panel.takes = ["hey promethius", "hey prometheus", "hey promethius"]
-        precondition(panel.taught == "3 of 5" && panel.teachLine == "Also listens for “hey promethius”.")
+        precondition(panel.taught == "3 of 5" && panel.teachLine == "It also listens for one way you say it.")
         let rows = Panel.rows(phrase: "Hey, Prometheus!", takes: panel.takes)
         precondition(rows.map(\.kind) == [.learned, .asTyped, .repeated, .next, .later] && rows.map(\.id) == [1, 2, 3, 4, 5])
         precondition(rows[0].spelling == "hey promethius" && rows.prefix(3).allSatisfy { !$0.text.isEmpty })
+        panel.takes.append("they prometheus")
+        precondition(panel.taught == "4 of 5" && panel.teachLine == "It also listens for 2 ways you say it.", "how many; the words are one tap away, with their delete buttons")
         panel.takes = Array(repeating: "hey prometheus", count: 5)
         precondition(panel.taught == "5 of 5" && panel.teachLine == "It hears it just as you typed it.")
         panel.files[.listening] = .missing
@@ -110,7 +112,9 @@ struct StandbySettingsTests {
         for state in StandbyState.Pause.allCases.map(StandbyState.paused) + StandbyState.Failure.allCases.map(StandbyState.failed) + [.off, .listening, .conversation] {
             said.append(Panel(enabled: true, state: state).line!.text)
         }
-        said += StandbyTeacher.Problem.allCases.map(\.text)
+        said += StandbyTeacher.Problem.allCases.map { StandbyTeacher.note(.stopped($0), listening: false)! }
+        said += [true, false].map { StandbyTeacher.note(.done, listening: $0)! }
+        precondition([.closed, .opening, .ready, .recording, .spelling].allSatisfy { StandbyTeacher.note($0, listening: true) == nil })
         said += [WakeEnrollment.Refusal.nothingHeard, .unlike, .unusable(nil)].map(\.text)
         said += [WakePhraseCheck.Problem.empty, .hasNumbers, .tooShort(letters: 1), .tooShort(letters: 6), .tooLong, .tooCommon, .unspellable].map(\.text)
         for line in said {
@@ -188,7 +192,7 @@ extension StandbySettingsTests {
             case .retry: await wait { store.panel.step?.action == "Try Again" }
             case .denied: precondition(store.panel.step?.action == "Open Settings")
             case .untaught: precondition(store.panel.taught == "Not yet")
-            case .teaching: precondition(store.panel.taught == "2 of 5" && store.panel.teachLine.contains("“hey promethius”, “hey promesus”"))
+            case .teaching: precondition(store.panel.taught == "2 of 5" && store.panel.teachLine.contains("2 ways"))
             case .listening: precondition(store.panel.taught == "5 of 5")
             default: break
             }
@@ -272,13 +276,14 @@ extension StandbySettingsTests {
             precondition(teacher.action == nil && teacher.waiting == "Listening…")
             await wait(#line, "\(teacher.stage)") { teacher.stage == .ready || teacher.stage == .done }
         }
-        precondition(refusals == 1 && store.panel.taught == "5 of 5" && teacher.action == "Teach Again")
+        precondition(refusals == 1 && store.panel.taught == "5 of 5" && teacher.action == "Teach Again" && teacher.hasAll)
         await wait { store.center.state == .listening }
+        precondition(StandbyTeacher.note(teacher.stage, listening: store.panel.state == .listening) == "That’s all five. Say it now to try it.")
         teacher.begin()
-        precondition(teacher.shown.isEmpty && teacher.takes.count == 5, "again: five empty rows, and nothing is lost yet")
+        precondition(teacher.shown.isEmpty && teacher.takes.count == 5 && !teacher.hasAll, "again: five empty rows, and nothing is lost yet")
         teacher.close()
         precondition(teacher.shown.count == 5)
         teacher.forget("hey promethius")
-        precondition(store.panel.taught == "4 of 5" && teacher.action == "Continue" && !store.panel.teachLine.contains("promethius"))
+        precondition(store.panel.taught == "4 of 5" && teacher.action == "Continue" && !teacher.hasAll && !teacher.shown.contains("hey promethius"))
     }
 }

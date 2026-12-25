@@ -14,9 +14,9 @@ struct WakePhraseTeachingView: View {
         Form {
             Section {
                 VStack(spacing: HMDesign.medium) {
-                    Image(systemName: listening ? "waveform" : "mic.fill")
+                    Image(systemName: listening ? "waveform" : teacher.hasAll ? "checkmark.circle" : "mic.fill")
                         .font(.largeTitle)
-                        .foregroundStyle(listening ? HMDesign.success : HMDesign.text2)
+                        .foregroundStyle(listening || teacher.hasAll ? HMDesign.success : HMDesign.text2)
                         .symbolEffect(.variableColor.iterative, isActive: listening)
                         .frame(minHeight: HMDesign.touch)
                         .accessibilityHidden(true)
@@ -32,13 +32,14 @@ struct WakePhraseTeachingView: View {
                         .frame(maxWidth: .infinity)
                     }
                     // Not `disabled`: that would fade "Listening…", the one word he looks for now.
-                    .hmButton(.primary, classic: .prominent)
+                    // With all five there, "Teach Again" must not look like the next thing to do.
+                    .hmButton(teacher.hasAll ? .quiet : .primary, classic: teacher.hasAll ? .bordered : .prominent)
                     .allowsHitTesting(teacher.action != nil)
                     .accessibilityIdentifier("teach.button")
-                    if case .stopped(let problem) = teacher.stage {
-                        Text(problem.text).font(.footnote).foregroundStyle(HMDesign.warningText).multilineTextAlignment(.center)
+                    if let note = StandbyTeacher.note(teacher.stage, listening: store.panel.state == .listening) {
+                        Text(note).font(.footnote).foregroundStyle(teacher.hasAll ? HMDesign.text2 : HMDesign.warningText).multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("teach.problem")
+                            .accessibilityIdentifier("teach.note")
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -144,7 +145,7 @@ struct WakePhraseChatPicker: View {
 
     var body: some View {
         Form {
-            Section { choice(WakePhraseChats.new, detail: "It goes on in the same one for 15 minutes.", key: nil) }.hmRows()
+            Section { choice(WakePhraseChats.new, detail: "Say it again within 15 minutes and it goes on in the same one.", key: nil) }.hmRows()
             Section {
                 if let chats {
                     ForEach(chats, id: \.key) { choice($0.displayTitle, detail: app.botName($0.profile), key: $0.key) }
