@@ -12,6 +12,8 @@ struct StandbyCenterTests {
         await signOutAndGateway()
         await wakeConversationAndBack()
         await aConversationThatCannotStart()
+        await aChatThatIsNeverReady()
+        await anOldConversationEndsLate()
         await audioAcrossTheBoundary()
         await interruptionLadder()
         await interruptionWithoutAnEnd()
@@ -29,7 +31,7 @@ struct StandbyCenterTests {
         await aLessonHeLeaves()
         await aLessonThatCannotStart()
         await teachAgainAndForget()
-        print("StandbyCenter: ok (24 scenarios: arming, needs, sign-out, wake to conversation, not ready, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
+        print("StandbyCenter: ok (26 scenarios: arming, needs, sign-out, wake to conversation, not ready, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
     }
 
     static func offDoesNothing() async {
@@ -228,6 +230,64 @@ extension StandbyCenterTests {
             precondition(conv["why"] as? String == "error" && conv["turns"] as? Int == result.turns && conv["secs"] as? Int == Int(result.seconds.rounded()))
             precondition(rows.dropFirst(2).map { "\($0["fourcc"] ?? "") \($0["at"] ?? "")" } == faults)
         }
+    }
+
+    /// Every wake would end like this one, and he would hear nothing of it. What is his to settle ends Standby and tells him.
+    static func aChatThatIsNeverReady() async {
+        for (missing, open, off) in [(StandbyNeed.aiConsent, false, true), (.signIn, false, true), (.aiConsent, true, true), (.unreachable, false, false), (.bridge, false, false)] {
+            let rig = Rig(wakeAt: 16_000)
+            rig.center.appPhase(.active)
+            await rig.wait { rig.center.state == .listening }
+            if !open { rig.center.appPhase(.background) }
+            await rig.hear(until: { rig.wakes.count == 1 })
+            rig.lacking = [missing]
+            rig.center.conversationEnded(StandbyConversationEnd(why: .error, turns: 1, seconds: 3))
+            await rig.settle()
+            precondition(rig.center.state == .listening, "\(missing): it started, so nothing was missing")
+            await rig.hear(until: { rig.wakes.count == 2 })
+            rig.center.conversationEnded(StandbyConversationEnd(.notReady))
+            await rig.settle()
+            precondition(rig.center.state == (off ? .off : .listening) && rig.center.need == (off ? missing : nil), "\(missing): \(rig.center.state)")
+            precondition(rig.alarms.contains(.ring) == (off && !open), "\(missing), open \(open): \(rig.alarms)")
+            precondition((rig.audio.log.last == "disarm") == off, "a Mac that is away or restarting costs him nothing: the microphone could not come back")
+        }
+    }
+
+    /// The Mac took its time, he lost the microphone and came back, and the next conversation runs. Only its own end ends it.
+    static func anOldConversationEndsLate() async {
+        let rig = Rig(wakeAt: 16_000)
+        rig.holdsConversations = true
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        await rig.hear(until: { rig.heldConversations.count == 1 })
+        rig.audio.resumeFault = .categoryLost
+        rig.audio.onEvent?(.interruptionBegan); rig.audio.onEvent?(.interruptionEnded)
+        await rig.wait { rig.center.state == .listening }
+        await rig.hear(until: { rig.heldConversations.count == 2 })
+        rig.heldConversations[0].resume(returning: StandbyConversationEnd(.notReady))
+        await rig.settle()
+        precondition(rig.center.state == .conversation, "\(rig.center.state)")
+        rig.heldConversations[1].resume(returning: StandbyConversationEnd(why: .goodbye, turns: 2, seconds: 9))
+        await rig.wait { rig.center.state == .listening }
+        await rig.settle()
+        precondition(rig.rows.filter { $0["e"] as? String == "conv" }.map { $0["why"] as? String } == ["error", "goodbye"])
+        precondition(rig.rows.filter { $0["e"] as? String == "wake" }.count == 2, "each wake is in the log once")
+
+        // He went to another Mac meanwhile. What happened with the old one is not for the new one's log.
+        let moved = Rig(wakeAt: 16_000)
+        moved.holdsConversations = true
+        moved.center.appPhase(.active)
+        await moved.wait { moved.center.state == .listening }
+        await moved.hear(until: { moved.heldConversations.count == 1 })
+        moved.center.gatewayWillChange(signingOut: false)
+        moved.center.recheck()
+        await moved.wait { moved.center.state == .listening }
+        await moved.settle()
+        moved.heldConversations[0].resume(returning: StandbyConversationEnd(why: .interrupted, turns: 1, seconds: 4))
+        await moved.settle()
+        precondition(moved.center.state == .listening)
+        let told = moved.rows.compactMap { $0["e"] as? String }.filter { $0 == "wake" || $0 == "conv" }
+        precondition(told.isEmpty, "\(told)")
     }
 
     static func audioAcrossTheBoundary() async {
@@ -484,6 +544,20 @@ extension StandbyCenterTests {
         await rig.settle()
         precondition(rig.alarms == [.off])
 
+        // iOS can mute an app's microphone and hand out exact zeros. Audio like that proves nothing either.
+        let muted = Rig(beatEvery: 2)
+        muted.center.appPhase(.active)
+        await muted.wait { muted.center.state == .listening }
+        for (count, zeros, moves) in [(1, 20, false), (2, 20, false), (3, 5, true)] {
+            muted.alarms = []
+            muted.audio.readings.buffers += 20
+            muted.audio.readings.zeroBuffers += zeros
+            await muted.interval()
+            await muted.wait { muted.beats.count == count }
+            await muted.settle()
+            precondition(muted.alarms.isEmpty != moves, "heartbeat \(count): \(muted.alarms)")
+        }
+
         // The detector answers no more: the microphone alone is no heartbeat.
         let stuck = Rig(beatEvery: 2, stuckAfter: 1)
         stuck.center.appPhase(.active)
@@ -704,6 +778,8 @@ extension StandbyCenterTests {
         var spellings: [String?] = [], takes: [Int] = []
         private(set) var bodies: [[String: Any]] = [], notices: [Bool] = [], awake: [Bool] = []
         var alarms: [StandbyAlarm] = []
+        /// Each conversation ends when the test says so, in the task it was started in, as in the app.
+        var holdsConversations = false, heldConversations: [CheckedContinuation<StandbyConversationEnd, Never>] = []
 
         var rows: [[String: Any]] { bodies.flatMap { $0["rows"] as! [[String: Any]] } }
         var beats: [[String: Any]] { rows.filter { $0["e"] as? String == "beat" } }
@@ -746,7 +822,11 @@ extension StandbyCenterTests {
                     guard reachable else { throw APIError.badResponse }
                     return Data(tuning.utf8)
                 },
-                converse: { [unowned self] in wakes.append($0) })
+                converse: { [unowned self] in
+                    wakes.append($0)
+                    guard holdsConversations else { return }
+                    center.conversationEnded(await withCheckedContinuation { heldConversations.append($0) })
+                })
             deps.stopBorrowers = { [unowned self] in stops += 1 }
             deps.notice = { [unowned self] in notices.append($0) }
             deps.alarm = { [unowned self] in alarms.append($0) }
@@ -784,11 +864,17 @@ extension StandbyCenterTests {
             await settle()
         }
 
-        /// Tap-sized pieces at a pace the listener can follow, until something happened.
+        /// Tap-sized pieces until something happened, each once the detector has had the one before. On a busy Mac it can wait
+        /// long for its turn, and a pace in milliseconds would outrun it.
         func hear(_ line: Int = #line, until done: () -> Bool) async {
             for _ in 0..<600 where !done() {
+                let before = await detector?.fed
                 audio.hear(1_600)
-                try? await Task.sleep(for: .milliseconds(2))
+                for _ in 0..<200 {
+                    try? await Task.sleep(for: .microseconds(500))
+                    if done() { break }
+                    if await detector?.fed != before { break }
+                }
             }
             precondition(done(), "line \(line): 60 s of audio and it did not happen")
         }

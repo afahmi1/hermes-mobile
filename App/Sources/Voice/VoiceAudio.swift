@@ -178,8 +178,9 @@ final class VoiceCaptureLatch: @unchecked Sendable {
 final class VoiceHandedAudio: @unchecked Sendable {
     typealias Sink = @Sendable ([Float]) -> Void
 
-    private let stream: AsyncStream<[Float]>
     private let lock = NSLock()
+    /// Held until `stop`. Whoever records ends its side once nobody holds it, read or not.
+    private var stream: AsyncStream<[Float]>?
     private var taker: Sink?
     private var reader: Task<Void, Never>?
     private var read = 0
@@ -197,6 +198,7 @@ final class VoiceHandedAudio: @unchecked Sendable {
 
     /// `ended` runs when the stream is over without `stop()`: whoever records has lost the microphone.
     func begin(ended: @escaping @MainActor () -> Void) {
+        guard let stream = lock.withLock({ stream }) else { return }
         let task = Task.detached(priority: .userInitiated) { [stream, weak self] in
             for await samples in stream { self?.pass(samples) }
             guard !Task.isCancelled else { return }
@@ -206,11 +208,12 @@ final class VoiceHandedAudio: @unchecked Sendable {
     }
 
     func stop() {
-        let task = lock.withLock { () -> Task<Void, Never>? in
-            defer { reader = nil; taker = nil }
-            return reader
+        let (task, unread) = lock.withLock { () -> (Task<Void, Never>?, AsyncStream<[Float]>?) in
+            defer { (reader, taker, stream) = (nil, nil, nil) }
+            return (reader, stream)
         }
         task?.cancel()
+        withExtendedLifetime(unread) {}  // let go here, not under the lock: that calls the recorder
     }
 
     private func pass(_ samples: [Float]) {

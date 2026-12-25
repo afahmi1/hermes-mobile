@@ -328,7 +328,9 @@ final class StandbyCenter {
         var told = false
         var stalls = 0, restarts = 0
     }
-    private struct Talk { let wake: WakeEvent, arm: UUID, time: Int }
+    private struct Talk { let id = UUID(), wake: WakeEvent, arm: UUID, time: Int, gateway: UUID }
+    /// The conversation that the task running now was started for.
+    @TaskLocal private static var own: Talk?
 
     private(set) var state = StandbyState.off
     /// What keeps Standby from arming. Nil when nothing does, or when it has not looked yet.
@@ -438,14 +440,21 @@ final class StandbyCenter {
     var heardSamples: Int64 { ring?.head ?? 0 }
     #endif
 
-    /// The conversation a wake started is over. Standby listens again.
+    /// The conversation a wake started is over. Standby listens again. The Mac can take a minute to say that there is none,
+    /// and by then he may be in the next one: a late end is written down and ends nothing.
     func conversationEnded(_ end: StandbyConversationEnd) {
-        guard let talk else { return }
-        self.talk = nil
-        report(.wake(talk.wake, sent: end.turns > 0), arm: talk.arm, at: talk.time)
-        report(.conversation(end), arm: talk.arm)
-        if let fault = end.fault { report(.error(fault, at: .conversation), arm: talk.arm) }
+        guard let talk = Self.own ?? talk else { return }
+        let late = talk.id != self.talk?.id
+        if !late { self.talk = nil }
+        if talk.gateway == gateway {  // else it is no business of the Mac he uses now
+            report(.wake(talk.wake, sent: end.turns > 0), arm: talk.arm, at: talk.time)
+            report(.conversation(end), arm: talk.arm)
+            if let fault = end.fault { report(.error(fault, at: .conversation), arm: talk.arm) }
+        }
+        if late { return }
         send(.conversationEnded)
+        // Every wake from now on could end like this one, with nobody the wiser.
+        if end.fault != nil { Task { [id = machine.arming] in _ = await withdrawn(id) } }
     }
 }
 
@@ -517,8 +526,9 @@ extension StandbyCenter {
         case .restartLater(let id, let wait): later(Int(wait * 1_000), .restartDue(id))
         case .checkRoute: deps.audio.checkRoute()
         case .converse(let wake):
-            talk = Talk(wake: wake, arm: arming?.id ?? UUID(), time: seconds)
-            Task { await deps.converse(wake) }
+            let talk = Talk(wake: wake, arm: arming?.id ?? UUID(), time: seconds, gateway: gateway)
+            self.talk = talk
+            Task { await Self.$own.withValue(talk) { await deps.converse(wake) } }
         case .notice(let on): deps.notice(on)
         case .alarm(let alarm): deps.alarm(alarm)
         case .stayAwake(let on): deps.stayAwake(on)
@@ -541,6 +551,13 @@ extension StandbyCenter {
     }
 
     // MARK: arming
+
+    /// While armed: what is his to settle ends Standby. A Mac that is away does not, for the microphone could not come back.
+    private func withdrawn(_ id: Int) async -> Bool {
+        guard let missing = await deps.checks.missing(), missing != .unreachable else { return false }
+        send(.notReady(id, missing))
+        return true
+    }
 
     private func check(_ id: Int) async {
         let mac = gateway
@@ -600,7 +617,7 @@ extension StandbyCenter {
         listedJustNow = false
         guard mac == gateway else { return }
         if listed?.standby == false { return send(.notReady(id, .bridge)) }
-        if let missing = await deps.checks.missing(), missing != .unreachable { return send(.notReady(id, missing)) }
+        if await withdrawn(id) { return }
         guard mac == gateway, listed?.standbyTuning == true, let answer = try? await deps.tuning(), mac == gateway else { return }
         let old = tuning
         deps.settings.tuningData = answer
@@ -677,6 +694,9 @@ extension StandbyCenter {
                 memoryMB: vitals.memoryMB, wakes: max(0, stats.wakes - last.stats.wakes), state: state)))
             let failures = max(0, stats.failures - failuresSeen)
             failuresSeen = max(failuresSeen, stats.failures)
+            // iOS can hand an app exact zeros for its microphone, for hours. Nothing is heard then, so the alarm stays where it is.
+            let heard = readings.buffers - last.readings.buffers, zeros = readings.zeroBuffers - last.readings.zeroBuffers
+            guard heard <= 0 || zeros < heard || failures > 0 else { return }
             pulse(looks: looks, failures: failures)
         }
     }

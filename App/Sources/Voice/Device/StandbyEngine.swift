@@ -464,7 +464,7 @@ extension StandbyCenter {
             capabilities: { try? await API.shared.capabilities() },
             tuning: { try await API.shared.standbyConfig() },
             converse: { [weak app] in await app?.converse(after: $0) })
-        deps.stopBorrowers = { [weak app] in if app?.voiceCenter.session != nil { app?.voiceCenter.stop() } }
+        deps.stopBorrowers = { [weak app] in app?.voiceCenter.standbyLetsGo() }
         deps.notice = { notices.paused($0) }
         deps.alarm = { notices.perform($0) }
         deps.stayAwake = { allowance.keep($0) }

@@ -84,6 +84,13 @@ final class VoiceCenter {
         clearOwner(why: .interrupted)
     }
 
+    /// Standby gives the microphone up: whoever borrows its session stops first (docs/voice/STANDBY.md, section 4), and a
+    /// conversation whose chat is still being found does not begin. A question about the download stays.
+    func standbyLetsGo() {
+        startRequest = UUID()
+        if session != nil { stop() }
+    }
+
     func gatewayWillChange() {
         stop()
         capabilityRead?.cancel()

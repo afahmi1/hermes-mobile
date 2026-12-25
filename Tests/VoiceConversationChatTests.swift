@@ -134,8 +134,8 @@ struct VoiceConversationChatTests {
             _ = await rig.run().value
             precondition(rig.host.asked.isEmpty)
         }
-        // The gateway changes, or he starts voice himself, while the chat is being found.
-        for change in [{ (rig: Fixture) in rig.center.gatewayWillChange() }, { $0.center.beginFromScreen(FakeChat()) }] {
+        // The gateway changes, he starts voice himself, or he turns the wake phrase off, while the chat is being found.
+        for change in [{ (rig: Fixture) in rig.center.gatewayWillChange() }, { $0.center.beginFromScreen(FakeChat()) }, { $0.center.standbyLetsGo() }] {
             let rig = Fixture()
             rig.host.during = { change(rig) }
             let result = await rig.run().value
@@ -157,9 +157,17 @@ struct VoiceConversationChatTests {
         await check(.user, "End in the chat") { rig, _ in rig.center.mode(for: rig.host.made!)?.end() }
         await check(.user, "voice in another chat") { rig, _ in rig.center.beginFromScreen(FakeChat()) }
         await check(.interrupted, "the app lets go of the audio") { rig, _ in rig.center.stop() }
+        await check(.interrupted, "the wake phrase is turned off") { rig, _ in rig.center.standbyLetsGo() }
         await check(.interrupted, "another gateway") { rig, _ in rig.center.gatewayWillChange() }
         await check(.interrupted, "whoever waited is gone") { _, run in run.cancel() }
         await check(.interrupted, "the audio handed in is over") { rig, _ in rig.input?.finish() }
+
+        // A chat asks him about the download meanwhile: that question is not Standby's to take away.
+        let asking = Fixture(), chat = FakeChat()
+        asking.installed = false
+        asking.center.beginFromScreen(chat)
+        asking.center.standbyLetsGo()
+        precondition(asking.center.mode(for: chat)?.askingToDownload == true)
 
         // Ended before its session ever ran: the caller still gets its answer.
         let rig = Fixture()

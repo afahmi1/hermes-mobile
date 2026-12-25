@@ -320,18 +320,14 @@ struct StandbyMachine: Equatable, Sendable {
     private var setAlarm: StandbyEffect { .alarm(.set(after: 2 * beatEvery)) }
 
     private mutating func notReady(_ id: Int, _ missing: StandbyNeed) -> [StandbyEffect] {
-        if id == checking {
-            // Off, or waiting for him to open the app: either way it ends as off, with the reason.
-            let effects = close(.notReady)
-            need = missing
-            if missing == .bridge || missing == .signIn { withdrawn = true }
-            return effects
-        }
-        // Something was withdrawn while armed. Not while he talks or records: the next opening looks again.
-        guard id == arming, holds, !borrowed, !teaching, !conversing else { return [] }
+        // Off, or waiting for him to open the app: either way it ends as off, with the reason. Or something was withdrawn
+        // while armed. That is not acted on while he talks or records: the next opening looks again.
+        let armed = id != checking
+        guard !armed || id == arming && holds && !borrowed && !teaching && !conversing else { return [] }
         let effects = close(.notReady)
         need = missing
-        return effects
+        if missing == .bridge || missing == .signIn { withdrawn = true }
+        return effects + (armed && alarmed && !appActive ? [.alarm(.ring)] : [])
     }
 
     /// He turned it off himself: then the alarm goes too. After anything else it stays until he is told.

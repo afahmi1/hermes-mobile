@@ -10,13 +10,14 @@ struct VoiceHandedAudioTests {
         await everySampleOnceInOrder()
         await closedWhileAReplyPlays()
         await theStreamEnding()
+        endedBeforeAnyoneRead()
         wakePhraseSpellings()
         await phraseThenAPause()
         await phraseInTheSameBreath()
         hisFirstWordIsNeverThePhrases()
         await onlyTheFirstWords()
         await wordsSaidBeforeItWasReady()
-        print("VoiceHandedAudio: ok (10 scenarios)")
+        print("VoiceHandedAudio: ok (11 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -27,6 +28,20 @@ struct VoiceHandedAudioTests {
 
     /// `count` samples that carry their own index.
     static func numbered(_ range: Range<Int>) -> [Float] { range.map(Float.init) }
+
+    /// The conversation was over before it could listen, so nobody ever read. Its owner can keep it until the next one, and
+    /// meanwhile nothing the phone hears may wait there.
+    static func endedBeforeAnyoneRead() {
+        func handed() -> (VoiceHandedAudio, AsyncStream<[Float]>.Continuation) {
+            let (stream, input) = AsyncStream.makeStream(of: [Float].self)
+            return (VoiceHandedAudio(stream), input)
+        }
+        let (audio, input) = handed()
+        guard case .enqueued = input.yield([1]) else { preconditionFailure("what he says at once waits for the session") }
+        audio.stop()
+        guard case .terminated = input.yield([2]) else { preconditionFailure("the stream is let go") }
+        withExtendedLifetime(audio) {}
+    }
 
     // MARK: the engine's plan
 

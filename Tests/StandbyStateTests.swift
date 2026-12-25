@@ -404,6 +404,14 @@ extension StandbyStateTests {
         rig.on(.borrowerEnded)
         rig.on(.notReady(arm, .bridge))
         precondition(rig.last == [.feed(false), .disarm(.notReady)] && rig.state == .off && rig.machine.need == .bridge)
+        // He is not in the app to read the reason, so he is told.
+        for open in [true, false] {
+            var rig = Rig.listening()
+            rig.on(.beat(StandbyPulse()))
+            if !open { rig.on(.appNotActive) }
+            rig.on(.notReady(rig.arm!, .aiConsent))
+            precondition(rig.last == [.feed(false), .disarm(.notReady)] + (open ? [] : [.alarm(.ring)]) && rig.machine.need == .aiConsent, "\(rig.last)")
+        }
         // Paused until he opens the app, and then something is missing: off, with the reason.
         var paused = Rig.needsForeground()
         paused.on(.appActive)
