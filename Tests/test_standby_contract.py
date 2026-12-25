@@ -91,11 +91,21 @@ class Contract(unittest.TestCase):
         recipes = re.findall(r"(?m)^\| `(\w+)` \|", self.section(5))
         self.assertEqual(list(standby.RECIPES), recipes)
 
+    def test_the_gate_levels_a_key_alone_is_judged_by_are_the_apps(self):
+        self.assertIn("gate_close must be below gate_open or both are dropped", " ".join(self.section(15).split()))
+        app = CONTRACT.parents[2] / "App" / "Sources" / "Voice" / "WakeDetecting.swift"
+        if not app.is_file():
+            self.skipTest("the app's %s is not beside this contract" % app.name)
+        own = dict(re.findall(r"(?m)^ *var (gateOpen|gateClose): Float = ([0-9.]+)$", app.read_text(encoding="utf-8")))
+        self.assertEqual({"gateOpen": standby.GATE["gate_open"], "gateClose": standby.GATE["gate_close"]},
+                         {name: float(level) for name, level in own.items()}, "WakeTuning's defaults moved: GATE too")
+
     def test_the_features_and_the_route(self):
         named = set(re.findall(r"`(standby_\w*v1)`", "".join(map(self.section, (9, 10, 14)))))
         self.assertEqual(set(standby.FEATURES), named)
         self.assertIn("`GET %s`" % standby.CONFIG_PATH, self.section(14))
         self.assertIn("`HERMES_MOBILE_STANDBY=1`", self.section(9))
+        self.assertIn("`python3 Bridge/bridge_standby.py on`", self.section(9))
 
 
 if __name__ == "__main__":

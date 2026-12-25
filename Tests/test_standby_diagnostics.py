@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Bridge"))
 import bridge_diagnostics as diag
+from test_diagnostics import report as scroll_report
 
 NOW = 1_798_160_400.25  # the bridge's clock in these tests
 T = int(NOW)
@@ -212,7 +213,7 @@ class Log(unittest.TestCase):
         self.assertEqual(before, self.path.read_bytes())
 
     def test_the_file_stays_small_and_keeps_the_newest_rows(self):
-        with patch.object(diag, "MAX_BYTES", 4000):
+        with patch.object(diag, "STANDBY_MAX_BYTES", 4000):
             for n in range(60):
                 self.assertTrue(self.store(row("beat", up=n), row("stall", n=n)))
                 self.assertLessEqual(self.path.stat().st_size, 4000)
@@ -221,6 +222,23 @@ class Log(unittest.TestCase):
         self.assertGreater(len(lines), 4)
         self.assertEqual([self.path], list(self.path.parent.iterdir()))
         self.assertEqual(0o600, stat.S_IMODE(self.path.stat().st_mode))
+
+    def test_this_log_has_4_mb_and_the_other_kinds_keep_their_512_kb(self):
+        voice = {"v": 1, "id": ARM, "revision": 1, "ended": True, "version": "1.1.1", "build": "101", "routes": [],
+                 "frames": {}, "errors": {}, **dict.fromkeys(diag._VOICE_COUNTS, 0)}
+        self.path.parent.mkdir()
+        for kind, cap, sent in (("standby", 4 * 1024 * 1024, report(row("stall"))),
+                                ("scroll", 512 * 1024, scroll_report()), ("voice", 512 * 1024, voice)):
+            path = self.path.with_name(kind + ".jsonl")
+            full = ['{"n":"%06d","pad":"%s"}\n' % (n, "x" * 1000) for n in range(cap // 1024)]
+            self.assertEqual(cap, sum(map(len, full)))
+            # With room for one more row all of it stays. One row past the cap, and the newer half does.
+            for held, kept in ((full[1:], full[1:]), (full, full[len(full) // 2:])):
+                path.write_text("".join(held))
+                self.assertTrue(diag.store(path, sent, now=NOW, kind=kind))
+                *old, new = path.read_text().splitlines(keepends=True)
+                self.assertTrue(old == kept, (kind, len(held), len(kept), len(old)))  # assertEqual would print 4 MB
+                self.assertNotIn("pad", new)
 
 
 if __name__ == "__main__":
