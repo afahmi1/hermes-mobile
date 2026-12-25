@@ -699,6 +699,7 @@ for one stop, a tap opens the app, and Standby never asks for the permission: wi
 | iOS suspends or ends the app | Nothing can run | "Stopped", 10 to 20 minutes later |
 | An interruption or a call is over | Resumes in place: 0.3, 1, 3, 10, 30 s | "Paused" if every try fails |
 | iOS never says that an interruption is over | One try every 60 s, none during a call | Nothing if one works, else "stopped" |
+| iOS suspends the app during a call and never says that the call ended | Asks whether it is over, each minute and when he opens the app, and then resumes | "Stopped" if the app did not run again in time |
 | Every look of the detector fails for a whole heartbeat, or it does not answer | Loads its models anew, once. If the next heartbeat is the same, it ends | "Stopped", at once |
 | The microphone gives only exact zeros | Restarts the input (P8). Such a heartbeat does not count | "Stopped", within 30 minutes |
 | A wake finds no chat to talk in | Looks at what is missing. It ends if that is his to settle: sign-in, consent, microphone, models | Two falling notes, and "stopped" if it ended |
