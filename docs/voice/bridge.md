@@ -325,10 +325,10 @@ runs no agent turn in it). Attachments and project or persona turns never use on
 
 ## Standby
 
-Contract: `docs/voice/STANDBY.md` (it comes to `main` with the app half), sections 5, 9, 10, 14 and 15. The phone listens
-for a wake phrase in the background. The bridge's part is a switch, a log of what Standby did, and a small tuning file. Code:
-`Bridge/bridge_standby.py` (switch, tuning) and `Bridge/bridge_diagnostics.py` (kind `standby`). Tests:
-`Tests/test_standby_*.py`.
+Contract: `docs/voice/STANDBY.md` (it comes to `main` with the app half), sections 5, 9, 10, 14 and 15. The phone
+listens for a wake phrase in the background. The bridge's part is a switch, a log of what Standby did, and a small
+tuning file. Code: `Bridge/bridge_standby.py` (switch, tuning) and `Bridge/bridge_diagnostics.py` (kind `standby`).
+Tests: `Tests/test_standby_*.py`.
 
 ### The switch
 
@@ -339,8 +339,8 @@ neither needs a restart or an install. The phone sees the change the next time P
     Standby is on: the flag /Users/you/.hermes/mobile/standby.on.
 
 - `HERMES_MOBILE_STANDBY=1` in the service's environment is the same switch, and either one is enough:
-  `HERMES_MOBILE_STANDBY=1 Bridge/install.sh` sets it, `HERMES_MOBILE_STANDBY= Bridge/install.sh` removes it. That changes
-  the service's definition, and `off` does not undo it.
+  `HERMES_MOBILE_STANDBY=1 Bridge/install.sh` sets it, `HERMES_MOBILE_STANDBY= Bridge/install.sh` removes it. That
+  changes the service's definition, and `off` does not undo it.
 - `show` says whether the switch is on and which of the two made it so. The environment it reads is the installed
   service's, or the shell's own when that service uses another state folder.
 - On, `/m/capabilities` lists three more features whenever it lists `voice_v1`: `standby_v1` (the app shows the
@@ -363,8 +363,9 @@ points it at a copy).
 - Bounds the contract leaves open: `t` within a day of the Mac's clock, `score` -100 to 0, look times 0 to 60000 ms,
   `code` any 64-bit integer, `secs` up to a day, `up` up to a year. `t`, counts, steps and codes are whole numbers; a
   measurement may have decimals.
-- Each row is one line of `<STATE_DIR>/diagnostics/standby.jsonl` (0600): the bridge's own time as `received`, then `arm`,
-  `version` and `build`, then the row. The other kinds call that time `at`; here `at` is a field of the `error` rows.
+- Each row is one line of `<STATE_DIR>/diagnostics/standby.jsonl` (0600): the bridge's own time as `received`, then
+  `arm`, `version` and `build`, then the row. The other kinds call that time `at`; here `at` is a field of the `error`
+  rows.
 - The file is trimmed to its newer half past 4 MB, a cap of its own (the other kinds keep 512 KB). That is 40 to 80 days
   of being armed at the default beat of 10 minutes, and 4 to 8 days at `beat_every_s=60`.
 - A post the phone repeats after a lost answer is stored twice. The reader counts equal rows once.
@@ -411,6 +412,6 @@ Read it: `python3 Bridge/bridge_diagnostics.py --kind standby [--path FILE] [--d
   arming with the app open.
 - `{}` means the app's own defaults: after `clear`, and for a missing or broken file. After an edit by hand, `show`
   names what the phone will not get.
-- `gate_close` must be below `gate_open`; one of them alone is judged by the app's own value of the other (0.35 and 0.5).
-  `set` refuses anything else, and a file that holds such a pair loses both keys on read.
+- `gate_close` must be below `gate_open`; one of them alone is judged by the app's own value of the other (0.35 and
+  0.5). `set` refuses anything else, and a file that holds such a pair loses both keys on read.
 - `recipe` takes the ids of contract section 5 only, which today is `par_mix`.

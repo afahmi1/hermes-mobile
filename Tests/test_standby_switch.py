@@ -27,10 +27,11 @@ class Switch(Tuning):
         return standby.enabled(self.state)
 
     def said(self, *argv):
-        """The command's line about the switch."""
+        """The command's line about the switch: its first one, and all that `on` and `off` say."""
         code, out, err = self.run_cli(*argv)
         self.assertEqual((0, ""), (code, err), argv)
-        [line] = [line for line in out.splitlines() if line.startswith("Standby is ")]
+        line, *rest = out.splitlines()
+        self.assertEqual(argv[0] in ("on", "off"), not rest, argv)
         return line
 
     def test_on_makes_the_flag_and_off_removes_it(self):
@@ -113,7 +114,7 @@ class Switch(Tuning):
         with patch.object(standby.os, "replace", side_effect=OSError("disk full")):
             code, out, err = self.run_cli("on")
         self.assertEqual((1, "", False, ["standby.json"]), (code, out, self.on(), self.files()))
-        self.assertRegex(err, r"disk full.*Nothing was changed\.\n$")
+        self.assertRegex(err, r"^Couldn't write .*standby\.on: disk full\. Nothing was changed\.\n$")
 
     def test_a_flag_that_stays_is_not_called_gone(self):
         self.said("on")
@@ -121,11 +122,13 @@ class Switch(Tuning):
         self.addCleanup(self.state.chmod, 0o700)
         code, out, err = self.run_cli("off")
         self.assertEqual((1, "", True), (code, out, self.on()))
-        self.assertRegex(err, r"standby\.on.*Nothing was changed\.\n$")
+        self.assertRegex(err, r"^Couldn't remove .*standby\.on: .*\. Nothing was changed\.\n$")
 
     def test_only_a_file_of_that_name_counts(self):
         for name in ("standby.on.x7f2", "standby", "standby.off", "standby.json"):
             (self.state / name).write_text("{}")
+        self.assertFalse(self.on())
+        self.flag.mkdir()
         self.assertFalse(self.on())
 
     def test_as_a_command(self):

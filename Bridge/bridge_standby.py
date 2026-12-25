@@ -7,13 +7,12 @@
     python3 Bridge/bridge_standby.py set threshold=-0.5 cooldown_s=3
     python3 Bridge/bridge_standby.py clear
 
-The switch is standby.on in the bridge's state folder: `on` writes that file, `off` removes it. HERMES_MOBILE_STANDBY=1
-in the service's environment is the same switch. The bridge looks at both at every request, so neither command needs a
-restart.
+The switch is standby.on in the bridge's state folder: `on` writes that file, `off` removes it. The bridge looks for it
+at every request, so neither needs a restart. HERMES_MOBILE_STANDBY=1 in the service's environment does the same.
 
 The tuning is standby.json in the same folder. The phone asks for it (GET /m/standby/config) when Standby arms and when
-Prometheus is opened while it is armed, so a change needs no new build and no bridge restart. The keys and the limits
-are those of docs/voice/STANDBY.md, section 14. Nothing else in the file reaches the phone, which clamps again.
+Prometheus is opened while it is armed, so a change needs no new build and no bridge restart. Its keys and limits are
+those of docs/voice/STANDBY.md, sections 5, 14 and 15. Nothing else in it reaches the phone, which clamps again.
 """
 import argparse
 import json
@@ -59,7 +58,7 @@ def allowed(key, value):
 
 
 def _gate_problem(values):
-    """Section 15: the gate closes below the level it opens at. A sentence when these values say otherwise, else None."""
+    """Section 15: the gate closes below the level it opens at. A sentence about values that say otherwise, or None."""
     level = {**GATE, **values}
     if level["gate_close"] < level["gate_open"]:
         return None
@@ -138,7 +137,7 @@ def _pair(text):
 
 
 def _bridge_environ(state):
-    """The environment of the bridge that uses this folder: the installed service's when the folder is its, else ours."""
+    """The bridge's environment: the installed service's when this is its folder, else this command's own."""
     from hm_project import _service_env, _state_dir
     service = _service_env()
     return service if service and _state_dir({}, service) == state else os.environ
