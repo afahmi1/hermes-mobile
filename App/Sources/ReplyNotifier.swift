@@ -165,7 +165,7 @@ final class ReplyNotifier: NSObject, UNUserNotificationCenterDelegate {
     func askOnce() {
         #if DEBUG && targetEnvironment(simulator)
         // A system prompt would leave the scratch playback probe's next launch inactive.
-        if VoiceSimulatorProbe.utterance != nil { return }
+        if VoiceSimulatorProbe.utterance != nil || UserDefaults.standard.bool(forKey: "HMStandbyConversation") { return }
         #endif
         guard !DemoMode.isOn, !asked else { return }
         asked = true

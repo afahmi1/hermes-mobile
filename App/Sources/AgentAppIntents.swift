@@ -2,7 +2,7 @@ import AppIntents
 import Foundation
 
 // Shortcuts, Siri and Spotlight. Every intent here opens the app or reads what this phone already knows; none of
-// them sends a message. "Ask Hermes" puts the words in a new chat's composer, and the person sends from there, so the
+// them sends a message. "Talk to Hermes" (StandbyIntents.swift) turns voice mode on, and he does the talking. "Ask Hermes" puts the words in a new chat's composer, and the person sends from there, so the
 // composer's own checks apply exactly as they do to typed messages.
 
 /// A recent chat, as the widget snapshot lists it.
@@ -138,6 +138,10 @@ struct PrometheusShortcuts: AppShortcutsProvider {
             "Ask Hermes in \(.applicationName)",
             "New message to Hermes in \(.applicationName)",
         ], shortTitle: "Ask Hermes", systemImageName: "square.and.pencil")
+        AppShortcut(intent: TalkToHermesIntent(), phrases: [
+            "Talk to Hermes in \(.applicationName)",
+            "Start talking in \(.applicationName)",
+        ], shortTitle: "Talk to Hermes", systemImageName: "waveform")
         AppShortcut(intent: CheckAgentStatusIntent(), phrases: [
             "Check Hermes in \(.applicationName)",
             "Is Hermes online in \(.applicationName)",

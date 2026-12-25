@@ -83,7 +83,7 @@ extension VoiceSession {
 extension VoiceCenter {
     #if os(iOS) && canImport(FluidAudio)
     static func app() -> VoiceCenter {
-        VoiceCenter(makeMode: { origin in
+        let center = VoiceCenter(makeMode: { origin in
             VoiceMode(make: { VoiceSession.make(chat: $0, drafts: $1, allowMicrophonePrompt: origin == .screen) },
                       modelsInstalled: {
                 #if DEBUG
@@ -99,6 +99,10 @@ extension VoiceCenter {
                   let chat = chat as? ChatModel else { return false }
             return AIConsent.shared.missing(chat.aiRecipients, sample: DemoMode.isOn).isEmpty
         }, conversations: VoiceConversationSetup(host: { ReplyNotifier.shared.appRef }))
+        #if DEBUG && targetEnvironment(simulator)
+        HMStandbyConversationProbe.startIfAsked(center)
+        #endif
+        return center
     }
     #endif
 }
@@ -390,6 +394,69 @@ final class ProbeVoiceTransport: VoiceTransport, @unchecked Sendable {
     func cancelVoiceDraft(session: String, draftID: String) async throws {
         VoiceProbeSpeaker.log("draft_delete", ["draft": draftID])
         try await base.cancelVoiceDraft(session: session, draftID: draftID)
+    }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator) && os(iOS) && canImport(FluidAudio)
+/// `-HMStandbyConversation 1`, with `HMStandbyConversationWav=<path of a 16 kHz mono WAV>` in the launch environment: one
+/// conversation at launch, as Standby starts it, with that file as the microphone at the pace it was recorded and silence
+/// after it. The audio session is held as Standby holds it. The Mac is whatever `HMServer` names, for the voice probes
+/// Tests/voice_draft_bridge.py. All the rest is the real thing: chat, session, recognizer, player.
+/// One line says how it went: `HMStandby conversation {json}`.
+@MainActor
+enum HMStandbyConversationProbe {
+    private struct Failure: LocalizedError { let errorDescription: String? }
+
+    static func startIfAsked(_ center: VoiceCenter) {
+        guard UserDefaults.standard.bool(forKey: "HMStandbyConversation") else { return }
+        Task { @MainActor in
+            for _ in 0..<400 where UIApplication.shared.applicationState != .active || ReplyNotifier.shared.appRef == nil {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            var line: [String: Any]
+            do {
+                let samples = try wav(ProcessInfo.processInfo.environment["HMStandbyConversationWav"] ?? "")
+                let audio = AVAudioSession.sharedInstance()
+                try audio.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
+                try audio.setActive(true)
+                InlineAudio.shared.beginBaseHold()
+                let result = await center.runStandbyConversation(StandbyConversationRequest(audio: live(samples), earcon: true))
+                line = ["why": result.why.rawValue, "sent": result.sent, "turns": result.turns, "seconds": result.seconds,
+                        "session_kept": audio.category == .playAndRecord && audio.mode == .default && audio.categoryOptions.contains(.mixWithOthers)]
+                try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+                InlineAudio.shared.endBaseHold()
+            } catch {
+                line = ["failed": error.localizedDescription]
+            }
+            let json = (try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys])) ?? Data()
+            NSLog("HMStandby conversation %@", String(decoding: json, as: UTF8.self))
+        }
+    }
+
+    private static func wav(_ path: String) throws -> [Float] {
+        let file = try AVAudioFile(forReading: URL(fileURLWithPath: path), commonFormat: .pcmFormatFloat32, interleaved: false)
+        guard file.fileFormat.sampleRate == 16_000, file.fileFormat.channelCount == 1, file.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))
+        else { throw Failure(errorDescription: "HMStandbyConversationWav is not a 16 kHz mono file") }
+        try file.read(into: buffer)
+        return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+    }
+
+    /// 100 ms blocks on the clock, not on a sleep that drifts. It goes on until nobody listens any more.
+    private static func live(_ samples: [Float]) -> AsyncStream<[Float]> {
+        AsyncStream(bufferingPolicy: .unbounded) { out in
+            let feed = Task.detached {
+                let start = ContinuousClock.now
+                for block in 0... {
+                    let at = block * 1_600
+                    let part = at < samples.count ? Array(samples[at..<min(at + 1_600, samples.count)]) : []
+                    out.yield(part + [Float](repeating: 0, count: 1_600 - part.count))
+                    do { try await ContinuousClock().sleep(until: start + .milliseconds(100 * (block + 1))) } catch { return }
+                }
+            }
+            out.onTermination = { _ in feed.cancel() }
+        }
     }
 }
 #endif
