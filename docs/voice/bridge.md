@@ -422,6 +422,7 @@ Read it: `python3 Bridge/bridge_diagnostics.py --kind standby [--path FILE] [--d
 
     python3 Bridge/bridge_standby.py show
     python3 Bridge/bridge_standby.py set threshold=-0.5 cooldown_s=3
+    python3 Bridge/bridge_standby.py set resume_order=engine_first resume_starts=6
     python3 Bridge/bridge_standby.py clear
 
 - The keys and limits are contract section 14; `show` prints them with their values. `set` changes the keys it is given
@@ -436,3 +437,13 @@ Read it: `python3 Bridge/bridge_diagnostics.py --kind standby [--path FILE] [--d
 - `gate_close` must be below `gate_open`; one of them alone is judged by the app's own value of the other (0.35 and
   0.5). `set` refuses anything else, and a file that holds such a pair loses both keys on read.
 - `recipe` takes the ids of contract section 5 only, which today is `par_mix`.
+- Three keys say how the phone gets the microphone back after an interruption, from build 102 on (an older app ignores
+  them). They count from the phone's next try, so nothing has to be armed again:
+  - `resume_order`: `activate_first` (the app's default) activates the session and starts an engine only once that
+    worked. `engine_first` is what build 101 did: an engine on the session as it is, then the activation, then a second
+    engine. It is there for a comparison on his phone. With `resume_starts=6` it is build 101's behavior exactly.
+  - `resume_starts` (1 to 6, whole; default 3): how many tries of one interruption may end with an activated session and
+    an engine that does not start, while the app is not open. After the last one the phone gives up at once and tells
+    him. An activation that iOS refuses does not count.
+  - `resume_deactivate`: `never` (the default), or `after_failed_start` to release the session between such a try and
+    the next one.

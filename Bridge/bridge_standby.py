@@ -13,6 +13,8 @@ at every request, so neither needs a restart. HERMES_MOBILE_STANDBY=1 in the ser
 The tuning is standby.json in the same folder. The phone asks for it (GET /m/standby/config) when Standby arms and when
 Prometheus is opened while it is armed, so a change needs no new build and no bridge restart. Its keys and limits are
 those of docs/voice/STANDBY.md, sections 5, 14 and 15. Nothing else in it reaches the phone, which clamps again.
+
+The three resume_* keys say how the phone gets the microphone back after an interruption (docs/voice/bridge.md, Tuning).
 """
 import argparse
 import json
@@ -30,11 +32,14 @@ FILE = "standby.json"
 LIMITS = {
     "threshold": (-2.0, 0.0), "first_look_s": (0.5, 2.0), "look_every_s": (0.25, 2.0), "stop_after_s": (1, 10),
     "tail_every_s": (1, 10), "cooldown_s": (0.5, 10), "lead_ms": (0, 500), "gate_open": (0.1, 0.95),
-    "gate_close": (0.05, 0.9), "beat_every_s": (60, 3600),
+    "gate_close": (0.05, 0.9), "beat_every_s": (60, 3600), "resume_starts": (1, 6),
 }
+WHOLE = ("resume_starts",)  # counted, so 2.5 of them is no value
 RECIPES = ("par_mix",)  # section 5: the ones the app has
+WORDS = {"recipe": RECIPES, "resume_order": ("activate_first", "engine_first"),
+         "resume_deactivate": ("never", "after_failed_start")}
 GATE = {"gate_open": 0.5, "gate_close": 0.35}  # the app's own, for the one that is not set
-KEYS = (*LIMITS, "recipe")
+KEYS = (*LIMITS, *WORDS)
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)", re.ASCII)
 
 
@@ -49,9 +54,9 @@ def enabled(state):
 
 
 def allowed(key, value):
-    if key == "recipe":
-        return isinstance(value, str) and value in RECIPES
-    if key not in LIMITS or type(value) not in (int, float):
+    if key in WORDS:
+        return isinstance(value, str) and value in WORDS[key]
+    if key not in LIMITS or type(value) not in ((int,) if key in WHOLE else (int, float)):
         return False
     low, high = LIMITS[key]
     return low <= value <= high or (key == "tail_every_s" and value == 0)  # 0: no looks after `stop_after_s`
@@ -112,8 +117,8 @@ def state_file():
 
 
 def _limits(key):
-    if key == "recipe":
-        return ", ".join(RECIPES)
+    if key in WORDS:
+        return ", ".join(WORDS[key])
     return ("0, or " if key == "tail_every_s" else "") + "%g to %g" % LIMITS[key]
 
 
@@ -124,13 +129,16 @@ def _pair(text):
         raise ValueError("Write key=value, for example threshold=-0.5.")
     if key not in KEYS:
         raise ValueError("There is no %s. The keys are %s." % (key or "empty key", ", ".join(KEYS)))
-    if key == "recipe":
-        if value not in RECIPES:
-            raise ValueError("%s is not a recipe the app has (%s)." % (text, _limits(key)))
+    if key in WORDS:
+        if value not in WORDS[key]:
+            what = "a recipe" if key == "recipe" else "one"
+            raise ValueError("%s is not %s the app has (%s)." % (text, what, _limits(key)))
         return key, value
     if not _NUMBER.fullmatch(value):
         raise ValueError("%s is not a number." % text)
     number = float(value) if "." in value else int(value)
+    if key in WHOLE and type(number) is not int:
+        raise ValueError("%s is not a whole number." % text)
     if not allowed(key, number):
         raise ValueError("%s is outside %s." % (text, _limits(key)))
     return key, number
@@ -155,7 +163,7 @@ def render(path):
     saved = _saved(path)
     values, problem = _checked(saved or {})
     out = [str(path)]
-    out += ["  %-13s %-12s (%s)" % (key, values.get(key, "app default"), _limits(key)) for key in KEYS]
+    out += ["  %-17s %-14s (%s)" % (key, values.get(key, "app default"), _limits(key)) for key in KEYS]
     if saved is None and Path(path).exists():
         out.append("The file is not a JSON object, so the phone gets its defaults.")
     left = sorted(set(saved or ()) - set(values))
