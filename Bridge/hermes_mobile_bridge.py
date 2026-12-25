@@ -88,6 +88,7 @@ import bridge_drafts  # composer drafts mirrored from the phone (stdlib only)
 import bridge_battery
 import bridge_context  # what fills a chat's context window (reads run off request threads)
 import bridge_diagnostics  # scroll diagnostics from the phone, kept on this Mac (stdlib only)
+import bridge_standby  # the wake phrase: the owner's switch and the tuning his phone reads (stdlib only)
 import bridge_voice
 import bridge_lane_context  # the fast voice lane's prompt and history (stdlib only)
 import bridge_lane_sink  # the fast voice lane's chat recorder (imports Hermes only when used)
@@ -2440,6 +2441,12 @@ GZIP_LEVEL = 5                 # measured in Benchmarks/response_bytes.py: most 
 GZIP_TYPES = ("application/json", "text/")
 
 
+def diagnostics_kind(path):
+    """The kind of report a path takes, or None. Without its switch Standby's path is unknown, its size limit too."""
+    kind = bridge_diagnostics.PATHS.get(path)
+    return None if kind == "standby" and not bridge_standby.enabled() else kind
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "HermesMobile/1"
     protocol_version = "HTTP/1.1"
@@ -2579,7 +2586,7 @@ class H(BaseHTTPRequestHandler):
         auth = path in ("/m/pair", "/m/login") or path.startswith("/m/devices")
         scoped = auth or path.startswith(("/m/workspace", "/m/manage", "/m/autoprojects", "/m/local/"))
         cap = 4096 if auth else WS_MAX_BODY if scoped else MAX_BODY
-        if path in bridge_diagnostics.PATHS:
+        if diagnostics_kind(path):
             cap = bridge_diagnostics.MAX_BODY
             scoped = True
         if n < 0 or n > cap:
@@ -2680,6 +2687,8 @@ class H(BaseHTTPRequestHandler):
             features = ["device_grants", "pair_code", "push_v1", "push_v2", "gateway_battery_v1"]
             if turns and bridge_voice.HEALTH.available():
                 features.append("voice_v1")
+                if bridge_standby.enabled():
+                    features.extend(bridge_standby.FEATURES)  # POST /m/diagnostics/standby, GET /m/standby/config
             if turns and bridge_lane_drafts.enabled():
                 features.append(bridge_lane_drafts.FEATURE)  # POST/DELETE /m/voice/sessions/<vs>/draft
             push_config = bridge_push.Config.from_env()
@@ -2725,9 +2734,9 @@ class H(BaseHTTPRequestHandler):
             return self.device_route(path)
         if path == "/m/push" or path.startswith("/m/push/"):
             return self.push_route(path)
-        if path in bridge_diagnostics.PATHS and self.command == "POST":
+        kind = diagnostics_kind(path)
+        if kind and self.command == "POST":
             # Phone measurements only: no chat content.
-            kind = bridge_diagnostics.PATHS[path]
             problem = {"error": "Not a %s diagnostics report." % kind}
             try:
                 size = int(self.headers.get("Content-Length") or 0)
@@ -2738,6 +2747,8 @@ class H(BaseHTTPRequestHandler):
             if not bridge_diagnostics.store(STATE_DIR / "diagnostics" / (kind + ".jsonl"), self.json_body(), kind=kind):
                 return self.send(400, problem)
             return self.send(200, {"ok": True})
+        if path == bridge_standby.CONFIG_PATH and self.command == "GET" and bridge_standby.enabled():
+            return self.send(200, {"v": 1, "tuning": bridge_standby.tuning(STATE_DIR / bridge_standby.FILE)})
         if path == "/m/projects":
             return self.projects_route(u)
         if path.startswith("/m/autoprojects"):

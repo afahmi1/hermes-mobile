@@ -24,8 +24,9 @@ LIMITS = {
     "gate_close": (0.05, 0.9), "beat_every_s": (60, 3600),
 }
 RECIPES = ("par_mix", "par_mix_hq")
-FULL = {"threshold": -0.5, "first_look_s": 0.8, "look_every_s": 0.5, "stop_after_s": 4, "tail_every_s": 0, "cooldown_s": 3,
-        "lead_ms": 250, "gate_open": 0.6, "gate_close": 0.3, "beat_every_s": 120, "recipe": "par_mix_hq"}
+FULL = {"threshold": -0.5, "first_look_s": 0.8, "look_every_s": 0.5, "stop_after_s": 4, "tail_every_s": 0,
+        "cooldown_s": 3, "lead_ms": 250, "gate_open": 0.6, "gate_close": 0.3, "beat_every_s": 120,
+        "recipe": "par_mix_hq"}
 
 
 class Tuning(unittest.TestCase):
@@ -120,8 +121,9 @@ class CommandLine(Tuning):
 
     def test_bad_input_changes_nothing_and_exits_2(self):
         bad = ["threshold=0.1", "threshold=-2.5", "threshold=", "threshold", "=1", "", "threshold=low", "threshold=nan",
-               "threshold=-inf", "threshold=true", "threshold=-0.5x", "threshold=-1_0", "treshold=-0.5", "THRESHOLD=-0.5",
-               "tail_every_s=0.5", "lead_ms=501", "gate_open=1", "recipe=par_mx", "recipe=", "v=1", "threshold==-1"]
+               "threshold=-inf", "threshold=true", "threshold=-0.5x", "threshold=-1_0", "treshold=-0.5",
+               "THRESHOLD=-0.5", "tail_every_s=0.5", "lead_ms=501", "gate_open=1", "recipe=par_mx", "recipe=", "v=1",
+               "threshold==-1"]
         for wrong in bad:
             code, out, err = self.run_cli("set", wrong)
             self.assertEqual((2, "", []), (code, out, self.files()), wrong)

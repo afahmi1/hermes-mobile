@@ -26,7 +26,8 @@ def beat(arm, t, up, batt, chg, stage2, looks, p50, p90, mem):
 
 
 def ear(recipe, out, ans, sham, *diffs):
-    return row(LAB, 20000 + next(ear.clock), "ear", recipe=recipe, out=out, ans=ans, sham=sham, diffs=list(diffs), part=1)
+    return row(LAB, 20000 + next(ear.clock), "ear", recipe=recipe, out=out, ans=ans, sham=sham, diffs=list(diffs),
+               part=1)
 
 
 ear.clock = iter(range(100))
@@ -64,11 +65,13 @@ LOG = [
 # Worked out by hand:
 #   armed      A 3600 + B 4200 = 7800 s = 2.17 h
 #   resumes    3 attempts, 2 worked = 66.7 %
-#   battery    A 90>89 in 600 s, 99>98 in 600 s (the charger's pairs left out); B 80>76 in 3600 s: 6 % in 4800 s = 4.5 %/h
+#   battery    A 90>89 in 600 s, 99>98 in 600 s (the charger's pairs left out); B 80>76 in 3600 s:
+#              6 % in 4800 s = 4.5 %/h
 #   stage 2    A 600 s each of 2, 4, 0, 1, 3 %; B 3600 s of 2 %. B's first beat covers an unknown time and is left out:
 #              (600 x 10 + 3600 x 2) / 6600 = 2.0 %
 #   look time  weighted by looks (125 in all, the middle is 62.5). p50: 50x10 55x20 60x30 70x5 = 65, so 70.
-#              p90: 70x10 80x20 90x30 95x5 = 65, so 95. A plain median, with the two silent beats' zeros, says 55 and 80.
+#              p90: 70x10 80x20 90x30 95x5 = 65, so 95.
+#              A plain median, with the zeros of the two silent beats, would say 55 and 80.
 WANT = {
     "rows": 29, "armings": 2, "builds": ["1.1.1 (101)"], "last": S + 20006, "hours_armed": 2.17,
     "wakes": {"count": 3, "sent": 2}, "pauses": {"call": 1, "interrupted": 1},
@@ -112,7 +115,8 @@ class Reader(unittest.TestCase):
     def test_the_numbers_worked_out_by_hand(self):
         self.assertEqual(WANT, json.loads(self.run_reader(LOG, "--json")))
         head, _, body = self.run_reader(LOG).partition("\n")
-        self.assertRegex(head, r"^Standby: 2 armings, 29 rows, last 20\d\d-\d\d-\d\d \d\d:\d\d, Prometheus 1\.1\.1 \(101\)$")
+        self.assertRegex(head, r"^Standby: 2 armings, 29 rows, last 20\d\d-\d\d-\d\d \d\d:\d\d, "
+                               r"Prometheus 1\.1\.1 \(101\)$")
         self.assertEqual(TEXT, body)
 
     def test_a_retried_post_counts_once_and_order_does_not_matter(self):
@@ -160,7 +164,8 @@ class Reader(unittest.TestCase):
             self.assertEqual(0, diag.main(["--kind", "standby", "--path", str(self.path), "--json"]))
         empty = json.loads(out.getvalue())
         self.assertEqual(set(WANT), set(empty))
-        self.assertEqual((0, 0, 0, None, []), (empty["rows"], empty["armings"], empty["hours_armed"], empty["last"], empty["ear"]))
+        self.assertEqual((0, 0, 0, None, []),
+                         tuple(empty[key] for key in ("rows", "armings", "hours_armed", "last", "ear")))
         # Every field but `t` and `e` is optional.
         bare = [{k: v for k, v in row(A, n, event).items()} for n, event in enumerate(diag.STANDBY_EVENTS)]
         text = self.run_reader(bare)

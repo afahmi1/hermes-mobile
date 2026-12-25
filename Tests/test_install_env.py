@@ -25,6 +25,7 @@ SETTINGS = {
     "HERMES_MOBILE_WORKSPACE_BOTS": JSON_VAL,
     "HERMES_MOBILE_WORKSPACES": '{"alpha":["bot-a"]}',
     "HERMES_MOBILE_MEDIA_MAX_BYTES": "4096",
+    "HERMES_MOBILE_STANDBY": "1",
 }
 
 
@@ -36,6 +37,16 @@ class Parsing(unittest.TestCase):
                        "HERMES_MOBILE_D": "d", "PATH": "/bin", "hermes_mobile_e": "no"})
         self.assertEqual(merged, {"HERMES_MOBILE_A": "new", "HERMES_MOBILE_B": "keep", "HERMES_MOBILE_D": "d"})
         self.assertEqual((adopted, over, removed), (["HERMES_MOBILE_B"], ["HERMES_MOBILE_A"], ["HERMES_MOBILE_C"]))
+
+    def test_the_standby_switch_stays_until_it_is_set_empty(self):
+        name = "HERMES_MOBILE_STANDBY"
+        plist = Path(self.enterContext(tempfile.TemporaryDirectory())) / "x.plist"
+        plist.write_bytes(plistlib.dumps({"EnvironmentVariables": {name: "1", "PATH": "/bin"}}))
+        installed = install_env.read_plist(str(plist))
+        self.assertEqual({name: "1"}, installed)
+        self.assertEqual(({name: "1"}, [], [], []), install_env.merge({}, {name: "1"}))  # the first install with it
+        self.assertEqual(({name: "1"}, [name], [], []), install_env.merge(installed, {"PATH": "/bin"}))
+        self.assertEqual(({}, [], [], [name]), install_env.merge(installed, {name: ""}))
 
     def test_unit_parser_handles_quotes_and_escapes(self):
         d = Path(tempfile.mkdtemp())

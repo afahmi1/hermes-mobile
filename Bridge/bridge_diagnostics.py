@@ -45,7 +45,7 @@ MAX_COUNT = 1_000_000
 MAX_BYTES = 512 * 1024
 LATENCY_MAX_BYTES = 256 * 1024  # about 400 rows; older half is dropped past this
 LATENCY_SHOWN = 20
-PATHS = {f"/m/diagnostics/{kind}": kind for kind in ("scroll", "voice")}
+PATHS = {f"/m/diagnostics/{kind}": kind for kind in ("scroll", "voice", "standby")}
 _TEXT = re.compile(r"[A-Za-z0-9 ._,()-]{1,32}")
 _lock = threading.Lock()
 _recent_ids = deque(maxlen=200)
@@ -193,12 +193,13 @@ _CODE = range(-2 ** 31, 2 ** 32)  # an OSStatus, signed or not
 _MS, _PERCENT = (0, 60_000), (0, 100)
 _RECIPE, _FOURCC = re.compile(r"[a-z0-9_]{1,24}"), re.compile(r"[ -~]{4}")
 _RELEASE = re.compile(r"[0-9.]{1,24}|unknown")
-_PORTS = _words("speaker receiver headphones bt_a2dp bt_hfp bt_le airplay carplay usb hdmi line mic_builtin mic_headset "
-                "mic_bt other")
+_PORTS = _words("speaker receiver headphones bt_a2dp bt_hfp bt_le airplay carplay usb hdmi line mic_builtin "
+                "mic_headset mic_bt other")
 STANDBY_HEAD = {"v": range(1, 2), "arm": re.compile(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}"),
                 "version": _RELEASE, "build": _RELEASE}
 STANDBY_EVENTS = {
-    "arm": {"recipe": _RECIPE, "out": _PORTS, "in": _PORTS, "rate": (0, 384_000), "why": _words("user foreground intent")},
+    "arm": {"recipe": _RECIPE, "out": _PORTS, "in": _PORTS, "rate": (0, 384_000),
+            "why": _words("user foreground intent")},
     "disarm": {"why": _words("user signed_out gateway not_ready failed")},
     "pause": {"why": _words("interrupted call needs_foreground borrower")},
     "resume": {"step": range(6), "ok": bool, "code": _CODE},
@@ -508,7 +509,8 @@ def _middle(pairs):
 
 def _ear_side(rows):
     answers = Counter(r.get("ans") for r in rows)
-    return {**{word: answers[word] for word in _ANSWERS}, "diffs": _tally(d for r in rows for d in set(r.get("diffs", ())))}
+    diffs = _tally(word for r in rows for word in set(r.get("diffs", ())))
+    return {**{word: answers[word] for word in _ANSWERS}, "diffs": diffs}
 
 
 def summarize_standby(rows, since=0.0):
@@ -576,15 +578,16 @@ def summarize_standby(rows, since=0.0):
 
 def render_standby(s):
     if not s["rows"]:
-        return ("No Standby diagnostics yet. On the phone: Settings > Voice > Share voice diagnostics with your Mac, then "
-                "turn on the wake phrase.")
+        return ("No Standby diagnostics yet. On the phone: Settings > Voice > Share voice diagnostics with your Mac, "
+                "then turn on the wake phrase.")
     listed = lambda counts: ", ".join("%s %d" % item for item in counts.items()) or "none"
     several = lambda n, word: "%d %s%s" % (n, word, "" if n == 1 else "s")
 
     def answers(side):
         if not any(side[word] for word in _ANSWERS):
             return "none"
-        return listed({word: side[word] for word in _ANSWERS}) + (" (%s)" % listed(side["diffs"]) if side["diffs"] else "")
+        text = listed({word: side[word] for word in _ANSWERS})
+        return "%s (%s)" % (text, listed(side["diffs"])) if side["diffs"] else text
 
     wakes, resumes, battery, look = s["wakes"], s["resumes"], s["battery"], s["look_ms"]
     named = lambda e: e["fourcc"] or ("without a code" if e["code"] is None else e["code"])
@@ -608,7 +611,8 @@ def render_standby(s):
     out += ["  %-16s %s" % line for line in lines]
     if s["ear"]:
         out += ["", "Ear test answers (sham: nothing was changed)"]
-        out += ["  %s, %s: %s | sham: %s" % (e["recipe"], e["out"], answers(e["real"]), answers(e["sham"])) for e in s["ear"]]
+        out += ["  %s, %s: %s | sham: %s" % (e["recipe"], e["out"], answers(e["real"]), answers(e["sham"]))
+                for e in s["ear"]]
     return "\n".join(out)
 
 

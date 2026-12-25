@@ -28,13 +28,13 @@ ROWS = {
     "restart": {"n": 2},
     "error": {"code": 560557684, "fourcc": "!int", "at": "engine"},
     "beat": {"up": 600, "batt": 88, "chg": False, "therm": "nominal", "lpm": False, "gate_pct": 12, "looks": 40,
-             "look_ms_p50": 58, "look_ms_p90": 74, "stage2_pct": 1, "bufs": 41_000_000, "zero_bufs": 0, "out": "speaker",
-             "other": True, "mem_mb": 212, "wakes": 0, "state": "listening"},
+             "look_ms_p50": 58, "look_ms_p90": 74, "stage2_pct": 1, "bufs": 41_000_000, "zero_bufs": 0,
+             "out": "speaker", "other": True, "mem_mb": 212, "wakes": 0, "state": "listening"},
     "ear": {"recipe": "par_mix_hq", "ans": "different", "diffs": ["quieter", "bt_quality"], "sham": False, "part": 2,
             "out": "bt_a2dp"},
 }
-PORTS = ("speaker receiver headphones bt_a2dp bt_hfp bt_le airplay carplay usb hdmi line mic_builtin mic_headset mic_bt "
-         "other").split()
+PORTS = ("speaker receiver headphones bt_a2dp bt_hfp bt_le airplay carplay usb hdmi line mic_builtin mic_headset "
+         "mic_bt other").split()
 WORDS = {
     ("arm", "out"): PORTS, ("arm", "in"): PORTS, ("beat", "out"): PORTS, ("ear", "out"): PORTS,
     ("arm", "why"): ["user", "foreground", "intent"],
@@ -50,11 +50,12 @@ DIFFS = ["quieter", "thinner", "earpiece", "bt_quality", "paused"]
 LIMITS = {  # (lowest, highest) allowed; one step outside is refused
     ("resume", "step"): (0, 5), ("ear", "part"): (1, 2), ("beat", "batt"): (0, 100), ("beat", "gate_pct"): (0, 100),
     ("beat", "stage2_pct"): (0, 100), ("wake", "score"): (-100, 0), ("wake", "look_ms"): (0, 60000),
-    ("beat", "look_ms_p50"): (0, 60000), ("beat", "look_ms_p90"): (0, 60000), ("resume", "code"): (-2 ** 31, 2 ** 32 - 1),
+    ("beat", "look_ms_p50"): (0, 60000), ("beat", "look_ms_p90"): (0, 60000),
+    ("resume", "code"): (-2 ** 31, 2 ** 32 - 1), ("error", "code"): (-2 ** 31, 2 ** 32 - 1),
 }
-NOT_NEGATIVE = [("arm", "rate"), ("wake", "look"), ("wake", "variant"), ("conv", "turns"), ("conv", "secs"), ("stall", "n"),
-                ("restart", "n"), ("beat", "up"), ("beat", "looks"), ("beat", "bufs"), ("beat", "zero_bufs"),
-                ("beat", "mem_mb"), ("beat", "wakes")]
+NOT_NEGATIVE = [("arm", "rate"), ("wake", "look"), ("wake", "variant"), ("conv", "turns"), ("conv", "secs"),
+                ("stall", "n"), ("restart", "n"), ("beat", "up"), ("beat", "looks"), ("beat", "bufs"),
+                ("beat", "zero_bufs"), ("beat", "mem_mb"), ("beat", "wakes")]
 
 
 def row(event, **over):
@@ -72,11 +73,13 @@ class Rows(unittest.TestCase):
     def test_the_bridge_lists_nothing_the_contract_does_not(self):
         self.assertEqual({event: set(fields) for event, fields in ROWS.items()},
                          {event: set(rules) for event, rules in diag.STANDBY_EVENTS.items()})
-        listed = {(event, field): rule for event, rules in diag.STANDBY_EVENTS.items() for field, rule in rules.items()}
+        listed = {(event, field): rule for event, rules in diag.STANDBY_EVENTS.items()
+                  for field, rule in rules.items()}
         self.assertEqual({key: set(words) for key, words in WORDS.items()},
                          {key: set(rule) for key, rule in listed.items() if isinstance(rule, frozenset)})
         self.assertEqual({("ear", "diffs"): [set(DIFFS)]},
-                         {key: [set(words) for words in rule] for key, rule in listed.items() if isinstance(rule, list)})
+                         {key: [set(words) for words in rule] for key, rule in listed.items()
+                          if isinstance(rule, list)})
 
     def test_every_event_of_the_contract_is_taken_whole(self):
         self.assertEqual(set(ROWS), {"arm", "disarm", "pause", "resume", "wake", "conv", "stall", "restart", "error",
@@ -133,8 +136,8 @@ class Rows(unittest.TestCase):
             self.assertIsNone(self.taken({"t": T, "e": event}), event)
         self.assertIsNone(self.taken({"t": T}))
         for event in ROWS:
-            for field, value in (("text", SAID), ("phrase", "hey"), ("device", "his AirPods"), ("received", 1), ("v", 1),
-                                 ("version", "1.1.1"), ("T", T)):
+            for field, value in (("text", SAID), ("phrase", "hey"), ("device", "his AirPods"), ("received", 1),
+                                 ("v", 1), ("version", "1.1.1"), ("T", T)):
                 self.assertIsNone(self.taken(row(event, **{field: value})), (event, field))
             for other in ROWS:  # a field belongs to its own events only
                 for field in set(ROWS[other]) - set(ROWS[event]):
