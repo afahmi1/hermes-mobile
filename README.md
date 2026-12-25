@@ -208,7 +208,8 @@ from Files, Photos or Safari.
 
 - **Status at a glance.** A summary of what needs attention, a heartbeat strip built from the app's own health
   checks, what's running now (chats, subagents and cron runs, each with its model, and a bar for how full each chat's
-  context is), and what changed recently.
+  context is), and what changed recently. A `hermes chat` run started from a terminal or a script is titled by its
+  task. When your computer can't tell which chat a row belongs to, the row leaves the model out instead of guessing.
 - **Scheduled jobs.** Every cron job, filterable by Active, Paused or Failing, with recent runs, incidents and the
   tokens cron used in the last day.
 - **Provider usage.** Each account's limits as a bar with the exact percentage and when it resets.
