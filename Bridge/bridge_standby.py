@@ -33,7 +33,7 @@ LIMITS = {
     "tail_every_s": (1, 10), "cooldown_s": (0.5, 10), "lead_ms": (0, 500), "gate_open": (0.1, 0.95),
     "gate_close": (0.05, 0.9), "beat_every_s": (60, 3600),
 }
-RECIPES = ("par_mix", "par_mix_hq")  # section 5: the ones the app has
+RECIPES = ("par_mix",)  # section 5: the ones the app has
 KEYS = (*LIMITS, "recipe")
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)", re.ASCII)
 
@@ -110,7 +110,7 @@ def _pair(text):
         raise ValueError("There is no %s. The keys are %s." % (key or "empty key", ", ".join(KEYS)))
     if key == "recipe":
         if value not in RECIPES:
-            raise ValueError("recipe=%s is not one of %s." % (value, _limits(key)))
+            raise ValueError("%s is not a recipe the app has (%s)." % (text, _limits(key)))
         return key, value
     if not _NUMBER.fullmatch(value):
         raise ValueError("%s is not a number." % text)

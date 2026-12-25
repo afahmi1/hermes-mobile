@@ -145,11 +145,13 @@ class StandbyHTTP(VoiceHTTPHarness):
         self.assertEqual(401, self.req("GET", CONFIG, who=None)[0])
         self.assertEqual((200, {"v": 1, "tuning": {}}), self.req("GET", CONFIG))
         with redirect_stdout(StringIO()), patch.dict(os.environ, HERMES_MOBILE_STATE_DIR=str(self.state)):
-            self.assertEqual(0, standby.main(["set", "threshold=-0.5", "recipe=par_mix_hq"]))
-        tuned = {"threshold": -0.5, "recipe": "par_mix_hq"}
+            self.assertEqual(0, standby.main(["set", "threshold=-0.5", "recipe=par_mix"]))
+        tuned = {"threshold": -0.5, "recipe": "par_mix"}
         self.assertEqual((200, {"v": 1, "tuning": tuned}), self.req("GET", CONFIG))
-        (self.state / standby.FILE).write_text('{"threshold": 3, "gate_open": 0.6, "phrase": "%s"}' % SAID)
-        self.assertEqual((200, {"v": 1, "tuning": {"gate_open": 0.6}}), self.req("GET", CONFIG))
+        for saved in ('{"threshold": 3, "gate_open": 0.6, "phrase": "%s"}' % SAID,
+                      '{"gate_open": 0.6, "recipe": "par_mix_hq"}'):
+            (self.state / standby.FILE).write_text(saved)
+            self.assertEqual((200, {"v": 1, "tuning": {"gate_open": 0.6}}), self.req("GET", CONFIG), saved)
         (self.state / standby.FILE).write_text("{")
         self.assertEqual((200, {"v": 1, "tuning": {}}), self.req("GET", CONFIG))
         for method in ("POST", "PUT", "DELETE"):

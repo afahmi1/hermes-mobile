@@ -23,10 +23,10 @@ LIMITS = {
     "tail_every_s": (1, 10), "cooldown_s": (0.5, 10), "lead_ms": (0, 500), "gate_open": (0.1, 0.95),
     "gate_close": (0.05, 0.9), "beat_every_s": (60, 3600),
 }
-RECIPES = ("par_mix", "par_mix_hq")
+RECIPES = ("par_mix",)
 FULL = {"threshold": -0.5, "first_look_s": 0.8, "look_every_s": 0.5, "stop_after_s": 4, "tail_every_s": 0,
         "cooldown_s": 3, "lead_ms": 250, "gate_open": 0.6, "gate_close": 0.3, "beat_every_s": 120,
-        "recipe": "par_mix_hq"}
+        "recipe": "par_mix"}
 
 
 class Tuning(unittest.TestCase):
@@ -73,7 +73,7 @@ class Reading(Tuning):
         for key in LIMITS:
             for value in (True, False, None, "0.5", [0.5], {"a": 1}):
                 self.assertEqual({"recipe": "par_mix"}, self.read({"recipe": "par_mix", key: value}), (key, value))
-        for value in ("par_mx", "PAR_MIX", "", "par_mix ", 1, True, None, ["par_mix"], {"par_mix": 1}):
+        for value in ("par_mix_hq", "par_mx", "PAR_MIX", "", "par_mix ", 1, True, None, ["par_mix"], {"par_mix": 1}):
             self.assertEqual({"threshold": -1}, self.read({"threshold": -1, "recipe": value}), value)
         self.assertEqual({"threshold": -1}, self.read({"threshold": -1, "phrase": "hey", "quiet_frames": 3, "v": 1}))
 
@@ -101,10 +101,10 @@ class CommandLine(Tuning):
     def test_set_adds_to_what_is_there_and_clear_empties_it(self):
         self.assertEqual(0, self.run_cli("set", "threshold=-0.5")[0])
         self.assertEqual({"threshold": -0.5}, standby.tuning(self.path))
-        code, out, _ = self.run_cli("set", "tail_every_s=0", "lead_ms=250", "recipe=par_mix_hq")
-        self.assertEqual((0, {"threshold": -0.5, "tail_every_s": 0, "lead_ms": 250, "recipe": "par_mix_hq"}),
+        code, out, _ = self.run_cli("set", "tail_every_s=0", "lead_ms=250", "recipe=par_mix")
+        self.assertEqual((0, {"threshold": -0.5, "tail_every_s": 0, "lead_ms": 250, "recipe": "par_mix"}),
                          (code, standby.tuning(self.path)))
-        self.assertEqual({"threshold": -0.5, "tail_every_s": 0, "lead_ms": 250, "recipe": "par_mix_hq"},
+        self.assertEqual({"threshold": -0.5, "tail_every_s": 0, "lead_ms": 250, "recipe": "par_mix"},
                          json.loads(self.path.read_text()))
         self.assertRegex(out, r"(?m)^  threshold +-0\.5 ")
         self.assertEqual(0, self.run_cli("set", "threshold=-1")[0])
@@ -123,8 +123,8 @@ class CommandLine(Tuning):
     def test_bad_input_changes_nothing_and_exits_2(self):
         bad = ["threshold=0.1", "threshold=-2.5", "threshold=", "threshold", "=1", "", "threshold=low", "threshold=nan",
                "threshold=-inf", "threshold=true", "threshold=-0.5x", "threshold=-1_0", "treshold=-0.5",
-               "THRESHOLD=-0.5", "tail_every_s=0.5", "lead_ms=501", "gate_open=1", "recipe=par_mx", "recipe=", "v=1",
-               "threshold==-1"]
+               "THRESHOLD=-0.5", "tail_every_s=0.5", "lead_ms=501", "gate_open=1", "recipe=par_mix_hq",
+               "recipe=par_mx", "recipe=", "v=1", "threshold==-1"]
         for wrong in bad:
             code, out, err = self.run_cli("set", wrong)
             self.assertEqual((2, "", []), (code, out, self.files()), wrong)
@@ -142,7 +142,7 @@ class CommandLine(Tuning):
         self.assertIn("threshold=0.1 is outside -2 to 0.", self.run_cli("set", "threshold=0.1")[2])
         self.assertIn("tail_every_s=0.5 is outside 0, or 1 to 10.", self.run_cli("set", "tail_every_s=0.5")[2])
         self.assertIn("threshold=low is not a number.", self.run_cli("set", "threshold=low")[2])
-        self.assertIn("recipe=par_mx is not one of par_mix, par_mix_hq.", self.run_cli("set", "recipe=par_mx")[2])
+        self.assertIn("recipe=par_mx is not a recipe the app has (par_mix).", self.run_cli("set", "recipe=par_mx")[2])
         unknown = self.run_cli("set", "treshold=-1")[2]
         self.assertIn("There is no treshold.", unknown)
         for key in FULL:
@@ -161,6 +161,17 @@ class CommandLine(Tuning):
         self.assertIn("Left out, unknown or outside the limits: phrase, threshold", out)
         self.path.write_text("{")
         self.assertIn("is not a JSON object", self.run_cli("show")[1])
+
+    def test_a_saved_recipe_the_app_no_longer_has(self):
+        self.path.write_text(json.dumps({"recipe": "par_mix_hq", "threshold": -0.5}))
+        before = self.path.read_bytes()
+        self.assertEqual({"threshold": -0.5}, standby.tuning(self.path))
+        self.assertIn("Left out, unknown or outside the limits: recipe", self.run_cli("show")[1])
+        code, _, err = self.run_cli("set", "lead_ms=100", "recipe=par_mix_hq")
+        self.assertEqual((2, before), (code, self.path.read_bytes()))
+        self.assertIn("recipe=par_mix_hq is not a recipe the app has (par_mix). Nothing was changed.", err)
+        self.assertEqual(0, self.run_cli("set", "lead_ms=100")[0])
+        self.assertEqual({"threshold": -0.5, "lead_ms": 100}, json.loads(self.path.read_text()))
 
     def test_a_failed_write_leaves_the_old_file_and_no_litter(self):
         self.run_cli("set", "threshold=-0.5")
