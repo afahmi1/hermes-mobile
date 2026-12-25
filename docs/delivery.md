@@ -19,7 +19,8 @@ There are three kinds of outgoing message:
 ```
 
 1. **On the phone.** The message is written to the app's protected Application Support folder
-   (`HermesOutbox/<account>/<chat>`, `.completeFileProtection`, excluded from backups) **before** any network call.
+   (`HermesOutbox/<account>/<chat>`, `.completeFileProtectionUntilFirstUserAuthentication`, excluded from backups)
+   **before** any network call. Not `.completeFileProtection`: a locked phone cannot write that, and voice mode sends from there.
    First sends use the one-slot `PendingSend` record. Send next and Guide use the `.followups` list (`Outgoing`). Each has a
    UUID minted once, at the moment of Send.
 2. **On the Mac.** The phone posts with that UUID. Hermes keys admissions by `(principal, session, submission_id)`, so a
