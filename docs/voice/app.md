@@ -105,11 +105,13 @@ speed, heat or battery.
 
 Measured that way on 2026-12-24 with the standard tuning: four enrolled voices woke it in 62 of 64 clean clips.
 As typed, `say` voices in ten conditions woke it in 390 of 1,600 (the spike's stored output for the same looks:
-377) and people in noise in 1,094 of 1,360 (1,089). An hour of people reading gave no false wake, with the four
-phrases as typed and again with all 54 enrolled spellings added, at 0.98 looks per second and 9 to 11% of one
-core; without the tail 0.67 and 6 to 7%. The found end of the phrase was 76 ms from the true one at the median
-and 149 ms at the 90th percentile; 4 of 91 came over 200 ms late, past the default lead. After 3.5 to 6.5 s of
-talking, a phrase followed by a pause woke it in 71 of 160 streams, 34 without the look at the gate closing.
+377) and people in noise in 1,094 of 1,360 (1,089). An hour of people reading gave no false wake with the four
+phrases as typed, at 0.98 looks per second and 9 to 11% of one core; without the tail 0.67 and 6 to 7%. Nor did
+2.35 hours with all 54 enrolled spellings added. One chapter there says "Prometheus" four times without "hey"
+and came closest: -0.66, against the threshold of -0.4. The found end of the phrase was 76 ms from the true one
+at the median and 149 ms at the 90th percentile; 4 of 91 came over 200 ms late, past the default lead. After 3.5
+to 6.5 s of talking, a phrase followed by a pause woke it in 71 of 160 streams, 34 without the look at the gate
+closing.
 
 One clip is a coin near the threshold: the score moves when the audio ends a tenth of a second later. Compare
 totals, not single clips.

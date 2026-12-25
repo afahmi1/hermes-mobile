@@ -4,7 +4,7 @@
 #
 #   bash Tests/WakeProbe/run-app.sh [W1 scratch] [results folder] [check ...]
 #
-# Checks (all of them when none is named, about 45 minutes; one model process at a time):
+# Checks (all of them when none is named, about an hour; one model process at a time):
 #   build        compile only
 #   missing      no models, or a download cut short: refused, nothing created
 #   enrollment   4 voices, five takes each, then 64 clean clips
@@ -15,7 +15,7 @@
 #   after-talk   talking, then the phrase, then waiting
 #   chunks       160, 1024 and 4800 samples at a time
 #   tail-off, tail-on   an hour of people reading: false accepts and cost
-#   enrolled-hour       the same hour with every voice's enrolled spellings armed as well
+#   enrolled-speech     all 2.35 hours, with every voice's enrolled spellings armed as well
 #   download     only when named: fetches the models for real (104 MB), cuts it off, starts again
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -23,7 +23,7 @@ repo="$(cd "$here/../.." && pwd)"
 spike="${1:-$HOME/.hermes/cache/scratch/wake-probe}"
 out="${2:-$HOME/.hermes/cache/scratch/standby-b2/probe}"
 shift "$(( $# < 2 ? $# : 2 ))"
-if (( $# == 0 )); then set -- missing enrollment compare same-breath after-talk chunks tail-off tail-on enrolled-hour hits readers; fi
+if (( $# == 0 )); then set -- missing enrollment compare same-breath after-talk chunks tail-off tail-on enrolled-speech hits readers; fi
 [[ -f "$spike/corpus/manifest.jsonl" && -d "$spike/models" ]] || { echo "Missing W1 corpus or models at $spike" >&2; exit 2; }
 spike="$(cd "$spike" && pwd)"
 mkdir -p "$out"/tmp
@@ -65,7 +65,7 @@ lock="$spike/.b2-model-run"
 for check in "$@"; do
     case "$check" in
         build) continue;;
-        missing|download|enrollment|compare|hits|readers|same-breath|after-talk|chunks|tail-on|tail-off|enrolled-hour) ;;
+        missing|download|enrollment|compare|hits|readers|same-breath|after-talk|chunks|tail-on|tail-off|enrolled-speech) ;;
         *) echo "Unknown app check: $check" >&2; exit 2;;
     esac
     # Don't trust a shell that merely contains the pgrep string; verify executable names.
