@@ -33,7 +33,7 @@ struct VoiceConversationTests {
         await aTurnThatNeedsHim()
         await theLineThatNeverCame()
         await alreadyWaitingForHim()
-        print("VoiceConversation: ok (22 scenarios)")
+        print("VoiceConversation: ok (25 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {

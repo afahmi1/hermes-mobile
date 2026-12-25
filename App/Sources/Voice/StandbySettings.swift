@@ -223,7 +223,7 @@ struct WakePhrasePanel: Equatable, Sendable {
         case .paused(.needsForeground): return Line(text: "Paused: the microphone didn’t come back.", tone: .paused, again: true)
         case .paused(.borrowerBusy): return Line(text: "Paused while voice mode or a recording runs.", tone: .paused)
         case .failed(.audio): return Line(text: "The microphone couldn’t start.", tone: .failed, again: true)
-        case .failed(.detector): return Line(text: "The listening model couldn’t start.", tone: .failed, again: true)
+        case .failed(.detector): return Line(text: "The listening model isn’t working.", tone: .failed, again: true)
         }
     }
 

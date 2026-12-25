@@ -381,7 +381,7 @@ final class StandbyCenter {
         if let need { return need.text }
         switch state {
         case .failed(.audio): return "The microphone could not start. Open Prometheus again to retry."
-        case .failed(.detector): return "The wake phrase models could not start. Open Prometheus again to retry."
+        case .failed(.detector): return "The wake phrase models are not working. Open Prometheus again to retry."
         case .paused(.interrupted): return "Paused: another app has the microphone."
         case .paused(.call): return "Paused during your call."
         case .paused(.needsForeground): return "Paused. Open Prometheus to turn it back on."

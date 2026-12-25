@@ -56,7 +56,7 @@ struct StandbySettingsTests {
             (.conversation, "In a conversation.", .on, false), (.paused(.interrupted), "Paused: another app", .paused, true),
             (.paused(.call), "Paused during your call.", .paused, false), (.paused(.needsForeground), "Paused: the microphone", .paused, true),
             (.paused(.borrowerBusy), "Paused while voice mode", .paused, false), (.failed(.audio), "The microphone couldn’t start.", .failed, true),
-            (.failed(.detector), "The listening model couldn’t start.", .failed, true),
+            (.failed(.detector), "The listening model isn’t working.", .failed, true),
         ]
         precondition(expected.count == 4 + StandbyState.Pause.allCases.count + StandbyState.Failure.allCases.count)
         for (state, text, tone, again) in expected {
