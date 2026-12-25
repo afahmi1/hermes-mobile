@@ -390,12 +390,22 @@ frame that was being recorded, so speech that began in time is not cut off.
 | `silence` | 8 s after a reply has finished. Also after the closing line below, or 5 minutes of a running turn in which nobody said anything. The turn goes on. |
 | `goodbye` | a goodbye phrase. When nothing plays and no turn runs, any stop phrase ("never mind", "stop"). |
 | `error` | the voice session, the recognizer, the player or a send failed: the Mac answered with an error, or something broke later. Also a question that the Mac did not take in its 8 s, and a Mac that fell silent in a reply: then he hears the two falling notes. |
+| `no_audio` | the Mac ended the reply's speech (`turn_end`), no sound of it came, and the chat has its words. He hears the two falling notes at once. |
 | `user` | End in the chat, or voice mode started in another chat. |
 | `interrupted` | a call, Siri or an alarm; the handed-in audio ended; the gateway changed; the waiting task was cancelled. |
 | `not_ready` | nothing started: signed out, no bots, no `voice_v1`, no AI consent for that chat's provider, no models, or a Mac that cannot be reached or needs more than its 8 s. He hears two falling notes. |
 
 A reply has finished when no turn runs, the Mac sent `turn_end` and the player is empty. If `turn_end` never comes, 15 s
 after the turn ended counts as finished.
+
+**No silent reply.** The Mac sends `turn_end` for a reply it could not say too, with no audio before it. Then `no_audio` ends
+the conversation, in the same moment if the chat already has words of the reply, else when the first ones come. The turn
+goes on in the chat.
+- A reply that is only late is still spoken: no `turn_end` has come, and the Mac may take 10 s for the first sound.
+- A line about a tool that takes long is not the reply. Any other frame of sound is.
+- Not for a turn that was running before he spoke, for one he cut short, or for a reply without words. He is not cut off while
+  he talks: what he says goes out first.
+- A reply that breaks off in the middle cannot be told from one that is over.
 
 **A turn that needs him.** When the chat has an open approval or question, the Mac's own spoken prompt is cut, the
 session says "That needs your OK in the app." through `say`, takes nothing he says for the answer, and ends. The

@@ -57,12 +57,15 @@ protocol VoiceChat: AnyObject {
     var draftChat: (profile: String, session: String)? { get }
     /// A turn here waits for his approval or an answer. Only a conversation from Standby asks: it has no screen.
     var needsPerson: Bool { get }
+    /// The reply to his last message has words here by now. Only a conversation from Standby asks.
+    var replyHasText: Bool { get }
     /// This chat on the Mac; nil until its first message made it there.
     var place: VoicePlace? { get }
 }
 
 extension VoiceChat {
     var needsPerson: Bool { false }
+    var replyHasText: Bool { false }
     var place: VoicePlace? { nil }
 }
 
@@ -182,7 +185,7 @@ struct StandbyConversationRequest {
 }
 
 struct StandbyConversationResult: Equatable, Sendable {
-    enum Why: String, Sendable { case silence, goodbye, noSpeech = "no_speech", error, user, interrupted, notReady = "not_ready" }
+    enum Why: String, Sendable { case silence, goodbye, noSpeech = "no_speech", error, user, interrupted, notReady = "not_ready", noAudio = "no_audio" }
     var why: Why
     /// At least one message went out.
     var sent: Bool
@@ -257,6 +260,12 @@ final class VoiceConversation {
     var replyDue = false
     /// When the chat had no running turn any more while that was still due.
     var turnStoppedMs: Int?
+    /// The turn of his last message, as soon as the chat knows it.
+    var turn: String?
+    /// Turns that owe him no more sound: he has heard something of the reply, he cut it short, or it is from before.
+    private(set) var settled: Set<String> = []
+    /// What the sound that comes now is: "reply", or "progress" for a line about a tool that takes long.
+    var pieceKind = ""
     /// Set once it only has "That needs your OK in the app." left to say.
     var closingSinceMs: Int?
     var closingHeard = false
@@ -302,6 +311,8 @@ final class VoiceConversation {
         recognizerForgot()
     }
 
+    func settle(_ turn: String?) { if let turn { settled.insert(turn) } }
+
     /// A message of his is on its way (+1), or did not go out after all (-1).
     func sent(_ change: Int) {
         turns += change
@@ -313,6 +324,7 @@ final class VoiceConversation {
     /// message goes after the other: what he says while the first is on its way waits here, so that it can still be
     /// forgotten. Nil when they were taken back.
     func handOver(_ clock: VoiceClock, _ send: @escaping @MainActor () async -> Bool, late: @escaping @MainActor () -> Void) async -> Bool? {
+        turn = nil  // it gets a new one
         let before = onItsWay.last
         let sending = Task { @MainActor () -> Bool in
             _ = await before?.value

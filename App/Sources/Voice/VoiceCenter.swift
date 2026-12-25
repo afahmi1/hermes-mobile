@@ -283,7 +283,7 @@ extension VoiceCenter {
         }
         // Not when he started voice himself, changed the Mac or turned Standby off meanwhile: he knows, and then no sound of
         // ours belongs there.
-        if result.why == .notReady || talk.macSilent, request.earcon, current() {
+        if result.why == .notReady || result.why == .noAudio || talk.macSilent, request.earcon, current() {
             await talk.sound?.toEnd(while: current)  // it can be known before the first sound is over
             if current() { await VoiceSound(VoiceEarcon.cannotPCM, on: conversations.player(), clock)?.toEnd(while: current) }
         }

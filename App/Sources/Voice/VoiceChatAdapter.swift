@@ -36,6 +36,14 @@ extension ChatModel: VoiceChat {
 
     var needsPerson: Bool { approval != nil || question != nil }
 
+    /// Not a reply that only says that there is nothing to say (`Silence`).
+    var replyHasText: Bool {
+        guard let asked = items.lastIndex(where: { $0.kind == .user }) else { return false }
+        return items[(asked + 1)...].contains { row in
+            row.kind == .assistant && !Silence.visibleReply(row.text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
     var place: VoicePlace? { sessionId.map { VoicePlace(bot: profile, session: $0) } }
 
     func steerSpoken(_ text: String, voiceSession: String?) async -> Bool {

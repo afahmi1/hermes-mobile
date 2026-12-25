@@ -118,6 +118,8 @@ final class FakeChat: VoiceChat {
     var draftChat: (profile: String, session: String)? = ("default", "chat_test")
     /// An approval or a question waits for him.
     var needsPerson = false
+    /// The reply to his last message has words. The chat's own connection brings them, not the audio stream.
+    var replyHasText = false
     var place: VoicePlace? = VoicePlace(bot: "default", session: "chat_test")
     var accepts = true
     /// What the Mac does before it takes a message: it can take its time, or never get to it. A throw is a send that failed,

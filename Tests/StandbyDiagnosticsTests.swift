@@ -161,10 +161,10 @@ struct StandbyDiagnosticsTests {
         let mine: [String: Set<String>] = [
             "intr.old": ["began", "ended"], "intr.new": ["inactive", "recommendation"], "intr.reason": ours(StandbyNotice.Reason.self), "intr.why": ours(StandbyNotice.Reason.self),
             "intr.src": ours(StandbyNotice.Source.self), "intr.rec": ours(StandbyNotice.Advice.self), "intr.app": ours(StandbySituation.App.self), "try.app": ours(StandbySituation.App.self),
-            "try.call": ours(StandbyResumePlan.Call.self), "try.domain": ours(StandbyFault.Domain.self), "try.order": ours(StandbyResumePlan.Order.self), "try.deact": ours(StandbyResumePlan.Deactivation.self),
+            "conv.why": ours(StandbyConversationEnd.Why.self), "try.call": ours(StandbyResumePlan.Call.self), "try.domain": ours(StandbyFault.Domain.self), "try.order": ours(StandbyResumePlan.Order.self), "try.deact": ours(StandbyResumePlan.Deactivation.self),
         ]
         precondition(mine.allSatisfy { Set(theirs[$0.key] ?? []) == $0.value }, "\(mine.filter { Set(theirs[$0.key] ?? []) != $0.value })")
-        precondition(Set(theirs.keys).subtracting(mine.keys).isSubset(of: ["conv.why"]), "\(theirs.keys)")
+        precondition(Set(theirs.keys) == Set(mine.keys), "\(theirs.keys)")
         precondition((0...5).map { StandbyNotice.Reason(UInt($0)).rawValue } == ["default", "app_was_suspended", "built_in_mic_muted", "scene_was_backgrounded", "route_disconnected", "device_unauthenticated"])
         precondition(StandbyNotice.Reason(6) == .other && StandbyNotice.Reason(.max) == .other)
         // Whose number an error is.
@@ -390,7 +390,7 @@ struct Contract {
         precondition(Set(StandbyArmReason.allCases.map(\.rawValue)) == values["arm"]!["why"])
         precondition(Set(StandbyDisarm.allCases.map(\.rawValue)) == values["disarm"]!["why"])
         precondition(Set(StandbyState.Pause.allCases.map(\.rawValue)) == values["pause"]!["why"])
-        precondition(Set(StandbyConversationEnd.Why.allCases.map(\.rawValue)) == values["conv"]!["why"])
+        precondition(Set(StandbyConversationEnd.Why.allCases.map(\.rawValue)).subtracting(["no_audio"]) == values["conv"]!["why"], "and one word of version 2")
         precondition(Set(StandbyFault.Site.allCases.map(\.rawValue)) == values["error"]!["at"])
         precondition(Set(StandbyBeat.Thermal.allCases.map(\.rawValue)) == values["beat"]!["therm"])
         precondition(Set(StandbyEar.Answer.allCases.map(\.rawValue)) == values["ear"]!["ans"])

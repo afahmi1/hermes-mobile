@@ -84,6 +84,8 @@ extension VoiceSession {
             #if DEBUG
             NSLog("HMVoice frame pcm bytes=%d", data.count)
             #endif
+            // A line about a tool that takes long is not the reply. Any other sound is taken for it.
+            if let conversation, conversation.pieceKind != "progress", !data.isEmpty { conversation.settle(audioTurnID ?? conversation.turn) }
             guard !dropUntilFlushed, !isHoldingToTalk else { return }
             deps.audio.enqueue(pcm: data)
             if audioTurnID == nil { finishStandaloneAudioAfterIdle() }
@@ -113,6 +115,7 @@ extension VoiceSession {
             if isHoldingToTalk { return barge(whileHearing: false) }
             resetAudioBoundary()
             audioTurnID = start.turnID
+            conversation?.pieceKind = start.kind
             let sentence = VoiceSpokenSentence(utteranceID: start.utteranceID, turnID: start.turnID,
                                                kind: start.kind, text: start.spoken)
             sentences[start.utteranceID] = sentence
@@ -125,6 +128,7 @@ extension VoiceSession {
             endedTurns.insert(turn)
             conversation?.replyDue = false
             if audioTurnID == turn { deps.audio.finishUtterance(); resetAudioBoundary() }
+            checkConversation()
         case .flushed:
             // Everything before it that is still unplayed is dropped; new audio is wanted again.
             if !dropUntilFlushed, deps.audio.hasQueuedAudio { deps.audio.dropQueued() }
@@ -234,6 +238,7 @@ extension VoiceSession {
     /// Confirmed speech over the reply: drop what is left of it, tell the bridge once, and listen.
     func barge(whileHearing: Bool = true) {
         let heard = deps.audio.position
+        if let conversation { conversation.settle(chat.runningTurnID ?? conversation.turn) }
         deps.diagnostics?.count(.gateBarges)
         deps.audio.dropQueued()
         resetAudioBoundary()
@@ -406,6 +411,9 @@ extension VoiceSession {
     func checkConversation() {
         guard let talk = conversation, state.isActive else { return }
         if let since = talk.closingSinceMs { return checkClosingLine(talk, since: since) }
+        talk.turn = chat.runningTurnID ?? talk.turn
+        if talk.turns == 0 { talk.settle(talk.turn) }  // from before, and perhaps all of it was said by then
+        if replyIsSilent(talk) { return end(why: .noAudio) }
         if chat.needsPerson { return sayItNeedsHim(talk) }
         talk.turnStoppedMs = talk.replyDue && chat.runningTurnID == nil ? talk.turnStoppedMs ?? now : nil
         checkSteering(talk)
@@ -436,6 +444,16 @@ extension VoiceSession {
         default:
             (talk.quietSinceMs, talk.idleSinceMs) = (nil, nil)
         }
+    }
+
+    /// The Mac has ended its speech about what he asked (`turn_end`), no sound of the reply came, and the chat has its words.
+    /// Nothing more will be said for that turn, so waiting would be waiting in silence: it is over, and he hears the two
+    /// falling notes (`VoiceCenter`). A reply that is only late has no `turn_end` yet. The words come by another connection
+    /// and can be the later of the two; a turn that never gets any has nothing to say. What he is saying now goes first.
+    private func replyIsSilent(_ talk: VoiceConversation) -> Bool {
+        guard let turn = talk.turn, endedTurns.contains(turn), !talk.settled.contains(turn), !tracker.isHearing, !awaitingFinal else { return false }
+        if case .sending = state { return false }
+        return chat.replyHasText
     }
 
     /// While a turn runs his words are for it, for as long as he goes on: 8 s after the last ones the microphone is ignored

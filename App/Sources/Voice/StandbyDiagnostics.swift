@@ -52,7 +52,8 @@ struct StandbyFault: Error, Equatable, Sendable {
 
 /// How a conversation that Standby started came to its end, for `StandbyCenter.conversationEnded`.
 struct StandbyConversationEnd: Equatable, Sendable {
-    enum Why: String, CaseIterable, Sendable { case silence, goodbye, noSpeech = "no_speech", error, user, interrupted }
+    /// `noAudio`, a reply the Mac could not say, is a word of version 2. Version 1 calls it an error.
+    enum Why: String, CaseIterable, Sendable { case silence, goodbye, noSpeech = "no_speech", error, user, interrupted, noAudio = "no_audio" }
     var why: Why
     /// Messages that went out.
     var turns = 0
@@ -228,7 +229,7 @@ struct StandbyRow: Equatable, Sendable {
             // JSON has no word for a score that is not a number, and JSONSerialization raises on one.
             if wake.score.isFinite { put("score", (min(0, max(-100, Double(wake.score))) * 1_000).rounded() / 1_000) }
         case .conversation(let end):
-            put("e", "conv"); put("why", end.why.rawValue); put("turns", end.turns, in: Bound.count); put("secs", end.seconds, in: Bound.talk)
+            put("e", "conv"); put("why", (version == 1 && end.why == .noAudio ? .error : end.why).rawValue); put("turns", end.turns, in: Bound.count); put("secs", end.seconds, in: Bound.talk)
         case .stall(let n): put("e", "stall"); put("n", n, in: Bound.count)
         case .restart(let n): put("e", "restart"); put("n", n, in: Bound.count)
         case .error(let fault, let site): put("e", "error"); put("code", fault.code); put("fourcc", fault.fourCC); put("at", site.rawValue)

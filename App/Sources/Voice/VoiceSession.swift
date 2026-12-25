@@ -447,6 +447,7 @@ final class VoiceSession {
                 if let talk {
                     guard let taken = await talk.handOver(clock, send, late: { self?.notTaken(talk) }) else { return }
                     sent = taken
+                    talk.turn = chat.runningTurnID
                 } else {
                     sent = await send()
                 }

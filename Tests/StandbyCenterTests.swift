@@ -234,6 +234,17 @@ extension StandbyCenterTests {
             precondition(conv["why"] as? String == "error" && conv["turns"] as? Int == result.turns && conv["secs"] as? Int == Int(result.seconds.rounded()))
             precondition(rows.dropFirst(2).map { "\($0["fourcc"] ?? "") \($0["at"] ?? "")" } == faults)
         }
+        // A reply the Mac could not say. It has a word of its own, and a bridge that does not know it reads "error".
+        for (feature, why) in [([], "error"), (["standby_diagnostics_v2"], "no_audio")] as [([String], String)] {
+            let mute = Rig(wakeAt: 16_000)
+            mute.features += feature
+            mute.center.appPhase(.active)
+            await mute.wait { mute.center.state == .listening }
+            await mute.hear(until: { mute.wakes.count == 1 })
+            mute.center.conversationEnded(StandbyConversationEnd(StandbyConversationResult(why: .noAudio, sent: true, turns: 1, seconds: 4)))
+            await mute.settle()
+            precondition(mute.center.state == .listening && mute.rows.last?["e"] as? String == "conv" && mute.rows.last?["why"] as? String == why, "\(mute.rows.suffix(2))")
+        }
     }
 
     /// Every wake would end like this one, and he would hear nothing of it. What is his to settle ends Standby and tells him.

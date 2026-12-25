@@ -20,6 +20,10 @@ struct VoiceConversationTests {
         await oldTalkBehindAReply()
         await silenceAfterAReply()
         await aReplyStillOnItsWay()
+        await aReplyWithoutSound()
+        await aReplyThatIsOnlyLate()
+        await noSoundIsOwed()
+        await hisWordsBeforeTheNotes()
         await goodbye()
         await failures()
         await hisEndButton()
@@ -33,7 +37,7 @@ struct VoiceConversationTests {
         await aTurnThatNeedsHim()
         await theLineThatNeverCame()
         await alreadyWaitingForHim()
-        print("VoiceConversation: ok (25 scenarios)")
+        print("VoiceConversation: ok (29 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -50,9 +54,9 @@ struct VoiceConversationTests {
     }
 
     /// How it ended, after checking that the player and the Mac's voice session were let go.
-    static func result(_ rig: Rig) async -> StandbyConversationResult {
+    static func result(_ rig: Rig, line: UInt = #line) async -> StandbyConversationResult {
         await rig.drain()
-        precondition(!rig.session.state.isActive, "it is over: \(rig.session.state)")
+        precondition(!rig.session.state.isActive, "it is over: \(rig.session.state)", line: line)
         precondition(!rig.audio.isRunning && rig.audio.stops == 1)
         return rig.session.conversationResult!
     }
@@ -379,6 +383,167 @@ struct VoiceConversationTests {
         lost.quiet(1_000)
         let over = await result(lost)
         precondition(over.why == .silence)
+    }
+
+    // MARK: a reply the Mac cannot say
+
+    static func turnEnd(_ turn: String) -> Data {
+        VoiceDemoStream.frame(type: 1, payload: Data(#"{"type":"turn_end","turn_id":"\#(turn)"}"#.utf8))
+    }
+
+    /// A line about a tool that takes long, with its sound.
+    static func progress(turn: String) -> Data {
+        let start = #"{"type":"sentence_start","index":0,"utterance_id":"u_tool","turn_id":"\#(turn)","kind":"progress","spoken":"Still looking."}"#
+        return VoiceDemoStream.frame(type: 1, payload: Data(start.utf8)) + VoiceDemoStream.frame(type: 2, payload: Data(count: 4_800))
+    }
+
+    /// The Mac has ended a turn whose reply has words, and no sound of it came. It is over in that moment, not after eight
+    /// seconds of silence, and the turn goes on in the chat.
+    static func aReplyWithoutSound() async {
+        let rig = await started()
+        await rig.say("what time is it in Tokyo")
+        rig.quiet(1_000)
+        rig.chat.replyHasText = true
+        let from = rig.clock.nowMs
+        await rig.receive(turnEnd("turn_a"))
+        let ended = await result(rig)
+        precondition(ended.why == .noAudio && ended.sent && ended.turns == 1 && rig.clock.nowMs == from, "at once: \(ended)")
+        precondition(rig.chat.stops == 0 && rig.chat.runningTurnID == "turn_a" && rig.session.notice == nil)
+        precondition(rig.transport.calls("delete").count == 1 && rig.transport.calls("say").isEmpty && rig.transport.calls("barge").isEmpty)
+
+        // The words come by another connection. Here they are the later of the two.
+        let words = await started()
+        await words.say("what time is it in Tokyo")
+        await words.receive(turnEnd("turn_a"))
+        words.clock.advance(by: 700)
+        precondition(words.session.state.isActive, "no words so far: there may be nothing to say")
+        words.chat.replyHasText = true
+        words.clock.advance(by: 100)
+        let then = await result(words)
+        precondition(then.why == .noAudio, "\(then)")
+
+        // The turn is over in the chat, and ten seconds later the Mac gives up on the sound of it. This is his second question:
+        // the first was answered out loud.
+        let second = await started()
+        await exchange(second, "what time is it in Tokyo")
+        second.chat.replyHasText = false
+        second.chat.nextTurn = "turn_2"
+        await second.say("and in Paris?")
+        second.chat.replyHasText = true
+        second.chat.runningTurnID = nil
+        second.quiet(10_000)
+        precondition(second.session.state.isActive, "\(second.session.state)")
+        await second.receive(turnEnd("turn_2"))
+        let over = await result(second)
+        precondition(over.why == .noAudio && over.turns == 2, "\(over)")
+
+        // He heard that a tool takes long. That was not the reply.
+        let tool = await started()
+        await tool.say("check the logs for today")
+        await tool.receive(progress(turn: "turn_a"))
+        tool.play("u_tool")
+        tool.play(nil)
+        tool.chat.replyHasText = true
+        await tool.receive(turnEnd("turn_a"))
+        let quiet = await result(tool)
+        precondition(quiet.why == .noAudio, "\(quiet)")
+    }
+
+    /// The Mac may take ten seconds for the first sound of a reply that is complete in the chat. It says so by not ending the
+    /// turn, and the reply is spoken. So is one that begins at once.
+    static func aReplyThatIsOnlyLate() async {
+        for wait in [0, 3_000, 10_000, 12_000] {
+            let rig = await started()
+            await rig.say("what time is it in Tokyo")
+            rig.chat.replyHasText = true
+            rig.chat.runningTurnID = nil
+            rig.quiet(wait)
+            precondition(rig.session.state.isActive, "after \(wait) ms: \(rig.session.state)")
+            await rig.receive(reply(turn: "turn_a", utterance: "u_late"))
+            rig.play("u_late", ms: 200)
+            precondition(rig.session.state.isSpeaking && rig.audio.queuedBytes == 9_600)
+            rig.play(nil)
+            rig.quiet(7_800)
+            precondition(rig.session.state == .listening, "and he can answer")
+            rig.quiet(300)
+            let ended = await result(rig)
+            precondition(ended.why == .silence && ended.turns == 1, "\(wait): \(ended)")
+        }
+    }
+
+    /// The Mac ends these turns without a sound too, and nothing is wrong.
+    static func noSoundIsOwed() async {
+        // It has no words: it failed, or had nothing to say.
+        let empty = await started()
+        await empty.say("what time is it in Tokyo")
+        empty.chat.runningTurnID = nil
+        await empty.receive(turnEnd("turn_a"))
+        empty.quiet(7_500)
+        precondition(empty.session.state == .listening)
+        empty.quiet(700)
+        let nothing = await result(empty)
+        precondition(nothing.why == .silence, "\(nothing)")
+
+        // He told it to be quiet before it began. The Mac answers that with the end of the turn.
+        let hushed = await started()
+        await hushed.say("check the logs for today")
+        await hushed.say("stop")
+        precondition(hushed.transport.calls("barge").count == 1)
+        hushed.chat.replyHasText = true
+        await hushed.receive(flushed + turnEnd("turn_a"))
+        hushed.quiet(2_000)
+        precondition(hushed.session.state == .listening, "\(hushed.session.state)")
+        // His next question gets an answer without a sound: that one counts.
+        hushed.chat.runningTurnID = nil
+        hushed.chat.replyHasText = false
+        hushed.chat.nextTurn = "turn_b"
+        await hushed.say("what time is it in Tokyo")
+        await hushed.receive(turnEnd("turn_a"))  // and once more, late
+        hushed.chat.replyHasText = true
+        hushed.clock.advance(by: 200)
+        precondition(hushed.session.state.isActive, "that was the end of another turn")
+        await hushed.receive(turnEnd("turn_b"))
+        let next = await result(hushed)
+        precondition(next.why == .noAudio && next.turns == 2, "\(next)")
+
+        // A turn from before that ends just now. What it had to say was said before he woke it.
+        let old = Rig.conversation()
+        old.chat.runningTurnID = "turn_old"
+        old.chat.replyHasText = true
+        await old.start()
+        await old.receive(turnEnd("turn_old"))
+        old.quiet(1_000)
+        precondition(old.session.state == .listening, "\(old.session.state)")
+        await old.say("only the errors")
+        old.clock.advance(by: 300)
+        precondition(old.session.state.isActive && old.chat.steers.count == 1)
+        old.session.end()
+
+        // Started from a screen: he can read the reply there.
+        let screen = Rig()
+        await screen.start()
+        await screen.say("what time is it in Tokyo")
+        screen.chat.replyHasText = true
+        await screen.receive(turnEnd("turn_a"))
+        screen.quiet(20_000)
+        precondition(screen.session.state == .listening)
+        screen.session.end()
+    }
+
+    /// He is talking when it becomes known. He is not cut off: what he says goes out, and then it is over.
+    static func hisWordsBeforeTheNotes() async {
+        let rig = await started()
+        await rig.say("check the logs for today")
+        rig.speak("only the errors", frames: 2)
+        rig.chat.replyHasText = true
+        await rig.receive(turnEnd("turn_a"))
+        rig.quiet(VoiceEndpointing.holdMs(for: "only the errors", pace: rig.pace) - 100)
+        precondition(rig.session.state.isActive, "\(rig.session.state)")
+        rig.quiet(100)
+        await rig.drain()
+        rig.clock.advance(by: 100)
+        let ended = await result(rig)
+        precondition(rig.chat.steers.count == 1 && ended.why == .noAudio && ended.turns == 2, "\(ended), \(rig.chat.steers)")
     }
 
     static func goodbye() async {

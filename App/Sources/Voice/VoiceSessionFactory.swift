@@ -317,6 +317,7 @@ final class ProbeVoiceChat: VoiceChat {
     private(set) var sends = 0
     init(_ base: VoiceChat) { self.base = base }
     var runningTurnID: String? { base.runningTurnID }
+    var replyHasText: Bool { base.replyHasText }
     var draftChat: (profile: String, session: String)? { base.draftChat }
     func steerSpoken(_ text: String, voiceSession: String?) async -> Bool {
         VoiceProbeSpeaker.log("steer", ["text": text])

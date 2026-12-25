@@ -26,8 +26,9 @@ struct VoiceConversationChatTests {
         await aQuestionThatIsNotLost()
         await theWakeAfterALostQuestion()
         await theMacGoesSilentInAReply()
+        await theMacCannotSayTheReply()
         try await theRealChats()
-        print("VoiceConversationChat: ok (21 scenarios)")
+        print("VoiceConversationChat: ok (22 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -596,6 +597,40 @@ struct VoiceConversationChatTests {
         screen.session.end()
     }
 
+    /// The chat has the reply, and the Mac ends the turn without a frame of sound (`turn_end`). He hears the two falling notes at
+    /// once, with his setting. The Mac did answer, so the connection to it stays.
+    static func theMacCannotSayTheReply() async {
+        let end = VoiceDemoStream.frame(type: 1, payload: Data(#"{"type":"turn_end","turn_id":"turn_a"}"#.utf8))
+        for earcon in [true, false] {
+            let (rig, run, _) = await asked(50, earcon: earcon)
+            await pass(rig, 1_000)
+            let chat = rig.host.made!, from = rig.clock.nowMs
+            precondition(chat.sends.count == 1 && rig.center.session?.state == .waiting)
+            chat.replyHasText = true
+            rig.transports[0].stream?.yield(end)
+            let over = await Self.end(of: run, rig, within: 1_000)
+            precondition(over.why == .noAudio && over.turns == 1 && over.sent, "\(over)")
+            precondition(rig.soundsAt.dropFirst().allSatisfy { $0 - from <= 100 } && rig.cannot.count == (earcon ? 1 : 0), "\(rig.soundsAt), from \(from)")
+            precondition(rig.waysLeft == 0 && chat.stops == 0 && chat.runningTurnID == "turn_a", "the turn goes on in the chat")
+            checkNothingIsLeft(rig, "no sound of the reply")
+        }
+    }
+
+    /// What counts as the words of a reply in the real chat: those after his last message.
+    static func theWordsOfAReply(_ chat: ChatModel) {
+        let before = chat.items
+        func row(_ kind: ChatItem.Kind, _ text: String) -> ChatItem { ChatItem(id: UUID().uuidString, kind: kind, text: text) }
+        for (rows, has) in [([], false), ([row(.assistant, "Hello.")], false), ([row(.user, "Hi"), row(.assistant, "Hello.")], true),
+                            ([row(.user, "Hi"), row(.assistant, "Hello."), row(.user, "What time is it?")], false),
+                            ([row(.user, "Hi"), row(.tools, ""), row(.notice, "Stopped.")], false), ([row(.user, "Hi"), row(.assistant, " \n")], false),
+                            ([row(.user, "Hi"), row(.assistant, "[SILENT]")], false),
+                            ([row(.user, "Hi"), row(.assistant, "Let me look."), row(.tools, ""), row(.assistant, "")], true)] {
+            chat.items = rows
+            precondition(chat.replyHasText == has, "\(rows.map { "\($0.kind): \($0.text)" })")
+        }
+        chat.items = before
+    }
+
     // MARK: the real chats, against the sample Mac
 
     static func theRealChats() async throws {
@@ -638,7 +673,9 @@ struct VoiceConversationChatTests {
         precondition(sends().count == before + 1 && body["text"] as? String == "what time is it", "\(body)")
         precondition((body["voice"] as? [String: Any])?["session"] as? String == voice.id)
         precondition(app.lastTurn(pinned.place!).map { abs($0.timeIntervalSinceNow) < 30 } == true)
+        await waitFor("its first words") { pinned.replyHasText }
         await pinned.stop()
+        theWordsOfAReply(pinned)
         try await theRealChatsTakeItBack(app, await app.voiceChat(new) as! ChatModel, voice.id, sends)
 
         precondition(!pinned.needsPerson)
