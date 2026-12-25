@@ -25,8 +25,9 @@ struct VoiceConversationChatTests {
         await whatHeSaysMeanwhile()
         await aQuestionThatIsNotLost()
         await theWakeAfterALostQuestion()
+        await theMacGoesSilentInAReply()
         try await theRealChats()
-        print("VoiceConversationChat: ok (20 scenarios)")
+        print("VoiceConversationChat: ok (21 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -565,6 +566,36 @@ struct VoiceConversationChatTests {
         checkNothingIsLeft(rig, "after both")
     }
 
+    /// The Mac has his question, and then not even its keepalive comes any more. The request for the sound gives up after 45 s,
+    /// and a new one would take as long, so there is none. One that fails at once is tried again, as before. Either way he
+    /// hears in the end that the Mac is gone, and it does not say that he ended it.
+    static func theMacGoesSilentInAReply() async {
+        for (code, tries) in [(URLError.Code.timedOut, 1), (.networkConnectionLost, 5)] {
+            let (rig, run, _) = await asked(50)
+            await pass(rig, 1_000)
+            precondition(rig.host.made!.sends.count == 1 && rig.center.session?.state == .waiting)
+            let transport = rig.transports[0], from = rig.clock.nowMs
+            for _ in 0..<tries {
+                precondition(rig.result == nil && rig.cannot.isEmpty, "\(code) after \(transport.calls("audio").count) tries")
+                transport.stream?.finish(throwing: URLError(code))
+                await pass(rig, 5_000) { rig.result != nil }
+            }
+            let over = await end(of: run, rig, within: 1_000)
+            precondition(over.why == .error && over.turns == 1 && over.sent, "\(code): \(over)")
+            precondition(transport.calls("audio").count == tries && (tries > 1 || rig.clock.nowMs - from < 1_000), "\(code): \(transport.calls("audio"))")
+            precondition(rig.cannot.count == 1 && rig.waysLeft == 1, "he hears it, and the next wake gets a new connection")
+            checkNothingIsLeft(rig, "\(code)")
+        }
+
+        // Started from a screen it goes on trying: he sees it there.
+        let screen = Rig()
+        await screen.start()
+        screen.transport.stream?.finish(throwing: URLError(.timedOut))
+        await waitFor("the next try") { screen.clock.advance(by: 100); return screen.transport.calls("audio").count == 2 }
+        precondition(screen.session.state.isActive)
+        screen.session.end()
+    }
+
     // MARK: the real chats, against the sample Mac
 
     static func theRealChats() async throws {
@@ -754,6 +785,7 @@ struct VoiceConversationChatTests {
         var installed = true, ready = true, gone = false
         var now = noon
         var audio: [FakeAudio] = [], clocks: [ManualClock] = [], recognizers: [ScriptedVoiceRecognizer] = []
+        var transports: [FakeTransport] = []
         var input: AsyncStream<[Float]>.Continuation?
         var whenMade: (() -> Void)?
         /// The conversation's own clock. With `oneClock` its sessions are on it too, so all times are from one wake.
@@ -793,6 +825,7 @@ struct VoiceConversationChatTests {
                 let player = FakeAudio(), clock = oneClock ? self.clock : ManualClock(), recognizer = ScriptedVoiceRecognizer()
                 let transport = FakeTransport()
                 transport.creating = { [mac] in try await mac.answer("voice") }
+                transports.append(transport)
                 audio.append(player)
                 clocks.append(clock)
                 recognizers.append(recognizer)

@@ -366,12 +366,20 @@ hung until the request gave up after 60 s, without a sound, while the phone was 
 - When he ends the conversation himself in these 8 s, or a call does, the question stays on its way, as one from a chat does.
 - The voice session on the Mac is not closed from here: nobody would answer. The bridge drops one without a listener after 120 s.
 
-When a conversation ends as `not_ready`, or because the Mac did not take a question, he hears the same two notes falling
-(`VoiceEarcon.cannotPCM`, 300 ms), so he knows that the phone heard him and could not go on. A player of the same kind plays
-them, with no session call, after the first sound if that still plays, and Standby listens again when they are over. There
-is no sound when the setting for the first one is off, when Standby no longer holds the audio session, or when he started
-voice himself, changed the Mac or turned Standby off in the meantime. `seconds` in the result is all of it, from the wake to
-the end, for every way a conversation can end.
+**A Mac that goes silent in a reply.** Its stream of sound carries a keepalive at least every 10 s. After 45 s without
+anything the request for it gives up. A new one would take as long, so a conversation is over then: as `error`, with the
+falling notes, on a connection the next wake does not get. What the reply had said by then stays in the chat, and the turn
+on the Mac is left alone. A stream that fails at once is tried again four times in 7.5 s, and then it ends the same way.
+Voice mode started from a screen makes those four tries in both cases, as before. When the chat already had the whole text
+of the reply and only its sound is missing, the conversation ends sooner: 15 s for the sound and 8 s of silence, as
+`silence`, without the falling notes.
+
+When a conversation ends as `not_ready`, or because the Mac did not take a question or fell silent, he hears the same two
+notes falling (`VoiceEarcon.cannotPCM`, 300 ms), so he knows that the phone heard him and could not go on. A player of the
+same kind plays them, with no session call, after the first sound if that still plays, and Standby listens again when they
+are over. There is no sound when the setting for the first one is off, when Standby no longer holds the audio session, or
+when he started voice himself, changed the Mac or turned Standby off in the meantime. `seconds` in the result is all of it,
+from the wake to the end, for every way a conversation can end.
 
 **How it ends.** Times are in `VoiceConversationLimits`, on the session's clock. The end waits for the voice-activity
 frame that was being recorded, so speech that began in time is not cut off.
@@ -381,7 +389,7 @@ frame that was being recorded, so speech that began in time is not cut off.
 | `no_speech` | 6 s of listening and nothing said, also in a chat where a turn from before still runs. Noise without words does not start the count again. |
 | `silence` | 8 s after a reply has finished. Also after the closing line below, or 5 minutes of a running turn in which nobody said anything. The turn goes on. |
 | `goodbye` | a goodbye phrase. When nothing plays and no turn runs, any stop phrase ("never mind", "stop"). |
-| `error` | the voice session, the recognizer, the player or a send failed: the Mac answered with an error, or something broke later. Also a question that the Mac did not take in its 8 s: then he hears the two falling notes. |
+| `error` | the voice session, the recognizer, the player or a send failed: the Mac answered with an error, or something broke later. Also a question that the Mac did not take in its 8 s, and a Mac that fell silent in a reply: then he hears the two falling notes. |
 | `user` | End in the chat, or voice mode started in another chat. |
 | `interrupted` | a call, Siri or an alarm; the handed-in audio ended; the gateway changed; the waiting task was cancelled. |
 | `not_ready` | nothing started: signed out, no bots, no `voice_v1`, no AI consent for that chat's provider, no models, or a Mac that cannot be reached or needs more than its 8 s. He hears two falling notes. |

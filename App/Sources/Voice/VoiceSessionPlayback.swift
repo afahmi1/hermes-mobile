@@ -58,8 +58,13 @@ extension VoiceSession {
         if case APIError.http(404, _)? = error {
             return shutDown(state: .idle, notice: "Voice mode ended: the Mac closed the voice session.")
         }
-        guard reconnects < Self.reconnectDelaysMs.count else {
-            return end(notice: "Voice mode ended: lost the connection to the Mac. The chat is unaffected.")
+        // 45 s without even a keepalive: the Mac is gone, and every new try would take as long. A conversation has no screen
+        // that shows it, so it is over then, and he hears that.
+        let silent = conversation != nil && (error as? URLError)?.code == .timedOut
+        guard !silent, reconnects < Self.reconnectDelaysMs.count else {
+            let notice = "Voice mode ended: lost the connection to the Mac. The chat is unaffected."
+            if let conversation { return macIsGone(conversation, notice) }
+            return end(notice: notice)
         }
         let delay = Self.reconnectDelaysMs[reconnects]
         reconnects += 1
@@ -369,16 +374,21 @@ extension VoiceSession {
         }
     }
 
-    /// The Mac did not take his question in time: it sleeps, or the phone is out of its reach. The question is taken back, so
-    /// that it does not go out later by itself, and nothing he said after it is kept. Nothing more is asked of the Mac: it
-    /// lets go by itself of a voice session that nobody listens to. If he ended the conversation before, his question stays on
-    /// its way, as one from a chat does.
+    /// The Mac did not take his question in time. If he ended the conversation before, his question stays on its way, as one
+    /// from a chat does.
     func notTaken(_ talk: VoiceConversation) {
         guard state.isActive, conversation === talk else { return }
-        talk.takeBack()
         deps.diagnostics?.problem(.send)
+        macIsGone(talk, "That didn’t send: your Mac didn’t answer. Your words are in the message box.")
+    }
+
+    /// It sleeps, or the phone is out of its reach. A question on its way is taken back, so that it does not go out later by
+    /// itself, and nothing he said after it is kept. Nothing more is asked of the Mac: it lets go by itself of a voice session
+    /// that nobody listens to.
+    private func macIsGone(_ talk: VoiceConversation, _ notice: String) {
+        talk.takeBack()
         talk.why = talk.why ?? .error
-        shutDown(state: .idle, notice: "That didn’t send: your Mac didn’t answer. Your words are in the message box.")
+        shutDown(state: .idle, notice: notice)
         draftCalls.values.forEach { $0.cancel() }
     }
 
