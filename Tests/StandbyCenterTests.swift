@@ -17,6 +17,8 @@ struct StandbyCenterTests {
         await audioAcrossTheBoundary()
         await interruptionLadder()
         await interruptionWithoutAnEnd()
+        await whatIOSSaid()
+        await rowsForEachBridge()
         await aCallWithoutAnEnd()
         await restartsBackOff()
         await heartbeatByAudio()
@@ -32,7 +34,7 @@ struct StandbyCenterTests {
         await aLessonHeLeaves()
         await aLessonThatCannotStart()
         await teachAgainAndForget()
-        print("StandbyCenter: ok (27 scenarios: arming, needs, sign-out, wake to conversation, not ready, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
+        print("StandbyCenter: ok (29 scenarios: arming, needs, sign-out, wake to conversation, not ready, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
     }
 
     static func offDoesNothing() async {
@@ -313,9 +315,9 @@ extension StandbyCenterTests {
         await rig.wait { rig.center.state == .listening }
         rig.center.appPhase(.background)
         // Back in place at once.
-        rig.audio.onEvent?(.interruptionBegan); rig.audio.onEvent?(.interruptionBegan)
+        rig.audio.onEvent?(.interruptionBegan); rig.audio.onEvent?(.interruption(StandbyNotice(kind: .inactive, source: .system)))
         precondition(rig.center.state == .paused(.interrupted) && rig.audio.log.last == "halt" && rig.awake.last == true)
-        rig.audio.onEvent?(.interruptionEnded); rig.audio.onEvent?(.interruptionEnded)
+        rig.audio.onEvent?(.interruptionEnded); rig.audio.onEvent?(.interruption(StandbyNotice(kind: .recommendation, advice: .resume)))
         await rig.wait { rig.center.state == .listening }
         precondition(rig.audio.log == ["arm par_mix", "halt", "resume"] && rig.awake.last == false)
         // Every try fails: 0, 0.3, 1, 3, 10 and 30 s after the end, then one notice.
@@ -376,6 +378,103 @@ extension StandbyCenterTests {
         precondition(rig.alarms.suffix(2) == [.clear, .set(after: 1_200)], "and what he was told meanwhile is taken back")
         await rig.pass(seconds: 120)
         precondition(rig.audio.resumedAt.count == 6, "no more tries once it listens")
+    }
+
+    /// Version 2 of the rows: one for each thing iOS says, in both its ways, with what was so at that moment (docs/voice/bridge.md).
+    static func whatIOSSaid() async {
+        func said(_ rig: Rig) -> [[String: Any]] { rig.rows.filter { $0["e"] as? String == "intr" } }
+        func same(_ row: [String: Any], _ wanted: [String: Any]) -> Bool { NSDictionary(dictionary: row).isEqual(to: wanted.merging(["e": "intr"]) { $1 }) }
+        let rig = Rig()
+        rig.features += ["standby_diagnostics_v2"]
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        rig.center.appPhase(.background)
+        rig.audio.resumeFault = StandbyFault(code: 561_017_449, domain: .osstatus)
+        let began = Int(rig.date.timeIntervalSince1970)
+        rig.situation = StandbySituation(app: .background, otherAudio: true, secondsLeft: 27.9)
+        // The new way first, as either can be. The twin completes the row, and it counts as one event.
+        rig.audio.onEvent?(.interruption(StandbyNotice(kind: .inactive, reason: .standard, source: .system)))
+        rig.audio.onEvent?(.interruption(StandbyNotice(kind: .began, reason: .suspended, wasSuspended: true)))
+        await rig.settle()
+        let around: [String: Any] = ["app": "background", "other": true, "left": 27, "n": 1]
+        precondition(said(rig).count == 1 && same(said(rig)[0], around.merging(["t": began, "since": 0, "new": "inactive", "src": "system", "why": "default",
+                                                                              "old": "began", "reason": "app_was_suspended", "suspended": true]) { $1 }), "\(said(rig))")
+        // Over after 127 s, and refused: each call has a row of its own, with the tuning it ran under.
+        rig.date += 127
+        rig.audio.onEvent?(.interruption(StandbyNotice(kind: .ended, shouldResume: false)))
+        rig.audio.onEvent?(.interruption(StandbyNotice(kind: .recommendation, advice: .wait)))
+        await rig.settle()
+        precondition(said(rig).count == 2 && same(said(rig)[1], around.merging(["t": began + 127, "since": 127, "old": "ended", "resume": false,
+                                                                              "new": "recommendation", "rec": "should_not_resume"]) { $1 }), "\(said(rig))")
+        let tries = rig.rows.filter { $0["e"] as? String == "try" }
+        precondition(tries.count == 1 && NSDictionary(dictionary: tries[0]).isEqual(to: around.merging([
+            "e": "try", "t": began + 127, "since": 127, "step": 0, "call": "activate", "ok": false, "code": 561_017_449, "domain": "osstatus", "ms": 0,
+            "order": "activate_first", "starts": 3, "deact": "never"]) { $1 }), "\(tries)")
+        precondition(rig.audio.resumedAt.count == 1, "the twin asks for no second try")
+        // Taken again before it was back, in the old way only: a number of its own, and the row comes when no twin did.
+        rig.date += 3
+        rig.audio.onEvent?(.interruptionBegan)
+        await rig.settle()
+        precondition(said(rig).count == 2)
+        await rig.pass(seconds: 1.1)
+        precondition(said(rig).count == 3 && said(rig)[2]["n"] as? Int == 2 && said(rig)[2]["since"] as? Int == 0 && said(rig)[2]["new"] == nil, "\(said(rig))")
+        rig.audio.resumeFault = nil
+        rig.audio.onEvent?(.interruptionEnded)
+        await rig.wait { rig.center.state == .listening }
+        await rig.pass(seconds: 2)
+        let numbers = rig.rows.filter { ["pause", "resume"].contains($0["e"] as? String) }.map { "\($0["e"]!) \($0["n"] ?? "none")" }
+        precondition(numbers == ["pause 1", "resume 1", "resume 2"], "\(numbers)")
+        precondition(rig.rows.filter { $0["e"] as? String == "try" }.suffix(2).map { "\($0["call"]!) \($0["ok"]!) \($0["n"]!)" } == ["activate true 2", "start true 2"])
+        // The app gave the session back itself: written down, and nothing else happens. A recommendation while it listens too.
+        let states = rig.states.count
+        rig.audio.onEvent?(.interruption(StandbyNotice(kind: .inactive, source: .app)))
+        rig.audio.onEvent?(.interruption(StandbyNotice(kind: .recommendation, advice: .resume)))
+        await rig.pass(seconds: 2)
+        precondition(rig.states.count == states && said(rig).suffix(2).map { "\($0["new"]!) \($0["n"] ?? "none")" } == ["inactive none", "recommendation none"], "\(said(rig).suffix(2))")
+        // A call has the number of what it leads to. One he declined has its own.
+        rig.audio.onEvent?(.callBegan); rig.audio.onEvent?(.callEnded)
+        rig.audio.onEvent?(.callBegan); rig.audio.onEvent?(.interruptionBegan)
+        await rig.pass(seconds: 2)
+        precondition(rig.rows.filter { $0["why"] as? String == "call" }.map { $0["n"] as? Int } == [3, 4] && said(rig).last?["n"] as? Int == 4)
+        // With Standby off nothing is written.
+        rig.center.setEnabled(false)
+        await rig.settle()
+        let rows = rig.rows.count
+        rig.audio.onEvent?(.interruption(StandbyNotice(kind: .inactive, source: .app)))
+        rig.audio.onEvent?(.interruptionBegan)
+        await rig.pass(seconds: 2)
+        precondition(rig.rows.count == rows && rig.center.state == .off)
+    }
+
+    /// One unknown row and a bridge refuses all of a report. So each gets the version it lists, also when that changes.
+    static func rowsForEachBridge() async {
+        for v2 in [false, true] {
+            let rig = Rig()
+            if v2 { rig.features += ["standby_diagnostics_v2"] }
+            rig.center.appPhase(.active)
+            await rig.wait { rig.center.state == .listening }
+            rig.center.appPhase(.background)
+            rig.audio.resumeFault = StandbyFault(code: 2_003_329_396)
+            rig.audio.onEvent?(.interruptionBegan); rig.audio.onEvent?(.interruptionEnded)
+            await rig.pass(seconds: 40)
+            let events = Set(rig.rows.map { $0["e"] as! String })
+            precondition(events == (v2 ? ["arm", "pause", "error", "resume", "intr", "try"] : ["arm", "pause", "error", "resume"]), "\(events)")
+            precondition(rig.bodies.allSatisfy { $0["v"] as? Int == (v2 ? 2 : 1) } && rig.situations == (v2 ? 8 : 0), "\(rig.situations)")
+            precondition(v2 || !rig.rows.contains { $0["n"] != nil })
+        }
+        // The bridge went back a version while Standby was on. The next opening finds out, and nothing of version 2 goes there.
+        let rig = Rig()
+        rig.features += ["standby_diagnostics_v2"]
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        rig.features = Rig.all
+        rig.center.appPhase(.background); rig.center.appPhase(.active)
+        await rig.settle()
+        let before = rig.bodies.count
+        rig.audio.onEvent?(.interruptionBegan); rig.audio.onEvent?(.interruptionEnded)
+        await rig.pass(seconds: 2)
+        precondition(rig.bodies.count > before && rig.bodies.suffix(from: before).allSatisfy { $0["v"] as? Int == 1 })
+        precondition(rig.rows.suffix(2).map { $0["e"] as! String } == ["pause", "resume"], "\(rig.rows.suffix(2))")
     }
 
     /// iOS left out the end of the call. It is asked each minute, and at once when he opens the app.
@@ -793,6 +892,8 @@ extension StandbyCenterTests {
         private var reachable: Bool { !lacking.contains(.unreachable) }
         var tuning = #"{"v":1,"tuning":{}}"#
         var date = Date(timeIntervalSince1970: 1_798_160_000)
+        var situation = StandbySituation()
+        private(set) var situations = 0
         var holdReads = false, heldRead: CheckedContinuation<BridgeCapabilities?, Never>?
         private(set) var detector: Detector?
         private(set) var reads = 0, tuningReads = 0, detectors = 0, stops = 0
@@ -856,6 +957,7 @@ extension StandbyCenterTests {
             deps.stayAwake = { [unowned self] in awake.append($0) }
             deps.vitals = { StandbyVitals(battery: 80, charging: false, thermal: .fair, lowPower: false, memoryMB: 200) }
             deps.now = { [unowned self] in date }
+            deps.situation = { [unowned self] in situations += 1; return situation }
             deps.beatEvery = beatEvery
             center = StandbyCenter(deps)
             center.onTransition = { [unowned self] in states.append($0) }

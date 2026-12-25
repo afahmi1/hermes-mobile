@@ -523,6 +523,16 @@ StandbyCenter     (@MainActor @Observable, `AppModel.standby`): state, the reaso
   └─ StandbyReporter    rows of section 10: at most 200 waiting, three tries, then dropped
 ```
 
+- **What iOS says**: each notification about an interruption comes to the center as a `StandbyNotice`, with everything in it.
+  iOS 27 says it twice, in its old way (`began`, `ended`) and in a new one (`inactive`, `recommendation`), in either order. The
+  first of the two counts, and one that comes within a second as its twin is only written down with it. A session that ended
+  because the app gave it back (`src` is not `system`) is written down and changes nothing.
+- **Rows of version 2** go only to a bridge that lists `standby_diagnostics_v2` (bridge.md, "Version 2"): `intr` for what iOS
+  said, `try` for each call of a try, and the number of the interruption on `pause` and `resume`. The state of the app, other
+  audio and the background time left are read when iOS speaks and when a try begins, so all calls of one try have the same.
+  `StandbyReporter` looks at the version when it makes a report. A bridge without version 2 gets what it always got: one row
+  it does not know would cost the whole report. A refused try of the 60 s kind writes no row in either version.
+
 - **Arming** happens with the app active and everything in `StandbyChecks` settled, else `need` names the first thing
   missing. The order is base hold, session (`StandbySessionPlan`), input-only engine, first buffer, detector. Opening the
   app while armed touches neither the session nor the engine; it only fetches the tuning and checks again.

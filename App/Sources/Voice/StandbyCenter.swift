@@ -3,7 +3,9 @@ import Observation
 
 /// What happened to the microphone underneath Standby.
 enum StandbyAudioEvent: Equatable, Sendable {
-    case interruptionBegan, interruptionEnded, callBegan, callEnded, routeChanged, mediaReset
+    /// Each notification as it comes. On iOS 27 there are two for one event.
+    case interruption(StandbyNotice)
+    case callBegan, callEnded, routeChanged, mediaReset
     /// The input runs and delivers nothing, or only exact zeros (P8).
     case stalled
     /// iOS stopped the engine, as it does when the hardware format changes.
@@ -313,6 +315,7 @@ struct StandbyDependencies {
     var alarm: (StandbyAlarm) -> Void = { _ in }
     var stayAwake: (Bool) -> Void = { _ in }
     var vitals: () -> StandbyVitals = { StandbyVitals() }
+    var situation: () -> StandbySituation = { StandbySituation() }
     /// Seconds of audio between heartbeats in place of the Mac's, for a test.
     var beatEvery: Double?
     var now: () -> Date = { Date() }
@@ -329,8 +332,12 @@ final class StandbyCenter {
         let began: Date
         /// Its `arm` row went out, so its end is reported too.
         var told = false
-        var stalls = 0, restarts = 0
+        var stalls = 0, restarts = 0, interruptions = 0
     }
+    /// One interruption, from the moment the microphone was taken until it is back. `noticed`: iOS has said that it began.
+    private struct Taken { let number: Int, began: Int; var noticed = false }
+    /// What iOS said last, while its twin can still come. `at` is the clock's, for that.
+    private struct Said { let notice: StandbyNotice, moment: StandbyMoment, time: Int, at: Int }
     private struct Talk { let id = UUID(), wake: WakeEvent, arm: UUID, time: Int, gateway: UUID }
     /// The conversation that the task running now was started for.
     @TaskLocal private static var own: Talk?
@@ -346,7 +353,7 @@ final class StandbyCenter {
     @ObservationIgnored private var inbox: [StandbyEvent] = []
     @ObservationIgnored private var tuning: StandbyTuning
     /// What the signed-in Mac's bridge listed last. `gateway` changes with the Mac, so a late answer is not kept.
-    @ObservationIgnored private var listed: BridgeCapabilities?
+    @ObservationIgnored private var listed: BridgeCapabilities? { didSet { deps.reporter.detailed = detailed } }
     @ObservationIgnored private var listedJustNow = false
     @ObservationIgnored private var gateway = UUID()
     @ObservationIgnored private var arming: Arming?
@@ -355,6 +362,9 @@ final class StandbyCenter {
     @ObservationIgnored private var listener: StandbyListener?
     @ObservationIgnored private var talk: Talk?
     @ObservationIgnored private var climbBegan = 0
+    @ObservationIgnored private var taken: Taken?
+    @ObservationIgnored private var said: Said?
+    @ObservationIgnored private var saidTimer: (any VoiceTimer)?
     @ObservationIgnored private var timer: (any VoiceTimer)?
     @ObservationIgnored private var beaten: (at: Date, stats: WakeStats, readings: StandbyReadings)?
     /// The arming whose detector was asked for its counts and has not answered.
@@ -461,10 +471,14 @@ final class StandbyCenter {
 extension StandbyCenter {
     private var seconds: Int { Int(deps.now().timeIntervalSince1970) }
 
+    /// The signed-in Mac takes rows of version 2.
+    private var detailed: Bool { listed?.standbyDiagnostics == true && listed?.standbyDiagnosticsV2 == true }
+
     /// Only to a bridge that takes these rows.
     private func report(_ event: StandbyRow.Event, arm: UUID? = nil, at time: Int? = nil) {
-        guard let arm = arm ?? arming?.id ?? lastArm, listed?.standbyDiagnostics == true else { return }
-        deps.reporter.add(StandbyRow(time: time ?? seconds, event: event), arm: arm)
+        let row = StandbyRow(time: time ?? seconds, event: event)
+        guard let arm = arm ?? arming?.id ?? (row.isVersion2 ? nil : lastArm), listed?.standbyDiagnostics == true, detailed || !row.isVersion2 else { return }
+        deps.reporter.add(row, arm: arm)
         deps.reporter.flush()
     }
 
@@ -486,7 +500,12 @@ extension StandbyCenter {
         }
         if changed {
             state = next.state
-            if case .paused(let why) = state { report(.pause(why)) }
+            if case .paused(let why) = state {
+                if taken == nil, why == .interrupted || why == .call { beginInterruption() }
+                report(.pause(why, number: why == .borrowerBusy ? nil : taken?.number))
+            }
+            // The microphone is back, or Standby is over.
+            if ![.paused(.interrupted), .paused(.call), .paused(.needsForeground)].contains(state) { taken = nil }
             onTransition?(state)
         }
         effects.forEach(perform)
@@ -496,8 +515,7 @@ extension StandbyCenter {
     private func heard(_ event: StandbyAudioEvent) {
         let now = Double(deps.clock.nowMs) / 1_000
         switch event {
-        case .interruptionBegan: send(.interruptionBegan)
-        case .interruptionEnded: send(.interruptionEnded)
+        case .interruption(let notice): heard(notice)
         case .callBegan: send(.callBegan)
         case .callEnded: send(.callEnded)
         case .routeChanged: send(.routeChanged)
@@ -577,7 +595,7 @@ extension StandbyCenter {
         let recipe = deps.settings.recipe(from: tuning), ring = StandbyRing(beatEvery: deps.beatEvery ?? tuning.beatEvery)
         let listener = StandbyListener(deps.makeDetector(), ring: ring) { [weak self] in self?.send(.wake($0)) }
         let arming = Arming(began: deps.now())
-        (self.ring, self.listener, self.arming, lastArm, beaten, failuresSeen) = (ring, listener, arming, arming.id, nil, 0)
+        (self.ring, self.listener, self.arming, lastArm, beaten, failuresSeen, taken) = (ring, listener, arming, arming.id, nil, 0, nil)
         let heard: @Sendable ([Float]) -> Void = { [weak self] samples in
             if ring.append(samples) { Task { @MainActor in self?.beat() } }
         }
@@ -640,29 +658,63 @@ extension StandbyCenter {
 
     private func resume(_ id: Int, _ step: Int) {
         if step == 0 { climbBegan = deps.clock.nowMs }
-        attempt(step, isNews: { _ in true }, then: { .resumed(id, step: step, $0) })
+        attempt(step, isNews: { _ in true }) { .resumed(id, step: step, $0) }
     }
 
     /// While iOS has not said that the interruption is over it refuses most tries, and that is no news.
     private func retry(_ id: Int) {
         climbBegan = deps.clock.nowMs  // it can turn out to be a climb's first try
-        attempt(0, isNews: { if case .notStarted = $0 { return true } else { return $0 == .ok } }, then: { .retried(id, $0) })
+        attempt(0, isNews: { if case .notStarted = $0 { return true } else { return $0 == .ok } }) { .retried(id, $0) }
     }
 
     private func attempt(_ step: Int, isNews: @escaping (StandbyEvent.Resume) -> Bool, then event: @escaping (StandbyEvent.Resume) -> StandbyEvent) {
-        let arm = arming?.id, plan = tuning.resume, more = machine.startsAgain(after: step, of: plan.starts)
+        let arm = arming?.id, plan = tuning.resume, more = machine.startsAgain(after: step, of: plan.starts), at = moment()
         Task {
             let done = await deps.audio.resume(plan, more: more)
             guard arm == arming?.id else { return }
             let end = done.end(of: plan.starts)
-            if isNews(end) { tell(done, step: step) }
+            if isNews(end) {
+                for call in done.calls { report(.tried(call, step: step, plan, at)) }
+                for fault in done.calls.compactMap(\.fault) + [done.hopeless].compactMap({ $0 }) { report(.error(fault, at: .resume)) }
+                report(.resume(step: step, ok: done.fault == nil, code: done.fault?.code, number: at.number))
+            }
             send(event(end))
         }
     }
 
-    private func tell(_ done: StandbyTry, step: Int) {
-        for fault in done.calls.compactMap(\.fault) + [done.hopeless].compactMap({ $0 }) { report(.error(fault, at: .resume)) }
-        report(.resume(step: step, ok: done.fault == nil, code: done.fault?.code))
+    // MARK: what iOS says about an interruption
+
+    /// iOS 27 tells of one event in its old way and in its new one, moments apart. The first of the two counts, and the
+    /// second is only written down with it.
+    private static let twinWithinMs = 1_000
+
+    private func heard(_ notice: StandbyNotice) {
+        if let said, said.notice.kind.twin == notice.kind, !said.notice.isOwn, deps.clock.nowMs - said.at <= Self.twinWithinMs { return tellWhatWasSaid(notice) }
+        tellWhatWasSaid()
+        if notice.isOwn { return report(.said(notice, twin: nil, moment())) }
+        // Taken again before it was back: that is another interruption, with its own number and its own beginning.
+        if notice.kind.takes, machine.state.isArmed, taken?.noticed != false { beginInterruption() }
+        if notice.kind.takes { taken?.noticed = true }
+        said = Said(notice: notice, moment: moment(), time: seconds, at: deps.clock.nowMs)
+        saidTimer = deps.clock.schedule(afterMs: Self.twinWithinMs) { [weak self] in self?.tellWhatWasSaid() }
+        send(notice.kind.takes ? .interruptionBegan : .interruptionEnded)
+    }
+
+    private func tellWhatWasSaid(_ twin: StandbyNotice? = nil) {
+        saidTimer?.cancel()
+        if let said { report(.said(said.notice, twin: twin, said.moment), at: said.time) }
+        (said, saidTimer) = (nil, nil)
+    }
+
+    private func beginInterruption() {
+        guard let count = arming?.interruptions else { return }
+        arming?.interruptions = count + 1
+        taken = Taken(number: count + 1, began: seconds)
+    }
+
+    /// Asked for only when somebody takes the answer: it is a call to iOS.
+    private func moment() -> StandbyMoment {
+        detailed ? StandbyMoment(number: taken?.number, since: taken.map { seconds - $0.began }, situation: deps.situation()) : StandbyMoment()
     }
 
     private func restart(_ id: Int) {
@@ -708,6 +760,10 @@ extension StandbyCenter {
         if failures > 0 { report(.error(fault, at: .detector)) }
         send(.beat(StandbyPulse(every: deps.beatEvery ?? tuning.beatEvery, looks: looks, failures: failures)))
     }
+}
+
+private extension BridgeCapabilities {
+    var standbyDiagnosticsV2: Bool { features.contains("standby_diagnostics_v2") }
 }
 
 // MARK: teaching it his voice

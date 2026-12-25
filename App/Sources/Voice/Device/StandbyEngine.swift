@@ -96,21 +96,30 @@ final class StandbyEngine: StandbyAudio {
         }
         observe(AVAudioSession.routeChangeNotification) { _ in .routeChanged }
         observe(AVAudioSession.mediaServicesWereResetNotification) { _ in .mediaReset }
-        // iOS 27 replaces this one by the two below and still sends it. The state machine takes the first of a pair.
-        observe(AVAudioSession.interruptionNotification) { note in
-            switch (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init) {
-            case .began: return .interruptionBegan
-            case .ended: return .interruptionEnded
-            default: return nil
-            }
-        }
+        // iOS 27 replaces this one by the two below and still sends it. The center takes the first of a pair.
+        observe(AVAudioSession.interruptionNotification) { note in StandbyNotice(old: note.userInfo ?? [:]).map(StandbyAudioEvent.interruption) }
         if #available(iOS 27.0, *) {
             observe(AVAudioSession.didBecomeInactiveNotification) { note in
                 let context = note.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext
-                return context?.source == .system ? .interruptionBegan : nil
+                let source: StandbyNotice.Source
+                switch context?.source {
+                case .app: source = .app
+                case .system: source = .system
+                default: source = .other
+                }
+                return .interruption(StandbyNotice(kind: .inactive, reason: context?.interruptionContext.map { .init($0.reason.rawValue) }, source: source))
             }
             // Whatever it recommends: a mixable session may resume without the hint (P4).
-            observe(AVAudioSession.resumptionRecommendationNotification) { _ in .interruptionEnded }
+            observe(AVAudioSession.resumptionRecommendationNotification) { note in
+                let context = note.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext
+                let advice: StandbyNotice.Advice
+                switch context?.recommendation {
+                case .shouldResume: advice = .resume
+                case .shouldNotResume: advice = .wait
+                default: advice = .other
+                }
+                return .interruption(StandbyNotice(kind: .recommendation, advice: advice))
+            }
         }
         calls = StandbyCalls { [weak self] active in self?.onEvent?(active ? .callBegan : .callEnded) }
     }
@@ -444,6 +453,34 @@ private extension StandbyPort {
         }
     }
 }
+
+private extension StandbyNotice {
+    /// The notification iOS has always sent. Nil for one of a type this build does not know.
+    init?(old info: [AnyHashable: Any]) {
+        func number(_ key: String) -> UInt? { (info[key] as? NSNumber)?.uintValue }
+        switch number(AVAudioSessionInterruptionTypeKey).flatMap(AVAudioSession.InterruptionType.init) {
+        case .began:
+            // By its text, because the SDK has retired the name. iOS says a suspension with it or with the reason.
+            let suspended = (info["AVAudioSessionInterruptionWasSuspendedKey"] as? NSNumber)?.boolValue
+            self.init(kind: .began, reason: number(AVAudioSessionInterruptionReasonKey).map { .init($0) }, wasSuspended: suspended)
+        case .ended:
+            self.init(kind: .ended, shouldResume: number(AVAudioSessionInterruptionOptionKey).map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) })
+        default: return nil
+        }
+    }
+}
+
+private extension StandbySituation {
+    @MainActor static var now: Self {
+        let app = UIApplication.shared, state: App
+        switch app.applicationState {
+        case .active: state = .active
+        case .background: state = .background
+        default: state = .inactive
+        }
+        return Self(app: state, otherAudio: AVAudioSession.sharedInstance().isOtherAudioPlaying, secondsLeft: app.backgroundTimeRemaining)
+    }
+}
 #endif
 
 #if os(iOS) && canImport(FluidAudio)
@@ -481,6 +518,7 @@ extension StandbyCenter {
         deps.alarm = { notices.perform($0) }
         deps.stayAwake = { allowance.keep($0) }
         deps.vitals = { .now }
+        deps.situation = { .now }
         #if DEBUG && targetEnvironment(simulator)
         if HMStandbyJoinedProbe.isOn { deps.beatEvery = 10 }
         #endif
@@ -674,11 +712,12 @@ enum StandbyProbe {
             },
             checks: StandbyChecks(microphoneAllowed: { AVAudioApplication.shared.recordPermission == .granted },
                                   wakeModelsInstalled: { script != nil || FluidWakeDetector.isInstalled() }),
-            capabilities: { BridgeCapabilities(features: ["standby_v1", "standby_diagnostics_v1"], deviceID: "probe", manageDevices: false) },
+            capabilities: { BridgeCapabilities(features: ["standby_v1", "standby_diagnostics_v1", "standby_diagnostics_v2"], deviceID: "probe", manageDevices: false) },
             tuning: { throw APIError.notSignedIn },
             converse: { wake in if let center { await converse(wake, center) } })
         deps.stayAwake = { allowance.keep($0) }
         deps.vitals = { .now }
+        deps.situation = { .now }
         deps.beatEvery = seconds("HMStandbyBeat")
         let made = StandbyCenter(deps)
         center = made
@@ -718,10 +757,10 @@ enum StandbyProbe {
         guard !interrupted, let after = seconds("HMStandbyInterruptAt") else { return }
         interrupted = true
         Task {
-            for (wait, type) in [(after, AVAudioSession.InterruptionType.began), (2, .ended)] {
+            for (wait, type, key) in [(after, AVAudioSession.InterruptionType.began, AVAudioSessionInterruptionReasonKey), (2, .ended, AVAudioSessionInterruptionOptionKey)] {
                 try? await Task.sleep(for: .seconds(wait))
                 NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
-                                                userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue])
+                                                userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue, key: type == .ended ? 1 : 0])
             }
         }
     }

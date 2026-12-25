@@ -9,12 +9,21 @@ enum StandbyPort: String, CaseIterable, Sendable {
 /// A call that failed, by number. Core Audio's codes are often four letters packed into one ('!int', '!rec').
 struct StandbyFault: Error, Equatable, Sendable {
     enum Site: String, CaseIterable, Sendable { case arm, engine, resume, detector, conversation, play }
+    /// Whose number it is. The audio session's errors come as an OSStatus and the engine's under AVFAudio's own name, so
+    /// this tells the two apart where the code is the same.
+    enum Domain: String, CaseIterable, Sendable {
+        case avfaudio, osstatus, other
+        init(_ name: String) { self = name == "com.apple.coreaudio.avfaudio" ? .avfaudio : name == NSOSStatusErrorDomain ? .osstatus : .other }
+    }
 
     let code: Int
+    let domain: Domain
 
-    init(code: Int) { self.code = code }
-    init(_ error: Error) { code = (error as? StandbyFault)?.code ?? (error as NSError).code }
-    private init(_ letters: StaticString) { code = letters.withUTF8Buffer { $0.reduce(0) { $0 << 8 | Int($1) } } }
+    init(code: Int, domain: Domain = .other) { (self.code, self.domain) = (code, domain) }
+    init(_ error: Error) {
+        if let own = error as? StandbyFault { self = own } else { self.init(code: (error as NSError).code, domain: Domain((error as NSError).domain)) }
+    }
+    private init(_ letters: StaticString) { self.init(code: letters.withUTF8Buffer { $0.reduce(0) { $0 << 8 | Int($1) } }) }
 
     /// Our own findings, spelled like the system's so they read the same in the log.
     static let notActive = Self("nact")
@@ -60,6 +69,61 @@ extension StandbyConversationEnd {
     }
 }
 
+/// What iOS said about an interruption, in one of its two ways: the notification it has always sent (`began`, `ended`), or the
+/// two that iOS 27 added (`inactive`, `recommendation`). The words are the SDK's.
+struct StandbyNotice: Equatable, Sendable {
+    enum Kind: String, CaseIterable, Sendable {
+        case began, ended, inactive, recommendation
+        /// The same news in the other way.
+        var twin: Self {
+            switch self {
+            case .began: return .inactive
+            case .inactive: return .began
+            case .ended: return .recommendation
+            case .recommendation: return .ended
+            }
+        }
+        var isOld: Bool { self == .began || self == .ended }
+        var takes: Bool { self == .began || self == .inactive }
+    }
+    /// In the order of `AVAudioSession.InterruptionReason`'s numbers, 0 to 5. None of them names a call, Siri or an alarm.
+    enum Reason: String, CaseIterable, Sendable {
+        case standard = "default", suspended = "app_was_suspended", micMuted = "built_in_mic_muted", sceneBackgrounded = "scene_was_backgrounded"
+        case routeDisconnected = "route_disconnected", unauthenticated = "device_unauthenticated", other
+        init(_ number: UInt) { self = number < 6 ? Self.allCases[Int(number)] : .other }
+    }
+    enum Source: String, CaseIterable, Sendable { case app, system, other }
+    enum Advice: String, CaseIterable, Sendable { case resume = "should_resume", wait = "should_not_resume", other }
+
+    var kind: Kind
+    var reason: Reason?
+    /// Who ended the session, with `inactive`.
+    var source: Source?
+    /// With `recommendation`.
+    var advice: Advice?
+    /// The option that comes with `ended`.
+    var shouldResume: Bool?
+    var wasSuspended: Bool?
+
+    /// The session ended because the app gave it back. Nobody took it.
+    var isOwn: Bool { kind == .inactive && source != .system }
+}
+
+/// What was so when iOS said something or was asked for something.
+struct StandbySituation: Equatable, Sendable {
+    enum App: String, CaseIterable, Sendable { case active, inactive, background }
+    var app = App.active
+    var otherAudio = false
+    /// How long iOS lets the app go on without audio. No limit while it is open.
+    var secondsLeft = Double.greatestFiniteMagnitude
+}
+
+/// Where in an interruption that was: its number in this arming, from 1, and the seconds since it began.
+struct StandbyMoment: Equatable, Sendable {
+    var number: Int?, since: Int?
+    var situation = StandbySituation()
+}
+
 /// The state of things every `beat_every_s` of audio. Counts and percentages are since the beat before.
 struct StandbyBeat: Equatable, Sendable {
     enum Thermal: String, CaseIterable, Sendable { case nominal, fair, serious, critical }
@@ -101,14 +165,19 @@ struct StandbyRow: Equatable, Sendable {
     enum Event: Equatable, Sendable {
         case arm(recipe: StandbyRecipe, out: StandbyPort?, input: StandbyPort?, rate: Int, why: StandbyArmReason)
         case disarm(StandbyDisarm)
-        case pause(StandbyState.Pause)
-        case resume(step: Int, ok: Bool, code: Int?)
+        /// `number`: the interruption's. A bridge of version 1 does not get it.
+        case pause(StandbyState.Pause, number: Int? = nil)
+        case resume(step: Int, ok: Bool, code: Int?, number: Int? = nil)
         case wake(WakeEvent, sent: Bool)
         case conversation(StandbyConversationEnd)
         case stall(Int), restart(Int)
         case error(StandbyFault, at: StandbyFault.Site)
         case beat(StandbyBeat)
         case ear(StandbyEar)
+        /// What iOS said, in both its ways if both came. Version 2 only, like the next one.
+        case said(StandbyNotice, twin: StandbyNotice?, StandbyMoment)
+        /// One call of a try, with the tuning it ran under.
+        case tried(StandbyTry.Call, step: Int, StandbyResumePlan, StandbyMoment)
     }
 
     /// Unix seconds.
@@ -119,20 +188,40 @@ struct StandbyRow: Equatable, Sendable {
     /// whole report with everything that is in it, so all of them are brought inside here.
     private enum Bound {
         static let count = 0...10_000_000_000, percent = 0...100, ms = 0...60_000, step = 0...5, part = 1...2
-        static let rate = 0...384_000, talk = 0...86_400, armed = 0...366 * 86_400, megabytes = 0...65_536
+        static let rate = 0...384_000, talk = 0...86_400, armed = 0...366 * 86_400, megabytes = 0...65_536, left = 0...999
     }
 
-    var fields: [String: Any] {
+    /// Only a bridge that lists `standby_diagnostics_v2` knows it. Another one would refuse the whole report over it.
+    var isVersion2: Bool {
+        switch event {
+        case .said, .tried: return true
+        default: return false
+        }
+    }
+
+    /// As a bridge of version 1 takes it.
+    var fields: [String: Any] { fields(version: 1) }
+
+    /// Do not ask for version 1 of a row that `isVersion2`.
+    func fields(version: Int) -> [String: Any] {
         var out: [String: Any] = ["t": time]
         func put(_ name: String, _ value: Any?) { if let value { out[name] = value } }
         func put(_ name: String, _ value: Int?, in bound: ClosedRange<Int>) { put(name, value.map { min(bound.upperBound, max(bound.lowerBound, $0)) }) }
+        func put(_ moment: StandbyMoment) {
+            put("n", moment.number, in: Bound.count); put("since", moment.since, in: Bound.talk); put("app", moment.situation.app.rawValue)
+            put("other", moment.situation.otherAudio); put("left", Int(min(Double(Bound.left.upperBound), max(0, moment.situation.secondsLeft))))
+        }
         switch event {
         case .arm(let recipe, let route, let input, let rate, let why):
             put("e", "arm"); put("recipe", recipe.id); put("out", route?.rawValue); put("in", input?.rawValue)
             put("rate", rate, in: Bound.rate); put("why", why.rawValue)
         case .disarm(let why): put("e", "disarm"); put("why", why.rawValue)
-        case .pause(let why): put("e", "pause"); put("why", why.rawValue)
-        case .resume(let step, let ok, let code): put("e", "resume"); put("step", step, in: Bound.step); put("ok", ok); put("code", code)
+        case .pause(let why, let number):
+            put("e", "pause"); put("why", why.rawValue)
+            if version > 1 { put("n", number, in: Bound.count) }
+        case .resume(let step, let ok, let code, let number):
+            put("e", "resume"); put("step", step, in: Bound.step); put("ok", ok); put("code", code)
+            if version > 1 { put("n", number, in: Bound.count) }
         case .wake(let wake, let sent):
             put("e", "wake"); put("look", wake.look, in: Bound.count); put("look_ms", wake.lookMs, in: Bound.ms)
             put("variant", wake.variant, in: Bound.count); put("sent", sent)
@@ -153,6 +242,16 @@ struct StandbyRow: Equatable, Sendable {
         case .ear(let ear):
             put("e", "ear"); put("recipe", ear.recipe.id); put("ans", ear.answer.rawValue); put("diffs", ear.differences.map(\.rawValue))
             put("sham", ear.sham); put("part", ear.part, in: Bound.part); put("out", ear.out?.rawValue)
+        case .said(let notice, let twin, let moment):
+            put("e", "intr"); put(moment)
+            for one in [notice, twin].compactMap({ $0 }) {
+                put(one.kind.isOld ? "old" : "new", one.kind.rawValue); put(one.kind.isOld ? "reason" : "why", one.reason?.rawValue)
+                put("src", one.source?.rawValue); put("rec", one.advice?.rawValue); put("resume", one.shouldResume); put("suspended", one.wasSuspended)
+            }
+        case .tried(let call, let step, let plan, let moment):
+            put("e", "try"); put(moment); put("step", step, in: Bound.step); put("call", call.call.rawValue); put("ok", call.fault == nil)
+            put("code", call.fault?.code); put("domain", call.fault?.domain.rawValue); put("ms", call.ms, in: Bound.ms)
+            put("order", plan.order.rawValue); put("starts", plan.starts, in: StandbyResumePlan.startsAllowed); put("deact", plan.deactivation.rawValue)
         }
         return out
     }
@@ -166,13 +265,15 @@ struct StandbyBatch {
     let body: [String: Any]
     let count: Int
 
-    static func next(_ queue: [Queued], version: String, build: String) -> Self? {
+    /// `detailed`: the bridge takes version 2. If not, `queue` must hold no row that is version 2 only.
+    static func next(_ queue: [Queued], version: String, build: String, detailed: Bool = false) -> Self? {
         guard let arm = queue.first?.arm else { return nil }
         // The Mac takes digits and dots here, and nothing else but this one word.
         func release(_ text: String) -> String { text.range(of: "^[0-9.]{1,24}$", options: .regularExpression) == nil ? "unknown" : text }
-        var rows = queue.prefix(maxRows).prefix { $0.arm == arm }.map(\.row.fields)
+        let v = detailed ? 2 : 1
+        var rows = queue.prefix(maxRows).prefix { $0.arm == arm }.map { $0.row.fields(version: v) }
         while !rows.isEmpty {
-            let body: [String: Any] = ["v": 1, "arm": arm.uuidString, "version": release(version), "build": release(build), "rows": rows]
+            let body: [String: Any] = ["v": v, "arm": arm.uuidString, "version": release(version), "build": release(build), "rows": rows]
             // The same call that encodes the request, so this is the size on the wire.
             if let data = try? JSONSerialization.data(withJSONObject: body), data.count < sizeLimit { return Self(body: body, count: rows.count) }
             rows.removeLast()
@@ -190,6 +291,9 @@ final class StandbyReporter {
 
     /// Sees every batch once, as it is encoded (the simulator probe's console line).
     var onBatch: (([String: Any]) -> Void)?
+    /// The signed-in Mac's bridge lists `standby_diagnostics_v2`. It is looked at when a report is made, so a bridge that has
+    /// gone back to version 1 meanwhile gets what it can take.
+    var detailed = false
 
     private let version: String, build: String
     private let post: () -> Post?
@@ -225,7 +329,7 @@ final class StandbyReporter {
     /// Before the app signs out or switches Macs, while `post` still leads to the old one: what waits goes there, in
     /// one try, and nothing of it to the next Mac.
     func close() {
-        if let send = post(), let batch = StandbyBatch.next(queue, version: version, build: build) {
+        if let send = post(), let batch = next() {
             onBatch?(batch.body)
             Task { try? await send(batch.body) }
         }
@@ -234,9 +338,14 @@ final class StandbyReporter {
 
     private func forget() { queue.removeAll() }
 
+    private func next() -> StandbyBatch? {
+        if !detailed { queue.removeAll { $0.row.isVersion2 } }
+        return StandbyBatch.next(queue, version: version, build: build, detailed: detailed)
+    }
+
     private func sendOne() async -> Bool {
         guard let send = post() else { forget(); return false }
-        guard let batch = StandbyBatch.next(queue, version: version, build: build) else { return false }
+        guard let batch = next() else { return false }
         queue.removeFirst(batch.count)
         onBatch?(batch.body)
         for attempt in 1...Self.tries {

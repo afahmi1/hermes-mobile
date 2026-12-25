@@ -10,11 +10,13 @@ struct StandbyDiagnosticsTests {
         try everyRow(contract)
         try oddValues(contract)
         try theMacTakesEveryNumber()
+        try version2()
+        await eachBridgeItsVersion()
         try batches(contract)
         await sharingSwitch()
         await threeTriesThenDrop()
         await boundedQueue()
-        print("StandbyDiagnostics: ok (\(contract.fields.count) events from the contract, batches, sharing, retries)")
+        print("StandbyDiagnostics: ok (\(contract.fields.count) events from the contract, version 2 against the bridge, batches, sharing, retries)")
     }
 
     static let arm = UUID()
@@ -111,10 +113,97 @@ struct StandbyDiagnosticsTests {
         precondition(fields(.resume(step: 9, ok: true, code: nil))["step"] as? Int == 5 && fields(.conversation(StandbyConversationEnd(why: .user, seconds: 90_000)))["secs"] as? Int == 86_400)
     }
 
+    // MARK: version 2 (docs/voice/bridge.md)
+
+    /// Every row that only version 2 has, with every word it can hold and with numbers from anywhere.
+    static func newRows() -> [StandbyRow] {
+        var events: [StandbyRow.Event] = []
+        let moments = StandbySituation.App.allCases.map { StandbyMoment(number: 1, since: 127, situation: StandbySituation(app: $0, otherAudio: true, secondsLeft: 28.7)) }
+            + [StandbyMoment(), StandbyMoment(number: .max, since: -4, situation: StandbySituation(secondsLeft: -1)), StandbyMoment(number: -1, since: .max, situation: StandbySituation(secondsLeft: .infinity))]
+        for reason in StandbyNotice.Reason.allCases {
+            events.append(.said(StandbyNotice(kind: .began, reason: reason, wasSuspended: false), twin: StandbyNotice(kind: .inactive, reason: reason, source: .system), moments[2]))
+        }
+        for source in StandbyNotice.Source.allCases { events.append(.said(StandbyNotice(kind: .inactive, source: source), twin: nil, moments[0])) }
+        for advice in StandbyNotice.Advice.allCases {
+            events.append(.said(StandbyNotice(kind: .recommendation, advice: advice), twin: StandbyNotice(kind: .ended, shouldResume: advice == .resume), moments[1]))
+        }
+        for moment in moments { events.append(.said(StandbyNotice(kind: .ended), twin: nil, moment)) }
+        for call in StandbyResumePlan.Call.allCases {
+            for (order, deactivation) in zip(StandbyResumePlan.Order.allCases, StandbyResumePlan.Deactivation.allCases) {
+                for (fault, ms) in [(nil, 12), (StandbyFault(code: .max, domain: .avfaudio), -1), (StandbyFault(code: .min, domain: .osstatus), .max), (StandbyFault.noBuffers, 3_000)] as [(StandbyFault?, Int)] {
+                    for (step, moment) in moments.enumerated() {
+                        events.append(.tried(StandbyTry.Call(call: call, fault: fault, ms: ms), step: step * 2 - 1, StandbyResumePlan(order: order, starts: step * 2, deactivation: deactivation), moment))
+                    }
+                }
+            }
+        }
+        events += [.pause(.interrupted, number: 1), .pause(.needsForeground, number: .max), .resume(step: 0, ok: true, code: nil, number: 2)]
+        return events.map { StandbyRow(time: 1_798_160_000, event: $0) }
+    }
+
+    static func version2() throws {
+        let rows = newRows()
+        func body(_ row: StandbyRow, detailed: Bool) -> [String: Any] {
+            StandbyBatch.next([StandbyBatch.Queued(arm: arm, row: row)], version: "1.1.1", build: "102", detailed: detailed)!.body
+        }
+        // A bridge of version 2 takes all of them and all of version 1.
+        let new = try bridge((rows + Self.rows()).map { body($0, detailed: true) }, now: 1_798_160_000)
+        precondition(!new.contains(false), "refused: \(zip(rows + Self.rows(), new).first { !$1 }!.0.fields(version: 2))")
+        // The numbers of an interruption stay at home when the bridge is one of version 1, and it takes what is left.
+        let old = (Self.rows() + rows.filter { !$0.isVersion2 }).map { body($0, detailed: false) }
+        let taken = try bridge(old, now: 1_798_160_000)
+        let numbered = old.map { ($0["rows"] as! [[String: Any]])[0] }.filter { $0["n"] != nil }.map { $0["e"] as! String }
+        precondition(!taken.contains(false) && Set(numbered) == ["stall", "restart"], "the n of those two is a count: \(numbered)")
+        // The lists are the same on both sides, word for word.
+        let words = try python("print(json.dumps({e + '.' + f: sorted(r) for e, rules in d.STANDBY_ADDED.items() for f, r in rules.items() if isinstance(r, frozenset)}))")
+        let theirs = try JSONSerialization.jsonObject(with: words) as! [String: [String]]
+        func ours<Word: CaseIterable & RawRepresentable>(_ type: Word.Type) -> Set<String> where Word.RawValue == String { Set(type.allCases.map(\.rawValue)) }
+        let mine: [String: Set<String>] = [
+            "intr.old": ["began", "ended"], "intr.new": ["inactive", "recommendation"], "intr.reason": ours(StandbyNotice.Reason.self), "intr.why": ours(StandbyNotice.Reason.self),
+            "intr.src": ours(StandbyNotice.Source.self), "intr.rec": ours(StandbyNotice.Advice.self), "intr.app": ours(StandbySituation.App.self), "try.app": ours(StandbySituation.App.self),
+            "try.call": ours(StandbyResumePlan.Call.self), "try.domain": ours(StandbyFault.Domain.self), "try.order": ours(StandbyResumePlan.Order.self), "try.deact": ours(StandbyResumePlan.Deactivation.self),
+        ]
+        precondition(mine.allSatisfy { Set(theirs[$0.key] ?? []) == $0.value }, "\(mine.filter { Set(theirs[$0.key] ?? []) != $0.value })")
+        precondition(Set(theirs.keys).subtracting(mine.keys).isSubset(of: ["conv.why"]), "\(theirs.keys)")
+        precondition((0...5).map { StandbyNotice.Reason(UInt($0)).rawValue } == ["default", "app_was_suspended", "built_in_mic_muted", "scene_was_backgrounded", "route_disconnected", "device_unauthenticated"])
+        precondition(StandbyNotice.Reason(6) == .other && StandbyNotice.Reason(.max) == .other)
+        // Whose number an error is.
+        for (name, domain) in [("com.apple.coreaudio.avfaudio", StandbyFault.Domain.avfaudio), (NSOSStatusErrorDomain, .osstatus), ("AudioEngineGuard", .other), (NSCocoaErrorDomain, .other)] {
+            precondition(StandbyFault(NSError(domain: name, code: 7)) == StandbyFault(code: 7, domain: domain), name)
+        }
+    }
+
+    /// What waits is sent in the version the bridge has when it is sent.
+    static func eachBridgeItsVersion() async {
+        let mac = Mac(), reporter = mac.reporter()
+        reporter.detailed = true
+        for row in [newRows()[0], rows()[0], newRows()[0]] { reporter.add(row, arm: arm) }
+        reporter.detailed = false
+        reporter.flush()
+        await mac.settle()
+        precondition(mac.bodies.map(\.count) == [1], "only what version 1 has: \(mac.bodies)")
+        for row in [newRows()[0], newRows()[1]] { reporter.add(row, arm: arm) }
+        reporter.flush()
+        await mac.settle()
+        precondition(mac.bodies.count == 1, "nothing left to send, and no empty report")
+        reporter.detailed = true
+        for row in [newRows()[0], rows()[0]] { reporter.add(row, arm: arm) }
+        reporter.close()
+        await mac.settle()
+        precondition(mac.bodies.map(\.count) == [1, 2])
+    }
+
     /// Python's word for each report, from the code the Mac runs.
     static func bridge(_ bodies: [[String: Any]], now: Int) throws -> [Bool] {
-        let code = "import json, sys; sys.path.insert(0, 'Bridge'); import bridge_diagnostics as d\n"
-            + "for body in json.load(sys.stdin): print(int(bool(d.clean_standby(body, \(now)))))"
+        let answer = try python("for body in json.load(sys.stdin): print(int(bool(d.clean_standby(body, \(now)))))", bodies)
+        let words = String(decoding: answer, as: UTF8.self).split(separator: "\n")
+        precondition(words.count == bodies.count, "the bridge's check did not run")
+        return words.map { $0 == "1" }
+    }
+
+    /// Runs a line with the bridge's own module as `d`.
+    static func python(_ line: String, _ bodies: [[String: Any]] = []) throws -> Data {
+        let code = "import json, sys; sys.path.insert(0, 'Bridge'); import bridge_diagnostics as d\n" + line
         let python = Process(), input = Pipe(), output = Pipe()
         python.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         python.arguments = ["python3", "-B", "-c", code]
@@ -124,9 +213,8 @@ struct StandbyDiagnosticsTests {
         DispatchQueue.global().async { input.fileHandleForWriting.write(data); try? input.fileHandleForWriting.close() }
         let answer = output.fileHandleForReading.readDataToEndOfFile()
         python.waitUntilExit()
-        let words = String(decoding: answer, as: UTF8.self).split(separator: "\n")
-        precondition(python.terminationStatus == 0 && words.count == bodies.count, "the bridge's check did not run: exit \(python.terminationStatus)")
-        return words.map { $0 == "1" }
+        precondition(python.terminationStatus == 0, "the bridge's code did not run: exit \(python.terminationStatus)")
+        return answer
     }
 
     // MARK: batches

@@ -410,3 +410,8 @@ final class Rig {
     }
 }
 
+extension StandbyAudioEvent {
+    /// iOS's old notification with nothing in it. A twin of iOS 27 is `.interruption(StandbyNotice(kind: .inactive, source: .system))`.
+    static let interruptionBegan = Self.interruption(StandbyNotice(kind: .began))
+    static let interruptionEnded = Self.interruption(StandbyNotice(kind: .ended))
+}
