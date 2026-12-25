@@ -198,7 +198,8 @@ struct StandbyMachine: Equatable, Sendable {
             return look(.foreground)
         case .callBegan:
             (inCall, climbing) = (true, nil)
-            return []
+            // No engine starts while he talks. A start or a restart under way is taken up again after the call.
+            return microphone == .opening || restarting != nil ? lose() : []
         case .callEnded:
             guard inCall else { return [] }
             inCall = false

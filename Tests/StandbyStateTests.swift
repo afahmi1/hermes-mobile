@@ -170,6 +170,24 @@ struct StandbyStateTests {
         let before = rig.ladder
         rig.on(.callEnded)
         precondition(rig.ladder != before)
+        // A restart that waits, or runs, when the call comes: no engine starts while he talks.
+        for running in [true, false] {
+            var busy = Rig.listening()
+            busy.on(.stalled(at: 1))
+            if !running { busy.on(.restarted(busy.restart!, ok: true)); busy.on(.stalled(at: 2)) }
+            let old = busy.restart!
+            precondition(busy.on(.callBegan) == [.feed(false), .halt, .stayAwake(true)] && busy.state == .paused(.call))
+            precondition(busy.on(.restartDue(old)) == [] && busy.on(.restarted(old, ok: false)) == [], "running: \(running)")
+            busy.on(.callEnded)
+            precondition(busy.last == [.stayAwake(true), .resume(busy.ladder!, step: 0)])
+        }
+        // A call while the microphone is starting: the same, and what the start brings later still counts.
+        var early = Rig.arming()
+        let arm = early.arm!
+        precondition(early.on(.callBegan) == [.halt, .stayAwake(true)] && early.state == .paused(.call))
+        early.on(.armed(arm)); early.on(.detectorReady(arm)); early.on(.callEnded)
+        early.on(.resumed(early.ladder!, step: 0, .ok))
+        precondition(early.state == .listening)
         // Not armed during a call. Armed after it, if the app is still open.
         var off = Rig()
         off.on(.turnedOn); off.on(.callBegan)
@@ -317,29 +335,47 @@ extension StandbyStateTests {
     static func randomWalkKeepsTheRules() {
         let wake = WakeEvent(score: -0.1, phraseEnd: 1, variant: 0, look: 1, lookMs: 1)
         var random = Seeded(state: 20_261_224)
+        var visits: [String: Int] = [:]
         for _ in 0..<300 {
-            var rig = Rig(), noticed = false, now = 0.0
+            // Half of the time what comes next is an answer to something it asked for, as in the app.
+            var rig = Rig(), noticed = false, now = 0.0, answers: [StandbyEvent] = []
             for _ in 0..<1_000 {
-                now += Double(random.next(8))
+                now += Double(random.next(5))
                 let id = rig.recent(random.next(4))
                 let step = random.next(6)
-                let events: [StandbyEvent] = [
-                    .turnedOn, .turnedOn, .turnedOff, .appActive, .appActive, .appNotActive, .recheck, .ready(id), .ready(id), .ready(id),
-                    .notReady(id, .bridge), .armed(id), .armed(id), .armed(id), .armFailed(id, notActive: random.next(2) == 0), .detectorReady(id),
-                    .detectorReady(id), .detectorFailed(id), .interruptionBegan, .interruptionEnded, .callBegan, .callEnded, .callEnded,
-                    .borrowerBegan, .borrowerEnded, .borrowerEnded, .routeChanged, .mediaReset, .stalled(at: now), .engineStopped(at: now),
-                    .restartDue(id), .restarted(id, ok: random.next(3) > 0), .resumeDue(id, step: step),
-                    .resumed(id, step: step, [.ok, .failed, .hopeless][random.next(3)]), .wake(wake), .conversationEnded, .signedOut, .gatewayChanged,
+                let often: [StandbyEvent] = [
+                    .turnedOn, .appActive, .appNotActive, .recheck, .interruptionBegan, .interruptionEnded, .callBegan, .callEnded, .callEnded,
+                    .borrowerBegan, .borrowerEnded, .borrowerEnded, .routeChanged, .stalled(at: now), .stalled(at: now), .engineStopped(at: now),
+                    .wake(wake), .conversationEnded, .conversationEnded,
                 ]
-                let event = events[random.next(events.count)]
+                // What ends everything, and answers nobody asked for or that come too late.
+                let seldom: [StandbyEvent] = [
+                    .turnedOff, .signedOut, .gatewayChanged, .mediaReset, .ready(id), .notReady(id, .bridge), .armed(id),
+                    .armFailed(id, notActive: random.next(2) == 0), .detectorReady(id), .detectorFailed(id), .restartDue(id),
+                    .restarted(id, ok: random.next(3) > 0), .resumeDue(id, step: step), .resumed(id, step: step, [.ok, .failed, .hopeless][random.next(3)]),
+                ]
+                let events = random.next(8) == 0 ? seldom : often
+                let event = answers.isEmpty || random.next(2) == 0 ? events[random.next(events.count)] : answers.remove(at: random.next(answers.count))
                 let before = rig.machine
                 let effects = rig.on(event), after = rig.machine
+                visits["\(after.state)", default: 0] += 1
                 for effect in effects {
+                    visits[String("\(effect)".prefix { $0 != "(" }), default: 0] += 1
+                    switch effect {
+                    case .check(let id): answers.append(random.next(8) > 0 ? .ready(id) : .notReady(id, .aiConsent))
+                    case .restartLater(let id, _): answers.append(.restartDue(id))
+                    case .resumeLater(let id, let step, _): answers.append(.resumeDue(id, step: step))
+                    case .arm(let id, _): answers += [random.next(8) > 0 ? .armed(id) : .armFailed(id, notActive: false), .detectorReady(id)]
+                    case .resume(let id, let step): answers.append(.resumed(id, step: step, [.ok, .failed, .failed, .hopeless][random.next(4)]))
+                    case .restart(let id): answers.append(.restarted(id, ok: random.next(3) > 0))
+                    default: break
+                    }
+                    if answers.count > 6 { answers.removeFirst() }
                     switch effect {
                     case .arm:
                         precondition(after.appActive && after.enabled && !after.inCall && !after.borrowed, "P1, P2: armed on \(event)")
-                    case .resume:
-                        precondition(!after.inCall && after.enabled, "P4: tried during a call on \(event)")
+                    case .resume, .restart:
+                        precondition(!after.inCall && after.enabled, "an engine started during a call on \(event)")
                     case .disarm:
                         switch event {
                         case .turnedOff, .signedOut, .gatewayChanged, .notReady, .armFailed, .detectorFailed: break
@@ -362,6 +398,11 @@ extension StandbyStateTests {
                 }
             }
         }
+        // A walk that never gets anywhere proves nothing: every state and every effect, many times.
+        let states: [StandbyState] = [.off, .arming, .listening, .conversation, .failed(.audio), .failed(.detector)] + StandbyState.Pause.allCases.map { .paused($0) }
+        let effects = ["check", "arm", "refresh", "feed", "halt", "resume", "resumeLater", "restart", "restartLater", "checkRoute", "converse",
+                       "notice", "stayAwake", "letGo", "disarm"]
+        for name in states.map({ "\($0)" }) + effects { precondition(visits[name, default: 0] >= 200, "\(name) came up \(visits[name, default: 0]) times") }
     }
 
     struct Seeded {

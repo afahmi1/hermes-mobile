@@ -400,8 +400,10 @@ final class StandbyCenter {
     /// Voice mode or the memo recorder started or ended.
     func borrowersChanged(_ busy: Bool) { send(busy ? .borrowerBegan : .borrowerEnded) }
 
-    /// He changed the phrase or enrolled a new spelling: listen for it from now on.
-    func phraseChanged() { if let listener { prepare(listener, machine.arming) } }
+    /// He changed the phrase or enrolled a new spelling: listen for it from now on, or arm if that was what was missing.
+    func phraseChanged() {
+        if let listener { prepare(listener, machine.arming) } else { recheck() }
+    }
 
     /// 16 kHz mono from the sample numbered `index` on (`WakeEvent.phraseEnd` counts the same way): what the last 8 s
     /// still hold, then live, without a gap or a repeat. Ends when Standby stops or loses the microphone for good.

@@ -17,8 +17,9 @@ struct StandbyCenterTests {
         await heartbeatByAudio()
         await tuningFromTheMac()
         await borrowersAndCalls()
+        await anotherPhrase()
         await detectorFailure()
-        print("StandbyCenter: ok (13 scenarios: arming, needs, sign-out, wake to conversation, audio, ladder, heartbeat, tuning)")
+        print("StandbyCenter: ok (14 scenarios: arming, needs, sign-out, wake to conversation, audio, ladder, heartbeat, tuning)")
     }
 
     static func offDoesNothing() async {
@@ -344,6 +345,25 @@ extension StandbyCenterTests {
         await rig.wait { rig.center.state == .listening }
         rig.audio.onEvent?(.routeChanged)
         precondition(rig.audio.log == ["arm par_mix", "halt", "resume", "route"])
+    }
+
+    /// He types another phrase in Settings: while listening it takes hold at once, and one that settles what was missing arms.
+    static func anotherPhrase() async {
+        let rig = Rig()
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        let before = rig.prepared.count
+        rig.center.phraseChanged()
+        await rig.wait { rig.prepared.count == before + 1 }
+        await rig.settle()
+        precondition(rig.states == [.arming, .listening] && rig.detectors == 1 && rig.audio.log == ["arm par_mix"])
+        let stuck = Rig()
+        stuck.lacking = [.phrase]
+        stuck.center.appPhase(.active)
+        await stuck.wait { stuck.center.need == .phrase }
+        stuck.lacking = []
+        stuck.center.phraseChanged()
+        await stuck.wait { stuck.center.state == .listening }
     }
 
     static func detectorFailure() async {
