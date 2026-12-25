@@ -177,7 +177,22 @@ sys.stdin.read()
         await oldRead.value
         precondition(context.reading("default", "shared-id")?.used == 200 && context.error("default", "shared-id") == nil,
                      "a late context result or cancellation from another gateway cannot overwrite the current reading")
+
+        // The Mac was silent, and the app turned away from its connections. What still runs on them gets its answer, new
+        // requests are answered on new ones, and switching gateways ends what runs on either.
+        API.activate(first)
+        let client = API.shared
+        let running = Task { try await client.searchDestination(first, text: "two + two & three") }
+        try await Task.sleep(for: .milliseconds(80))
+        client.leaveConnections()
+        let fresh = try await client.capabilities(), kept = try await running.value
+        precondition(fresh.deviceID == first.token && kept.first?.title == first.token)
+        let leftBehind = Task { try await client.searchDestination(first, text: "two + two & three") }
+        try await Task.sleep(for: .milliseconds(80))
+        client.leaveConnections()
+        API.activate(second)
+        do { _ = try await leftBehind.value; fatalError("a request outlived its gateway") } catch { }
         API.activate(nil)
-        print("Gateway migration, origin isolation, scoped sign-out, redirect rejection and switching across two HTTP endpoints passed.")
+        print("Gateway migration, origin isolation, scoped sign-out, redirect rejection, silent connections and switching across two HTTP endpoints passed.")
     }
 }

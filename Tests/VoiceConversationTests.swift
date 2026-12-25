@@ -15,6 +15,9 @@ struct VoiceConversationTests {
         await nobodySpeaks()
         await noiseIsNotSpeech()
         await hisWordsAreStillWaiting()
+        await hisFirstWordsInTheSameBlock()
+        await hisQuestionDoesNotWaitForTheRest()
+        await oldTalkBehindAReply()
         await silenceAfterAReply()
         await aReplyStillOnItsWay()
         await goodbye()
@@ -78,9 +81,14 @@ struct VoiceConversationTests {
     // MARK: the "I heard you" sound
 
     static func earconSound() {
-        let pcm = VoiceEarcon.pcm
+        checkSound(VoiceEarcon.pcm, ms: VoiceEarcon.durationMs, hz: (659, 988))
+        // "I heard you, but I can't" is the same two notes the other way round: down, where the first goes up.
+        checkSound(VoiceEarcon.cannotPCM, ms: VoiceEarcon.cannotMs, hz: (988, 659))
+    }
+
+    static func checkSound(_ pcm: Data, ms: Int, hz: (Double, Double)) {
         let samples = pcm.withUnsafeBytes { raw in raw.bindMemory(to: Int16.self).map { Double(Int16(littleEndian: $0)) / 32_768 } }
-        precondition(samples.count == VoiceEarcon.durationMs * 24 && (150...400).contains(VoiceEarcon.durationMs))
+        precondition(samples.count == ms * 24 && (150...400).contains(ms))
         let peak = samples.map(abs).max()!
         precondition(peak > 0.05 && peak < 0.15, "quiet: \(peak)")
         precondition(abs(samples.first!) < 0.001 && abs(samples.last!) < 0.001, "no click at either end")
@@ -90,7 +98,7 @@ struct VoiceConversationTests {
             return Double(crossings) * 24_000 / Double(part.count)
         }
         let first = pitch(samples[0..<2_000]), second = pitch(samples[(samples.count - 3_000)...])
-        precondition(abs(first - 659) < 30 && abs(second - 988) < 30, "\(first) then \(second) Hz")
+        precondition(abs(first - hz.0) < 30 && abs(second - hz.1) < 30, "\(first) then \(second) Hz")
     }
 
     static func earconHoldsTheRecognizer() async {
@@ -233,6 +241,98 @@ struct VoiceConversationTests {
         stuck.clock.advance(by: 2_000)
         let over = await result(stuck)
         precondition(over.why == .noSpeech && !over.sent)
+    }
+
+    /// What waited until the session was ready, in blocks of so many milliseconds. The recognizer hears it twice as fast as
+    /// it was said, until his first message goes out. That message, and how much was heard by then.
+    static func firstMessage(blocks: [Int], said: [(from: Int, to: Int, text: String)]) async -> (text: String, heard: Int) {
+        let recognizer = QueuedRecognizer(said: said)
+        let rig = Rig.conversation(recognizer: recognizer)
+        for ms in blocks { rig.input?.yield([Float](repeating: 0, count: ms * 16)) }
+        await rig.start()
+        await waitFor("all of it was handed over") { rig.conversation!.audio.readSamples == blocks.reduce(0, +) * 16 }
+        while rig.chat.sends.isEmpty, recognizer.work(ms: 256) {
+            rig.clock.advance(by: 128)
+            await rig.drain()
+        }
+        await rig.drain()
+        defer { rig.session.end() }
+        return (VoiceIntent.normalize(rig.chat.sends.first?.text ?? "nothing"), recognizer.heard)
+    }
+
+    /// His question at the beginning of what waited, and what he said to somebody else after it. The question goes out once
+    /// the recognizer has heard its end. It does not wait for the rest of the audio, and the rest is not in it.
+    static func hisQuestionDoesNotWaitForTheRest() async {
+        let sent = await firstMessage(blocks: [15_000], said: [(0, 200, "prometheus"), (300, 2_300, "what time is it in Tokyo"),
+                                                                 (8_000, 10_000, "are you coming to dinner")])
+        precondition(sent.text == "what time is it in tokyo", "his question alone: \(sent)")
+        precondition(sent.heard < 5_000, "his question ended at 2300 ms, and it went out after \(sent.heard)")
+    }
+
+    /// The wake came late, so the end of the phrase, his pause and his first words are one block. None of them is lost.
+    static func hisFirstWordsInTheSameBlock() async {
+        let sent = await firstMessage(blocks: [1_800] + Array(repeating: 100, count: 40),
+                                      said: [(0, 200, "prometheus"), (1_000, 3_000, "how many bones are in the human hand")])
+        precondition(sent.text == "how many bones are in the human hand", "\(sent)")
+    }
+
+    /// 44 seconds waited when the session was ready: his question, and after it talk with somebody else. The question is
+    /// answered. What was recorded before the answer was over is old by then, and nobody hears it any more: it becomes no
+    /// message, and it does not keep the conversation open.
+    static func oldTalkBehindAReply() async {
+        for goesOn in [false, true] {
+            let recognizer = QueuedRecognizer(said: [(0, 200, "prometheus"), (300, 2_300, "what time is it in Tokyo"),
+                                                     (24_000, 26_000, "are you coming to dinner"), (40_000, 42_000, "bring the walnuts")])
+            let rig = Rig.conversation(recognizer: recognizer)
+            var recorded = 0
+            func record(_ ms: Int) async {
+                recorded += ms * 16
+                rig.input?.yield([Float](repeating: 0, count: ms * 16))
+                await waitFor("it was read") { rig.conversation!.audio.readSamples == recorded || !rig.session.state.isActive }
+            }
+            /// The microphone goes on, and the recognizer hears twice as fast as he talks.
+            func pass(_ ms: Int) async {
+                for _ in 0..<(ms / 128) where rig.session.state.isActive {
+                    rig.clock.advance(by: 128)
+                    await record(128)
+                    _ = recognizer.work(ms: 256)
+                    await rig.drain()
+                }
+            }
+            rig.input?.yield([Float](repeating: 0, count: 44_000 * 16))
+            recorded = 44_000 * 16
+            await rig.start()
+            await waitFor("all of it was handed over") { rig.conversation!.audio.readSamples == recorded }
+            for _ in 0..<40 where rig.chat.sends.isEmpty { await pass(128) }
+            precondition(rig.chat.sends.count == 1 && recognizer.waiting > 35_000, "the question is out, and the rest waits")
+
+            await pass(1_024)
+            await rig.receive(reply(turn: "turn_a", utterance: "u_a"))
+            rig.play("u_a", ms: 200)
+            await pass(3_072)
+            precondition(rig.session.state.isSpeaking)
+            rig.chat.runningTurnID = nil
+            rig.play(nil)
+            let from = rig.clock.nowMs
+            precondition(rig.session.state == .listening)
+            if goesOn {
+                // Now he asks something else. That is live, and it is all that is heard.
+                await pass(1_024)
+                recognizer.willBeSaid("and in Paris", ms: 1_200)
+                for _ in 0..<40 where rig.chat.sends.count == 1 { await pass(128) }
+                precondition(VoiceIntent.normalize(rig.chat.sends.last!.text) == "and in paris" && rig.chat.sends.count == 2,
+                             "\(rig.chat.sends.map(\.text))")
+                precondition(rig.clock.nowMs - from < 5_000, "at once: \(rig.clock.nowMs - from)")
+                rig.session.end()
+                continue
+            }
+            for _ in 0..<400 where rig.session.state.isActive { await pass(128) }
+            let ended = await result(rig)
+            precondition(rig.chat.sends.count == 1 && rig.chat.steers.isEmpty,
+                         "old talk became a message: \(rig.chat.sends.map(\.text) + rig.chat.steers)")
+            precondition(ended.why == .silence && ended.turns == 1, "\(ended)")
+            precondition((8_000...8_600).contains(rig.clock.nowMs - from), "eight seconds after the reply: \(rig.clock.nowMs - from)")
+        }
     }
 
     static func silenceAfterAReply() async {

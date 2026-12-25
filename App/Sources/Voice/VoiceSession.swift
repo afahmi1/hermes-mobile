@@ -134,7 +134,7 @@ final class VoiceSession {
         guard case .preparing = state else { return }  // ended while preparing
         let info: VoiceSessionInfo
         do {
-            info = try await deps.transport.createVoiceSession(voice: deps.voice, tone: deps.tone)
+            info = try await openVoiceSession()
         } catch APIError.http(503, let message) {
             guard case .preparing = state else { return }
             return fail(message.isEmpty ? "The speech service on the Mac is not running." : message, .speechService)
@@ -361,7 +361,8 @@ final class VoiceSession {
         submittedPartial = fallback
         awaitingFinal = true
         resetEndpoint()
-        deps.recognizer.finishUtterance()
+        // What a conversation recorded after these words, while it got ready, is not part of them.
+        if let conversation, conversation.lagMs > 0 { deps.recognizer.finishHeard() } else { deps.recognizer.finishUtterance() }
     }
 
     func updateSilenceHold() {
@@ -516,8 +517,7 @@ final class VoiceSession {
         partial = ""
         inputLevel = 0
         activityLevel = 0
-        deps.recognizer.reset()
-        conversation?.recognizerForgot()
+        forgetBeforeReply()
         if case .hearing = state { settleState() }
     }
 

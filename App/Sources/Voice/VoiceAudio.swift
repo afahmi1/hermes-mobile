@@ -177,9 +177,12 @@ final class VoiceCaptureLatch: @unchecked Sendable {
 /// microphone is closed: that block is gone, so what the phone heard of its own reply is never listened to later.
 final class VoiceHandedAudio: @unchecked Sendable {
     typealias Sink = @Sendable ([Float]) -> Void
+    /// The first block can hold seconds. The recognizer finishes an utterance only between two blocks, and it tells all the
+    /// words of a block before it tells who talked when, so a long one is passed on in pieces: 160 ms, what it takes at a time.
+    static let pieceSamples = 2_560
 
     private let lock = NSLock()
-    /// Held until `stop`. Whoever records ends its side once nobody holds it, read or not.
+    /// Nil once stopped. Letting go of it tells whoever records that nobody listens, also when nothing was ever read.
     private var stream: AsyncStream<[Float]>?
     private var taker: Sink?
     private var reader: Task<Void, Never>?
@@ -199,7 +202,7 @@ final class VoiceHandedAudio: @unchecked Sendable {
     /// `ended` runs when the stream is over without `stop()`: whoever records has lost the microphone.
     func begin(ended: @escaping @MainActor () -> Void) {
         guard let stream = lock.withLock({ stream }) else { return }
-        let task = Task.detached(priority: .userInitiated) { [stream, weak self] in
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
             for await samples in stream { self?.pass(samples) }
             guard !Task.isCancelled else { return }
             await ended()
@@ -217,11 +220,14 @@ final class VoiceHandedAudio: @unchecked Sendable {
     }
 
     private func pass(_ samples: [Float]) {
-        let sink = lock.withLock { () -> Sink? in
-            if taker != nil { taken += samples.count }
-            return taker
+        for start in stride(from: 0, to: samples.count, by: Self.pieceSamples) {
+            let piece = Array(samples[start..<min(start + Self.pieceSamples, samples.count)])
+            let sink = lock.withLock { () -> Sink? in
+                if taker != nil { taken += piece.count }
+                return taker
+            }
+            sink?(piece)
         }
-        sink?(samples)
         lock.withLock { read += samples.count }
     }
 }
@@ -231,9 +237,13 @@ final class VoiceHandedAudio: @unchecked Sendable {
 enum VoiceEarcon {
     static let utteranceID = "earcon"
     static let notes: [(hz: Double, ms: Int)] = [(659.26, 90), (987.77, 150)]  // E5, B5
+    /// "I heard you, but I can't": the same two notes falling, and a little slower.
+    static let cannotNotes: [(hz: Double, ms: Int)] = [(987.77, 110), (659.26, 190)]
     static let peak = 0.12
     static let durationMs = notes.reduce(0) { $0 + $1.ms }
     static let pcm = notes.reduce(into: Data()) { $0.append(note($1.hz, ms: $1.ms)) }
+    static let cannotMs = cannotNotes.reduce(0) { $0 + $1.ms }
+    static let cannotPCM = cannotNotes.reduce(into: Data()) { $0.append(note($1.hz, ms: $1.ms)) }
 
     /// Up in 8 ms and down to nothing by its end, so neither edge clicks.
     private static func note(_ hz: Double, ms: Int) -> Data {

@@ -308,7 +308,15 @@ plays are thrown away. They are not kept for later.
 
 **Catching up.** The recognizer works through waiting audio faster than he said it. Until it has caught up, the end of
 his sentence is judged on the time the audio was recorded, not on the time it was read. A request said in one breath
-with the phrase then goes out as soon as the session is ready.
+with the phrase then goes out as soon as the session is ready. It goes out when the recognizer has heard its end
+(`finishHeard()`), with nothing in it of what still waits, and that is heard next as if it were said now. Until the
+recognizer has caught up, nothing counts as silence. Waiting audio is passed on in pieces of 160 ms, so words and voice
+frames come in the order he said them.
+
+That lasts until the first reply. When a reply starts to play, the recognizer drops what still waits, unheard
+(`forgetWaiting()`). What the microphone records during the reply is not kept either. After it he is heard live, and the 8 s
+of silence count from there. Without this, talk from before the reply became a new message after it, or kept the
+conversation open: with 44 s waiting it ended 31 s after the reply.
 
 **The phrase is not part of the message** (`VoiceWakeTail`). Two rules, for the first thing he says only:
 - Voice in the first two voice-activity frames (512 ms) is the end of the phrase, not speech. If he then pauses, the
@@ -322,6 +330,23 @@ start of the message ("easy as what time is it").
 **The sound.** `VoiceEarcon` makes two soft notes (240 ms, peak 0.12) in code. It plays first, while the models load. The
 recognizer gets nothing until it is over, and then everything, also what he said over it.
 
+**A Mac that does not answer.** From the wake, everything the Mac has to do before the session can listen gets 8 s, all of
+it together (`VoiceConversationLimits.macMs`, counted by `VoiceMacTime`): its features, the bots, the chat, the voice
+session. A request that is still out then is cancelled and the conversation ends as `not_ready`. Without the limit one
+silent request took 41 s: the app gives a GET 20 s and then tries it once more. The time the speech models take to load is
+the phone's own and is not counted. A wake asks for the features with a request of its own. It does not join one that a
+screen started, because that one can hang since the Mac went away.
+
+The next wake must not meet the same dead connection. Tailscale serves the bridge over HTTP/2, and URLSession keeps such a
+connection when it goes silent: every later request goes into it and waits too, also after `flush()`, until TCP gives it up.
+So when the 8 s are over, `API.leaveConnections()` sends new requests to new sessions. What still runs on the old ones goes on.
+
+When a conversation ends as `not_ready`, he hears the same two notes falling (`VoiceEarcon.cannotPCM`, 300 ms), so he knows
+that the phone heard him and could not go on. A player of the same kind plays them, with no session call, and Standby
+listens again when they are over. There is no sound when the setting for the first one is off, when Standby no longer holds
+the audio session, or when he started voice himself, changed the Mac or turned Standby off in the meantime. `seconds` in
+the result is all of it, from the wake to the end, for every way a conversation can end.
+
 **How it ends.** Times are in `VoiceConversationLimits`, on the session's clock. The end waits for the voice-activity
 frame that was being recorded, so speech that began in time is not cut off.
 
@@ -330,10 +355,10 @@ frame that was being recorded, so speech that began in time is not cut off.
 | `no_speech` | 6 s of listening and nothing said, also in a chat where a turn from before still runs. Noise without words does not start the count again. |
 | `silence` | 8 s after a reply has finished. Also after the closing line below, or 5 minutes of a running turn in which nobody said anything. The turn goes on. |
 | `goodbye` | a goodbye phrase. When nothing plays and no turn runs, any stop phrase ("never mind", "stop"). |
-| `error` | the voice session, the recognizer, the player or a send failed. |
+| `error` | the voice session, the recognizer, the player or a send failed: the Mac answered with an error, or something broke later. |
 | `user` | End in the chat, or voice mode started in another chat. |
 | `interrupted` | a call, Siri or an alarm; the handed-in audio ended; the gateway changed; the waiting task was cancelled. |
-| `not_ready` | nothing started: signed out, no bots, no `voice_v1`, no AI consent for that chat's provider, no models. |
+| `not_ready` | nothing started: signed out, no bots, no `voice_v1`, no AI consent for that chat's provider, no models, or a Mac that cannot be reached or needs more than its 8 s. He hears two falling notes. |
 
 A reply has finished when no turn runs, the Mac sent `turn_end` and the player is empty. If `turn_end` never comes, 15 s
 after the turn ended counts as finished.
@@ -451,7 +476,7 @@ transcripts keep the disk cache.
 ## Standby (the wake phrase)
 
 The app half of [STANDBY.md](STANDBY.md), phase B1: it holds the microphone from the background, runs the detector and
-says when the phrase was said. The screens and the conversation are phase B3. Nothing of it runs unless
+says when the phrase was said. What follows is "Conversation from Standby" above. Nothing of it runs unless
 `hm.standby.enabled` is on and the bridge lists `standby_v1`.
 
 ```
@@ -507,6 +532,10 @@ checks are in `Tests/standby_joined.py`. It takes three minutes:
 python3 Tests/StandbyProbe.py ~/.hermes/cache/scratch/<new folder> --app "$APP" --udid "$(bash Tests/qa-sim.sh)" \
   --case joined --repeat 3
 ```
+
+`--case deadmac` is the same with a Mac that answers nothing from before the first wake until 30 s after it (the scratch
+bridge is stopped as a process, so it takes connections and is silent). That wake has to be over 8 s later with the falling
+notes played to their last frame, and the second one has to be an ordinary conversation.
 
 The new folder has to be under `~/.hermes/cache/scratch`, the only place the scratch bridge writes to. `--models <folder>`
 names copies of `ctc/`, `vad/` and `parakeet-eou/`, which are put into the app if it has none. The Mac has to be fairly

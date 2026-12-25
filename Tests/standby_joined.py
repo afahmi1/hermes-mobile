@@ -1,4 +1,5 @@
-"""The `joined` case of Tests/StandbyProbe.py: the whole chain in the app, from the wake phrase to the spoken reply.
+"""The cases `joined` and `deadmac` of Tests/StandbyProbe.py: the whole chain in the app, from the wake phrase to the spoken
+reply, and what he hears when the Mac does not answer.
 
 The app's own Standby runs, signed in to a scratch bridge (Tests/standby_bridge.py): the real detector and its models, the
 real voice session and recognizer, chat, player and diagnostics. The microphone is a file (Tests/standby_recording.py), and
@@ -20,6 +21,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRATCH = Path.home() / ".hermes/cache/scratch"
 RATE = recording.RATE
 EARCON = 5_760  # frames of "I heard you" at 24 kHz, which the same player plays first
+CANNOT = 7_200  # and of "I heard you, but I can't"
+ASLEEP = 30  # seconds from the first wake that the Mac of `deadmac` still answers nothing
 STATES = ["arming", "listening", "conversation", "listening", "conversation", "listening"]
 FLAGS = ["-HMStandbyJoined", "1", "-HMStandbyEcho", "0.5", "-hm.dataConsent", "YES", "-hm.aiConsent.providers", '("?")']
 # What the recognizer writes for words of the questions, where it is not what was said, each with the reason.
@@ -97,8 +100,17 @@ class Mac:
         kept = self.run / "state/diagnostics/standby.jsonl"
         return [json.loads(line) for line in kept.read_text().splitlines()] if kept.exists() else []
 
+    def sleep(self):
+        """From now on it takes connections, as the system does for it, and answers nobody."""
+        self.proc.send_signal(signal.SIGSTOP)
+
+    def wake(self):
+        """It works again, and answers first what it was asked meanwhile, whether or not anybody still waits."""
+        self.proc.send_signal(signal.SIGCONT)
+
     def close(self):
         if self.proc.poll() is None:
+            self.wake()
             self.proc.send_signal(signal.SIGTERM)
             try:
                 self.proc.wait(timeout=20)
@@ -134,12 +146,31 @@ def conversations(text):
             elif event["e"] == "voice" and current is not None:
                 current["voice"].append(event)
             elif event["e"] == "conversation" and current is not None:
-                current["end"] = event
+                current["end"], current["frames_by_end"] = event, current["frames"]
     return found
 
 
-def check(app, mac, args, marks, rules, check_batch, log):
-    """Everything that has to hold, as (problems, what was measured). `at` in a line counts samples of the recording."""
+def gave_up(talk, need):
+    """The first conversation of `deadmac`: over when the Mac's eight seconds were, and he could hear that. Its times."""
+    wake, end, name = talk["wake"], talk["end"], "the wake while the Mac slept:"
+    need(end and (end["why"], end["turns"], end["sent"]) == ("not_ready", 0, False), name, "ended as", end)
+    if not end:
+        return {}
+    took = {"by_the_clock_s": round((end["t"] - wake["t"]) / 1000, 2), "heard_s": round((end["at"] - wake["at"]) / RATE, 2),
+            "reported_s": round(end["seconds"], 2)}
+    need(7.5 <= took["by_the_clock_s"] <= 9.5, name, "gave up after", took["by_the_clock_s"], "s")
+    need(abs(took["reported_s"] - took["by_the_clock_s"]) < 0.3, name, "says it took", took["reported_s"], "of", took["by_the_clock_s"], "s")
+    # The microphone went on all the while.
+    need(abs(took["heard_s"] - took["by_the_clock_s"]) < 1, name, "Standby's input delivered", took["heard_s"], "of", took["by_the_clock_s"], "s")
+    need(not talk["voice"], name, "a voice session began:", talk["voice"])
+    need(talk["frames"] == talk["frames_by_end"] == CANNOT, name, "played", talk["frames_by_end"], "frames by its end and", talk["frames"],
+         "in all, not", CANNOT)
+    return took
+
+
+def check(app, mac, args, marks, rules, check_batch, log, dead=False):
+    """Everything that has to hold, as (problems, what was measured). `at` in a line counts samples of the recording. `dead`:
+    the Mac slept through the first wake, so the second question is his only message and gets the first reply."""
     problems, seconds = [], lambda samples: round(samples / RATE, 2)
 
     def need(ok, *what):
@@ -152,16 +183,21 @@ def check(app, mac, args, marks, rules, check_batch, log):
     for frame in mac.of("pcm"):
         sent[frame["session"]] = sent.get(frame["session"], 0) + frame["bytes"] // 2
     parts, measured = [marks["first"], marks["second"]], []
+    answered = [(2, 1)] if dead else [(1, 1), (2, 2)]  # the conversation, and which message and reply are its own
 
     need(app.states == STATES, "states", app.states)
     need(len(wakes) == 2, len(wakes), "wakes, not 2:", [seconds(wake["at"]) for wake in wakes])
-    need(len(messages) == 2, len(messages), "messages, not 2:", [message["text"] for message in messages])
+    need(len(messages) == len(answered), len(messages), "messages, not", len(answered), [message["text"] for message in messages])
     need(len({message["chat"] for message in messages}) == 1, "the second question went to another chat")
-    echoed = 0
+    waited = gave_up(talks[0], need) if dead and talks else {}
+    echoed = (talks[0]["end"] or {}).get("echo_ms", 0) if dead and talks else 0
     # The voice player only plays: the one input is Standby's.
     players = re.findall(r"HMVoice engine started .* tap=(\w+)", console)
     need(players and set(players) == {"false"}, "voice players with a microphone of their own:", players)
-    for number, (part, talk, reply) in enumerate(zip(parts, talks, marks["replies"]), 1):
+    for number, order in answered:
+        if len(talks) < number:
+            continue
+        part, talk, reply = parts[number - 1], talks[number - 1], marks["replies"][order - 1]
         wake, end, asked = talk["wake"], talk["end"], part["question"][1]
         late, name = seconds(wake["at"] - part["phrase"][1]), f"conversation {number}:"
         # The last sound of the phrase fades out: a look may end on the word some hundredths before the marked end.
@@ -170,10 +206,10 @@ def check(app, mac, args, marks, rules, check_batch, log):
         first = {}
         for event in talk["voice"]:
             first.setdefault(event["s"], event["at"])
-        if len(messages) >= number:
-            said, heard = words(marks["questions"][number - 1]), words(messages[number - 1]["text"])
-            need([MISHEARD.get(word, word) for word in heard] == said, name, "sent", messages[number - 1]["text"])
-            frames = sent.get(messages[number - 1]["voice"], 0)
+        if len(messages) >= order:
+            said, heard = words(marks["questions"][number - 1]), words(messages[order - 1]["text"])
+            need([MISHEARD.get(word, word) for word in heard] == said, name, "sent", messages[order - 1]["text"])
+            frames = sent.get(messages[order - 1]["voice"], 0)
             need(frames > 0 and talk["frames"] - EARCON == frames, name, "played", talk["frames"] - EARCON, "of", frames, "frames")
             need(frames == sum(piece["frames"] for piece in reply), name, "the reply came with", frames, "frames")
             echo = (end or {}).get("echo_ms", 0) - echoed
@@ -184,8 +220,8 @@ def check(app, mac, args, marks, rules, check_batch, log):
                          **{f"{key}_s": seconds(first[state] - start) if state in first else None for key, state, start in
                             (("wake_to_listening", "listening", wake["at"]), ("question_to_sound", "speaking", asked))},
                          # When it came to the bridge, a new chat made for it included.
-                         "question_to_sent_s": round((messages[number - 1]["t"] - wake["t"]) / 1000 + (wake["at"] - asked) / RATE, 2)
-                         if len(messages) >= number else None,
+                         "question_to_sent_s": round((messages[order - 1]["t"] - wake["t"]) / 1000 + (wake["at"] - asked) / RATE, 2)
+                         if len(messages) >= order else None,
                          "over_s": seconds(end["at"] - asked) if end else None})
 
     # The other talk fell on a Standby that listened all the while, looked at it, and stayed quiet.
@@ -212,9 +248,13 @@ def check(app, mac, args, marks, rules, check_batch, log):
         check_batch(batch["body"], rules)
         need(clean_standby(json.loads(json.dumps(batch["body"])), time.time()), "the bridge's cleaner refused", batch["body"])
     need(len(mac.rows) == len(rows), "the Mac kept", len(mac.rows), "of", len(rows), "rows")
-    need([row["sent"] for row in rows if row["e"] == "wake"] == [True, True], "wake rows", [row for row in rows if row["e"] == "wake"])
-    need([(row["why"], row["turns"]) for row in rows if row["e"] == "conv"] == [("silence", 1)] * 2, "conv rows", [row for row in rows if row["e"] == "conv"])
-    odd = [row for row in rows if row["e"] not in ("arm", "wake", "conv", "beat")]
+    # The rows have no word for "not ready": it is an error, and may have a row beside it that says where.
+    ends = [("error", 0) if dead else ("silence", 1), ("silence", 1)]
+    need([row["sent"] for row in rows if row["e"] == "wake"] == [not dead, True], "wake rows", [row for row in rows if row["e"] == "wake"])
+    talked = [row for row in rows if row["e"] == "conv"]
+    need([(row["why"], row["turns"]) for row in talked] == ends, "conv rows", talked)
+    need(not dead or talked and 7 <= talked[0]["secs"] <= 10, "his Mac cannot see how long he waited:", talked)
+    odd = [row for row in rows if row["e"] not in ("arm", "wake", "conv", "beat") and not (dead and (row["e"], row.get("at")) == ("error", "conversation"))]
     need(not odd, "other rows:", odd)
 
     # Nothing he said before a wake is written down: not the talk anywhere, and not the phrase in what the phone writes.
@@ -224,21 +264,31 @@ def check(app, mac, args, marks, rules, check_batch, log):
         need(not (leaked := [word for word in marks["rare"] if word in text.lower()]), "words of the other talk in the", name + ":", leaked)
     for name, text in phone.items():
         need(marks["phrase"].lower() not in text.lower(), "the phrase is in the", name)
-    return problems, {"load": [round(value) for value in os.getloadavg()], "conversations": measured, "looks_at_other_talk": looks, "taught": [
+        # The question nobody answered was never sent, so it is written down nowhere.
+        need(not dead or "weather" not in text.lower(), "his unsent question is in the", name)
+    return problems, {"load": [round(value) for value in os.getloadavg()], **({"gave_up": waited} if dead else {}), "conversations": measured,
+                      "looks_at_other_talk": looks, "taught": [
         {key: line[key] for key in ("usable", "spellings")} for line in app.of("taught")], "rows": len(rows),
         "session_calls": [line["call"] for line in app.of("session")]}
 
 
-def joined(app, mac, args, marks, rules, check_batch, another_app):
+def joined(app, mac, args, marks, rules, check_batch, another_app, dead=False):
     started = time.time()
     app.wait("teaching", lambda: app.of("taught"), 120)
     if not args.front:
         another_app(app)  # once it listens
+    if dead:
+        app.wait("first row on the Mac", lambda: mac.rows, 10)
+        mac.sleep()
+        assert not app.of("wake"), "the first wake came before the Mac slept"
+        app.wait("wake while the Mac sleeps", lambda: app.of("wake"))
+        time.sleep(ASLEEP)
+        mac.wake()
     limit = marks["samples"] / RATE + 60
     # A state that is not on the way ends the wait at once: what follows could only be another failure.
     app.wait("both conversations", lambda: len(app.states) >= len(STATES) or app.states != STATES[:len(app.states)], limit)
     time.sleep(3)  # the last rows are on their way
-    problems, measured = check(app, mac, args, marks, rules, check_batch, system_log(args, started - 5))
+    problems, measured = check(app, mac, args, marks, rules, check_batch, system_log(args, started - 5), dead)
     (mac.run / "measured.json").write_text(json.dumps(measured, indent=1))
-    assert not problems, "\n  ".join(["not joined:", *problems, json.dumps(measured)])
+    assert not problems, "\n  ".join(["not as it should be:", *problems, json.dumps(measured)])
     return json.dumps(measured)
