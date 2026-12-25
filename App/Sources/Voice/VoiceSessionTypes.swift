@@ -206,6 +206,8 @@ struct VoiceConversationLimits: Equatable, Sendable {
     var lateReplyMs = 15_000
     /// How long "That needs your OK in the app." may take to come and be said.
     var closingLineMs = 10_000
+    /// A recognizer that is behind and has reported nothing for this long will not catch up.
+    var stuckMs = 10_000
 }
 
 /// What a session keeps while it is a conversation Standby started: where its audio comes from, what is still the wake

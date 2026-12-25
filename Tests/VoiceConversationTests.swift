@@ -14,6 +14,7 @@ struct VoiceConversationTests {
         await handsFreeWhateverHisSetting()
         await nobodySpeaks()
         await noiseIsNotSpeech()
+        await hisWordsAreStillWaiting()
         await silenceAfterAReply()
         await aReplyStillOnItsWay()
         await goodbye()
@@ -26,7 +27,7 @@ struct VoiceConversationTests {
         await aTurnThatNeedsHim()
         await theLineThatNeverCame()
         await alreadyWaitingForHim()
-        print("VoiceConversation: ok (18 scenarios)")
+        print("VoiceConversation: ok (19 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -192,6 +193,43 @@ struct VoiceConversationTests {
         await late.drain()
         precondition(late.chat.sends.count == 1)
         late.session.end()
+    }
+
+    /// The models took long to load. What he said meanwhile waits, and when six seconds of listening are over the
+    /// recognizer is still working through it.
+    static func hisWordsAreStillWaiting() async {
+        /// Twenty seconds waited. It hears them twice as fast as they were said, for `ms` on the clock.
+        func behind(for ms: Int) async -> Rig {
+            let rig = Rig.conversation()
+            rig.input?.yield([Float](repeating: 0, count: 20 * 16_000))
+            await rig.start()
+            await waitFor("all of it was handed over") { rig.conversation!.audio.takenSamples == 20 * 16_000 }
+            for _ in 0..<(ms / 256) {
+                rig.clock.advance(by: 256)
+                rig.recognizer.emit(.activity(voiced: false, durationMs: 512))
+            }
+            return rig
+        }
+        let rig = await behind(for: 7_680)
+        precondition(rig.session.state == .listening, "it has heard 15 of the 20 seconds: \(rig.session.state)")
+        await rig.say("check the logs for today")
+        precondition(rig.chat.sends.count == 1, "what he said in the 16th is not thrown away")
+        rig.session.end()
+
+        // He said nothing in all of it: over as soon as that is known.
+        let silent = await behind(for: 9_472)
+        precondition(silent.session.state == .listening)
+        silent.quiet(1_100)
+        let ended = await result(silent)
+        precondition(ended.why == .noSpeech && !ended.sent && ended.seconds < 11, "\(ended)")
+
+        // A recognizer that stopped reporting will not catch up any more. Standby must listen again all the same.
+        let stuck = await behind(for: 2_560)
+        stuck.clock.advance(by: 9_000)
+        precondition(stuck.session.state == .listening)
+        stuck.clock.advance(by: 2_000)
+        let over = await result(stuck)
+        precondition(over.why == .noSpeech && !over.sent)
     }
 
     static func silenceAfterAReply() async {

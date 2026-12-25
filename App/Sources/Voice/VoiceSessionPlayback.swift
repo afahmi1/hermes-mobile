@@ -404,6 +404,9 @@ extension VoiceSession {
             if case .hearing = state { return }
             guard !tracker.isHearing, !awaitingFinal else { return }
             let answered = talk.turns > 0
+            // What he said while the models loaded may still be ahead of the recognizer: he was not silent before it
+            // has caught up.
+            if talk.lagMs > 0, now - max(talk.frameAtMs, since) < talk.limits.stuckMs { return }
             let due = since + (answered ? talk.limits.silenceMs : talk.limits.noSpeechMs)
             // Speech that began in time can still be in the frame the recognizer has not reported on: wait for that one.
             guard now >= due, talk.frameAtMs >= due || now >= due + 2 * VoiceWakeTail.endMs else { return }
