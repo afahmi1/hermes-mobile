@@ -55,7 +55,7 @@ LOG = [
     row(B, 10302, "error", code=560557684, fourcc="!int", at="engine"),
     row(B, 10303, "error", code=560557684, fourcc="!int", at="engine"),
     row(B, 10304, "error", code=-10875, at="arm"),
-    beat(B, 13600, 4200, 76, False, 2, 0, 0, 0, 240),
+    beat(B, 13600, 4200, 76, False, 7.5, 0, 0, 0, 240),
     # The ear test runs under an id of its own and does not count as armed.
     ear("par_mix", "speaker", "same", False), ear("par_mix", "speaker", "same", False),
     ear("par_mix", "speaker", "click", False), ear("par_mix", "speaker", "different", False, "quieter", "thinner"),
@@ -67,8 +67,8 @@ LOG = [
 #   resumes    3 attempts, 2 worked = 66.7 %
 #   battery    A 90>89 in 600 s, 99>98 in 600 s (the charger's pairs left out); B 80>76 in 3600 s:
 #              6 % in 4800 s = 4.5 %/h
-#   stage 2    A 600 s each of 2, 4, 0, 1, 3 %; B 3600 s of 2 %. B's first beat covers an unknown time and is left out:
-#              (600 x 10 + 3600 x 2) / 6600 = 2.0 %
+#   stage 2    A 600 s each of 2, 4, 0, 1, 3 %; B 3600 s of 7.5 %. B's first beat covers an unknown time and is left
+#              out: (600 x 10 + 3600 x 7.5) / 6600 = 5.0 %. A plain mean would say 2.9.
 #   look time  weighted by looks (125 in all, the middle is 62.5). p50: 50x10 55x20 60x30 70x5 = 65, so 70.
 #              p90: 70x10 80x20 90x30 95x5 = 65, so 95.
 #              A plain median, with the zeros of the two silent beats, would say 55 and 80.
@@ -76,7 +76,7 @@ WANT = {
     "rows": 29, "armings": 2, "builds": ["1.1.1 (101)"], "last": S + 20006, "hours_armed": 2.17,
     "wakes": {"count": 3, "sent": 2}, "pauses": {"call": 1, "interrupted": 1},
     "resumes": {"attempts": 3, "ok": 2, "success_pct": 66.7}, "battery": {"pct_per_hour": 4.5, "hours": 1.33},
-    "stage2_pct": 2.0, "look_ms": {"p50": 70, "p90": 95}, "peak_mem_mb": 260,
+    "stage2_pct": 5.0, "look_ms": {"p50": 70, "p90": 95}, "peak_mem_mb": 260,
     "errors": [{"at": "engine", "code": 560557684, "fourcc": "!int", "count": 2},
                {"at": "arm", "code": -10875, "fourcc": None, "count": 1}], "stalls": 1, "restarts": 1,
     "ear": [{"recipe": "par_mix", "out": "speaker",
@@ -92,7 +92,7 @@ TEXT = """
   pauses           call 1, interrupted 1
   resume attempts  3, 2 worked (66.7%)
   battery          4.5% per hour, over 1.33 h off the charger
-  stage 2          2.0% of the time
+  stage 2          5.0% of the time
   look time        p50 70 ms, p90 95 ms
   peak memory      260 MB
   errors           engine !int x2, arm -10875 x1; 1 stall, 1 restart
