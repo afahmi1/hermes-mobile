@@ -1,1 +1,324 @@
-// Reserved for the Standby state machine (phase B1).
+import Foundation
+
+/// What Standby is doing, as the screens and the diagnostics name it (docs/voice/STANDBY.md, section 6).
+enum StandbyState: Equatable, Sendable {
+    enum Pause: String, CaseIterable, Sendable {
+        case interrupted, call, needsForeground = "needs_foreground", borrowerBusy = "borrower"
+    }
+    enum Failure: String, CaseIterable, Sendable { case audio, detector }
+
+    case off, arming, listening, conversation, paused(Pause), failed(Failure)
+
+    /// Armed means Standby has a claim on the app's audio session.
+    var isArmed: Bool {
+        switch self {
+        case .off, .failed: return false
+        case .arming, .listening, .conversation, .paused: return true
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .off: return "off"
+        case .arming: return "arming"
+        case .listening: return "listening"
+        case .conversation: return "conversation"
+        case .paused: return "paused"
+        case .failed: return "failed"
+        }
+    }
+}
+
+/// What is missing before Standby can arm, in the order he would settle it, with the plain line a screen can show.
+enum StandbyNeed: String, CaseIterable, Sendable {
+    case signIn, unreachable, bridge, phrase, microphone, voiceModels, wakeModels, aiConsent
+
+    var text: String {
+        switch self {
+        case .signIn: return "Sign in to your Mac first."
+        case .unreachable: return "Your Mac isn’t answering. The wake phrase turns on when it does."
+        case .bridge: return "Your Mac’s bridge doesn’t offer the wake phrase."
+        case .phrase: return "This wake phrase can’t be used. Choose another one."
+        case .microphone: return "Prometheus needs the microphone. Allow it in the Settings app."
+        case .voiceModels: return "Voice mode’s speech models aren’t on this iPhone yet."
+        case .wakeModels: return "The wake phrase models aren’t on this iPhone yet."
+        case .aiConsent: return "Allow this chat’s AI provider first. Its next message asks you."
+        }
+    }
+}
+
+enum StandbyArmReason: String, CaseIterable, Sendable { case user, foreground, intent }
+
+enum StandbyDisarm: String, CaseIterable, Sendable { case user, signedOut = "signed_out", gateway, notReady = "not_ready", failed }
+
+/// Everything that can happen to Standby. A number names the request an answer belongs to, so a late one is ignored.
+enum StandbyEvent: Equatable, Sendable {
+    /// `hopeless`: no retry from here can work, because the session lost its category (P2).
+    enum Resume: Equatable, Sendable { case ok, failed, hopeless }
+
+    case turnedOn, turnedOff, appActive, appNotActive
+    /// Something he needed may be settled: signed in, a permission given, a model downloaded, the Mac back.
+    case recheck
+    case ready(Int), notReady(Int, StandbyNeed)
+    case armed(Int), armFailed(Int, notActive: Bool), detectorReady(Int), detectorFailed(Int)
+    case interruptionBegan, interruptionEnded, callBegan, callEnded, borrowerBegan, borrowerEnded
+    case routeChanged, mediaReset
+    /// Times are seconds on any clock that only runs forward.
+    case stalled(at: Double), engineStopped(at: Double)
+    case restartDue(Int), restarted(Int, ok: Bool)
+    case resumeDue(Int, step: Int), resumed(Int, step: Int, Resume)
+    case wake(WakeEvent), conversationEnded, signedOut, gatewayChanged
+}
+
+enum StandbyEffect: Equatable, Sendable {
+    /// Look at everything Standby needs; answer `ready` or `notReady`.
+    case check(Int)
+    /// Category, activation, base hold, input, then the detector. Only ever asked for while the app is active (P1, P2).
+    case arm(Int, StandbyArmReason)
+    /// He opened the app while armed: fetch the tuning and see that Standby is still allowed.
+    case refresh(Int)
+    case feed(Bool)
+    /// Stop the input and leave the session as it is.
+    case halt
+    case resume(Int, step: Int)
+    /// `at`: seconds after this climb's first attempt.
+    case resumeLater(Int, step: Int, at: Double)
+    case restart(Int), restartLater(Int, after: Double)
+    case checkRoute
+    case converse(WakeEvent)
+    /// Say that the wake phrase is paused, or take that back.
+    case notice(Bool)
+    /// Ask iOS for time while no input keeps the app running.
+    case stayAwake(Bool)
+    /// The microphone cannot come back before he opens the app: end the audio streams, forget what was heard and drop
+    /// the detector. The base hold stays.
+    case letGo
+    case disarm(StandbyDisarm)
+}
+
+/// The rules of section 6 and P1 to P4 and P8 as one pure function. The state is worked out from the facts below, so
+/// two events in either order end in the same place.
+struct StandbyMachine: Equatable, Sendable {
+    /// `lost`: iOS took the microphone or it stopped, and it may come back in place. `gone`: only opening the app helps.
+    enum Microphone: Equatable, Sendable { case closed, opening, live, lost, gone }
+
+    /// P4's retries, in seconds after the first attempt.
+    static let ladder: [Double] = [0.3, 1, 3, 10, 30]
+    /// An engine that ran this long since its last restart counts as steady again (P8).
+    static let steadySeconds = 10.0
+
+    private(set) var enabled = false, appActive = false, inCall = false, borrowed = false
+    private(set) var microphone = Microphone.closed
+    private(set) var need: StandbyNeed?
+    private var detectorReady = false, conversing = false, noticed = false
+    private var failure: StandbyState.Failure?
+    private var reason = StandbyArmReason.foreground
+    private var serial = 0, arming = 0
+    private var checking: Int?, climbing: Int?, restarting: Int?
+    private var restarts = 0, lastRestart: Double?
+
+    var state: StandbyState {
+        switch microphone {
+        case .closed: return failure.map(StandbyState.failed) ?? .off
+        case .opening: return .arming
+        case .lost: return .paused(inCall ? .call : .interrupted)
+        case .gone: return .paused(.needsForeground)
+        case .live:
+            if inCall { return .paused(.call) }
+            if !detectorReady { return .arming }
+            if conversing { return .conversation }
+            return borrowed ? .paused(.borrowerBusy) : .listening
+        }
+    }
+
+    static func reduce(_ machine: Self, _ event: StandbyEvent) -> (Self, [StandbyEffect]) {
+        var next = machine
+        var effects = next.apply(event)
+        let (was, now) = (machine.state == .listening, next.state == .listening)
+        if was, !now { effects.insert(.feed(false), at: 0) }
+        if now, !was {
+            if next.noticed { next.noticed = false; effects.append(.notice(false)) }
+            effects.append(.feed(true))
+        }
+        return (next, effects)
+    }
+
+    private mutating func apply(_ event: StandbyEvent) -> [StandbyEffect] {
+        switch event {
+        case .turnedOn:
+            enabled = true
+            return look(.user)
+        case .turnedOff:
+            enabled = false
+            return close(.user)
+        case .signedOut: return close(.signedOut)
+        case .gatewayChanged: return close(.gateway)
+        case .appActive:
+            appActive = true
+            switch microphone {
+            case .closed, .gone: return look(.foreground)
+            case .opening, .live: return [.refresh(arming)]
+            case .lost: return inCall ? [] : climb()
+            }
+        case .appNotActive:
+            appActive = false
+            return []
+        case .recheck: return look(.foreground)
+        case .ready(let id):
+            guard id == checking else { return [] }
+            (checking, need) = (nil, nil)
+            guard mayArm else { return [] }
+            (failure, microphone, arming) = (nil, .opening, nextID())
+            return [.arm(arming, reason)]
+        case .notReady(let id, let missing): return notReady(id, missing)
+        case .armed(let id):
+            guard id == arming, microphone == .opening else { return [] }
+            (microphone, restarts, lastRestart) = (.live, 0, nil)
+            return []
+        case .armFailed(let id, let notActive):
+            guard id == arming, microphone == .opening else { return [] }
+            let effects = close(.failed)
+            failure = notActive ? nil : .audio
+            return effects
+        case .detectorReady(let id):
+            guard id == arming, holds else { return [] }
+            detectorReady = true
+            return []
+        case .detectorFailed(let id):
+            guard id == arming, holds else { return [] }
+            let effects = close(.failed)
+            failure = .detector
+            return effects
+        case .interruptionBegan: return lose()
+        case .interruptionEnded:
+            // No waiting for iOS's shouldResume hint: a mixable session may resume without it (P4).
+            if microphone == .lost, climbing == nil, !inCall { return climb() }
+            return look(.foreground)
+        case .callBegan:
+            (inCall, climbing) = (true, nil)
+            return []
+        case .callEnded:
+            guard inCall else { return [] }
+            inCall = false
+            return microphone == .lost ? climb() : look(.foreground)
+        case .borrowerBegan:
+            borrowed = true
+            return []
+        case .borrowerEnded:
+            guard borrowed else { return [] }
+            borrowed = false
+            return look(.foreground)
+        case .routeChanged: return microphone == .live ? [.checkRoute] : []
+        case .mediaReset:
+            // Every audio object is dead. The first attempt tells whether the session kept its category.
+            let effects = lose()
+            guard microphone == .lost, !inCall else { return effects }
+            return effects.filter { $0 == .halt } + climb()
+        case .stalled(let at), .engineStopped(let at): return restart(at)
+        case .restartDue(let id): return id == restarting ? [.restart(id)] : []
+        case .restarted(let id, let ok):
+            guard id == restarting else { return [] }
+            restarting = nil
+            if ok { return [.stayAwake(false)] }
+            microphone = .lost
+            return climb()
+        case .resumeDue(let id, let step): return id == climbing ? [.resume(id, step: step)] : []
+        case .resumed(let id, let step, let result): return resumed(id, step, result)
+        case .wake(let wake):
+            guard state == .listening else { return [] }
+            conversing = true
+            return [.converse(wake)]
+        case .conversationEnded:
+            conversing = false
+            return []
+        }
+    }
+
+    // MARK: arming
+
+    /// Holds the session, whether or not the input runs.
+    private var holds: Bool { microphone == .opening || microphone == .live || microphone == .lost }
+
+    /// P1: only in the foreground. Not under a call, and not under voice mode or the recorder, which own the session then.
+    private var mayArm: Bool { enabled && appActive && !inCall && !borrowed && !holds }
+
+    /// Starts a look at what Standby needs. A newer look replaces an older one, so an answer is never out of date.
+    private mutating func look(_ why: StandbyArmReason) -> [StandbyEffect] {
+        guard mayArm else { return [] }
+        let id = nextID()
+        (checking, reason) = (id, why)
+        return [.check(id)]
+    }
+
+    private mutating func notReady(_ id: Int, _ missing: StandbyNeed) -> [StandbyEffect] {
+        if id == checking {
+            // Off, or waiting for him to open the app: either way it ends as off, with the reason.
+            let effects = close(.notReady)
+            need = missing
+            return effects
+        }
+        // Something was withdrawn while armed. Not while he talks or records: the next opening looks again.
+        guard id == arming, holds, !borrowed, !conversing else { return [] }
+        let effects = close(.notReady)
+        need = missing
+        return effects
+    }
+
+    private mutating func close(_ why: StandbyDisarm) -> [StandbyEffect] {
+        let wasOpen = microphone != .closed
+        (microphone, detectorReady, conversing) = (.closed, false, false)
+        (checking, climbing, restarting, failure, need) = (nil, nil, nil, nil, nil)
+        var effects: [StandbyEffect] = wasOpen ? [.disarm(why)] : []
+        if noticed { noticed = false; effects.append(.notice(false)) }
+        return effects
+    }
+
+    // MARK: getting the microphone back (P4, P8)
+
+    private mutating func lose() -> [StandbyEffect] {
+        switch microphone {
+        case .opening, .live:
+            (microphone, restarting) = (.lost, nil)
+            return [.halt, .stayAwake(true)]
+        case .lost:
+            climbing = nil
+            return []
+        case .closed, .gone: return []
+        }
+    }
+
+    private mutating func climb() -> [StandbyEffect] {
+        let id = nextID()
+        climbing = id
+        return [.stayAwake(true), .resume(id, step: 0)]
+    }
+
+    private mutating func resumed(_ id: Int, _ step: Int, _ result: StandbyEvent.Resume) -> [StandbyEffect] {
+        guard id == climbing else { return [] }
+        if result == .failed, step < Self.ladder.count { return [.resumeLater(id, step: step + 1, at: Self.ladder[step])] }
+        climbing = nil
+        if result == .ok {
+            (microphone, restarts, lastRestart) = (.live, 0, nil)
+            return [.stayAwake(false)]
+        }
+        (microphone, detectorReady, conversing) = (.gone, false, false)
+        if appActive { return [.letGo, .stayAwake(false)] + look(.foreground) }
+        defer { noticed = true }
+        return [.letGo, .stayAwake(false)] + (noticed ? [] : [.notice(true)])
+    }
+
+    /// The first restart is at once, because iOS suspends an app with no input within seconds (P3). One that follows
+    /// soon after the last waits 1, 2, 4 ... 30 s (P8).
+    private mutating func restart(_ now: Double) -> [StandbyEffect] {
+        guard microphone == .live else { return [] }
+        if inCall { return lose() }
+        guard restarting == nil else { return [] }
+        if let lastRestart, now - lastRestart >= Self.steadySeconds { restarts = 0 }
+        let wait = restarts == 0 ? 0 : min(30, pow(2, Double(restarts - 1)))
+        let id = nextID()
+        (restarting, restarts, lastRestart) = (id, min(restarts + 1, 10), now + wait)
+        return wait == 0 ? [.restart(id)] : [.stayAwake(true), .restartLater(id, after: wait)]
+    }
+
+    private mutating func nextID() -> Int { serial += 1; return serial }
+}

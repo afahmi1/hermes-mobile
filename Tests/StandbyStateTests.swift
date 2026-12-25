@@ -1,4 +1,434 @@
+import Foundation
+
+/// The Standby state machine against contract section 6 and the platform rules P1 to P4 and P8 (docs/voice/STANDBY.md).
+/// The recipe, the session plan, the stall meter and the settings keys have their own suite, StandbyRecipeTests.
 @main
 struct StandbyStateTests {
-    static func main() { print("StandbyState: ok (placeholder for B1)") }
+    static func main() {
+        armsOnlyWhenActiveAndReady()
+        saysWhatIsMissing()
+        armsByItselfWhenTheAppOpens()
+        interruptionResumesInPlace()
+        ladderThenOneNotice()
+        calls()
+        disarmsForHimSignOutAndGateway()
+        neverLetsGoWhileArmed()
+        restartsBackOff()
+        borrowers()
+        wakeAndConversation()
+        notReadyWhileArmed()
+        mediaServicesReset()
+        randomWalkKeepsTheRules()
+        print("StandbyState: ok (section 6, P1 to P4, P8, 300,000 random steps)")
+    }
+
+    // MARK: arming (section 6; P1, P2)
+
+    static func armsOnlyWhenActiveAndReady() {
+        var rig = Rig()
+        precondition(rig.on(.appActive) == [], "nothing happens while the setting is off")
+        rig.on(.appNotActive)
+        precondition(rig.on(.turnedOn) == [] && rig.state == .off, "P1: turned on in the background waits for the app")
+        rig.on(.appActive)
+        let check = rig.check!
+        precondition(rig.state == .off, "still off while it looks at what is needed")
+        rig.on(.ready(check))
+        precondition(rig.last == [.arm(rig.arm!, .foreground)] && rig.state == .arming)
+        precondition(rig.on(.armed(rig.arm!)) == [] && rig.state == .arming, "the microphone is held, the detector is not ready")
+        precondition(rig.on(.detectorReady(rig.arm!)) == [.feed(true)] && rig.state == .listening)
+        precondition(rig.on(.ready(check)) == [], "an answer counts once")
+
+        // He left while the check ran: P1 forbids activating now, and coming back looks again.
+        var gone = Rig()
+        gone.on(.appActive); gone.on(.turnedOn)
+        let late = gone.check!
+        gone.on(.appNotActive)
+        precondition(gone.on(.ready(late)) == [] && gone.state == .off)
+        gone.on(.appActive)
+        precondition(gone.check != late)
+        gone.on(.turnedOn); gone.on(.ready(gone.check!))
+        precondition(gone.last == [.arm(gone.arm!, .user)], "the switch asked for this one")
+
+        // The engine saw the app leave before the machine did: no failure, the next opening arms.
+        var raced = Rig.arming()
+        precondition(raced.on(.armFailed(raced.arm!, notActive: true)) == [.disarm(.failed)] && raced.state == .off)
+        raced.on(.appActive)
+        precondition(raced.check != nil)
+    }
+
+    static func saysWhatIsMissing() {
+        for need in StandbyNeed.allCases {
+            var rig = Rig()
+            rig.on(.turnedOn); rig.on(.appActive)
+            precondition(rig.on(.notReady(rig.check!, need)) == [] && rig.state == .off && rig.machine.need == need)
+            precondition(!need.text.isEmpty)
+            rig.on(.recheck)
+            rig.on(.ready(rig.check!))
+            precondition(rig.machine.need == nil && rig.state == .arming, "\(need) settled: arms without leaving the app")
+        }
+        precondition(Set(StandbyNeed.allCases.map(\.text)).count == StandbyNeed.allCases.count)
+    }
+
+    static func armsByItselfWhenTheAppOpens() {
+        var failedAudio = Rig.arming(), failedDetector = Rig.arming()
+        let paused = Rig.needsForeground()
+        precondition(failedAudio.on(.armFailed(failedAudio.arm!, notActive: false)) == [.disarm(.failed)])
+        failedDetector.on(.armed(failedDetector.arm!))
+        precondition(failedDetector.on(.detectorFailed(failedDetector.arm!)) == [.disarm(.failed)])
+        precondition(failedAudio.state == .failed(.audio) && failedDetector.state == .failed(.detector))
+        precondition(paused.state == .paused(.needsForeground))
+        for var rig in [failedAudio, failedDetector, paused] {
+            rig.on(.appNotActive); rig.on(.appActive)
+            rig.on(.ready(rig.check!))
+            precondition(rig.last == [.arm(rig.arm!, .foreground)] && rig.state == .arming)
+        }
+        // Already armed: opening the app looks for new tuning and touches neither the session nor the engine.
+        var armed = Rig.listening()
+        armed.on(.appNotActive)
+        precondition(armed.on(.appActive) == [.refresh(armed.arm!)] && armed.state == .listening)
+    }
+
+    // MARK: interruptions (P4)
+
+    static func interruptionResumesInPlace() {
+        var rig = Rig.listening()
+        rig.on(.appNotActive)
+        precondition(rig.on(.interruptionBegan) == [.feed(false), .halt, .stayAwake(true)])
+        precondition(rig.state == .paused(.interrupted))
+        precondition(rig.on(.interruptionBegan) == [], "iOS 27 says it twice, once per notification")
+        rig.on(.interruptionEnded)  // carries no shouldResume: a mixable session does not wait for the hint
+        precondition(rig.last == [.stayAwake(true), .resume(rig.ladder!, step: 0)])
+        precondition(rig.on(.interruptionEnded) == [], "one ladder at a time")
+        precondition(rig.on(.resumed(rig.ladder!, step: 0, .ok)) == [.stayAwake(false), .feed(true)] && rig.state == .listening)
+        precondition(rig.on(.interruptionEnded) == [], "nothing to resume")
+
+        // A second interruption during the climb stops it; its late result changes nothing.
+        rig.on(.interruptionBegan); rig.on(.interruptionEnded)
+        let old = rig.ladder!
+        rig.on(.interruptionBegan)
+        precondition(rig.on(.resumed(old, step: 0, .ok)) == [] && rig.state == .paused(.interrupted))
+        precondition(rig.on(.resumeDue(old, step: 1)) == [])
+        // No end was announced, but he opened the app: try now.
+        rig.on(.appActive)
+        precondition(rig.ladder != nil && rig.ladder != old)
+    }
+
+    static func ladderThenOneNotice() {
+        var rig = Rig.listening()
+        rig.on(.appNotActive)
+        for round in 1...2 {
+            rig.on(.interruptionBegan); rig.on(.interruptionEnded)
+            let id = rig.ladder!
+            for (step, at) in [0.3, 1, 3, 10, 30].enumerated() {
+                precondition(rig.on(.resumed(id, step: step, .failed)) == [.resumeLater(id, step: step + 1, at: at)])
+                precondition(rig.state == .paused(.interrupted))
+                precondition(rig.on(.resumeDue(id, step: step + 1)) == [.resume(id, step: step + 1)])
+            }
+            rig.on(.resumed(id, step: 5, .failed))
+            precondition(rig.last == [.letGo, .stayAwake(false), .notice(true)] && rig.state == .paused(.needsForeground), "round \(round)")
+            precondition(rig.on(.interruptionBegan) == [] && rig.on(.interruptionEnded) == [], "nothing left to resume from here")
+            // Failing again before it has listened stays quiet.
+            rig.on(.appActive); rig.on(.ready(rig.check!)); rig.on(.armed(rig.arm!)); rig.on(.appNotActive)
+            rig.on(.interruptionBegan); rig.on(.interruptionEnded)
+            rig.on(.resumed(rig.ladder!, step: 0, .hopeless))
+            precondition(rig.last == [.letGo, .stayAwake(false)] && rig.state == .paused(.needsForeground), "said once")
+            // Listening again takes the notice back and allows the next one.
+            rig.on(.appActive); rig.on(.ready(rig.check!)); rig.on(.armed(rig.arm!))
+            precondition(rig.on(.detectorReady(rig.arm!)) == [.notice(false), .feed(true)] && rig.state == .listening)
+            rig.on(.appNotActive)
+        }
+        // The same failure with the app open needs no notice: it arms again from the start.
+        var open = Rig.listening()
+        open.on(.interruptionBegan); open.on(.interruptionEnded)
+        open.on(.resumed(open.ladder!, step: 0, .hopeless))
+        precondition(open.last == [.letGo, .stayAwake(false), .check(open.check!)])
+    }
+
+    // MARK: calls
+
+    static func calls() {
+        // Declined before it took the audio: only the detector stopped, so only the detector starts again.
+        var rig = Rig.listening()
+        precondition(rig.on(.callBegan) == [.feed(false)] && rig.state == .paused(.call))
+        precondition(rig.on(.callEnded) == [.feed(true)] && rig.state == .listening)
+        // Answered: iOS interrupts. The end of the interruption can be told before the end of the call.
+        rig.on(.appNotActive); rig.on(.callBegan)
+        precondition(rig.on(.interruptionBegan) == [.halt, .stayAwake(true)] && rig.state == .paused(.call))
+        precondition(rig.on(.interruptionEnded) == [], "no attempt while the call is on")
+        rig.on(.callEnded)
+        precondition(rig.last == [.stayAwake(true), .resume(rig.ladder!, step: 0)])
+        // A call during the climb stops it.
+        let id = rig.ladder!
+        rig.on(.callBegan)
+        precondition(rig.on(.resumed(id, step: 0, .failed)) == [] && rig.on(.resumeDue(id, step: 1)) == [])
+        rig.on(.callEnded)
+        rig.on(.resumed(rig.ladder!, step: 0, .ok))
+        precondition(rig.state == .listening)
+        // The input dies during a call without an interruption: leave it alone, come back after.
+        rig.on(.callBegan)
+        precondition(rig.on(.stalled(at: 5)) == [.halt, .stayAwake(true)] && rig.state == .paused(.call))
+        let before = rig.ladder
+        rig.on(.callEnded)
+        precondition(rig.ladder != before)
+        // Not armed during a call. Armed after it, if the app is still open.
+        var off = Rig()
+        off.on(.turnedOn); off.on(.callBegan)
+        precondition(off.on(.appActive) == [] && off.state == .off)
+        off.on(.callEnded)
+        precondition(off.check != nil)
+    }
+
+    // MARK: letting go (P3)
+
+    static func disarmsForHimSignOutAndGateway() {
+        for (event, why) in [(StandbyEvent.turnedOff, StandbyDisarm.user), (.signedOut, .signedOut), (.gatewayChanged, .gateway)] {
+            for (name, start) in Rig.armed {
+                var rig = start
+                let stale: [StandbyEvent] = [.armed(rig.arm ?? 0), .detectorReady(rig.arm ?? 0), .resumed(rig.ladder ?? 0, step: 0, .ok),
+                                             .restarted(rig.restart ?? 0, ok: true), .resumeDue(rig.ladder ?? 0, step: 1)]
+                rig.on(event)
+                precondition(rig.state == .off && rig.last.contains(.disarm(why)), "\(name) \(event)")
+                for late in stale { precondition(rig.on(late) == [] && rig.state == .off, "\(name): a late \(late) wakes nothing") }
+            }
+            var off = Rig()
+            precondition(off.on(event) == [], "nothing to let go of")
+        }
+        // After a gateway change the setting is still on: the next look arms for the new Mac.
+        var rig = Rig.listening()
+        let old = rig.check
+        rig.on(.gatewayChanged); rig.on(.recheck)
+        precondition(rig.check != old && rig.state == .off)
+    }
+
+    static func neverLetsGoWhileArmed() {
+        let wake = WakeEvent(score: -0.1, phraseEnd: 48_000, variant: 0, look: 1, lookMs: 200)
+        let events: [StandbyEvent] = [.appActive, .appNotActive, .recheck, .turnedOn, .routeChanged, .engineStopped(at: 1), .stalled(at: 1),
+                                      .borrowerBegan, .borrowerEnded, .callBegan, .callEnded, .wake(wake), .conversationEnded,
+                                      .interruptionBegan, .interruptionEnded, .mediaReset]
+        for (name, start) in Rig.armed {
+            for event in events {
+                var rig = start
+                rig.on(event)
+                precondition(rig.state.isArmed, "\(name) \(event)")
+                for effect in rig.last { if case .disarm = effect { preconditionFailure("P3: \(name) \(event) released the session") } }
+            }
+        }
+    }
+}
+
+// MARK: restarts (P8), borrowers, wakes, conversations
+
+extension StandbyStateTests {
+    static func restartsBackOff() {
+        var rig = Rig.listening()
+        var now = 100.0
+        for wait in [0, 1, 2, 4, 8, 16, 30, 30] as [Double] {
+            rig.on(.engineStopped(at: now))
+            let id = rig.restart!
+            if wait > 0 {
+                precondition(rig.last == [.stayAwake(true), .restartLater(id, after: wait)], "\(wait) s: \(rig.last)")
+                precondition(rig.on(.stalled(at: now)) == [] && rig.on(.engineStopped(at: now)) == [], "one restart at a time")
+                now += wait
+                rig.on(.restartDue(id))
+            }
+            precondition(rig.last == [.restart(id)] && rig.state == .listening, "listening goes on across a restart")
+            precondition(rig.on(.restarted(id, ok: true)) == [.stayAwake(false)])
+            now += 5  // stops again soon after
+        }
+        now += 60  // it held: the next one is at once again
+        rig.on(.stalled(at: now))
+        precondition(rig.last == [.restart(rig.restart!)])
+        // The new engine would not start: the session may be gone, so this is P4 now.
+        rig.on(.restarted(rig.restart!, ok: false))
+        precondition(rig.last == [.feed(false), .stayAwake(true), .resume(rig.ladder!, step: 0)] && rig.state == .paused(.interrupted))
+        // An interruption outranks a waiting restart.
+        var cut = Rig.listening()
+        cut.on(.stalled(at: 1)); cut.on(.restarted(cut.restart!, ok: true)); cut.on(.stalled(at: 2))
+        let waiting = cut.restart!
+        cut.on(.interruptionBegan)
+        precondition(cut.on(.restartDue(waiting)) == [])
+    }
+
+    static func borrowers() {
+        var rig = Rig.listening()
+        precondition(rig.on(.borrowerBegan) == [.feed(false)] && rig.state == .paused(.borrowerBusy))
+        precondition(rig.on(.borrowerEnded) == [.feed(true)] && rig.state == .listening)
+        // Voice mode or the recorder owns the session: do not arm under it. Arm when it ends.
+        var off = Rig()
+        off.on(.borrowerBegan); off.on(.turnedOn)
+        precondition(off.on(.appActive) == [] && off.state == .off)
+        off.on(.borrowerEnded)
+        let check = off.check!
+        off.on(.borrowerBegan)
+        precondition(off.on(.ready(check)) == [] && off.state == .off, "voice mode started during the check")
+    }
+
+    static func wakeAndConversation() {
+        let wake = WakeEvent(score: -0.1, phraseEnd: 48_000, variant: 0, look: 1, lookMs: 200)
+        var rig = Rig.listening()
+        precondition(rig.on(.wake(wake)) == [.feed(false), .converse(wake)] && rig.state == .conversation)
+        precondition(rig.on(.wake(wake)) == [], "one conversation at a time")
+        precondition(rig.on(.borrowerBegan) == [] && rig.state == .conversation, "its own voice session is the borrower")
+        rig.on(.interruptionBegan)
+        precondition(rig.state == .paused(.interrupted))
+        rig.on(.interruptionEnded); rig.on(.resumed(rig.ladder!, step: 0, .ok))
+        precondition(rig.state == .conversation, "a short interruption goes back to the conversation")
+        precondition(rig.on(.conversationEnded) == [] && rig.state == .paused(.borrowerBusy))
+        precondition(rig.on(.borrowerEnded) == [.feed(true)] && rig.state == .listening)
+        for (name, start) in Rig.armed where start.state != .listening {
+            var other = start
+            precondition(other.on(.wake(wake)) == [], "\(name): a late wake is ignored")
+        }
+        // The microphone is gone for good: so is the conversation.
+        rig.on(.appNotActive); rig.on(.wake(wake)); rig.on(.interruptionBegan); rig.on(.interruptionEnded)
+        rig.on(.resumed(rig.ladder!, step: 0, .hopeless))
+        rig.on(.appActive); rig.on(.ready(rig.check!)); rig.on(.armed(rig.arm!)); rig.on(.detectorReady(rig.arm!))
+        precondition(rig.state == .listening)
+    }
+
+    static func notReadyWhileArmed() {
+        var rig = Rig.listening()
+        let arm = rig.arm!
+        rig.on(.borrowerBegan)
+        precondition(rig.on(.notReady(arm, .bridge)) == [], "not under a borrower: the next opening looks again")
+        rig.on(.borrowerEnded)
+        rig.on(.notReady(arm, .bridge))
+        precondition(rig.last == [.feed(false), .disarm(.notReady)] && rig.state == .off && rig.machine.need == .bridge)
+        // Paused until he opens the app, and then something is missing: off, with the reason.
+        var paused = Rig.needsForeground()
+        paused.on(.appActive)
+        precondition(paused.on(.notReady(paused.check!, .microphone)).contains(.disarm(.notReady)))
+        precondition(paused.state == .off && paused.machine.need == .microphone)
+    }
+
+    static func mediaServicesReset() {
+        var rig = Rig.listening()
+        rig.on(.appNotActive); rig.on(.mediaReset)
+        precondition(rig.last == [.feed(false), .halt, .stayAwake(true), .resume(rig.ladder!, step: 0)])
+        rig.on(.resumed(rig.ladder!, step: 0, .hopeless))  // the reset took the category with it, and P2 forbids setting it here
+        precondition(rig.state == .paused(.needsForeground) && rig.last.contains(.notice(true)))
+    }
+}
+
+// MARK: any order of events
+
+extension StandbyStateTests {
+    /// iOS sends these in any order. Whatever the order, the rules hold after every single event.
+    static func randomWalkKeepsTheRules() {
+        let wake = WakeEvent(score: -0.1, phraseEnd: 1, variant: 0, look: 1, lookMs: 1)
+        var random = Seeded(state: 20_261_224)
+        for _ in 0..<300 {
+            var rig = Rig(), noticed = false, now = 0.0
+            for _ in 0..<1_000 {
+                now += Double(random.next(8))
+                let id = rig.recent(random.next(4))
+                let step = random.next(6)
+                let events: [StandbyEvent] = [
+                    .turnedOn, .turnedOn, .turnedOff, .appActive, .appActive, .appNotActive, .recheck, .ready(id), .ready(id), .ready(id),
+                    .notReady(id, .bridge), .armed(id), .armed(id), .armed(id), .armFailed(id, notActive: random.next(2) == 0), .detectorReady(id),
+                    .detectorReady(id), .detectorFailed(id), .interruptionBegan, .interruptionEnded, .callBegan, .callEnded, .callEnded,
+                    .borrowerBegan, .borrowerEnded, .borrowerEnded, .routeChanged, .mediaReset, .stalled(at: now), .engineStopped(at: now),
+                    .restartDue(id), .restarted(id, ok: random.next(3) > 0), .resumeDue(id, step: step),
+                    .resumed(id, step: step, [.ok, .failed, .hopeless][random.next(3)]), .wake(wake), .conversationEnded, .signedOut, .gatewayChanged,
+                ]
+                let event = events[random.next(events.count)]
+                let before = rig.machine
+                let effects = rig.on(event), after = rig.machine
+                for effect in effects {
+                    switch effect {
+                    case .arm:
+                        precondition(after.appActive && after.enabled && !after.inCall && !after.borrowed, "P1, P2: armed on \(event)")
+                    case .resume:
+                        precondition(!after.inCall && after.enabled, "P4: tried during a call on \(event)")
+                    case .disarm:
+                        switch event {
+                        case .turnedOff, .signedOut, .gatewayChanged, .notReady, .armFailed, .detectorFailed: break
+                        default: preconditionFailure("P3: \(event) released the session")
+                        }
+                        precondition(!after.state.isArmed)
+                    case .restartLater(_, let wait): precondition(wait >= 1 && wait <= 30, "P8")
+                    case .notice(true):
+                        precondition(!noticed && after.state == .paused(.needsForeground))
+                        noticed = true
+                    case .notice(false): noticed = false
+                    case .feed(let on): precondition(on == (after.state == .listening) && (before.state == .listening) != on)
+                    default: break
+                    }
+                }
+                precondition(effects.contains(.feed(true)) || effects.contains(.feed(false)) || (before.state == .listening) == (after.state == .listening))
+                if !after.enabled { precondition(after.state == .off, "off means off") }
+                if before.state.isArmed, !after.state.isArmed {
+                    precondition(effects.contains { if case .disarm = $0 { return true } else { return false } }, "left armed on \(event) and kept the session")
+                }
+            }
+        }
+    }
+
+    struct Seeded {
+        var state: UInt64
+        mutating func next(_ limit: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(limit))
+        }
+    }
+
+    /// The machine with the ids of what it asked for last, as the center keeps them.
+    struct Rig {
+        var machine = StandbyMachine()
+        var last: [StandbyEffect] = []
+        var check: Int?, arm: Int?, ladder: Int?, restart: Int?
+        private var ids = [0]
+        var state: StandbyState { machine.state }
+        func recent(_ back: Int) -> Int { ids[max(0, ids.count - 1 - back)] }
+
+        @discardableResult mutating func on(_ event: StandbyEvent) -> [StandbyEffect] {
+            (machine, last) = StandbyMachine.reduce(machine, event)
+            for effect in last {
+                switch effect {
+                case .check(let id): check = id; ids.append(id)
+                case .arm(let id, _): arm = id; ids.append(id)
+                case .resume(let id, _): ladder = id; ids.append(id)
+                case .restart(let id), .restartLater(let id, _): restart = id; ids.append(id)
+                default: break
+                }
+            }
+            return last
+        }
+
+        static func arming() -> Rig {
+            var rig = Rig()
+            rig.on(.turnedOn); rig.on(.appActive); rig.on(.ready(rig.check!))
+            return rig
+        }
+
+        static func listening() -> Rig {
+            var rig = arming()
+            rig.on(.armed(rig.arm!)); rig.on(.detectorReady(rig.arm!))
+            precondition(rig.state == .listening)
+            return rig
+        }
+
+        static func needsForeground() -> Rig {
+            var rig = listening()
+            rig.on(.appNotActive); rig.on(.interruptionBegan); rig.on(.interruptionEnded)
+            rig.on(.resumed(rig.ladder!, step: 5, .failed))
+            return rig
+        }
+
+        /// Every armed state, by name.
+        static var armed: [(String, Rig)] {
+            var held = arming(), conversation = listening(), interrupted = listening(), climbing = listening()
+            var call = listening(), borrower = listening(), restarting = listening()
+            held.on(.armed(held.arm!))
+            conversation.on(.wake(WakeEvent(score: 0, phraseEnd: 1, variant: 0, look: 1, lookMs: 1)))
+            interrupted.on(.interruptionBegan)
+            climbing.on(.interruptionBegan); climbing.on(.interruptionEnded)
+            call.on(.callBegan)
+            borrower.on(.borrowerBegan)
+            restarting.on(.stalled(at: 1))
+            return [("arming", arming()), ("microphone held", held), ("listening", listening()), ("conversation", conversation),
+                    ("interrupted", interrupted), ("climbing", climbing), ("call", call), ("borrower", borrower),
+                    ("restarting", restarting), ("needs foreground", needsForeground())]
+        }
+    }
 }

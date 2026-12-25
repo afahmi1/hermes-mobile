@@ -1,0 +1,94 @@
+import Foundation
+
+/// The recipes (contract section 5), the session writes they allow (P1, P2, P5, P6), the stall meter (P8), the settings
+/// keys (section 9) and the Mac's tuning (section 14).
+@main
+struct StandbyRecipeTests {
+    static func main() throws {
+        try recipes()
+        sessionWrites()
+        meter()
+        settings()
+        print("StandbyRecipe: ok (recipes, session writes, stall meter, settings)")
+    }
+
+    static func recipes() throws {
+        let mix = StandbyRecipe.parMix, hq = StandbyRecipe.parMixHQ
+        precondition(StandbyRecipe.all.map(\.id) == ["par_mix", "par_mix_hq"])
+        precondition(mix.options == [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP] && mix.microphone == .builtIn)
+        precondition(hq.options == mix.options + [.bluetoothHighQualityRecording] && hq.microphone == .airPods)
+        precondition(StandbyRecipe.named("par_mix_hq") == hq && StandbyRecipe.named("par_voicechat") == nil && StandbyRecipe.named(nil) == nil)
+        for recipe in StandbyRecipe.all {
+            precondition(recipe.category == .playAndRecord && recipe.mode == .standard)
+            let copy = try JSONDecoder().decode(StandbyRecipe.self, from: JSONEncoder().encode(recipe))
+            precondition(copy == recipe)
+        }
+        // P5: a recipe that would change how his other audio sounds cannot be written down, so it cannot arrive as data.
+        let text = String(decoding: try JSONEncoder().encode(mix), as: UTF8.self)
+        for (safe, unsafe) in [("\"default\"", "\"voiceChat\""), ("\"default\"", "\"measurement\""), ("allowBluetoothA2DP", "allowBluetoothHFP"),
+                               ("mixWithOthers", "duckOthers"), ("\"playAndRecord\"", "\"record\"")] {
+            precondition(text.contains(safe), safe)
+            precondition((try? JSONDecoder().decode(StandbyRecipe.self, from: Data(text.replacingOccurrences(of: safe, with: unsafe).utf8))) == nil, unsafe)
+        }
+    }
+
+    static func sessionWrites() {
+        // P2: the category only when it differs. P6: haptics and system sounds stay. The microphone is asked for again
+        // after activation, when iOS lists every input.
+        precondition(StandbySessionPlan.arm(categoryDiffers: true) == [.setCategory, .allowHaptics, .preferMicrophone, .activate, .preferMicrophone])
+        precondition(StandbySessionPlan.arm(categoryDiffers: false) == [.allowHaptics, .preferMicrophone, .activate, .preferMicrophone])
+        // P1, P2: these two wait for the foreground. The rest may run anywhere.
+        precondition(StandbySessionPlan.Call.allCases.filter(\.needsForeground) == [.setCategory, .activate])
+        // Asking for an input is optional. Without the category or the activation there is nothing to hold.
+        precondition(StandbySessionPlan.Call.allCases.filter(\.isRequired) == [.setCategory, .activate])
+    }
+
+    static func meter() {
+        var meter = StandbyMeter()
+        meter.started(at: 10)
+        precondition(!meter.stalled(at: 11.9) && meter.stalled(at: 12.1), "no buffer for 2 s")
+        var now = 12.0
+        for _ in 0..<49 { now += 0.1; meter.took(seconds: 0.1, silent: true, at: now) }
+        precondition(!meter.stalled(at: now), "4.9 s of exact zeros")
+        now += 0.1
+        meter.took(seconds: 0.1, silent: true, at: now)
+        precondition(meter.stalled(at: now), "5 s of exact zeros")
+        meter.took(seconds: 0.1, silent: false, at: now)
+        precondition(!meter.stalled(at: now) && meter.buffers == 51 && meter.zeroBuffers == 50)
+        meter.started(at: now)
+        precondition(meter.buffers == 51 && meter.zeroBuffers == 50, "a restart keeps the totals")
+    }
+
+    static func settings() {
+        let name = "StandbyRecipeTests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        var settings = StandbySettings(defaults: defaults)
+        precondition(!settings.enabled && settings.phrase == "Hey Prometheus" && settings.variants.isEmpty)
+        precondition(settings.chat == "new" && settings.earcon && !settings.airPodsMicrophone && settings.tuningData == nil)
+        precondition(settings.phrases == WakePhraseSet(phrase: "Hey Prometheus", variants: []))
+        settings.enabled = true
+        settings.phrase = "Okay Firebringer"
+        settings.variants = ["okay fire bringer"]
+        settings.chat = "default/abc"
+        settings.earcon = false
+        settings.airPodsMicrophone = true
+        settings.tuningData = Data("{}".utf8)
+        for (key, value) in ["enabled": true, "phrase": "Okay Firebringer", "variants": ["okay fire bringer"], "chat": "default/abc",
+                             "earcon": false, "airpodsMic": true, "tuning": Data("{}".utf8)] as [String: any Equatable] {
+            precondition((defaults.object(forKey: "hm.standby." + key) as? NSObject)?.isEqual(value) == true, key)
+        }
+        // The Mac's recipe wins, then the one kept on the phone, then the AirPods switch, then the safe default.
+        precondition(settings.recipe(from: .standard) == .parMixHQ)
+        settings.recipeID = "par_mix"
+        precondition(settings.recipe(from: .standard) == .parMix && defaults.string(forKey: "hm.standby.recipe") == "par_mix")
+        settings.recipeID = "gone_in_this_build"
+        settings.airPodsMicrophone = false
+        precondition(settings.recipe(from: .standard) == .parMix)
+        var tuning = StandbyTuning.standard
+        tuning.recipe = .parMixHQ
+        precondition(settings.recipe(from: tuning) == .parMixHQ)
+        precondition(StandbyTarget("new") == StandbyTarget(profile: nil, session: nil) && StandbyTarget("") == StandbyTarget("new"))
+        precondition(StandbyTarget("career/20261224_a/b") == StandbyTarget(profile: "career", session: "20261224_a/b"))
+    }
+}
