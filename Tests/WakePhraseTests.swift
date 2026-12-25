@@ -1,4 +1,172 @@
+import Foundation
+
 @main
 struct WakePhraseTests {
-    static func main() { print("WakePhrase: ok (placeholder for B2)") }
+    static func main() async throws {
+        textAndEnrollment()
+        scoring()
+        gateAndSchedule()
+        tuning()
+        try await streamAndScript()
+        print("WakePhrase: normalization, phrase rules, CTC, cooldown, timing, tuning and scripted seam passed")
+    }
+
+    static func expect(_ condition: @autoclosure () -> Bool, line: UInt = #line) {
+        precondition(condition(), "WakePhraseTests.swift:\(line)")
+    }
+
+    static func textAndEnrollment() {
+        for (input, expected) in [("  Hey, Prométheus!  ", "hey prometheus"),
+                                  ("What’s on, ＯＫ-day?", "whats on ok day"), ("Olé Zoë", "ole zoe"), ("...", "")] {
+            expect(WakeText.normalize(input) == expected)
+        }
+        expect(WakePhraseCheck.problem(" ?! ") == .empty)
+        expect(WakePhraseCheck.problem("hey max") == .tooShort(letters: 6))
+        expect(WakePhraseCheck.problem("hey r2d2 unit") == .hasNumbers)
+        expect(WakePhraseCheck.problem("there was nothing") == .tooCommon)
+        expect(WakePhraseCheck.problem("would you kindly answer the telephone") == .tooLong)
+        expect(WakePhraseCheck.problem("Hey Prometheus") == nil)
+        expect(WakePhraseCheck.problem("abcdefgh") == nil)
+        expect(WakePhraseCheck.problem(String(repeating: "x", count: 24)) == nil)
+        let english = Dictionary(uniqueKeysWithValues: "abcdefghijklmnopqrstuvwxyz".enumerated().map { ($0.offset + 1, String($0.element)) })
+        expect(WakePhraseCheck.problem("hey zorvax", vocabulary: english, blank: 0) == nil)
+        expect(WakePhraseCheck.problem("hey zorvax", vocabulary: [1: "hey"], blank: 0) == .unspellable)
+        let heard = ["hazelvax", "Hazel vex", "hey zorvax", "ax", "he is off", "", "hazelvax", "hey zoe 9", "bad漢字again"]
+        expect(WakeEnrollment.variants(phrase: "hey zorvax", heard: heard, vocabulary: english, blank: 0) == ["hazelvax", "hazel vex"])
+        expect(WakeEnrollment.variants(phrase: "okay firebringer", heard: ["hazelvax"], vocabulary: english, blank: 0).isEmpty)
+        expect(WakeEnrollment.variants(phrase: "hey zorvax", heard: [String(repeating: "x", count: 19)], vocabulary: english, blank: 0).isEmpty)
+    }
+
+    static func scoring() {
+        let vocab = [1: "▁he", 2: "y", 3: "▁He", 4: "▁", 5: "b", 6: "o", 7: "bo", 8: "h", 9: "e", 10: ",", 11: "▁no"]
+        func rows(_ symbols: [Int]) -> [[Float]] { symbols.map { symbol in (0...11).map { $0 == symbol ? log(0.99) : log(0.01 / 11) } } }
+        let phrase = CtcPhrase(phrase: "Hey, bo", vocabulary: vocab, blank: 0)!
+        for said in [[0, 1, 2, 0, 4, 7, 0], [0, 3, 2, 10, 4, 5, 6, 0], [4, 8, 9, 0, 2, 0, 4, 7], [3, 2, 7]] {
+            expect(phrase.best(rows(said))?.score == 0)
+        }
+        let hey = CtcPhrase(phrase: "hey", vocabulary: vocab, blank: 0)!
+        expect(hey.best(rows([11, 0, 0, 1, 1, 0, 2, 0, 11])) == .init(score: 0, start: 3, end: 7))
+        let exact = phrase.best(rows([1, 2, 4, 7]))!.score
+        let half = phrase.best(rows([1, 2, 0, 0]))!.score
+        let other = phrase.best(rows([11, 11, 0, 0]))!.score
+        expect(exact > half && half > other)
+        let repeated = CtcPhrase(phrase: "bb", vocabulary: vocab, blank: 0)!
+        expect(repeated.best(rows([4, 5, 0, 5]))?.score == 0)
+        expect(repeated.best(rows([4, 5, 5, 5]))!.score < -1)
+        expect(CtcPhrase(phrase: "hey zoe", vocabulary: vocab, blank: 0) == nil)
+        expect(CtcPhrase(phrase: "...", vocabulary: vocab, blank: 0) == nil)
+        expect(phrase.best(rows([1, 2])) == nil && phrase.best([]) == nil && phrase.best([[0]]) == nil)
+        expect(CtcPhrase.text(rows([0, 3, 3, 0, 2, 4, 5, 5, 0, 5, 6]), vocabulary: vocab, blank: 0) == "Hey bbo")
+        expect(CtcPhrase.text([], vocabulary: vocab, blank: 0).isEmpty)
+        let typed = WakePhrase(typed: "hey bo", vocabulary: vocab, blank: 0)!
+        let enrolled = WakePhrase(typed: "hey bo", variants: ["zzz", "no bo"], vocabulary: vocab, blank: 0)!
+        let said = rows([11, 0, 5, 6])
+        expect(typed.best(said)!.hit.score < -1)
+        expect(enrolled.best(said)?.hit.score == 0 && enrolled.best(said)?.variant == 2)
+        expect(enrolled.best(rows([1, 2, 4, 7]))?.variant == 0)
+        expect(WakePhrase(typed: "zoe", vocabulary: vocab, blank: 0) == nil)
+    }
+
+    static func gateAndSchedule() {
+        var gate = WakeGate(tuning: .standard)
+        let probabilities: [Float] = [0.1, 0.4, 0.5, 0.35, 0.1, 0.1, 0.8, 0.1, 0.1, 0.1, 0.1]
+        expect(probabilities.indices.map { gate.step(probabilities[$0], from: Int64($0 * 4096)) } ==
+               [.idle, .idle, .open, .feed, .feed, .feed, .feed, .feed, .feed, .close, .idle])
+        expect(!gate.isOpen)
+        expect(gate.step(0.9, from: 50_000) == .open)
+        gate.detected(at: 55_000)
+        expect(!gate.isOpen && gate.step(0.9, from: 86_999) == .idle && gate.step(0.9, from: 87_000) == .open)
+        gate.reset()
+        expect(!gate.isOpen)
+
+        func ends(_ tail: Double) -> [Int64] {
+            var tuning = WakeTuning.standard
+            tuning.tailEvery = tail
+            var looks = WakeLooks(tuning: tuning)
+            looks.begin(at: 10_000)
+            var ranges: [Range<Int64>] = []
+            for now in stride(from: 10_000, through: 160_000, by: 4096) {
+                while let look = looks.due(through: Int64(now)) { ranges.append(look) }
+            }
+            expect(ranges.allSatisfy { $0.count <= 48_000 })
+            expect(ranges.first?.lowerBound == 10_000)
+            return ranges.map { $0.upperBound - 10_000 }
+        }
+        expect(ends(2) == [16_000, 24_000, 32_000, 40_000, 48_000, 80_000, 112_000, 144_000])
+        expect(ends(0) == [16_000, 24_000, 32_000, 40_000, 48_000])
+        var looks = WakeLooks(tuning: .standard)
+        expect(looks.due(through: 20_000) == nil)
+        looks.begin(at: 0)
+        expect(looks.due(through: 12_288, closing: true) == 0..<12_288)
+        expect(looks.due(through: 12_288, closing: true) == nil)
+        looks.end()
+        expect(looks.due(through: 20_000) == nil)
+        let range: Range<Int64> = 10_300..<20_000
+        for (score, wakes) in [(Float(-0.4), true), (-0.399, true), (-0.401, false), (-999, false), (.infinity, false), (.nan, false)] {
+            let event = WakeLooks.event(hit: .init(score: score, start: 1, end: 6), variant: 2,
+                                        range: range, threshold: -0.4, look: 3, lookMs: 42)
+            expect((event != nil) == wakes)
+            if let event { expect(event.phraseEnd == 17_980 && event.variant == 2 && event.look == 3 && event.lookMs == 42) }
+        }
+        expect(WakeLooks.event(hit: .init(score: 0, start: 0, end: 8), variant: 0,
+                               range: range, threshold: -0.4, look: 1, lookMs: 0)?.phraseEnd == 20_000)
+    }
+
+    static func tuning() {
+        let standard = WakeTuning.standard
+        expect(standard == standard.clamped() && standard.threshold == -0.4 && standard.leadMs == 200)
+        let low = WakeTuning(threshold: -99, firstLook: -1, lookEvery: 0, stopAfter: 0, tailEvery: 0.4, cooldown: 0,
+                             leadMs: -1, gateOpen: 0, gateClose: 0, quietFrames: 0, prerollFrames: -1, windowSeconds: 0).clamped()
+        expect(low == WakeTuning(threshold: -2, firstLook: 0.5, lookEvery: 0.25, stopAfter: 1, tailEvery: 1, cooldown: 0.5,
+                                 leadMs: 0, gateOpen: 0.1, gateClose: 0.05, quietFrames: 1, prerollFrames: 0, windowSeconds: 0.5))
+        let high = WakeTuning(threshold: 99, firstLook: 99, lookEvery: 99, stopAfter: 99, tailEvery: 99, cooldown: 99,
+                              leadMs: 999, gateOpen: 9, gateClose: 9, quietFrames: 999, prerollFrames: 999, windowSeconds: 999).clamped()
+        expect(high == WakeTuning(threshold: 0, firstLook: 2, lookEvery: 2, stopAfter: 10, tailEvery: 10, cooldown: 10,
+                                  leadMs: 500, gateOpen: 0.95, gateClose: 0.9, quietFrames: 16, prerollFrames: 8, windowSeconds: 3))
+        var bad = standard
+        bad.firstLook = .nan
+        bad.threshold = .infinity
+        bad.tailEvery = 0
+        var off = standard
+        off.tailEvery = 0
+        expect(bad.clamped() == off)
+        let data = try! JSONEncoder().encode(standard)
+        expect((try! JSONDecoder().decode(WakeTuning.self, from: data)) == standard)
+    }
+
+    static func streamAndScript() async throws {
+        let samples = (0..<12_401).map(Float.init)
+        for chunk in [160, 1024, 4800, samples.count] {
+            var frames = WakeFramer(frameSize: 4096)
+            var seen: [Int64] = []
+            for start in stride(from: 0, to: samples.count, by: chunk) {
+                let piece = Array(samples[start..<min(start + chunk, samples.count)])
+                var offset = 0
+                while let frame = frames.take(from: piece, offset: &offset) {
+                    expect(frame.samples.first == Float(frame.start) && frame.samples.last == Float(frame.start + 4095))
+                    seen.append(WakeLooks.event(hit: .init(score: 0, start: 0, end: 2), variant: 0,
+                                                range: frame.start..<(frame.start + 4096), threshold: -0.4,
+                                                look: 1, lookMs: 0)!.phraseEnd)
+                }
+            }
+            expect(seen == [2560, 6656, 10752] && frames.fed == 12_401)
+            frames.reset()
+            expect(frames.fed == 0)
+
+            let event = WakeEvent(score: 0, phraseEnd: 5432, variant: 0, look: 1, lookMs: 0)
+            let detector = ScriptedWakeDetector(events: [event])
+            try await detector.prepare(.init(phrase: "hey prometheus", variants: []), tuning: .standard)
+            var wakes: [WakeEvent] = []
+            for start in stride(from: 0, to: samples.count, by: chunk) {
+                if let wake = await detector.feed(Array(samples[start..<min(start + chunk, samples.count)])) { wakes.append(wake) }
+            }
+            let stats = await detector.stats()
+            expect(wakes == [event] && stats.wakes == 1 && stats.fedSeconds == Double(samples.count) / 16_000)
+            await detector.reset()
+            let reset = await detector.stats()
+            expect(reset == WakeStats())
+            let repeated = await detector.feed(samples)
+            expect(repeated == event)
+        }
+    }
 }
