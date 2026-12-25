@@ -501,7 +501,7 @@ extension StandbyCenter {
         #if DEBUG
         if StandbyProbe.isOn { return StandbyProbe.center() }
         #endif
-        let settings = StandbySettings(), allowance = StandbyAllowance(), notices = StandbyNotices()
+        let settings = StandbySettings(), allowance = StandbyAllowance.app(), notices = StandbyNotices()
         var deps = StandbyDependencies(
             audio: StandbyEngine(), settings: settings, clock: SystemVoiceClock(),
             reporter: StandbyReporter(post: {
@@ -575,21 +575,12 @@ extension AppModel {
     }
 }
 
-/// The time iOS gives an app that has lost its audio, so that the retries can run (P4, P8).
-@MainActor
-private final class StandbyAllowance {
-    private var task = UIBackgroundTaskIdentifier.invalid
-
-    func keep(_ on: Bool) {
-        guard on else { return end() }
-        guard task == .invalid else { return }
-        task = UIApplication.shared.beginBackgroundTask(withName: "Standby") { [weak self] in MainActor.assumeIsolated { self?.end() } }
-    }
-
-    private func end() {
-        guard task != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(task)
-        task = .invalid
+private extension StandbyAllowance {
+    static func app() -> StandbyAllowance {
+        StandbyAllowance(begin: { expired in
+            let task = UIApplication.shared.beginBackgroundTask(withName: "Standby") { MainActor.assumeIsolated { expired() } }
+            return task == .invalid ? nil : task.rawValue
+        }, end: { UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: $0)) })
     }
 }
 
@@ -706,7 +697,7 @@ enum StandbyProbe {
     static func center() -> StandbyCenter {
         let settings = StandbySettings(defaults: UserDefaults(suiteName: "hm.standby.probe") ?? .standard)
         settings.enabled = true
-        let allowance = StandbyAllowance(), script = seconds("HMStandbyScriptWake")
+        let allowance = StandbyAllowance.app(), script = seconds("HMStandbyScriptWake")
         let reporter = StandbyReporter(post: { { _ in } })
         reporter.onBatch = { log("batch", ["body": $0]) }
         weak var center: StandbyCenter?

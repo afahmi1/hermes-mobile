@@ -555,6 +555,9 @@ StandbyCenter     (@MainActor @Observable, `AppModel.standby`): state, the reaso
     and after an engine that failed with no interruption, the whole ladder is used.
   - `resume_order`, `resume_starts` and `resume_deactivate` come from the Mac (bridge.md, Tuning) and hold from the next try.
     `engine_first` with six starts is what build 101 did.
+- **Time to act**: an app whose audio has stopped is soon suspended. `StandbyAllowance` holds a background task from the moment
+  an interruption begins, before the input stops, until the microphone is back or given up. iOS allows about 30 s. The task
+  is given back in its expiration handler too, and the next thing that happens asks for a new one.
 - **A stall** (no buffer for 2 s, only zeros for 5 s) or a stopped engine restarts at once, then after 1, 2, 4 ... 30 s.
 - **Positions**: `WakeEvent.phraseEnd` and `audio(from:)` count the samples this arming heard. They do not jump across an
   interruption. A reader a minute behind is ended, not handed a hole.

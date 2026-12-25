@@ -284,7 +284,7 @@ struct StandbyMachine: Equatable, Sendable {
             // Every audio object is dead. The first attempt tells whether the session kept its category.
             let effects = lose(interrupted: false)
             guard microphone == .lost, !inCall else { return effects }
-            return effects.filter { $0 == .halt } + climb()
+            return effects.filter { $0 == .halt || $0 == .stayAwake(true) } + climb()
         case .stalled(let at), .engineStopped(let at): return restart(at)
         case .restartDue(let id): return id == restarting ? [.restart(id)] : []
         case .restarted(let id, let ok):
@@ -393,12 +393,13 @@ struct StandbyMachine: Equatable, Sendable {
         switch microphone {
         case .opening, .live:
             (microphone, restarting, self.interrupted, failedStarts) = (.lost, nil, interrupted, 0)
-            return [.halt, .stayAwake(true)] + waitForTheEnd()
+            // Time first: with no input nothing else keeps the app running.
+            return [.stayAwake(true), .halt] + waitForTheEnd()
         case .lost where climbing != nil:
             // Taken again in the middle of the climb: an interruption of its own, with time and tries of its own.
             (climbing, self.interrupted, failedStarts) = (nil, interrupted, 0)
             return [.stayAwake(true)] + waitForTheEnd()
-        case .lost: return retrying == nil ? waitForTheEnd() : []
+        case .lost: return [.stayAwake(true)] + (retrying == nil ? waitForTheEnd() : [])
         case .closed, .gone: return []
         }
     }

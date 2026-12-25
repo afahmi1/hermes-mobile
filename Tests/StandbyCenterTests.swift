@@ -19,6 +19,7 @@ struct StandbyCenterTests {
         await interruptionWithoutAnEnd()
         await whatIOSSaid()
         await rowsForEachBridge()
+        await timeToAct()
         await aCallWithoutAnEnd()
         await restartsBackOff()
         await heartbeatByAudio()
@@ -34,7 +35,7 @@ struct StandbyCenterTests {
         await aLessonHeLeaves()
         await aLessonThatCannotStart()
         await teachAgainAndForget()
-        print("StandbyCenter: ok (29 scenarios: arming, needs, sign-out, wake to conversation, not ready, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
+        print("StandbyCenter: ok (30 scenarios: arming, needs, sign-out, wake to conversation, not ready, audio, ladder, quiet tries, heartbeat, alarm, dying detector, tuning, teaching)")
     }
 
     static func offDoesNothing() async {
@@ -477,6 +478,81 @@ extension StandbyCenterTests {
         precondition(rig.rows.suffix(2).map { $0["e"] as! String } == ["pause", "resume"], "\(rig.rows.suffix(2))")
     }
 
+    /// The time iOS gives an app without audio: held from the first moment until the climb is over, and always given back once.
+    static func timeToAct() async {
+        func away() async -> Rig {
+            let rig = Rig()
+            rig.center.appPhase(.active)
+            await rig.wait { rig.center.state == .listening }
+            rig.center.appPhase(.background)
+            return rig
+        }
+        // A short one: a single task, from the moment the microphone is taken until it is back.
+        let short = await away()
+        short.audio.onHalt = { [unowned short] in precondition(short.time.held == [1], "asked for before the input stops") }
+        short.audio.onEvent?(.interruptionBegan)
+        precondition(short.time.held == [1] && short.time.log == ["begin 1"], "\(short.time.log)")
+        await short.pass(seconds: 20)
+        precondition(short.time.held == [1])
+        short.audio.onEvent?(.interruptionEnded)
+        await short.wait { short.center.state == .listening }
+        precondition(short.time.held.isEmpty && short.time.log == ["begin 1", "end 1"], "\(short.time.log)")
+        // No try works: held through all of the ladder, and given back when he is told.
+        let ladder = await away()
+        ladder.audio.resumeFault = StandbyFault(code: 560_557_684)
+        ladder.audio.onEvent?(.interruptionBegan); ladder.audio.onEvent?(.interruptionEnded)
+        await ladder.pass(seconds: 29)
+        precondition(ladder.time.held == [1] && ladder.notices.isEmpty)
+        await ladder.pass(seconds: 2)
+        precondition(ladder.time.log == ["begin 1", "end 1"] && ladder.notices == [true], "\(ladder.time.log)")
+        // A long one: iOS takes the time back in the middle of the wait. What comes after it gets new time.
+        let long = await away()
+        long.audio.onEvent?(.interruptionBegan)
+        await long.pass(seconds: 28)
+        long.time.expire()
+        precondition(long.time.held.isEmpty && long.time.log == ["begin 1", "end 1"], "an app that keeps it is ended by iOS: \(long.time.log)")
+        await long.pass(seconds: 20)
+        long.audio.onEvent?(.interruptionEnded)
+        await long.wait { long.center.state == .listening }
+        precondition(long.time.log == ["begin 1", "end 1", "begin 2", "end 2"], "\(long.time.log)")
+        // It runs out during the climb, and he loses the microphone again: the new interruption asks for time of its own.
+        let twice = await away()
+        twice.audio.resumeFault = StandbyFault(code: 561_017_449)
+        twice.audio.onEvent?(.interruptionBegan); twice.audio.onEvent?(.interruptionEnded)
+        await twice.pass(seconds: 5)
+        twice.time.expire()
+        twice.audio.onEvent?(.interruptionBegan)
+        await twice.settle()
+        precondition(twice.time.held == [2], "\(twice.time.log)")
+        twice.center.setEnabled(false)
+        await twice.settle()
+        precondition(twice.time.held.isEmpty && twice.time.log == ["begin 1", "end 1", "begin 2", "end 2"], "\(twice.time.log)")
+        // iOS has none to give: nothing to give back, and the next one is asked for all the same.
+        let none = await away()
+        none.time.empty = true
+        none.audio.onEvent?(.interruptionBegan)
+        none.time.empty = false
+        none.audio.onEvent?(.interruptionEnded)
+        await none.wait { none.center.state == .listening }
+        precondition(none.time.log == ["none", "begin 1", "end 1"], "\(none.time.log)")
+    }
+
+    /// iOS's side of the time it gives.
+    @MainActor final class BackgroundTime {
+        private(set) var log: [String] = [], held: [Int] = []
+        var empty = false
+        private var last = 0, handlers: [Int: @MainActor () -> Void] = [:]
+
+        func begin(_ expired: @escaping @MainActor () -> Void) -> Int? {
+            if empty { log.append("none"); return nil }
+            last += 1
+            log.append("begin \(last)"); held.append(last); handlers[last] = expired
+            return last
+        }
+        func end(_ task: Int) { log.append("end \(task)"); held.removeAll { $0 == task }; handlers[task] = nil }
+        func expire() { handlers.values.forEach { $0() } }
+    }
+
     /// iOS left out the end of the call. It is asked each minute, and at once when he opens the app.
     static func aCallWithoutAnEnd() async {
         for opens in [false, true] {
@@ -805,7 +881,8 @@ extension StandbyCenterTests {
         /// Watched from the first moment it can matter, so not while the setting is off.
         private(set) var watched = false
         func watch() { watched = true }
-        func halt() { log.append("halt") }
+        var onHalt: (() -> Void)?
+        func halt() { log.append("halt"); onHalt?() }
         func disarm() { log.append("disarm"); sink = nil }
 
         /// A take: a moment of a quiet room, a second of him, and quiet again until the take is over.
@@ -901,6 +978,7 @@ extension StandbyCenterTests {
         /// What the wake model makes of the next takes, and how many samples each had.
         var spellings: [String?] = [], takes: [Int] = []
         private(set) var bodies: [[String: Any]] = [], notices: [Bool] = [], awake: [Bool] = []
+        let time = BackgroundTime()
         var alarms: [StandbyAlarm] = []
         /// Each conversation ends when the test says so, in the task it was started in, as in the app.
         var holdsConversations = false, heldConversations: [CheckedContinuation<StandbyConversationEnd, Never>] = []
@@ -954,7 +1032,8 @@ extension StandbyCenterTests {
             deps.stopBorrowers = { [unowned self] in stops += 1 }
             deps.notice = { [unowned self] in notices.append($0) }
             deps.alarm = { [unowned self] in alarms.append($0) }
-            deps.stayAwake = { [unowned self] in awake.append($0) }
+            let allowance = StandbyAllowance(begin: { [time] in time.begin($0) }, end: { [time] in time.end($0) })
+            deps.stayAwake = { [unowned self] in awake.append($0); allowance.keep($0) }
             deps.vitals = { StandbyVitals(battery: 80, charging: false, thermal: .fair, lowPower: false, memoryMB: 200) }
             deps.now = { [unowned self] in date }
             deps.situation = { [unowned self] in situations += 1; return situation }

@@ -100,9 +100,9 @@ struct StandbyStateTests {
         var rig = Rig.listening()
         rig.on(.appNotActive)
         rig.on(.interruptionBegan)
-        precondition(rig.last == [.feed(false), .halt, .stayAwake(true), .retryLater(rig.retry!, after: 60)])
+        precondition(rig.last == [.feed(false), .stayAwake(true), .halt, .retryLater(rig.retry!, after: 60)])
         precondition(rig.state == .paused(.interrupted))
-        precondition(rig.on(.interruptionBegan) == [], "iOS 27 says it twice, once per notification")
+        precondition(rig.on(.interruptionBegan) == [.stayAwake(true)], "said again: time, and nothing else")
         rig.on(.interruptionEnded)  // carries no shouldResume: a mixable session does not wait for the hint
         precondition(rig.last == [.stayAwake(true), .resume(rig.ladder!, step: 0)])
         precondition(rig.on(.interruptionEnded) == [], "one ladder at a time")
@@ -236,7 +236,7 @@ struct StandbyStateTests {
         // Answered: iOS interrupts. The end of the interruption can be told before the end of the call.
         rig.on(.appNotActive); rig.on(.callBegan)
         rig.on(.interruptionBegan)
-        precondition(rig.last == [.halt, .stayAwake(true), .retryLater(rig.retry!, after: 60)] && rig.state == .paused(.call))
+        precondition(rig.last == [.stayAwake(true), .halt, .retryLater(rig.retry!, after: 60)] && rig.state == .paused(.call))
         precondition(rig.on(.interruptionEnded) == [], "no attempt while the call is on")
         rig.on(.callEnded)
         precondition(rig.last == [.stayAwake(true), .resume(rig.ladder!, step: 0)])
@@ -250,7 +250,7 @@ struct StandbyStateTests {
         // The input dies during a call without an interruption: leave it alone, come back after.
         rig.on(.callBegan)
         rig.on(.stalled(at: 5))
-        precondition(rig.last == [.halt, .stayAwake(true), .retryLater(rig.retry!, after: 60)] && rig.state == .paused(.call))
+        precondition(rig.last == [.stayAwake(true), .halt, .retryLater(rig.retry!, after: 60)] && rig.state == .paused(.call))
         let before = rig.ladder
         rig.on(.callEnded)
         precondition(rig.ladder != before)
@@ -261,7 +261,7 @@ struct StandbyStateTests {
             if !running { busy.on(.restarted(busy.restart!, ok: true)); busy.on(.stalled(at: 2)) }
             let old = busy.restart!
             busy.on(.callBegan)
-            precondition(busy.last == [.feed(false), .halt, .stayAwake(true), .retryLater(busy.retry!, after: 60)] && busy.state == .paused(.call))
+            precondition(busy.last == [.feed(false), .stayAwake(true), .halt, .retryLater(busy.retry!, after: 60)] && busy.state == .paused(.call))
             precondition(busy.on(.restartDue(old)) == [] && busy.on(.restarted(old, ok: false)) == [], "running: \(running)")
             busy.on(.callEnded)
             precondition(busy.last == [.stayAwake(true), .resume(busy.ladder!, step: 0)])
@@ -270,7 +270,7 @@ struct StandbyStateTests {
         var early = Rig.arming()
         let arm = early.arm!
         early.on(.callBegan)
-        precondition(early.last == [.halt, .stayAwake(true), .retryLater(early.retry!, after: 60)] && early.state == .paused(.call))
+        precondition(early.last == [.stayAwake(true), .halt, .retryLater(early.retry!, after: 60)] && early.state == .paused(.call))
         early.on(.armed(arm)); early.on(.detectorReady(arm)); early.on(.callEnded)
         early.on(.resumed(early.ladder!, step: 0, .ok))
         precondition(early.state == .listening)
@@ -451,7 +451,7 @@ extension StandbyStateTests {
     static func mediaServicesReset() {
         var rig = Rig.listening()
         rig.on(.appNotActive); rig.on(.mediaReset)
-        precondition(rig.last == [.feed(false), .halt, .stayAwake(true), .resume(rig.ladder!, step: 0)])
+        precondition(rig.last == [.feed(false), .stayAwake(true), .halt, .stayAwake(true), .resume(rig.ladder!, step: 0)])
         rig.on(.resumed(rig.ladder!, step: 0, .hopeless))  // the reset took the category with it, and P2 forbids setting it here
         precondition(rig.state == .paused(.needsForeground) && rig.last.contains(.notice(true)))
     }

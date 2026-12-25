@@ -55,6 +55,31 @@ protocol StandbyAudio: AnyObject {
     func disarm()
 }
 
+/// The time iOS gives an app that has lost its audio (P4). It is held from the moment an interruption begins until the
+/// microphone is back or given up, so that a short interruption is not lost to suspension. iOS ends an app that keeps such a
+/// task past its time, so its expiration handler gives it back too, and each one is given back once.
+@MainActor
+final class StandbyAllowance {
+    /// Nil when iOS gives none.
+    private let begin: (_ expired: @escaping @MainActor () -> Void) -> Int?
+    private let end: (Int) -> Void
+    private var task: Int?
+
+    init(begin: @escaping (_ expired: @escaping @MainActor () -> Void) -> Int?, end: @escaping (Int) -> Void) { (self.begin, self.end) = (begin, end) }
+
+    /// Asking again while it is held changes nothing. After it ran out, asking again gets a new one.
+    func keep(_ on: Bool) {
+        if !on { return giveBack() }
+        if task == nil { task = begin { self.giveBack() } }  // not weak: the task has to be given back whoever is left
+    }
+
+    private func giveBack() {
+        guard let task else { return }
+        self.task = nil
+        end(task)
+    }
+}
+
 /// The last 8 s the microphone heard, in memory only, numbered from the first sample of this arming, and everyone who
 /// listens on from there. The numbers count what was heard: across an interruption they go on without a jump.
 final class StandbyRing: @unchecked Sendable {
