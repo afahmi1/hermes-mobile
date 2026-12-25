@@ -56,6 +56,7 @@ private struct WakePhraseSection: View {
                 WakePhraseText("Teach it your voice", value: panel.taught, detail: panel.teachLine)
             }
             .disabled(!panel.canTeach)
+            .id("hm.settings.wakeTeach")
             .accessibilityIdentifier("wake.teach")
             NavigationLink { WakePhraseChatPicker(store: store) } label: {
                 WakePhraseText("Chat", value: store.target.session == nil ? WakePhraseChats.new : chat ?? "One pinned chat",
@@ -102,14 +103,18 @@ private struct WakePhraseSection: View {
     private var phraseField: some View {
         VStack(alignment: .leading, spacing: HMDesign.micro) {
             Text("Phrase").font(.footnote).foregroundStyle(HMDesign.text2).accessibilityHidden(true)
-            TextField(StandbySettings.defaultPhrase, text: $draft)
+            // Vertical, so that a long phrase in large type goes on in a second line instead of behind dots.
+            TextField(StandbySettings.defaultPhrase, text: $draft, axis: .vertical)
                 .textInputAutocapitalization(.words)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
                 .focused($typing)
-                .onSubmit(propose)
                 .onChange(of: typing) { if !$1 { propose() } }
-                .onChange(of: draft) { problem = nil }
+                .onChange(of: draft) {
+                    problem = nil
+                    // Return makes a new line in a vertical field. Here it means done.
+                    if $1.contains(where: \.isNewline) { draft = $1.filter { !$0.isNewline }; typing = false }
+                }
                 .accessibilityLabel("Wake phrase")
                 .accessibilityIdentifier("wake.phrase")
             if let problem {
@@ -124,7 +129,7 @@ private struct WakePhraseSection: View {
             WakePhraseText("Listening model", value: row.text).accessibilityIdentifier("wake.model")
             Button("Delete Listening Model", role: .destructive) { question = .delete }.accessibilityIdentifier("wake.delete")
         } else {
-            WakePhraseStepRows(step: row, busy: false, id: "wake.model") { act(on: .listening) }
+            WakePhraseStepRows(step: row, busy: false, blocks: false, id: "wake.model") { act(on: .listening) }
         }
         if let problem = store.deleteProblem { Text(problem).font(.footnote).foregroundStyle(HMDesign.warningText) }
     }
@@ -196,12 +201,18 @@ struct WakePhraseText: View {
 private struct WakePhraseStepRows: View {
     let step: WakePhrasePanel.Step
     let busy: Bool
+    /// The wake phrase waits for this one.
+    var blocks = true
     let id: String
     let act: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: HMDesign.small) {
-            Text(step.text).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: HMDesign.small) {
+                if blocks, step.progress == nil, !typeSize.isAccessibilitySize { Image(systemName: "exclamationmark.circle").foregroundStyle(HMDesign.caution).accessibilityHidden(true) }
+                Text(step.text).fixedSize(horizontal: false, vertical: true)
+            }
             if let progress = step.progress { ProgressView(value: progress).tint(HMDesign.accent).accessibilityHidden(true) }
         }
         .accessibilityElement(children: .combine)
@@ -221,14 +232,21 @@ private struct WakePhraseStepRows: View {
 
 private struct WakePhraseLineRow: View {
     let line: WakePhrasePanel.Line
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: HMDesign.small) {
-            switch line.tone {
-            case .on: Image(systemName: "waveform").foregroundStyle(HMDesign.success)
-            case .waiting: ProgressView().controlSize(.small)
-            case .paused: Image(systemName: "pause.circle").foregroundStyle(HMDesign.caution)
-            case .failed: Image(systemName: "exclamationmark.triangle").foregroundStyle(HMDesign.warningText)
+            // The words say it all. Large type needs the room.
+            if !typeSize.isAccessibilitySize {
+                Group {
+                    switch line.tone {
+                    case .on: Image(systemName: "waveform").foregroundStyle(HMDesign.success)
+                    case .waiting: ProgressView().controlSize(.small)
+                    case .paused: Image(systemName: "pause.circle").foregroundStyle(HMDesign.caution)
+                    case .failed: Image(systemName: "exclamationmark.triangle").foregroundStyle(HMDesign.warningText)
+                    }
+                }
+                .accessibilityHidden(true)
             }
             Text(line.text).fixedSize(horizontal: false, vertical: true)
         }

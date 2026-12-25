@@ -31,8 +31,9 @@ struct WakePhraseTeachingView: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
+                    // Not `disabled`: that would fade "Listening…", the one word he looks for now.
                     .hmButton(.primary, classic: .prominent)
-                    .disabled(teacher.action == nil)
+                    .allowsHitTesting(teacher.action != nil)
                     .accessibilityIdentifier("teach.button")
                     if case .stopped(let problem) = teacher.stage {
                         Text(problem.text).font(.footnote).foregroundStyle(HMDesign.warningText).multilineTextAlignment(.center)
@@ -71,13 +72,14 @@ struct WakePhraseTeachingView: View {
 
     private func tap() {
         switch teacher.stage {
+        case .opening, .recording, .spelling: return
         case .ready:
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             teacher.take()
         case .stopped(.microphoneOff):
             if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
             teacher.close()
-        default: Task { await store.teach() }
+        case .closed, .done, .stopped: Task { await store.teach() }
         }
     }
 }
@@ -88,15 +90,20 @@ private struct TakeRow: View {
     let hint: String
     let refused: Bool
     let delete: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var isTaken: Bool { row.kind != .next && row.kind != .later }
 
     var body: some View {
-        HStack(spacing: HMDesign.medium) {
+        let large = typeSize.isAccessibilitySize
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: HMDesign.medium))
+        layout {
             HStack(spacing: HMDesign.medium) {
-                Image(systemName: isTaken ? "checkmark.circle.fill" : "\(min(row.id, 50)).circle")
-                    .foregroundStyle(isTaken ? HMDesign.success : row.kind == .next ? HMDesign.accent : HMDesign.text3)
-                    .accessibilityHidden(true)
+                if !large {
+                    Image(systemName: isTaken ? "checkmark.circle.fill" : "\(min(row.id, 50)).circle")
+                        .foregroundStyle(isTaken ? HMDesign.success : row.kind == .next ? HMDesign.accent : HMDesign.text3)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(isTaken ? "“\(row.spelling)”" : "Take \(row.id)").foregroundStyle(row.kind == .later ? HMDesign.text3 : HMDesign.ink)
                     if !detail.isEmpty {
