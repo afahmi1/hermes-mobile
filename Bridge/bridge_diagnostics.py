@@ -15,9 +15,12 @@ Use --kind voice to read one content-free snapshot per voice session (voice.json
 
 Use --kind voice-latency to read the bridge's own per-turn timings (voice-latency.jsonl): the last 20 voice turns as
 a table (ms since the phone's send arrived), then the median and worst of the main gaps.
+
+Use --kind standby for one summary of what the wake-phrase standby did on the phone (standby.jsonl): hours armed, wakes,
+pauses and resumes, battery, memory, and the ear test's answers. --days counts back from now by the phone's own times.
 """
 import argparse
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -416,7 +419,7 @@ def render_latency(rows):
     return "\n".join(out)
 
 
-def read(path, since=0.0):
+def read(path, since=0.0, key="at"):
     try:
         lines = Path(path).read_text().splitlines()
     except OSError:
@@ -427,7 +430,7 @@ def read(path, since=0.0):
             entry = json.loads(line)
         except ValueError:
             continue
-        if isinstance(entry, dict) and entry.get("at", 0) >= since:
+        if isinstance(entry, dict) and entry.get(key, 0) >= since:
             out.append(entry)
     return out
 
@@ -483,6 +486,132 @@ def render(rows):
     return "\n\n".join(out)
 
 
+_ANSWERS = ("same", "click", "different")
+_THIN = "not enough data"
+
+
+def _tally(words):
+    """{word: how often}, the commonest first."""
+    return dict(sorted(Counter(words).items(), key=lambda item: (-item[1], item[0])))
+
+
+def _middle(pairs):
+    """The weighted median of (value, weight) pairs, or None."""
+    pairs = sorted(pair for pair in pairs if pair[1] > 0)
+    half, seen = sum(weight for _, weight in pairs) / 2, 0
+    for value, weight in pairs:
+        seen += weight
+        if seen >= half:
+            return value
+    return None
+
+
+def _ear_side(rows):
+    answers = Counter(r.get("ans") for r in rows)
+    return {**{word: answers[word] for word in _ANSWERS}, "diffs": _tally(d for r in rows for d in set(r.get("diffs", ())))}
+
+
+def summarize_standby(rows, since=0.0):
+    """Totals over the Standby rows the phone wrote from `since` on. None means too little to say."""
+    # A post whose answer got lost is sent, and stored, again. The same row counts once.
+    rows = {json.dumps({k: v for k, v in r.items() if k != "received"}, sort_keys=True): r for r in rows}.values()
+    rows = sorted(rows, key=lambda r: r["t"])
+    of = {event: [r for r in rows if r["e"] == event] for event in STANDBY_EVENTS}
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["arm"], []).append(r)
+    armings = armed = drop = drained = 0
+    stage2 = []
+    for group in groups.values():
+        beats = [r for r in group if r["e"] == "beat"]
+        begun = next((r["t"] for r in group if r["e"] == "arm"), None)
+        if begun is None and not beats:
+            continue  # the ear test's own id: nothing says Standby was armed
+        # Without the arm row its beats still say how long it had been armed; without a disarm row (the app was killed,
+        # or it is on now) it counts up to its last row.
+        start = beats[0]["t"] - beats[0].get("up", 0) if begun is None else begun
+        end = next((r["t"] for r in group if r["e"] == "disarm"), group[-1]["t"])
+        armings += 1
+        armed += max(0, end - max(start, since))
+        before = begun
+        for beat in beats:  # a beat's percentages cover the time since the beat before it
+            if before is not None and "stage2_pct" in beat:
+                stage2.append((beat["stage2_pct"], beat["t"] - before))
+            before = beat["t"]
+        levels = [r for r in beats if "batt" in r and "chg" in r]
+        for a, b in zip(levels, levels[1:]):
+            if not a["chg"] and not b["chg"] and b["batt"] <= a["batt"]:  # a rise is a charge between the two beats
+                drop += a["batt"] - b["batt"]
+                drained += b["t"] - a["t"]
+    battery = {"pct_per_hour": round(3600 * drop / drained, 1) if drained else None, "hours": round(drained / 3600, 2)}
+    if not drained:
+        battery["note"] = _THIN
+    covered = sum(seconds for _, seconds in stage2)
+    worked = sum(r.get("ok") is True for r in of["resume"])
+    errors = Counter((r.get("at", "unknown"), r.get("code"), r.get("fourcc")) for r in of["error"])
+    ear = {}
+    for r in of["ear"]:
+        ear.setdefault((r.get("recipe", "unknown"), r.get("out", "unknown")), ([], []))[r.get("sham", False)].append(r)
+    return {
+        "rows": len(rows), "armings": armings, "last": rows[-1]["t"] if rows else None,
+        "builds": sorted({"%s (%s)" % (r["version"], r["build"]) for r in rows}),
+        "hours_armed": round(armed / 3600, 2),
+        "wakes": {"count": len(of["wake"]), "sent": sum(r.get("sent") is True for r in of["wake"])},
+        "pauses": _tally(r.get("why", "unknown") for r in of["pause"]),
+        "resumes": {"attempts": len(of["resume"]), "ok": worked,
+                    "success_pct": round(100 * worked / len(of["resume"]), 1) if of["resume"] else None},
+        "battery": battery,
+        "stage2_pct": round(sum(pct * seconds for pct, seconds in stage2) / covered, 1) if covered else None,
+        # Weighted by looks: a silent hour reports 0 ms for its 0 looks.
+        "look_ms": {p: _middle((r["look_ms_" + p], r.get("looks", 1)) for r in of["beat"] if "look_ms_" + p in r)
+                    for p in ("p50", "p90")},
+        "peak_mem_mb": max((r["mem_mb"] for r in of["beat"] if "mem_mb" in r), default=None),
+        "errors": [{"at": at, "code": code, "fourcc": letters, "count": n}
+                   for (at, code, letters), n in errors.most_common()],
+        "stalls": len(of["stall"]), "restarts": len(of["restart"]),
+        "ear": [{"recipe": recipe, "out": out, "real": _ear_side(sides[0]), "sham": _ear_side(sides[1])}
+                for (recipe, out), sides in sorted(ear.items())],
+    }
+
+
+def render_standby(s):
+    if not s["rows"]:
+        return ("No Standby diagnostics yet. On the phone: Settings > Voice > Share voice diagnostics with your Mac, then "
+                "turn on the wake phrase.")
+    listed = lambda counts: ", ".join("%s %d" % item for item in counts.items()) or "none"
+    several = lambda n, word: "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+    def answers(side):
+        if not any(side[word] for word in _ANSWERS):
+            return "none"
+        return listed({word: side[word] for word in _ANSWERS}) + (" (%s)" % listed(side["diffs"]) if side["diffs"] else "")
+
+    wakes, resumes, battery, look = s["wakes"], s["resumes"], s["battery"], s["look_ms"]
+    named = lambda e: e["fourcc"] or ("without a code" if e["code"] is None else e["code"])
+    errors = ", ".join("%s %s x%d" % (e["at"], named(e), e["count"]) for e in s["errors"]) or "none"
+    lines = [
+        ("hours armed", "%.2f" % s["hours_armed"]),
+        ("wakes", "%d, %d followed by a message" % (wakes["count"], wakes["sent"])),
+        ("pauses", listed(s["pauses"])),
+        ("resume attempts", "%d, %d worked (%s%%)" % (resumes["attempts"], resumes["ok"], resumes["success_pct"])
+         if resumes["attempts"] else "none"),
+        ("battery", _THIN if battery["pct_per_hour"] is None else
+         "%s%% per hour, over %.2f h off the charger" % (battery["pct_per_hour"], battery["hours"])),
+        ("stage 2", _THIN if s["stage2_pct"] is None else "%s%% of the time" % s["stage2_pct"]),
+        ("look time", _THIN if None in look.values() else "p50 %g ms, p90 %g ms" % (look["p50"], look["p90"])),
+        ("peak memory", _THIN if s["peak_mem_mb"] is None else "%g MB" % s["peak_mem_mb"]),
+        ("errors", "%s; %s, %s" % (errors, several(s["stalls"], "stall"), several(s["restarts"], "restart"))),
+    ]
+    out = ["Standby: %s, %s, last %s, Prometheus %s" % (
+        several(s["armings"], "arming"), several(s["rows"], "row"),
+        time.strftime("%Y-%m-%d %H:%M", time.localtime(s["last"])), ", ".join(s["builds"]))]
+    out += ["  %-16s %s" % line for line in lines]
+    if s["ear"]:
+        out += ["", "Ear test answers (sham: nothing was changed)"]
+        out += ["  %s, %s: %s | sham: %s" % (e["recipe"], e["out"], answers(e["real"]), answers(e["sham"])) for e in s["ear"]]
+    return "\n".join(out)
+
+
 def _started(row):
     try:
         return datetime.fromisoformat(str(row["started_at"]).replace("Z", "+00:00"))
@@ -500,13 +629,18 @@ def main(argv=None):
     parser.add_argument("--days", type=float, default=30)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--path", default=None)
-    parser.add_argument("--kind", choices=("scroll", "voice", "voice-latency"), default="scroll")
+    parser.add_argument("--kind", choices=("scroll", "voice", "voice-latency", "standby"), default="scroll")
     args = parser.parse_args(argv)
     if args.kind == "voice-latency":
         rows = read(args.path or default_path(args.kind))  # rows carry started_at, not a numeric time
         cutoff = datetime.now(timezone.utc) - timedelta(days=args.days)
         rows = [r for r in rows if _started(r) is None or _started(r) >= cutoff]
         print(json.dumps(rows[-LATENCY_SHOWN:], indent=2) if args.json else render_latency(rows))
+        return 0
+    if args.kind == "standby":
+        since = time.time() - args.days * 86400
+        summary = summarize_standby(read(args.path or default_path(args.kind), since, "t"), since)
+        print(json.dumps(summary, indent=2) if args.json else render_standby(summary))
         return 0
     entries = read(args.path or default_path(args.kind), time.time() - args.days * 86400)
     if args.kind == "voice":
