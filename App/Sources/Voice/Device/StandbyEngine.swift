@@ -61,6 +61,9 @@ final class StandbyEngine: StandbyAudio {
 
     func resume() async -> StandbyFault? { await driver.resume() }
     func restart() async -> StandbyFault? { await driver.restart() }
+    #if DEBUG
+    func isRunning() async -> Bool { await driver.isRunning() }
+    #endif
     func checkRoute() { driver.checkRoute() }
     func halt() { driver.halt() }
 
@@ -165,6 +168,9 @@ private final class StandbyIntake: @unchecked Sendable {
     private var first: DispatchSemaphore?
     /// Used on `queue` only, like everything in `convert`.
     private var converter: AVAudioConverter?
+    #if DEBUG && targetEnvironment(simulator)
+    private lazy var file = StandbyWav(path: StandbyProbe.wav)
+    #endif
 
     init(_ samples: @escaping @Sendable ([Float]) -> Void) { self.samples = samples }
 
@@ -208,6 +214,9 @@ private final class StandbyIntake: @unchecked Sendable {
     }
 
     private func resample(_ mono: [Float], _ rate: Double) -> [Float]? {
+        #if DEBUG && targetEnvironment(simulator)
+        if file != nil { return file?.next(seconds: Double(mono.count) / rate) }
+        #endif
         guard let target = Self.mono16k else { return nil }
         if converter?.inputFormat.sampleRate != rate {
             converter = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1).flatMap { AVAudioConverter(from: $0, to: target) }
@@ -216,7 +225,7 @@ private final class StandbyIntake: @unchecked Sendable {
               let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(Double(mono.count) * target.sampleRate / rate) + 64),
               let input = source.floatChannelData?[0], let samples = output.floatChannelData?[0] else { return nil }
         source.frameLength = AVAudioFrameCount(mono.count)
-        mono.withUnsafeBufferPointer { input.update(from: $0.baseAddress!, count: $0.count) }
+        _ = UnsafeMutableBufferPointer(start: input, count: mono.count).update(from: mono)
         var given = false
         let result = converter.convert(to: output, error: nil) { _, state in
             state.pointee = given ? .noDataNow : .haveData
@@ -256,9 +265,12 @@ private final class StandbyDriver: @unchecked Sendable {
     func halt() { queue.async { self.stop() } }
     func disarm(_ done: @escaping @Sendable () -> Void) { queue.async { self.disarmNow(); done() } }
 
-    private func run(_ work: @escaping @Sendable (StandbyDriver) -> StandbyFault?) async -> StandbyFault? {
+    private func run<T: Sendable>(_ work: @escaping @Sendable (StandbyDriver) -> T) async -> T {
         await withCheckedContinuation { done in queue.async { done.resume(returning: work(self)) } }
     }
+    #if DEBUG
+    func isRunning() async -> Bool { await run { $0.engine?.isRunning == true } }
+    #endif
 
     // MARK: the session
 
@@ -274,7 +286,9 @@ private final class StandbyDriver: @unchecked Sendable {
                 if call.isRequired { return fault }
             }
         }
-        return start(.engine)
+        // He is in the app and nothing is lost by waiting, but a failure here costs him another visit. So a busy phone
+        // gets time, and a second engine.
+        return start(.engine, patience: 4) == nil ? nil : start(.engine, patience: 4)
     }
 
     /// Called by `armNow` only, behind its guard.
@@ -299,7 +313,7 @@ private final class StandbyDriver: @unchecked Sendable {
         }
         if start(.resume) == nil { return nil }
         do { try session.setActive(true) } catch { return failed(error, .resume) }
-        return start(.resume)
+        return start(.resume, patience: 3)
     }
 
     /// Only a session this driver activated is given back: voice mode's own is not touched.
@@ -331,15 +345,16 @@ private final class StandbyDriver: @unchecked Sendable {
 
     // MARK: the engine
 
-    /// A new engine on the session as it is. It has started when the microphone delivered its first buffer.
-    private func start(_ site: StandbyFault.Site) -> StandbyFault? {
+    /// A new engine on the session as it is. It has started when the microphone delivered its first buffer, which took
+    /// 0.1 to 0.3 s on his phone. `patience`: how many seconds that may take.
+    private func start(_ site: StandbyFault.Site, patience: Double = 1.5) -> StandbyFault? {
         stop()
         guard let intake else { return .noInput }
         let engine = AVAudioEngine(), (run, first) = intake.begin()
         do { try AudioEngineGuard.startInput(of: engine, tapSeconds: 0.1) { buffer, _ in intake.take(buffer, run: run) } }
         catch { return failed(error, site) }
         self.engine = engine
-        guard first.wait(timeout: .now() + 1.5) == .success else {
+        guard first.wait(timeout: .now() + patience) == .success else {
             stop()
             return failed(StandbyFault.noBuffers, site)
         }
@@ -424,6 +439,9 @@ import UserNotifications
 extension StandbyCenter {
     /// The real one, for `AppModel`.
     static func app(for app: AppModel) -> StandbyCenter {
+        #if DEBUG
+        if StandbyProbe.isOn { return StandbyProbe.center() }
+        #endif
         let settings = StandbySettings(), allowance = StandbyAllowance(), notice = StandbyNotice()
         var deps = StandbyDependencies(
             audio: StandbyEngine(), settings: settings, clock: SystemVoiceClock(),
@@ -433,10 +451,13 @@ extension StandbyCenter {
                 return { try await api.postStandbyRows($0) }
             }),
             makeDetector: { FluidWakeDetector() },
-            missing: { [weak app] in
-                guard let app else { return .signIn }
-                return await app.standbyNeed(settings)
-            },
+            checks: StandbyChecks(
+                signedIn: { API.shared.isSignedIn && !DemoMode.isOn },
+                // Whether the wake model can spell it is only known with the model there.
+                phraseUsable: { WakePhraseCheck.problem(settings.phrase) == nil && (try? FluidWakeDetector.phraseProblem(settings.phrase)) == nil },
+                microphoneAllowed: { AVAudioApplication.shared.recordPermission == .granted },
+                voiceModelsInstalled: { VoiceModelStore.isInstalled() }, wakeModelsInstalled: { FluidWakeDetector.isInstalled() },
+                consentGiven: { [weak app] in await app?.standbyConsent(StandbyTarget(settings.chat)) }),
             capabilities: { try? await API.shared.capabilities() },
             tuning: { try await API.shared.standbyConfig() },
             converse: { [weak app] in await app?.converse(after: $0) })
@@ -460,31 +481,20 @@ extension AppModel {
         standby.conversationEnded(StandbyConversationEnd(why: .noSpeech))
     }
 
-    /// The first thing Standby still needs on this phone (docs/voice/STANDBY.md, section 6).
-    fileprivate func standbyNeed(_ settings: StandbySettings) async -> StandbyNeed? {
-        guard API.shared.isSignedIn, !DemoMode.isOn else { return .signIn }
-        let phrase = settings.phrase
-        guard WakePhraseCheck.problem(phrase) == nil else { return .phrase }
-        guard AVAudioApplication.shared.recordPermission == .granted else { return .microphone }
-        guard VoiceModelStore.isInstalled() else { return .voiceModels }
-        guard FluidWakeDetector.isInstalled() else { return .wakeModels }
-        // Whether the wake model can spell it is only known with the model there.
-        if (try? FluidWakeDetector.phraseProblem(phrase)) != nil { return .phrase }
-        guard let recipients = await standbyRecipients(StandbyTarget(settings.chat)) else { return .unreachable }
-        return AIConsent.shared.missing(recipients, sample: false).isEmpty ? nil : .aiConsent
-    }
-
-    /// Who would receive what he says to Standby: the pinned chat's providers, or those of the bot a new chat starts
-    /// with. Nil while the Mac has not said which bots it has. The conversation checks its own chat again.
-    private func standbyRecipients(_ target: StandbyTarget) async -> [AIRecipient]? {
+    /// He allowed everyone who would receive what he says to Standby: the pinned chat's providers, or those of the bot a
+    /// new chat starts with. Nil while the Mac has not said which bots it has. A conversation checks its own chat again.
+    fileprivate func standbyConsent(_ target: StandbyTarget) async -> Bool? {
         if !botsLoaded { await refreshBots() }
         guard botsLoaded else { return nil }
+        let recipients: [AIRecipient]
         if let session = target.session, let chat = openChats.map(\.1).first(where: { $0.profile == target.profile && $0.sessionId == session }) {
-            return chat.aiRecipients
+            recipients = chat.aiRecipients
+        } else {
+            guard let bot = target.profile.flatMap(bot) ?? bot("default") ?? bots.first else { return nil }
+            let catalog = catalogScope(bot.id).flatMap { catalogStore.state($0).catalog }
+            recipients = AIConsent.recipients(primary: bot.provider, fallbacks: bot.fallbacks?.map(\.provider) ?? [], catalog: catalog)
         }
-        guard let bot = target.profile.flatMap(bot) ?? bot("default") ?? bots.first else { return nil }
-        let catalog = catalogScope(bot.id).flatMap { catalogStore.state($0).catalog }
-        return AIConsent.recipients(primary: bot.provider, fallbacks: bot.fallbacks?.map(\.provider) ?? [], catalog: catalog)
+        return AIConsent.shared.missing(recipients, sample: false).isEmpty
     }
 }
 
@@ -551,6 +561,133 @@ private extension StandbyVitals {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
         }
         return result == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : nil
+    }
+}
+#endif
+
+#if DEBUG && os(iOS) && canImport(FluidAudio)
+import CryptoKit
+
+// MARK: the probe
+
+/// What Tests/StandbyProbe.py asks for at launch (docs/voice/STANDBY.md, section 12). `-HMStandbyArm 1` turns Standby on
+/// for this launch, with no Mac and no setting. The other flags change it only then:
+/// `-HMStandbyScriptWake <s>` wakes when that second of audio is fed, in place of the wake models;
+/// `-HMStandbyInterruptAt <s>` takes the microphone away for 2 s, through the real notification;
+/// `-HMStandbyBeat <s>` sets the seconds between heartbeats;
+/// `HMStandbyWav=<path>` in the environment (simulator only) is heard in place of the microphone.
+/// Every line it writes is `HMStandby {json}`.
+@MainActor
+enum StandbyProbe {
+    static var isOn: Bool { UserDefaults.standard.bool(forKey: "HMStandbyArm") }
+    nonisolated static var wav: String? { ProcessInfo.processInfo.environment["HMStandbyWav"] }
+
+    private static func seconds(_ name: String) -> Double? {
+        let value = UserDefaults.standard.double(forKey: name)
+        return value > 0 ? value : nil
+    }
+
+    static func log(_ event: String, _ fields: [String: Any] = [:]) {
+        var line = fields
+        (line["e"], line["t"]) = (event, Int(Date().timeIntervalSince1970 * 1_000))
+        line["app"] = UIApplication.shared.applicationState == .background ? "background" : "open"
+        guard let data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) else { return }
+        // Not NSLog, which cuts a long line.
+        FileHandle.standardError.write(Data("HMStandby ".utf8) + data + Data("\n".utf8))
+    }
+
+    /// The real center and engine. Only what needs a Mac is replaced.
+    static func center() -> StandbyCenter {
+        let settings = StandbySettings(defaults: UserDefaults(suiteName: "hm.standby.probe") ?? .standard)
+        settings.enabled = true
+        let allowance = StandbyAllowance(), script = seconds("HMStandbyScriptWake")
+        let reporter = StandbyReporter(post: { { _ in } })
+        reporter.onBatch = { log("batch", ["body": $0]) }
+        weak var center: StandbyCenter?
+        var deps = StandbyDependencies(
+            audio: StandbyEngine(), settings: settings, clock: SystemVoiceClock(), reporter: reporter,
+            makeDetector: {
+                guard let script else { return FluidWakeDetector() }
+                let end = Int64(script * Double(StandbyRing.rate))
+                return ScriptedWakeDetector(events: [WakeEvent(score: -0.1, phraseEnd: end, variant: 0, look: 1, lookMs: 0)])
+            },
+            checks: StandbyChecks(microphoneAllowed: { AVAudioApplication.shared.recordPermission == .granted },
+                                  wakeModelsInstalled: { script != nil || FluidWakeDetector.isInstalled() }),
+            capabilities: { BridgeCapabilities(features: ["standby_v1", "standby_diagnostics_v1"], deviceID: "probe", manageDevices: false) },
+            tuning: { throw APIError.notSignedIn },
+            converse: { wake in if let center { await converse(wake, center) } })
+        deps.stayAwake = { allowance.keep($0) }
+        deps.vitals = { .now }
+        deps.beatEvery = seconds("HMStandbyBeat")
+        let made = StandbyCenter(deps)
+        center = made
+        log("state", ["s": made.state.name])
+        made.onTransition = { state in
+            var fields = ["s": state.name]
+            if case .paused(let why) = state { fields["why"] = why.rawValue }
+            if case .failed(let why) = state { fields["why"] = why.rawValue }
+            log("state", fields)
+            if state == .listening { interruptOnce() }
+        }
+        InlineAudio.shared.onVoice = { [weak made] in made?.borrowersChanged($0) }
+        return made
+    }
+
+    /// Reads what a conversation would hear, 2.0 s from the phrase on, and prints a sum the probe can make from the file.
+    private static func converse(_ wake: WakeEvent, _ center: StandbyCenter) async {
+        log("wake", ["phrase_end": wake.phraseEnd, "look": wake.look])
+        let wanted = 2 * StandbyRing.rate
+        var heard: [Float] = []
+        for await piece in center.audio(after: wake) {
+            heard += piece
+            if heard.count >= wanted { break }
+        }
+        var bytes = Data()
+        for sample in heard.prefix(wanted) {
+            withUnsafeBytes(of: Int16(clamping: Int((sample * 32_768).rounded())).littleEndian) { bytes.append(contentsOf: $0) }
+        }
+        let sum = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        log("audio", ["from": wake.phraseEnd - Int64(WakeTuning.standard.leadMs * StandbyRing.rate / 1_000), "count": bytes.count / 2, "sha256": sum])
+        center.conversationEnded(StandbyConversationEnd(why: .noSpeech))
+    }
+
+    private static var interrupted = false
+
+    private static func interruptOnce() {
+        guard !interrupted, let after = seconds("HMStandbyInterruptAt") else { return }
+        interrupted = true
+        Task {
+            for (wait, type) in [(after, AVAudioSession.InterruptionType.began), (2, .ended)] {
+                try? await Task.sleep(for: .seconds(wait))
+                NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
+                                                userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue])
+            }
+        }
+    }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator)
+/// A 16 kHz mono file heard in place of the microphone, at the microphone's own pace: for every buffer the microphone
+/// delivers, as much of the file as that buffer lasted. After its end it starts over.
+private struct StandbyWav {
+    private let samples: [Float]
+    private var heard = 0.0
+    private var sent = 0
+
+    init?(path: String?) {
+        guard let path, let file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
+              file.processingFormat.sampleRate == Double(StandbyRing.rate), file.processingFormat.channelCount == 1, file.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)),
+              (try? file.read(into: buffer)) != nil, let data = buffer.floatChannelData?[0] else { return nil }
+        samples = [Float](UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
+    }
+
+    mutating func next(seconds: Double) -> [Float] {
+        heard += seconds
+        let end = Int(heard * Double(StandbyRing.rate))
+        defer { sent = end }
+        return (sent..<end).map { samples[$0 % samples.count] }
     }
 }
 #endif

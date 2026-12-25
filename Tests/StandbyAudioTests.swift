@@ -7,6 +7,7 @@ struct StandbyAudioTests {
         await replayThenLive()
         await lateEarlyAndClosed()
         await streamsAgainstALiveWriter()
+        await aReaderThatStopsReading()
         beats()
         try await listenerNumbersAreTheRings()
         try await fallingBehindStartsAgain()
@@ -78,6 +79,22 @@ struct StandbyAudioTests {
         }
         await writer.value
         precondition(checked > 10, "only \(checked) streams were opened while it wrote")
+    }
+
+    /// Memory stays bounded for hours: a reader a minute behind is ended, never handed a hole.
+    static func aReaderThatStopsReading() async {
+        let ring = StandbyRing()
+        let stuck = ring.stream(from: 0), other = ring.stream(from: 0)
+        let reading = Task { await collect(other) }
+        for start in stride(from: Int64(0), to: 1_600 * 700, by: 1_600) {
+            _ = ring.append(numbers(start..<start + 1_600))
+            if start % 16_000 == 0 { try? await Task.sleep(for: .milliseconds(1)) }
+        }
+        let late = await collect(stuck)
+        precondition(late == numbers(0..<960_000), "60 s of tap buffers, then the end: \(late.count)")
+        ring.close()
+        let all = await reading.value
+        precondition(all == numbers(0..<1_120_000), "the one that reads loses nothing: \(all.count)")
     }
 
     static func beats() {

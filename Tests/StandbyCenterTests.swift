@@ -57,26 +57,35 @@ struct StandbyCenterTests {
     }
 
     static func saysWhatIsMissing() async {
+        // Everything missing at once: he is told one thing at a time, in the order he can settle them.
+        let bare = Rig()
+        bare.lacking = Set(StandbyNeed.allCases)
+        bare.center.appPhase(.active)
+        for need in [StandbyNeed.signIn, .phrase, .microphone, .voiceModels, .wakeModels, .unreachable, .aiConsent, .bridge] {
+            await bare.wait { bare.center.need == need }
+            bare.lacking.remove(need)
+            bare.center.recheck()
+        }
+        await bare.wait { bare.center.state == .listening }
         for need in StandbyNeed.allCases {
             let rig = Rig()
-            if need == .bridge { rig.features = ["voice_v1"] } else if need == .unreachable { rig.reachable = false } else { rig.missing = need }
+            rig.lacking = [need]
             rig.center.appPhase(.active)
             await rig.wait { rig.center.need != nil }
             precondition(rig.center.need == need && rig.center.reason == need.text && rig.center.state == .off)
             precondition(rig.audio.log.isEmpty && rig.detectors == 0, "\(need): nothing is touched")
-            (rig.missing, rig.reachable, rig.features) = (nil, true, Rig.all)
+            rig.lacking = []
             rig.center.recheck()
             await rig.wait { rig.center.state == .listening }
             precondition(rig.center.need == nil && rig.center.reason == nil)
             // Taken back while armed: the next opening lets go and says so. A Mac that does not answer changes nothing.
-            rig.reachable = false
+            rig.lacking = [.unreachable]
             rig.center.appPhase(.background); rig.center.appPhase(.active)
             await rig.settle()
             precondition(rig.center.state == .listening)
-            rig.reachable = true
-            if need == .bridge { rig.features = [] } else { rig.missing = need }
+            if need == .unreachable { continue }
+            rig.lacking = [need]
             rig.center.appPhase(.background); rig.center.appPhase(.active)
-            if need == .unreachable { await rig.settle(); precondition(rig.center.state == .listening); continue }
             await rig.wait { rig.center.state == .off }
             precondition(rig.center.need == need && rig.audio.log.last == "disarm")
         }
@@ -411,7 +420,10 @@ extension StandbyCenterTests {
         let clock = ManualClock(), audio: FakeMicrophone, defaults: UserDefaults
         private let suite = "StandbyCenterTests-" + UUID().uuidString
         private(set) var center: StandbyCenter!
-        var features = Rig.all, reachable = true, missing: StandbyNeed?
+        var features = Rig.all
+        /// What this phone or this Mac does not have.
+        var lacking: Set<StandbyNeed> = []
+        private var reachable: Bool { !lacking.contains(.unreachable) }
         var tuning = #"{"v":1,"tuning":{}}"#
         var date = Date(timeIntervalSince1970: 1_798_160_000)
         var holdReads = false, heldRead: CheckedContinuation<BridgeCapabilities?, Never>?
@@ -436,11 +448,17 @@ extension StandbyCenterTests {
                     detectors += 1
                     return Detector(wakeAt: wakeAt, error: detectorError) { [weak self] in self?.prepared.append($0) }
                 },
-                missing: { [unowned self] in missing },
+                checks: StandbyChecks(
+                    signedIn: { [unowned self] in !lacking.contains(.signIn) }, phraseUsable: { [unowned self] in !lacking.contains(.phrase) },
+                    microphoneAllowed: { [unowned self] in !lacking.contains(.microphone) },
+                    voiceModelsInstalled: { [unowned self] in !lacking.contains(.voiceModels) },
+                    wakeModelsInstalled: { [unowned self] in !lacking.contains(.wakeModels) },
+                    consentGiven: { [unowned self] in reachable ? !lacking.contains(.aiConsent) : nil }),
                 capabilities: { [unowned self] in
                     reads += 1
                     if holdReads { return await withCheckedContinuation { heldRead = $0 } }
-                    return reachable ? BridgeCapabilities(features: features, deviceID: "phone", manageDevices: false) : nil
+                    let listed = lacking.contains(.bridge) ? ["voice_v1"] : features
+                    return reachable ? BridgeCapabilities(features: listed, deviceID: "phone", manageDevices: false) : nil
                 },
                 tuning: { [unowned self] in
                     tuningReads += 1

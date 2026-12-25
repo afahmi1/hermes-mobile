@@ -244,7 +244,7 @@ def main():
     args.out = args.out.resolve()
     scratch = Path.home() / ".hermes/cache/scratch"
     temp = Path(tempfile.gettempdir()).resolve()
-    roots = {path.resolve() for path in (scratch / "voice-app-tmp", scratch / "standby-s0/tmp")}
+    roots = {path.resolve() for path in (scratch / "voice-app-tmp", *scratch.glob("standby-*/tmp"))}
     if temp not in roots or not args.out.is_relative_to(temp):
         p.error("out and TMPDIR must be isolated under the prescribed scratch directory")
     args.out.mkdir(parents=True)

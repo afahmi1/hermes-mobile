@@ -54,6 +54,8 @@ protocol StandbyAudio: AnyObject {
 /// listens on from there. The numbers count what was heard: across an interruption they go on without a jump.
 final class StandbyRing: @unchecked Sendable {
     static let rate = 16_000
+    /// A reader this many tap buffers behind, a minute, has stopped reading.
+    private static let backlog = 600
 
     private struct Reader {
         var next: Int64
@@ -84,14 +86,21 @@ final class StandbyRing: @unchecked Sendable {
 
     /// True when this piece makes a heartbeat due. The audio is the clock, so it also ticks with the phone locked.
     func append(_ samples: [Float]) -> Bool {
-        lock.withLock {
+        var stuck: [AsyncStream<[Float]>.Continuation] = []
+        // Outside the lock: finishing calls back into `leave`.
+        defer { stuck.forEach { $0.finish() } }
+        return lock.withLock {
             guard !closed, !samples.isEmpty else { return false }
             let start = end
             for (offset, sample) in samples.enumerated() { store[Int((start + Int64(offset)) % Int64(store.count))] = sample }
             end += Int64(samples.count)
             for (id, reader) in readers where reader.next < end {
-                reader.out.yield(Array(samples[Int(max(0, reader.next - start))...]))
-                readers[id]?.next = end
+                if case .dropped = reader.out.yield(Array(samples[Int(max(0, reader.next - start))...])) {
+                    stuck.append(reader.out)
+                    readers[id] = nil
+                } else {
+                    readers[id]?.next = end
+                }
             }
             arrival?.yield()
             guard end >= nextBeat else { return false }
@@ -107,9 +116,10 @@ final class StandbyRing: @unchecked Sendable {
     }
 
     /// What is still in the ring from `index` on, then the live audio: no gap, no repeat, because joining and appending
-    /// share one lock. Ends when Standby stops.
+    /// share one lock. Ends when Standby stops, and for a reader that fell a minute behind: it is never handed a hole,
+    /// and never holds more than that minute in memory.
     func stream(from index: Int64) -> AsyncStream<[Float]> {
-        AsyncStream { out in
+        AsyncStream(bufferingPolicy: .bufferingOldest(Self.backlog)) { out in
             let id = UUID()
             out.onTermination = { [weak self] _ in self?.leave(id) }
             let joined = lock.withLock { () -> Bool in
@@ -253,6 +263,29 @@ final class StandbyListener {
     }
 }
 
+/// What has to be settled on this phone before Standby arms (docs/voice/STANDBY.md, section 6), in the order he would
+/// settle it. What the bridge has to offer comes after.
+struct StandbyChecks {
+    var signedIn: () -> Bool = { true }
+    var phraseUsable: () -> Bool = { true }
+    var microphoneAllowed: () -> Bool = { true }
+    var voiceModelsInstalled: () -> Bool = { true }
+    var wakeModelsInstalled: () -> Bool = { true }
+    /// He allowed every AI provider that would get his words. Nil while the Mac has not said which they are.
+    var consentGiven: () async -> Bool? = { true }
+
+    /// The first thing missing, nil when all is settled.
+    func missing() async -> StandbyNeed? {
+        if !signedIn() { return .signIn }
+        if !phraseUsable() { return .phrase }
+        if !microphoneAllowed() { return .microphone }
+        if !voiceModelsInstalled() { return .voiceModels }
+        if !wakeModelsInstalled() { return .wakeModels }
+        guard let consent = await consentGiven() else { return .unreachable }
+        return consent ? nil : .aiConsent
+    }
+}
+
 /// Everything the center uses, injected so the tests can swap any of it. `StandbyCenter.app` is the real set.
 struct StandbyDependencies {
     var audio: any StandbyAudio
@@ -260,8 +293,7 @@ struct StandbyDependencies {
     var clock: any VoiceClock
     var reporter: StandbyReporter
     var makeDetector: () -> any WakeDetecting
-    /// The first thing missing on this phone, nil when all is settled. The bridge's own part is `capabilities`.
-    var missing: () async -> StandbyNeed?
+    var checks = StandbyChecks()
     /// Nil when the Mac did not answer.
     var capabilities: () async -> BridgeCapabilities?
     /// The JSON of `GET /m/standby/config`.
@@ -479,7 +511,7 @@ extension StandbyCenter {
 
     private func check(_ id: Int) async {
         let mac = gateway
-        if let missing = await deps.missing() { return send(.notReady(id, missing)) }
+        if let missing = await deps.checks.missing() { return send(.notReady(id, missing)) }
         // Once the bridge has said yes it is not asked before arming: the time he has the app open can be short.
         // `refresh` asks right after.
         if listed?.standby != true {
@@ -533,7 +565,7 @@ extension StandbyCenter {
         listedJustNow = false
         guard mac == gateway else { return }
         if listed?.standby == false { return send(.notReady(id, .bridge)) }
-        if let missing = await deps.missing(), missing != .unreachable { return send(.notReady(id, missing)) }
+        if let missing = await deps.checks.missing(), missing != .unreachable { return send(.notReady(id, missing)) }
         guard mac == gateway, listed?.standbyTuning == true, let answer = try? await deps.tuning(), mac == gateway else { return }
         let old = tuning
         deps.settings.tuningData = answer

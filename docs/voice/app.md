@@ -226,8 +226,8 @@ stored rows and a screenshot. Run it like the playback probe (`--app`, `--udid`,
 - Failures end voice mode and leave one line above the message box: Settings for the microphone, Try again for the
   models, nothing for a missing speech service ("Typing works as usual."). A call pauses with the reason.
 - Leaving the chat ends a session started on that screen. A session started by the center with origin `standby`
-  stays up, and opening its chat shows the running bar. Starting a new session ends any prior one first. Standby
-  arming and wake detection are not implemented here; the headless entry only handles a ready target chat.
+  stays up, and opening its chat shows the running bar. Starting a new session ends any prior one first. The
+  headless entry only handles a ready target chat; arming and the wake are "Standby" below.
 - Settings › Voice: Talk mode and Wait before replying (Hands-free only) are read at session start, as are voice
   (female, male) and tone (sent only once chosen). Personal words go over Zone's
   vocabulary file; the speech model's size with Delete; the models' attribution. By default, Bluetooth uses
@@ -292,7 +292,7 @@ transcripts keep the disk cache.
   delivery gap after 320 ms of PCM. Echo simulates sustained voiced VAD, not acoustic feedback. The waveform
   comparison ignores ordinary source pauses and leading/trailing capture padding. The tap is upstream of the
   physical route; while the engine is stopped, the WAV clock doesn't measure the wall-clock pause.
-- `--case borrowed` starts a real base hold with `-HMStandbyProbeHold 1` (Debug simulator only). The probe checks
+- `--case borrowed` holds the microphone with Standby's own engine, `-HMStandbyProbeHold 1` (Debug simulator only). The probe checks
   that every wire frame played back, the live `playAndRecord` recipe still matches after the borrower stops, and
   the base engine's input tap keeps getting buffers. It does not establish physical audibility or Bluetooth routing.
 - Build 96 playback comparison on iOS 27.2 QA (3.2 s, missing / extra mixer time / gain steps): clean
@@ -331,6 +331,58 @@ transcripts keep the disk cache.
   counters; older rows remain readable. From build 99 the row also has the four `eou_` counters ("End of
   utterance" above); the bridge keeps them from the commit that added them to `_VOICE_OPTIONAL_COUNTS`, and an
   older bridge accepts the row and drops them. No transcripts, audio, device/port names or chat IDs are sent.
+
+## Standby (the wake phrase)
+
+The app half of [STANDBY.md](STANDBY.md), phase B1: it holds the microphone from the background, runs the detector and
+says when the phrase was said. The screens and the conversation are phase B3. Nothing of it runs unless
+`hm.standby.enabled` is on and the bridge lists `standby_v1`.
+
+```
+StandbyCenter     (@MainActor @Observable, `AppModel.standby`): state, the reason it is off, on/off, app phase, sign-out
+  ├─ StandbyMachine     pure (state, event) -> (state, [effect]): section 6, P1 to P4, P8
+  ├─ StandbyAudio       StandbyEngine (device) · a fake microphone (tests)
+  │    └─ StandbyDriver every session and engine call, on one queue; P1 and P2 are checked right before the call
+  ├─ StandbyRing        the last 8 s in memory, numbered from the arming; `stream(from:)` replays, then goes on live
+  ├─ StandbyListener    one task that feeds the detector (`WakeDetecting`) and turns its positions into the ring's
+  └─ StandbyReporter    rows of section 10: at most 200 waiting, three tries, then dropped
+```
+
+- **Arming** happens with the app active and everything in `StandbyChecks` settled, else `need` names the first thing
+  missing. The order is base hold, session (`StandbySessionPlan`), input-only engine, first buffer, detector. Opening the
+  app while armed touches neither the session nor the engine; it only fetches the tuning and checks again.
+- **The engine** has an input tap and nothing else. `AudioEngineGuard` (an Objective-C target in
+  `App/Packages/ZoneCoreVoice`) starts it, because AVAudioEngine raises exceptions Swift cannot catch.
+- **Coming back**: an interruption stops the engine and leaves the session alone. When it ends, or the call does, a new
+  engine starts on the live session. Only if that fails does `setActive(true)` run, the one activation allowed in the
+  background. Then 0.3, 1, 3, 10 and 30 s later, then `paused(needsForeground)` with one notice. A stall (no buffer for
+  2 s, only zeros for 5 s) or a stopped engine restarts at once, then after 1, 2, 4 ... 30 s.
+- **Positions**: `WakeEvent.phraseEnd` and `audio(from:)` count the samples this arming heard. They do not jump across an
+  interruption. A reader a minute behind is ended, not handed a hole.
+- **The next phase** replaces `AppModel.converse(after:)` in `Device/StandbyEngine.swift`: it reads
+  `standby.audio(after: wake)` and must call `standby.conversationEnded(_:)` once, whatever happens.
+- **Keeping the app awake** means iOS no longer suspends it in the background. A loop in a view has to be tied to
+  `scenePhase == .active`, or it runs all day.
+
+Host suites: `StandbyState`, `StandbyRecipe`, `StandbyAudio`, `StandbyCenter`, `StandbyDiagnostics`
+(`HM_SWIFT_SUITE=<name> bash Tests/run-swift.sh`). The diagnostics suite reads its field lists out of STANDBY.md, so
+the document and the app cannot drift apart.
+
+Simulator, with the real center, engine and session (a Debug build; no Mac, models or speech service):
+
+```bash
+python3 Tests/StandbyProbe.py <new folder> --app "$APP" --udid "$(bash Tests/qa-sim.sh)"
+```
+
+`--case wake`, `interruption`, `background` and `away` select one. The app hears a WAV of seeded noise at the microphone's
+own pace, and the probe compares a checksum of what a conversation read with the same slice of the file. Its flags are
+`-HMStandbyArm`, `-HMStandbyScriptWake`, `-HMStandbyInterruptAt`, `-HMStandbyBeat` and the environment's `HMStandbyWav`;
+Release has none of them. The interruption is the system's notification sent by the app itself, so it proves the handling
+and not that iOS lets a real one be resumed.
+
+**Only his phone can show**: that nothing sounds different while it is armed (P5), that an activation or an engine start
+in the background is allowed after a real call, Siri or alarm (P1, P2, P4), that iOS keeps the app running for hours (P3),
+AirPods and CarPlay routes, battery, heat and memory.
 
 ## What came from Zone
 
