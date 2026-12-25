@@ -208,3 +208,18 @@ private final class VoiceAudioReader: NSObject, URLSessionDataDelegate, @uncheck
         }
     }
 }
+
+/// Standby's two routes (docs/voice/STANDBY.md, sections 10 and 14).
+extension API {
+    /// The Mac's tuning, as the JSON to keep. An answer of another shape is an error, so it never replaces a good one.
+    func standbyConfig() async throws -> Data {
+        let answer = try await callJSON("/m/standby/config", method: "GET")
+        guard (answer["v"] as? NSNumber)?.intValue == 1, answer["tuning"] is [String: Any] else { throw APIError.badResponse }
+        return try JSONSerialization.data(withJSONObject: answer, options: [.sortedKeys])
+    }
+
+    /// One batch of rows: numbers and fixed words only (`StandbyRow`).
+    func postStandbyRows(_ body: [String: Any]) async throws {
+        _ = try await callJSON("/m/diagnostics/standby", method: "POST", body: body)
+    }
+}

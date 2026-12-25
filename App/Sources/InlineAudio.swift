@@ -104,8 +104,11 @@ struct InlineAudioPolicy: Equatable {
         run(policy.stopped(id))
     }
 
-    func voiceWillStart(_ owner: String) { run(policy.voiceWillStart(owner)) }
-    func voiceDidEnd(_ owner: String) { run(policy.voiceDidEnd(owner)) }
+    /// Voice mode or the recorder began to use the session, or the last of them ended. Standby listens to this.
+    var onVoice: ((Bool) -> Void)?
+
+    func voiceWillStart(_ owner: String) { run(policy.voiceWillStart(owner)); onVoice?(true) }
+    func voiceDidEnd(_ owner: String) { run(policy.voiceDidEnd(owner)); onVoice?(policy.voiceActive) }
 
     var hasBaseHold: Bool { policy.hasBaseHold }
     func beginBaseHold() { policy.beginBaseHold() }

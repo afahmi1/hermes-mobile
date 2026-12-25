@@ -61,6 +61,8 @@ final class AppModel {
     private(set) var gatewaySession = UUID()
     #if os(iOS) && canImport(FluidAudio)
     let voiceCenter = VoiceCenter.app()
+    /// The wake phrase (docs/voice/STANDBY.md). Does nothing until he turns it on.
+    @ObservationIgnored private(set) lazy var standby = StandbyCenter.app(for: self)
     #endif
     private let accounts: SavedGateways
     private(set) var savedGateways: [URL]
@@ -526,6 +528,7 @@ final class AppModel {
 
     private func changeGateway(_ login: GatewayLogin?) {
         #if os(iOS) && canImport(FluidAudio)
+        standby.gatewayWillChange(signingOut: login == nil)
         voiceCenter.gatewayWillChange()
         #endif
         ScrollDiagnostics.shared.reset()

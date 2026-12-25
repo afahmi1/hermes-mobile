@@ -121,7 +121,10 @@ struct HermesMobileApp: App {
                 // Voice capabilities are useful even before a chat opens, and can change after a reconnect.
                 .task(id: [app.gatewaySession.uuidString, app.signedIn ? "in" : "out",
                            app.health?.ok == true ? "up" : "down", phase == .active ? "active" : "away"]) {
-                    if app.signedIn, phase == .active { await app.voiceCenter.refreshCapabilities() }
+                    if app.signedIn, phase == .active {
+                        await app.voiceCenter.refreshCapabilities()
+                        app.standby.recheck()
+                    }
                 }
                 // Anything shared from another app while this one was closed goes into its chat's outbox.
                 .task(id: app.gatewaySession) { await app.takeShares() }
@@ -153,6 +156,7 @@ struct HermesMobileApp: App {
                 }
         }
         .onChange(of: phase, initial: true) { old, now in
+            app.standby.appPhase(now == .active ? .active : now == .background ? .background : .inactive)
             if now != .active {
                 // Every open chat's draft is written now and its backup sent to the Mac before iOS suspends us.
                 app.parkDrafts()

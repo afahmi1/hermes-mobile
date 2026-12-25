@@ -1,1 +1,556 @@
-// Reserved for the audio engine that holds the session for Standby (phase B1).
+#if os(iOS)
+import Accelerate
+import AudioEngineGuard
+import AVFAudio
+import CallKit
+import UIKit
+
+/// Holds the microphone for Standby (docs/voice/STANDBY.md, sections 3 to 5). An input tap and nothing else: the mixer
+/// and the output node are never touched, so his other audio keeps its own path. Session and engine calls run on the
+/// driver's queue. This class keeps the base hold and brings the system's notifications to the main actor, in order.
+@MainActor
+final class StandbyEngine: StandbyAudio {
+    var onEvent: ((StandbyAudioEvent) -> Void)?
+    var onFault: ((StandbyFault, StandbyFault.Site) -> Void)?
+
+    private let foreground = StandbyForeground()
+    private let driver: StandbyDriver
+    private var intake: StandbyIntake?
+    private var calls: StandbyCalls?
+    private var observers: [NSObjectProtocol] = []
+    /// Counts armings and disarmings, so that the end of an old one cannot touch the next.
+    private var turn = 0
+
+    init() {
+        driver = StandbyDriver(foreground)
+        driver.onEvent = { [weak self] event in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.onEvent?(event) } }
+        }
+        driver.onFault = { [weak self] fault, site in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.onFault?(fault, site) } }
+        }
+    }
+
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+    var readings: StandbyReadings {
+        let session = AVAudioSession.sharedInstance(), route = session.currentRoute, heard = intake?.meter ?? StandbyMeter()
+        return StandbyReadings(buffers: heard.buffers, zeroBuffers: heard.zeroBuffers,
+                               out: route.outputs.first.map { StandbyPort($0.portType) }, input: route.inputs.first.map { StandbyPort($0.portType, input: true) },
+                               rate: Int(session.sampleRate), otherAudio: session.isOtherAudioPlaying)
+    }
+
+    func arm(_ recipe: StandbyRecipe, samples: @escaping @Sendable ([Float]) -> Void) async -> StandbyFault? {
+        watch()
+        turn += 1
+        let mine = turn
+        // SwiftUI's scene phase can be a moment ahead of the application's own state.
+        for _ in 0..<10 where UIApplication.shared.applicationState != .active { try? await Task.sleep(for: .milliseconds(100)) }
+        foreground.isActive = UIApplication.shared.applicationState == .active
+        guard mine == turn else { return .notActive }  // let go of while it waited
+        var fault: StandbyFault? = .notActive
+        if foreground.isActive {
+            InlineAudio.shared.beginBaseHold()
+            let intake = StandbyIntake(samples)
+            self.intake = intake
+            fault = await driver.arm(recipe, intake)
+        }
+        if fault != nil, mine == turn { disarm() }
+        return fault
+    }
+
+    func resume() async -> StandbyFault? { await driver.resume() }
+    func restart() async -> StandbyFault? { await driver.restart() }
+    func checkRoute() { driver.checkRoute() }
+    func halt() { driver.halt() }
+
+    /// The session first, then the hold: a clip that is still playing takes the session only when it is free (section 4).
+    func disarm() {
+        turn += 1
+        let mine = turn
+        driver.disarm { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.turn == mine else { return }  // armed again since: the hold is the new one's
+                    self.intake = nil
+                    InlineAudio.shared.endBaseHold()
+                }
+            }
+        }
+    }
+
+    // MARK: what iOS says
+
+    func watch() {
+        guard observers.isEmpty else { return }
+        for (name, active) in [(UIApplication.didBecomeActiveNotification, true), (UIApplication.willResignActiveNotification, false)] {
+            // No queue: it is told while UIKit is still announcing it, before anything else can run.
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [foreground] _ in
+                foreground.isActive = active
+            })
+        }
+        observe(AVAudioSession.routeChangeNotification) { _ in .routeChanged }
+        observe(AVAudioSession.mediaServicesWereResetNotification) { _ in .mediaReset }
+        // iOS 27 replaces this one by the two below and still sends it. The state machine takes the first of a pair.
+        observe(AVAudioSession.interruptionNotification) { note in
+            switch (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init) {
+            case .began: return .interruptionBegan
+            case .ended: return .interruptionEnded
+            default: return nil
+            }
+        }
+        if #available(iOS 27.0, *) {
+            observe(AVAudioSession.didBecomeInactiveNotification) { note in
+                let context = note.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext
+                return context?.source == .system ? .interruptionBegan : nil
+            }
+            // Whatever it recommends: a mixable session may resume without the hint (P4).
+            observe(AVAudioSession.resumptionRecommendationNotification) { _ in .interruptionEnded }
+        }
+        calls = StandbyCalls { [weak self] active in self?.onEvent?(active ? .callBegan : .callEnded) }
+    }
+
+    private func observe(_ name: Notification.Name, _ read: @escaping @Sendable (Notification) -> StandbyAudioEvent?) {
+        observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+            guard let event = read(note) else { return }
+            MainActor.assumeIsolated { self?.onEvent?(event) }
+        })
+    }
+}
+
+/// Phone calls and calls of apps that use CallKit, from the first ring. Needs no permission.
+@MainActor
+private final class StandbyCalls: NSObject, CXCallObserverDelegate {
+    private let observer = CXCallObserver()
+    private let changed: (Bool) -> Void
+    private var active = false
+
+    init(_ changed: @escaping (Bool) -> Void) {
+        self.changed = changed
+        super.init()
+        observer.setDelegate(self, queue: .main)
+        look()
+    }
+
+    nonisolated func callObserver(_ observer: CXCallObserver, callChanged call: CXCall) { MainActor.assumeIsolated { look() } }
+
+    private func look() {
+        let now = observer.calls.contains { !$0.hasEnded }
+        guard now != active else { return }
+        active = now
+        changed(now)
+    }
+}
+
+/// Whether the app is active at this moment, for the driver's queue (P1, P2).
+private final class StandbyForeground: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isActive: Bool {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
+/// Takes the tap's buffers off the audio thread, turns them into 16 kHz mono and hands them on, in order. It counts what
+/// it could hand on, so a converter that fails shows as a stall.
+private final class StandbyIntake: @unchecked Sendable {
+    private static let mono16k = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(StandbyRing.rate), channels: 1, interleaved: false)
+
+    private let queue = DispatchQueue(label: "hm.standby.samples", qos: .userInitiated)
+    private let samples: @Sendable ([Float]) -> Void
+    private let lock = NSLock()
+    private var counts = StandbyMeter()
+    private var run = 0
+    private var first: DispatchSemaphore?
+    /// Used on `queue` only, like everything in `convert`.
+    private var converter: AVAudioConverter?
+
+    init(_ samples: @escaping @Sendable ([Float]) -> Void) { self.samples = samples }
+
+    var meter: StandbyMeter { lock.withLock { counts } }
+
+    /// A new engine is about to deliver. Buffers an old one still had under way are dropped from here on. The semaphore
+    /// tells when the first buffer of the new one arrived.
+    func begin() -> (run: Int, first: DispatchSemaphore) {
+        let first = DispatchSemaphore(value: 0)
+        return lock.withLock {
+            run += 1
+            self.first = first
+            counts.started(at: ProcessInfo.processInfo.systemUptime)
+            return (run, first)
+        }
+    }
+
+    /// On the audio thread: copy and leave.
+    func take(_ buffer: AVAudioPCMBuffer, run: Int) {
+        guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+        let count = Int(buffer.frameLength), rate = buffer.format.sampleRate
+        var mono = [Float](UnsafeBufferPointer(start: channels[0], count: count))
+        let width = Int(buffer.format.channelCount)
+        if width > 1 {
+            for channel in 1..<width { vDSP.add(mono, UnsafeBufferPointer(start: channels[channel], count: count), result: &mono) }
+            vDSP.divide(mono, Float(width), result: &mono)
+        }
+        queue.async { self.convert(mono, rate, run) }
+    }
+
+    private func convert(_ mono: [Float], _ rate: Double, _ run: Int) {
+        guard lock.withLock({ run == self.run }), let out = resample(mono, rate) else { return }
+        let silent = vDSP.maximumMagnitude(out) == 0
+        let first = lock.withLock { () -> DispatchSemaphore? in
+            defer { self.first = nil }
+            counts.took(seconds: Double(mono.count) / rate, silent: silent, at: ProcessInfo.processInfo.systemUptime)
+            return self.first
+        }
+        samples(out)
+        first?.signal()
+    }
+
+    private func resample(_ mono: [Float], _ rate: Double) -> [Float]? {
+        guard let target = Self.mono16k else { return nil }
+        if converter?.inputFormat.sampleRate != rate {
+            converter = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1).flatMap { AVAudioConverter(from: $0, to: target) }
+        }
+        guard let converter, let source = AVAudioPCMBuffer(pcmFormat: converter.inputFormat, frameCapacity: AVAudioFrameCount(mono.count)),
+              let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(Double(mono.count) * target.sampleRate / rate) + 64),
+              let input = source.floatChannelData?[0], let samples = output.floatChannelData?[0] else { return nil }
+        source.frameLength = AVAudioFrameCount(mono.count)
+        mono.withUnsafeBufferPointer { input.update(from: $0.baseAddress!, count: $0.count) }
+        var given = false
+        let result = converter.convert(to: output, error: nil) { _, state in
+            state.pointee = given ? .noDataNow : .haveData
+            defer { given = true }
+            return given ? nil : source
+        }
+        guard result != .error else { self.converter = nil; return nil }
+        return [Float](UnsafeBufferPointer(start: samples, count: Int(output.frameLength)))
+    }
+}
+
+/// Every session and engine call of Standby, in order, on one queue. Its state belongs to that queue.
+private final class StandbyDriver: @unchecked Sendable {
+    /// Set once, before the first call.
+    var onEvent: @Sendable (StandbyAudioEvent) -> Void = { _ in }
+    var onFault: @Sendable (StandbyFault, StandbyFault.Site) -> Void = { _, _ in }
+
+    private let queue = DispatchQueue(label: "hm.standby.audio", qos: .userInitiated)
+    /// Not kept: with Standby off nothing here touches the session.
+    private var session: AVAudioSession { .sharedInstance() }
+    private let foreground: StandbyForeground
+    private var recipe: StandbyRecipe?
+    private var intake: StandbyIntake?
+    private var engine: AVAudioEngine?
+    private var stallWatch: DispatchSourceTimer?
+    private var configuration: NSObjectProtocol?
+    private var activated = false
+    /// The input iOS stayed with when asked for another one. Asking again would only repeat the refusal.
+    private var refused: String?
+
+    init(_ foreground: StandbyForeground) { self.foreground = foreground }
+
+    func arm(_ recipe: StandbyRecipe, _ intake: StandbyIntake) async -> StandbyFault? { await run { $0.armNow(recipe, intake) } }
+    func resume() async -> StandbyFault? { await run { $0.resumeNow() } }
+    func restart() async -> StandbyFault? { await run { $0.start(.engine) } }
+    func checkRoute() { queue.async { self.checkRouteNow() } }
+    func halt() { queue.async { self.stop() } }
+    func disarm(_ done: @escaping @Sendable () -> Void) { queue.async { self.disarmNow(); done() } }
+
+    private func run(_ work: @escaping @Sendable (StandbyDriver) -> StandbyFault?) async -> StandbyFault? {
+        await withCheckedContinuation { done in queue.async { done.resume(returning: work(self)) } }
+    }
+
+    // MARK: the session
+
+    private func armNow(_ recipe: StandbyRecipe, _ intake: StandbyIntake) -> StandbyFault? {
+        stop()
+        (self.recipe, self.intake, refused) = (recipe, intake, nil)
+        let same = session.category == recipe.sessionCategory && session.mode == recipe.sessionMode && session.categoryOptions == recipe.sessionOptions
+        for call in StandbySessionPlan.arm(categoryDiffers: !same) {
+            // P1, P2: looked at right before each of these two calls, because he can leave the app between them.
+            if call.needsForeground, !foreground.isActive { return .notActive }
+            do { try perform(call, recipe) } catch {
+                let fault = failed(error, .arm)
+                if call.isRequired { return fault }
+            }
+        }
+        return start(.engine)
+    }
+
+    /// Called by `armNow` only, behind its guard.
+    private func perform(_ call: StandbySessionPlan.Call, _ recipe: StandbyRecipe) throws {
+        switch call {
+        case .setCategory: try session.setCategory(recipe.sessionCategory, mode: recipe.sessionMode, options: recipe.sessionOptions)
+        case .allowHaptics: try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        case .preferMicrophone:
+            guard let wanted = microphone(for: recipe), session.preferredInput?.uid != wanted.uid else { return }
+            try session.setPreferredInput(wanted)
+        case .activate:
+            try session.setActive(true)
+            activated = true
+        }
+    }
+
+    /// P4: a new engine on the live session. Only if that fails `setActive(true)`, the one activation that may run while
+    /// the app is not active. Never `setCategory`: without its category the session is lost until he opens the app.
+    private func resumeNow() -> StandbyFault? {
+        guard let recipe, session.category == recipe.sessionCategory, session.categoryOptions.contains(.mixWithOthers) else {
+            return failed(StandbyFault.categoryLost, .resume)
+        }
+        if start(.resume) == nil { return nil }
+        do { try session.setActive(true) } catch { return failed(error, .resume) }
+        return start(.resume)
+    }
+
+    /// Only a session this driver activated is given back: voice mode's own is not touched.
+    private func disarmNow() {
+        stop()
+        if activated {
+            do { try session.setActive(false, options: .notifyOthersOnDeactivation) } catch { _ = failed(error, .engine) }
+            try? session.setPreferredInput(nil)
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(false)
+        }
+        (recipe, intake, refused, activated) = (nil, nil, nil, false)
+    }
+
+    /// Something was plugged in, connected or taken away: stay on the recipe's microphone.
+    private func checkRouteNow() {
+        guard let recipe, engine != nil, let now = session.currentRoute.inputs.first, let wanted = microphone(for: recipe) else { return }
+        guard now.uid != wanted.uid else { refused = nil; return }
+        guard now.uid != refused else { return }
+        refused = now.uid
+        do { try session.setPreferredInput(wanted) } catch { _ = failed(error, .engine) }
+    }
+
+    private func microphone(for recipe: StandbyRecipe) -> AVAudioSessionPortDescription? {
+        let ports = session.availableInputs ?? []
+        if recipe.microphone == .airPods, #available(iOS 26.0, *),
+           let airPods = ports.first(where: { $0.bluetoothMicrophoneExtension?.highQualityRecording.isSupported == true }) { return airPods }
+        return ports.first { $0.portType == .builtInMic }
+    }
+
+    // MARK: the engine
+
+    /// A new engine on the session as it is. It has started when the microphone delivered its first buffer.
+    private func start(_ site: StandbyFault.Site) -> StandbyFault? {
+        stop()
+        guard let intake else { return .noInput }
+        let engine = AVAudioEngine(), (run, first) = intake.begin()
+        do { try AudioEngineGuard.startInput(of: engine, tapSeconds: 0.1) { buffer, _ in intake.take(buffer, run: run) } }
+        catch { return failed(error, site) }
+        self.engine = engine
+        guard first.wait(timeout: .now() + 1.5) == .success else {
+            stop()
+            return failed(StandbyFault.noBuffers, site)
+        }
+        watch(engine, intake)
+        return nil
+    }
+
+    private func watch(_ engine: AVAudioEngine, _ intake: StandbyIntake) {
+        configuration = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self, weak engine] _ in
+            // Not in here: it is posted from inside the engine.
+            self?.queue.async {
+                guard let self, let engine, engine === self.engine, !engine.isRunning else { return }
+                self.onEvent(.engineStopped)
+            }
+        }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(200))
+        timer.setEventHandler { [onEvent] in
+            if intake.meter.stalled(at: ProcessInfo.processInfo.systemUptime) { onEvent(.stalled) }
+        }
+        timer.resume()
+        stallWatch = timer
+    }
+
+    private func stop() {
+        stallWatch?.cancel()
+        if let configuration { NotificationCenter.default.removeObserver(configuration) }
+        if let engine { AudioEngineGuard.stopInput(of: engine) }
+        (stallWatch, configuration, engine) = (nil, nil, nil)
+    }
+
+    private func failed(_ error: Error, _ site: StandbyFault.Site) -> StandbyFault {
+        let fault = StandbyFault(error)
+        onFault(fault, site)
+        return fault
+    }
+}
+
+private extension StandbyRecipe {
+    var sessionCategory: AVAudioSession.Category { switch category { case .playAndRecord: .playAndRecord } }
+    var sessionMode: AVAudioSession.Mode { switch mode { case .standard: .default } }
+    /// An option this iOS does not have is left out.
+    var sessionOptions: AVAudioSession.CategoryOptions {
+        options.reduce(into: []) { out, option in
+            switch option {
+            case .mixWithOthers: out.insert(.mixWithOthers)
+            case .defaultToSpeaker: out.insert(.defaultToSpeaker)
+            case .allowBluetoothA2DP: out.insert(.allowBluetoothA2DP)
+            case .bluetoothHighQualityRecording: if #available(iOS 26.0, *) { out.insert(.bluetoothHighQualityRecording) }
+            }
+        }
+    }
+}
+
+private extension StandbyPort {
+    init(_ port: AVAudioSession.Port, input: Bool = false) {
+        switch port {
+        case .builtInSpeaker: self = .speaker
+        case .builtInReceiver: self = .receiver
+        case .headphones: self = .headphones
+        case .bluetoothA2DP: self = .btA2DP
+        case .bluetoothHFP: self = input ? .micBluetooth : .btHFP
+        case .bluetoothLE: self = input ? .micBluetooth : .btLE
+        case .airPlay: self = .airplay
+        case .carAudio: self = .carplay
+        case .usbAudio: self = .usb
+        case .HDMI: self = .hdmi
+        case .lineIn, .lineOut: self = .line
+        case .builtInMic: self = .micBuiltIn
+        case .headsetMic: self = .micHeadset
+        default: self = .other
+        }
+    }
+}
+#endif
+
+#if os(iOS) && canImport(FluidAudio)
+import UserNotifications
+
+// MARK: Standby in the app
+
+extension StandbyCenter {
+    /// The real one, for `AppModel`.
+    static func app(for app: AppModel) -> StandbyCenter {
+        let settings = StandbySettings(), allowance = StandbyAllowance(), notice = StandbyNotice()
+        var deps = StandbyDependencies(
+            audio: StandbyEngine(), settings: settings, clock: SystemVoiceClock(),
+            reporter: StandbyReporter(post: {
+                let api = API.shared
+                guard VoiceDiagnostics.sharing, !DemoMode.isOn, api.isSignedIn else { return nil }
+                return { try await api.postStandbyRows($0) }
+            }),
+            makeDetector: { FluidWakeDetector() },
+            missing: { [weak app] in
+                guard let app else { return .signIn }
+                return await app.standbyNeed(settings)
+            },
+            capabilities: { try? await API.shared.capabilities() },
+            tuning: { try await API.shared.standbyConfig() },
+            converse: { [weak app] in await app?.converse(after: $0) })
+        deps.stopBorrowers = { [weak app] in if app?.voiceCenter.session != nil { app?.voiceCenter.stop() } }
+        deps.notice = { notice.show($0) }
+        deps.stayAwake = { allowance.keep($0) }
+        deps.vitals = { .now }
+        let center = StandbyCenter(deps)
+        InlineAudio.shared.onVoice = { [weak center] in center?.borrowersChanged($0) }
+        return center
+    }
+}
+
+extension AppModel {
+    /// What a wake starts. The next phase puts the conversation here; it reads `standby.audio(after: wake)`. Until then
+    /// it is over at once and Standby listens on.
+    func converse(after wake: WakeEvent) async {
+        #if DEBUG
+        NSLog("HMStandby wake look=%d ms=%d score=%.2f", wake.look, wake.lookMs, wake.score)
+        #endif
+        standby.conversationEnded(StandbyConversationEnd(why: .noSpeech))
+    }
+
+    /// The first thing Standby still needs on this phone (docs/voice/STANDBY.md, section 6).
+    fileprivate func standbyNeed(_ settings: StandbySettings) async -> StandbyNeed? {
+        guard API.shared.isSignedIn, !DemoMode.isOn else { return .signIn }
+        let phrase = settings.phrase
+        guard WakePhraseCheck.problem(phrase) == nil else { return .phrase }
+        guard AVAudioApplication.shared.recordPermission == .granted else { return .microphone }
+        guard VoiceModelStore.isInstalled() else { return .voiceModels }
+        guard FluidWakeDetector.isInstalled() else { return .wakeModels }
+        // Whether the wake model can spell it is only known with the model there.
+        if (try? FluidWakeDetector.phraseProblem(phrase)) != nil { return .phrase }
+        guard let recipients = await standbyRecipients(StandbyTarget(settings.chat)) else { return .unreachable }
+        return AIConsent.shared.missing(recipients, sample: false).isEmpty ? nil : .aiConsent
+    }
+
+    /// Who would receive what he says to Standby: the pinned chat's providers, or those of the bot a new chat starts
+    /// with. Nil while the Mac has not said which bots it has. The conversation checks its own chat again.
+    private func standbyRecipients(_ target: StandbyTarget) async -> [AIRecipient]? {
+        if !botsLoaded { await refreshBots() }
+        guard botsLoaded else { return nil }
+        if let session = target.session, let chat = openChats.map(\.1).first(where: { $0.profile == target.profile && $0.sessionId == session }) {
+            return chat.aiRecipients
+        }
+        guard let bot = target.profile.flatMap(bot) ?? bot("default") ?? bots.first else { return nil }
+        let catalog = catalogScope(bot.id).flatMap { catalogStore.state($0).catalog }
+        return AIConsent.recipients(primary: bot.provider, fallbacks: bot.fallbacks?.map(\.provider) ?? [], catalog: catalog)
+    }
+}
+
+/// The time iOS gives an app that has lost its audio, so that the retries can run (P4, P8).
+@MainActor
+private final class StandbyAllowance {
+    private var task = UIBackgroundTaskIdentifier.invalid
+
+    func keep(_ on: Bool) {
+        guard on else { return end() }
+        guard task == .invalid else { return }
+        task = UIApplication.shared.beginBackgroundTask(withName: "Standby") { [weak self] in MainActor.assumeIsolated { self?.end() } }
+    }
+
+    private func end() {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
+    }
+}
+
+/// "Wake phrase is paused", once, and only if he already lets the app notify him. Standby never asks for that.
+@MainActor
+private final class StandbyNotice {
+    private static let id = "hm.standby.paused"
+    private var wanted = false
+
+    func show(_ on: Bool) {
+        wanted = on
+        let center = UNUserNotificationCenter.current()
+        guard on else { return center.removeDeliveredNotifications(withIdentifiers: [Self.id]) }
+        Task {
+            guard [.authorized, .provisional, .ephemeral].contains(await center.notificationSettings().authorizationStatus), wanted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Wake phrase is paused"
+            content.body = "Open Prometheus to turn it back on."
+            try? await center.add(UNNotificationRequest(identifier: Self.id, content: content, trigger: nil))
+        }
+    }
+}
+
+private extension StandbyVitals {
+    @MainActor static var now: Self {
+        let device = UIDevice.current, info = ProcessInfo.processInfo
+        device.isBatteryMonitoringEnabled = true  // the level is unknown without it
+        let thermal: StandbyBeat.Thermal
+        switch info.thermalState {
+        case .nominal: thermal = .nominal
+        case .fair: thermal = .fair
+        case .serious: thermal = .serious
+        case .critical: thermal = .critical
+        @unknown default: thermal = .critical
+        }
+        return Self(battery: device.batteryLevel < 0 ? nil : Int((device.batteryLevel * 100).rounded()),
+                    charging: device.batteryState == .unknown ? nil : device.batteryState != .unplugged,
+                    thermal: thermal, lowPower: info.isLowPowerModeEnabled, memoryMB: memoryInUse)
+    }
+
+    /// What iOS counts against the app's memory limit.
+    private static var memoryInUse: Int? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : nil
+    }
+}
+#endif

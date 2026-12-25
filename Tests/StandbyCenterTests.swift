@@ -30,7 +30,7 @@ struct StandbyCenterTests {
         rig.center.gatewayWillChange(signingOut: true)
         await rig.settle()
         precondition(rig.reads == 0 && rig.tuningReads == 0 && rig.audio.log.isEmpty && rig.detectors == 0 && rig.states.isEmpty)
-        precondition(rig.bodies.isEmpty && rig.notices.isEmpty && rig.awake.isEmpty && rig.stops == 0, "off: no request, no session call")
+        precondition(rig.bodies.isEmpty && rig.notices.isEmpty && rig.awake.isEmpty && rig.stops == 0 && !rig.audio.watched, "off: no request, no session call")
         for await _ in rig.center.audio(from: 0) { preconditionFailure("no audio while off") }
     }
 
@@ -370,6 +370,9 @@ extension StandbyCenterTests {
         func resume() async -> StandbyFault? { log.append("resume"); resumedAt.append(clock.nowMs); return resumeFault }
         func restart() async -> StandbyFault? { log.append("restart"); restartedAt.append(clock.nowMs); return restartFault }
         func checkRoute() { log.append("route") }
+        /// Watched from the first moment it can matter, so not while the setting is off.
+        private(set) var watched = false
+        func watch() { watched = true }
         func halt() { log.append("halt") }
         func disarm() { log.append("disarm"); sink = nil }
 

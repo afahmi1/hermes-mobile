@@ -34,6 +34,8 @@ protocol StandbyAudio: AnyObject {
     /// Every system call that failed, those it recovered from included.
     var onFault: ((StandbyFault, StandbyFault.Site) -> Void)? { get set }
     var readings: StandbyReadings { get }
+    /// Starts reporting, with a call that is already on. Before the first arming, so that Standby never arms into a call.
+    func watch()
     /// Foreground only (P1, P2). Takes the base hold, sets up the session and starts the input, which hands `samples`
     /// 16 kHz mono off the main thread, in order. Nil once the microphone delivers. On a fault it has let go of everything.
     func arm(_ recipe: StandbyRecipe, samples: @escaping @Sendable ([Float]) -> Void) async -> StandbyFault?
@@ -306,6 +308,7 @@ final class StandbyCenter {
     @ObservationIgnored private var listedJustNow = false
     @ObservationIgnored private var gateway = UUID()
     @ObservationIgnored private var arming: Arming?
+    @ObservationIgnored private var lastArm: UUID?
     @ObservationIgnored private var ring: StandbyRing?
     @ObservationIgnored private var listener: StandbyListener?
     @ObservationIgnored private var talk: Talk?
@@ -340,10 +343,12 @@ final class StandbyCenter {
 
     func setEnabled(_ on: Bool) {
         deps.settings.enabled = on
+        if on { deps.audio.watch() }
         send(on ? .turnedOn : .turnedOff)
     }
 
     func appPhase(_ phase: Phase) {
+        if enabled { deps.audio.watch() }
         if machine.enabled != enabled { send(enabled ? .turnedOn : .turnedOff) }
         send(phase == .active ? .appActive : .appNotActive)
     }
@@ -392,7 +397,7 @@ extension StandbyCenter {
 
     /// Only to a bridge that takes these rows.
     private func report(_ event: StandbyRow.Event, arm: UUID? = nil, at time: Int? = nil) {
-        guard let arm = arm ?? arming?.id, listed?.standbyDiagnostics == true else { return }
+        guard let arm = arm ?? arming?.id ?? lastArm, listed?.standbyDiagnostics == true else { return }
         deps.reporter.add(StandbyRow(time: time ?? seconds, event: event), arm: arm)
         deps.reporter.flush()
     }
@@ -490,7 +495,8 @@ extension StandbyCenter {
         letGo()
         let recipe = deps.settings.recipe(from: tuning), ring = StandbyRing(beatEvery: deps.beatEvery ?? tuning.beatEvery)
         let listener = StandbyListener(deps.makeDetector(), ring: ring) { [weak self] in self?.send(.wake($0)) }
-        (self.ring, self.listener, arming, beaten) = (ring, listener, Arming(began: deps.now()), nil)
+        let arming = Arming(began: deps.now())
+        (self.ring, self.listener, self.arming, lastArm, beaten) = (ring, listener, arming, arming.id, nil)
         let heard: @Sendable ([Float]) -> Void = { [weak self] samples in
             if ring.append(samples) { Task { @MainActor in self?.beat() } }
         }
@@ -499,7 +505,7 @@ extension StandbyCenter {
             guard self.ring === ring else { return }  // he turned it off while it started
             if let fault { return send(.armFailed(id, notActive: fault == .notActive)) }
             let now = deps.audio.readings
-            arming?.told = true
+            self.arming?.told = true
             report(.arm(recipe: recipe, out: now.out, input: now.input, rate: now.rate, why: why))
             send(.armed(id))
             prepare(listener, id)

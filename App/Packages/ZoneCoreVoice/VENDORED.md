@@ -19,6 +19,9 @@ lists, no keyboard or spelling code, no recognition engines. About 1,360 lines, 
 | `InterruptionPolicy.swift` | Unchanged (also holds `SegmentText`). |
 
 Added here, not from Zone: `WordSource.swift`, the hook that replaces the two word lists.
+Also not from Zone: `Sources/AudioEngineGuard`, a small Objective-C target that starts an input-only AVAudioEngine and turns
+an exception it raises into an error, for Standby (`App/Sources/Voice/Device/StandbyEngine.swift`). It lives here because
+the app target has no Objective-C and no bridging header.
 
 ## Not taken
 
