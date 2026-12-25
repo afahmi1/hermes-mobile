@@ -54,13 +54,35 @@ LIMITS = {  # (lowest, highest) allowed; one step outside is refused
     ("beat", "look_ms_p50"): (0, 60000), ("beat", "look_ms_p90"): (0, 60000),
     ("resume", "code"): (-2 ** 63, 2 ** 63 - 1), ("error", "code"): (-2 ** 63, 2 ** 63 - 1),
 }
+# What version 2 adds (docs/voice/bridge.md, "Version 2").
+REASONS = ["default", "app_was_suspended", "built_in_mic_muted", "scene_was_backgrounded", "route_disconnected",
+           "device_unauthenticated", "other"]
+AROUND = {"app": "background", "other": True, "since": 127, "left": 28}
+ADDED = {
+    "intr": {"n": 1, "old": "ended", "new": "recommendation", "reason": "default", "resume": True, "suspended": False,
+             "src": "system", "why": "default", "rec": "should_resume", **AROUND},
+    "try": {"n": 1, "step": 2, "call": "start", "ok": False, "code": 2003329396, "domain": "avfaudio", "ms": 38,
+            "order": "activate_first", "starts": 3, "deact": "never", **AROUND},
+}
+ADDED_WORDS = {
+    ("intr", "old"): ["began", "ended"], ("intr", "new"): ["inactive", "recommendation"],
+    ("intr", "reason"): REASONS, ("intr", "why"): REASONS, ("intr", "src"): ["app", "system", "other"],
+    ("intr", "rec"): ["should_resume", "should_not_resume", "other"],
+    ("intr", "app"): ["active", "inactive", "background"], ("try", "app"): ["active", "inactive", "background"],
+    ("try", "call"): ["activate", "start", "deactivate"], ("try", "domain"): ["avfaudio", "osstatus", "other"],
+    ("try", "order"): ["activate_first", "engine_first"], ("try", "deact"): ["never", "after_failed_start"],
+}
+ADDED_LIMITS = {("try", "step"): (0, 5), ("try", "starts"): (1, 6), ("try", "ms"): (0, 60000),
+                ("try", "code"): (-2 ** 63, 2 ** 63 - 1), ("intr", "left"): (0, 999), ("try", "left"): (0, 999),
+                ("intr", "since"): (0, 86400), ("try", "since"): (0, 86400), ("intr", "n"): (0, 10 ** 10),
+                ("try", "n"): (0, 10 ** 10)}
 NOT_NEGATIVE = [("arm", "rate"), ("wake", "look"), ("wake", "variant"), ("conv", "turns"), ("conv", "secs"),
                 ("stall", "n"), ("restart", "n"), ("beat", "up"), ("beat", "looks"), ("beat", "bufs"),
                 ("beat", "zero_bufs"), ("beat", "mem_mb"), ("beat", "wakes")]
 
 
 def row(event, **over):
-    return {"t": T, "e": event, **ROWS[event], **over}
+    return {"t": T, "e": event, **{**ROWS, **ADDED}[event], **over}
 
 
 def report(*rows, **over):
@@ -169,7 +191,7 @@ class Rows(unittest.TestCase):
         good = report(row("arm"))
         self.assertTrue(diag.clean_standby(good, NOW))
         self.assertTrue(diag.clean_standby({**good, "arm": ARM.lower(), "version": "unknown", "build": "unknown"}, NOW))
-        for bad in ({"v": 2}, {"v": True}, {"v": 1.0}, {"v": "1"}, {"arm": "one"}, {"arm": ARM + "\n"}, {"arm": None},
+        for bad in ({"v": 3}, {"v": 0}, {"v": True}, {"v": 1.0}, {"v": "1"}, {"arm": "one"}, {"arm": ARM + "\n"}, {"arm": None},
                     {"version": SAID}, {"version": ""}, {"version": "1.1\n"}, {"build": 101}, {"build": "x" * 8},
                     {"rows": []}, {"rows": {}}, {"rows": None}, {"rows": "arm"}, {"text": SAID}, {"id": ARM}):
             self.assertIsNone(diag.clean_standby({**good, **bad}, NOW), bad)
@@ -179,6 +201,62 @@ class Rows(unittest.TestCase):
             self.assertIsNone(diag.clean_standby(bad, NOW))
         self.assertEqual(24, len(self.taken(*[row("stall", n=n) for n in range(24)])))
         self.assertIsNone(self.taken(*[row("stall", n=n) for n in range(25)]))
+
+
+class Version2(unittest.TestCase):
+    """A phone sends these to a bridge that lists standby_diagnostics_v2, in a report that says so itself."""
+
+    def taken(self, *rows, v=2):
+        return diag.clean_standby(report(*rows, v=v), NOW)
+
+    def test_a_report_of_version_1_stays_what_it_was(self):
+        for event in ADDED:
+            self.assertIsNone(self.taken(row(event), v=1), event)
+        self.assertIsNone(self.taken(row("pause", n=1), v=1))
+        self.assertIsNone(self.taken(row("resume", n=1), v=1))
+        self.assertIsNone(self.taken(row("conv", why="no_audio"), v=1))
+        self.assertIsNone(self.taken(row("stall"), row("try"), v=1), "one new row refuses the whole report")
+        # And version 2 takes all of version 1.
+        self.assertEqual(self.taken(*map(row, ROWS), v=1), self.taken(*map(row, ROWS)))
+
+    def test_the_new_rows_are_taken_whole(self):
+        for event in ADDED:
+            [kept] = self.taken(row(event))
+            self.assertEqual({"received": NOW, "arm": ARM, "version": "1.1.1", "build": "101", **row(event)}, kept)
+            self.assertTrue(self.taken({"t": T, "e": event}), "every field is optional")
+            for field in ADDED[event]:
+                self.assertTrue(self.taken({"t": T, "e": event, field: ADDED[event][field]}), field)
+        self.assertEqual({event: set(fields) for event, fields in ADDED.items()},
+                         {event: set(diag.STANDBY_ADDED[event]) for event in ADDED})
+        for more in (row("pause", n=1), row("resume", n=2), row("conv", why="no_audio")):
+            self.assertTrue(self.taken(more), more)
+
+    def test_a_word_outside_the_lists_refuses_the_report(self):
+        listed = {(event, field): rule for event in ADDED for field, rule in diag.STANDBY_ADDED[event].items()
+                  if isinstance(rule, frozenset)}
+        self.assertEqual({key: set(words) for key, words in ADDED_WORDS.items()}, {k: set(r) for k, r in listed.items()})
+        others = {word for words in ADDED_WORDS.values() for word in words}
+        for (event, field), words in ADDED_WORDS.items():
+            for word in words:
+                self.assertTrue(self.taken(row(event, **{field: word})), (event, field, word))
+            for word in sorted(others - set(words)) + ["", words[0].upper(), words[0] + " ", SAID, "com.apple.siri"]:
+                self.assertIsNone(self.taken(row(event, **{field: word})), (event, field, word))
+        for event, field in (("intr", "text"), ("try", "error"), ("intr", "call"), ("try", "rec"), ("wake", "n"),
+                             ("conv", "n"), ("pause", "since")):
+            self.assertIsNone(self.taken(row(event, **{field: 1})), (event, field))
+        self.assertIsNone(self.taken(row("conv", why="unspoken")))
+
+    def test_numbers_and_types(self):
+        for (event, field), (low, high) in ADDED_LIMITS.items():
+            for value in (low, high):
+                self.assertTrue(self.taken(row(event, **{field: value})), (event, field, value))
+            for value in (low - 1, high + 1, float("nan"), True, None, "1", [1]):
+                self.assertIsNone(self.taken(row(event, **{field: value})), (event, field, value))
+            if field != "ms":
+                self.assertIsNone(self.taken(row(event, **{field: 1.0})), (event, field, "a whole number"))
+        for event, field in (("intr", "resume"), ("intr", "suspended"), ("intr", "other"), ("try", "ok"), ("try", "other")):
+            for value in (0, 1, "true", None):
+                self.assertIsNone(self.taken(row(event, **{field: value})), (event, field, value))
 
 
 class Log(unittest.TestCase):

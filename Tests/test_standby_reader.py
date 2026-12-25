@@ -1,8 +1,10 @@
 """The Standby reader (`bridge_diagnostics.py --kind standby`): its numbers against a small log worked out by hand."""
 import _isolation  # noqa: F401  (must precede any bridge import; see Tests/_isolation.py)
 import json
+import re
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -85,6 +87,12 @@ WANT = {
             {"recipe": "par_mix_hq", "out": "bt_a2dp",
              "real": {"same": 1, "click": 0, "different": 0, "diffs": {}},
              "sham": {"same": 0, "click": 0, "different": 0, "diffs": {}}}],
+    # B's arm row is missing: its first beat says that it was armed 600 s before it, at 9400.
+    "interruptions": [
+        {"t": S + 1500, "armed_for_s": 1500, "why": "call", "said": [], "tries": 2, "tried_s": [60, 61], "plan": None,
+         "calls": [], "end": "back", "end_s": 61, "armed_again_s": None},
+        {"t": S + 10200, "armed_for_s": 800, "why": "interrupted", "said": [], "tries": 1, "tried_s": [1, 1],
+         "plan": None, "calls": [], "end": "back", "end_s": 1, "armed_again_s": None}],
 }
 TEXT = """
   hours armed      2.17
@@ -97,9 +105,73 @@ TEXT = """
   peak memory      260 MB
   errors           engine !int x2, arm -10875 x1; 1 stall, 1 restart
 
+Interruptions
+  AT+1500, armed for 25 min 0 s: call. Back after 1 min 1 s.
+    what iOS said: not in these rows
+    2 tries from 1 min 0 s to 1 min 1 s: worked
+  AT+10200, armed for 13 min 20 s: interrupted. Back after 1 s.
+    what iOS said: not in these rows
+    1 try at 1 s: worked
+
 Ear test answers (sham: nothing was changed)
   par_mix, speaker: same 2, click 1, different 1 (quieter 1, thinner 1) | sham: same 1, click 0, different 1 (quieter 1)
   par_mix_hq, bt_a2dp: same 1, click 0, different 0 | sham: none""".strip("\n")
+
+
+def clock(text):
+    """AT+<seconds> as the reader prints that moment on this Mac."""
+    return re.sub(r"AT\+(\d+)", lambda m: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(S + int(m[1]))), text)
+
+
+# His phone on 2026-12-25, as build 101 told it: 77 minutes of listening, taken for 127 s, six tries, then the app opened.
+MORNING = [
+    row(A, 0, "arm", recipe="par_mix", out="speaker", rate=48000, why="foreground"),
+    row(A, 4623, "pause", why="interrupted"),
+    *[r for step, t in enumerate((4750, 4750, 4751, 4753, 4760, 4780)) for r in (
+        row(A, t, "error", code=2003329396, fourcc="what", at="resume"),
+        row(A, t, "error", code=2003329396, fourcc="what", at="resume"),
+        row(A, t, "resume", step=step, ok=False, code=2003329396))],
+    row(A, 4780, "pause", why="needs_foreground"),
+    row(B, 5520, "arm", recipe="par_mix", out="speaker", rate=48000, why="foreground"),
+]
+MORNING_TEXT = """
+Interruptions
+  AT+4623, armed for 1 h 17 min: interrupted. Not back: gave up after 2 min 37 s, armed again after 14 min 57 s.
+    what iOS said: not in these rows
+    6 tries from 2 min 7 s to 2 min 37 s: 'what' (these rows do not say which call)""".strip("\n")
+
+
+def around(since, left, other=False):
+    return {"app": "background", "other": other, "since": since, "left": left}
+
+
+def tried(t, step, call, code=None, ms=20, n=1, **more):
+    said = {"ok": True} if code is None else {"ok": False, "code": code,
+                                              "domain": "osstatus" if call == "activate" else "avfaudio"}
+    return row(A, t, "try", n=n, step=step, call=call, ms=ms, order="activate_first", starts=3, deact="never",
+               **around(t - 4623, 28), **said, **more)
+
+
+# The same morning, as a phone would tell it that sends version 2. Its row about the first moment comes a second late.
+MORNING_2 = [
+    MORNING[0],
+    row(A, 4623, "pause", why="interrupted", n=1),
+    row(A, 4622, "intr", n=1, old="began", reason="default", new="inactive", src="system", why="default", **around(0, 999)),
+    *[r for step, (t, ms) in enumerate(((4750, 12), (4750, 40), (4751, 9))) for r in (
+        tried(t, step, "activate", ms=ms), tried(t, step, "start", 2003329396, ms=31 + step),
+        row(A, t, "error", code=2003329396, fourcc="what", at="resume"),
+        row(A, t, "resume", n=1, step=step, ok=False, code=2003329396))],
+    row(A, 4751, "pause", why="needs_foreground", n=1),
+    row(A, 4750, "intr", n=1, old="ended", resume=False, new="recommendation", rec="should_not_resume",
+        **around(127, 28, other=True)),
+    MORNING[-1],
+]
+MORNING_2_TEXT = """
+Interruptions
+  AT+4622, armed for 1 h 17 min: interrupted. Not back: gave up after 2 min 9 s, armed again after 14 min 58 s.
+    iOS said at 0 s: began (default), iOS 27: inactive (system, default). app background, no other audio
+    iOS said at 2 min 8 s: ended (no hint to resume), iOS 27: recommendation (should_not_resume). app background, other audio, 28 s of background time
+    3 tries from 2 min 8 s to 2 min 9 s (activate_first, starts 3, deactivate never): activate ok x3 in 9 to 40 ms, start 'what' (avfaudio) x3 in 31 to 33 ms""".strip("\n")
 
 
 class Reader(unittest.TestCase):
@@ -117,7 +189,57 @@ class Reader(unittest.TestCase):
         head, _, body = self.run_reader(LOG).partition("\n")
         self.assertRegex(head, r"^Standby: 2 armings, 29 rows, last 20\d\d-\d\d-\d\d \d\d:\d\d, "
                                r"Prometheus 1\.1\.1 \(101\)$")
-        self.assertEqual(TEXT, body)
+        self.assertEqual(clock(TEXT), body)
+
+    def test_this_mornings_failure_in_one_glance(self):
+        for rows, wanted in ((MORNING, MORNING_TEXT), (MORNING_2, MORNING_2_TEXT)):
+            text = self.run_reader(rows)
+            self.assertEqual(clock(wanted), text[text.index("Interruptions"):])
+        [one] = json.loads(self.run_reader(MORNING_2, "--json"))["interruptions"]
+        self.assertEqual([{"call": "activate", "said": "ok", "domain": None, "count": 3, "ms": [9, 40]},
+                          {"call": "start", "said": "what", "domain": "avfaudio", "count": 3, "ms": [31, 33]}], one["calls"])
+        self.assertEqual({"order": "activate_first", "starts": 3, "deact": "never"}, one["plan"])
+        self.assertEqual(["began", "ended"], [said["old"] for said in one["said"]])
+
+    def test_each_interruption_stands_by_itself(self):
+        rows = [
+            MORNING[0],
+            # Held for a while, then free.
+            row(A, 100, "pause", why="call", n=1), tried(160, 0, "activate", 561017449), row(A, 160, "resume", n=1, step=0, ok=False),
+            tried(161, 1, "activate"), tried(161, 1, "start"), row(A, 161, "resume", n=1, step=1, ok=True),
+            # The next one, and one more in the middle of its tries. Neither has an end in the log.
+            row(A, 900, "pause", why="interrupted", n=2), tried(960, 0, "activate", -50, n=2),
+            row(A, 970, "intr", n=3, new="inactive", src="system"), row(A, 990, "intr", n=3, old="ended", resume=True, suspended=True),
+        ]
+        text = self.run_reader(rows)
+        self.assertEqual(clock("""
+Interruptions
+  AT+100, armed for 1 min 40 s: call. Back after 1 min 1 s.
+    what iOS said: not in these rows
+    2 tries from 1 min 0 s to 1 min 1 s (activate_first, starts 3, deactivate never): activate '!pri' (osstatus) x1 in 20 to 20 ms, activate ok x1 in 20 to 20 ms, start ok x1 in 20 to 20 ms
+  AT+900, armed for 15 min 0 s: interrupted. No end in the log.
+    what iOS said: not in these rows
+    no try in these rows
+  AT+970, armed for 16 min 10 s: microphone lost. No end in the log.
+    iOS said at 0 s: iOS 27: inactive (system, no reason).
+    iOS said at 20 s: ended (should resume), the app was suspended.
+    no try in these rows""").strip("\n"), re.sub(r"(?m) +$", "", text[text.index("Interruptions"):]))
+
+    def test_a_long_list_shows_the_newest(self):
+        rows = [MORNING[0]] + [r for n in range(1, 21) for r in (
+            row(A, 1000 * n, "pause", why="interrupted", n=n), row(A, 1000 * n + 5, "resume", n=n, step=0, ok=True))]
+        text = self.run_reader(rows)
+        self.assertIn("Interruptions (the last 12, 8 before them)", text)
+        self.assertEqual(12, text.count("Back after 5 s"))
+        self.assertEqual(20, len(json.loads(self.run_reader(rows, "--json"))["interruptions"]))
+
+    def test_rows_of_version_1_are_told_apart_by_what_came_between(self):
+        # He declined a call, and it listened on: that is not the beginning of what came an hour later.
+        rows = [MORNING[0], row(A, 100, "pause", why="call"), row(A, 700, "beat", state="listening"),
+                row(A, 3700, "pause", why="interrupted"), row(A, 3710, "resume", step=0, ok=True)]
+        found = json.loads(self.run_reader(rows, "--json"))["interruptions"]
+        self.assertEqual([(S + 100, "call", None), (S + 3700, "interrupted", "back")],
+                         [(one["t"], one["why"], one["end"]) for one in found])
 
     def test_a_retried_post_counts_once_and_order_does_not_matter(self):
         again = [{**r, "received": r["received"] + 4} for r in LOG]
@@ -164,8 +286,8 @@ class Reader(unittest.TestCase):
             self.assertEqual(0, diag.main(["--kind", "standby", "--path", str(self.path), "--json"]))
         empty = json.loads(out.getvalue())
         self.assertEqual(set(WANT), set(empty))
-        self.assertEqual((0, 0, 0, None, []),
-                         tuple(empty[key] for key in ("rows", "armings", "hours_armed", "last", "ear")))
+        self.assertEqual((0, 0, 0, None, [], []),
+                         tuple(empty[key] for key in ("rows", "armings", "hours_armed", "last", "ear", "interruptions")))
         # Every field but `t` and `e` is optional.
         bare = [{k: v for k, v in row(A, n, event).items()} for n, event in enumerate(diag.STANDBY_EVENTS)]
         text = self.run_reader(bare)
