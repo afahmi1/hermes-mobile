@@ -163,7 +163,7 @@ final class FluidWakeDetector: WakeDetecting {
             guard let phrase else { return nil }
             var offset = 0, first: WakeEvent?
             let size = VadManager.chunkSize, pre = tuning.prerollFrames * size
-            let openLimit = max(Int(WakeGate.samples(tuning.windowSeconds)) + size, pre + size)
+            let openLimit = max(Int(WakeGate.samples(tuning.windowSeconds)), pre + size)
             while let frame = framer.take(from: samples, offset: &offset) {
                 let end = frame.start + Int64(size)
                 do {
@@ -177,7 +177,7 @@ final class FluidWakeDetector: WakeDetecting {
                     let origin = end - Int64(history.count)
                     if step == .open { schedule.begin(at: max(origin, frame.start - Int64(pre))) }
                     openSamples += Int64(size)
-                    while let range = schedule.due(through: end, closing: step == .close) {
+                    if let range = schedule.due(through: end, closing: step == .close) {
                         let start = ContinuousClock.now
 #if HM_WAKE_PROBE
                         let cpu = clock()
@@ -192,12 +192,12 @@ final class FluidWakeDetector: WakeDetecting {
                         let ms = Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
                         if times.count < 128 { times.append(ms) } else { times[looks % 128] = ms }
                         looks += 1
-                        guard let match, let event = WakeLooks.event(hit: match.hit, variant: match.variant, range: range,
-                                                                     threshold: tuning.threshold, look: looks, lookMs: ms) else { continue }
-                        if first == nil { first = event }
-                        wakes += 1
-                        gate.detected(at: end); schedule.end(); history.removeAll(keepingCapacity: true)
-                        break
+                        if let match, let event = WakeLooks.event(hit: match.hit, variant: match.variant, range: range,
+                                                                  threshold: tuning.threshold, look: looks, lookMs: ms) {
+                            if first == nil { first = event }
+                            wakes += 1
+                            gate.detected(at: end); schedule.end(); history.removeAll(keepingCapacity: true)
+                        }
                     }
                     if step == .close { schedule.end() }
                 } catch {
