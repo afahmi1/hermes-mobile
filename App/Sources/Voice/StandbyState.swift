@@ -110,10 +110,12 @@ struct StandbyMachine: Equatable, Sendable {
     private(set) var enabled = false, appActive = false, inCall = false, borrowed = false
     private(set) var microphone = Microphone.closed
     private(set) var need: StandbyNeed?
+    /// The request the current arming answers to.
+    private(set) var arming = 0
     private var detectorReady = false, conversing = false, noticed = false
     private var failure: StandbyState.Failure?
     private var reason = StandbyArmReason.foreground
-    private var serial = 0, arming = 0
+    private var serial = 0
     private var checking: Int?, climbing: Int?, restarting: Int?
     private var restarts = 0, lastRestart: Double?
 

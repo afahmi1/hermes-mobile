@@ -938,6 +938,12 @@ struct BridgeCapabilities: Decodable {
     /// The bridge takes a draft of a hands-free voice turn at a pause and starts answering before the send confirms
     /// it (docs/voice/CONTRACT.md, v1.4 "Drafts"). Listed only while its fast lane is on; without it no draft is sent.
     var voiceDrafts: Bool { features.contains("voice_draft_v1") }
+    /// The wake phrase (docs/voice/STANDBY.md). Listed only when the Mac's owner turned it on there; without it nothing
+    /// of Standby shows or runs.
+    var standby: Bool { features.contains("standby_v1") }
+    /// This bridge has `GET /m/standby/config`, and `POST /m/diagnostics/standby`.
+    var standbyTuning: Bool { features.contains("standby_config_v1") }
+    var standbyDiagnostics: Bool { features.contains("standby_diagnostics_v1") }
     /// This bridge install's own id: the same Mac whatever address or sign-in reaches it. Older bridges don't send it.
     var bridgeID: String? = nil
     enum CodingKeys: String, CodingKey {

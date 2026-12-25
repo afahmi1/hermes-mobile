@@ -182,7 +182,8 @@ final class StandbyReporter {
         if queue.count > Self.capacity { queue.removeFirst(queue.count - Self.capacity) }
     }
 
-    /// Sends what is waiting. Called again while a send runs, it does nothing: the running one takes new rows too.
+    /// Sends what is waiting, rows added in the same turn together. Called again while a send runs, it does nothing:
+    /// the running one takes new rows too.
     func flush() {
         guard post() != nil else { return forget() }
         guard sending == nil else { return }
@@ -192,8 +193,17 @@ final class StandbyReporter {
         }
     }
 
-    /// Rows belong to the Mac they were made for. Sharing off or another Mac: they go nowhere.
-    func forget() { queue.removeAll() }
+    /// Before the app signs out or switches Macs, while `post` still leads to the old one: what waits goes there, in
+    /// one try, and nothing of it to the next Mac.
+    func close() {
+        if let send = post(), let batch = StandbyBatch.next(queue, version: version, build: build) {
+            onBatch?(batch.body)
+            Task { try? await send(batch.body) }
+        }
+        forget()
+    }
+
+    private func forget() { queue.removeAll() }
 
     private func sendOne() async -> Bool {
         guard let send = post() else { forget(); return false }

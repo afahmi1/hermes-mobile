@@ -123,11 +123,19 @@ struct StandbyDiagnosticsTests {
         reporter.flush()
         await mac.settle()
         precondition(mac.bodies.count == 1)
-        reporter.add(rows()[1], arm: arm)
-        reporter.forget()
+        // Another Mac: what waits still goes to the old one, once. The new one gets only its own rows.
+        let next = Mac()
+        reporter.add(StandbyRow(time: 7, event: .disarm(.gateway)), arm: arm)
+        reporter.close()
+        mac.successor = next
+        reporter.add(StandbyRow(time: 8, event: .stall(1)), arm: UUID())
         reporter.flush()
         await mac.settle()
-        precondition(mac.bodies.count == 1, "rows for the old Mac never go to the new one")
+        await next.settle()
+        precondition(mac.bodies.map(\.first).suffix(1) == [7] && mac.bodies.count == 2 && next.bodies.map(\.first) == [8])
+        reporter.close()
+        await next.settle()
+        precondition(next.bodies.count == 1, "nothing left to send")
     }
 
     static func threeTriesThenDrop() async {
@@ -167,20 +175,25 @@ struct StandbyDiagnosticsTests {
         private var idle = 0
 
         func reporter() -> StandbyReporter {
-            StandbyReporter(version: "1.1.1", build: "101", post: { [unowned self] in
-                guard sharing else { return nil }
-                return { body in
-                    await MainActor.run {
-                        let rows = body["rows"] as! [[String: Any]]
-                        self.bodies.append((rows[0]["t"] as! Int, rows.count))
-                        self.idle = 0
-                    }
-                    if await MainActor.run(body: { self.failures > 0 }) {
-                        await MainActor.run { self.failures -= 1 }
-                        throw APIError.badResponse
-                    }
+            StandbyReporter(version: "1.1.1", build: "101", post: { [unowned self] in successor?.take() ?? take() },
+                            wait: { [unowned self] attempt in waits.append(attempt); onWait?() })
+        }
+
+        /// The Mac that is signed in once this one is not.
+        var successor: Mac?
+
+        private func take() -> StandbyReporter.Post? {
+            guard sharing else { return nil }
+            return { body in
+                try await MainActor.run {
+                    let rows = body["rows"] as! [[String: Any]]
+                    self.bodies.append((rows[0]["t"] as! Int, rows.count))
+                    self.idle = 0
+                    guard self.failures > 0 else { return }
+                    self.failures -= 1
+                    throw APIError.badResponse
                 }
-            }, wait: { [unowned self] attempt in waits.append(attempt); onWait?() })
+            }
         }
 
         /// Sends run in tasks. Give them the main actor until none has posted for a while.

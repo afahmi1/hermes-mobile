@@ -1,0 +1,497 @@
+import Foundation
+
+/// The center with a fake microphone, a scripted detector and a hand-driven clock (docs/voice/STANDBY.md, sections 6 to 8,
+/// 10 and 14). Samples carry their own number, so a gap or a repeat shows.
+@main @MainActor
+struct StandbyCenterTests {
+    static func main() async {
+        await offDoesNothing()
+        await armsWhenReady()
+        await saysWhatIsMissing()
+        await armsWhenTheAppOpens()
+        await signOutAndGateway()
+        await wakeConversationAndBack()
+        await audioAcrossTheBoundary()
+        await interruptionLadder()
+        await restartsBackOff()
+        await heartbeatByAudio()
+        await tuningFromTheMac()
+        await borrowersAndCalls()
+        await detectorFailure()
+        print("StandbyCenter: ok (13 scenarios: arming, needs, sign-out, wake to conversation, audio, ladder, heartbeat, tuning)")
+    }
+
+    static func offDoesNothing() async {
+        let rig = Rig(enabled: false)
+        rig.center.appPhase(.active)
+        rig.center.recheck()
+        rig.center.appPhase(.inactive); rig.center.appPhase(.background); rig.center.appPhase(.active)
+        rig.center.borrowersChanged(true); rig.center.borrowersChanged(false)
+        rig.center.gatewayWillChange(signingOut: true)
+        await rig.settle()
+        precondition(rig.reads == 0 && rig.tuningReads == 0 && rig.audio.log.isEmpty && rig.detectors == 0 && rig.states.isEmpty)
+        precondition(rig.bodies.isEmpty && rig.notices.isEmpty && rig.awake.isEmpty && rig.stops == 0, "off: no request, no session call")
+        for await _ in rig.center.audio(from: 0) { preconditionFailure("no audio while off") }
+    }
+
+    static func armsWhenReady() async {
+        let rig = Rig(enabled: false)
+        rig.center.appPhase(.active)
+        rig.center.setEnabled(true)
+        await rig.wait { rig.center.state == .listening }
+        precondition(rig.states == [.arming, .listening] && rig.defaults.bool(forKey: "hm.standby.enabled"))
+        precondition(rig.audio.log == ["arm par_mix"] && rig.center.need == nil && rig.center.reason == nil)
+        await rig.wait { rig.rows.contains { $0["e"] as? String == "arm" } }
+        let row = rig.rows.first { $0["e"] as? String == "arm" }!
+        precondition(row["why"] as? String == "user" && row["recipe"] as? String == "par_mix" && row["out"] as? String == "speaker")
+        precondition(row["in"] as? String == "mic_builtin" && row["rate"] as? Int == 48_000)
+        // Opening the app again re-arms nothing: arming is the one moment his music clicks.
+        rig.center.appPhase(.background); rig.center.appPhase(.active)
+        await rig.settle()
+        precondition(rig.audio.log == ["arm par_mix"] && rig.states == [.arming, .listening])
+        rig.center.setEnabled(false)
+        await rig.settle()
+        precondition(rig.center.state == .off && rig.audio.log == ["arm par_mix", "disarm"] && !rig.defaults.bool(forKey: "hm.standby.enabled"))
+        precondition(rig.stops == 1 && rig.audio.log.last == "disarm", "voice mode stops before the session goes")
+        precondition(rig.rows.last?["e"] as? String == "disarm" && rig.rows.last?["why"] as? String == "user")
+    }
+
+    static func saysWhatIsMissing() async {
+        for need in StandbyNeed.allCases {
+            let rig = Rig()
+            if need == .bridge { rig.features = ["voice_v1"] } else if need == .unreachable { rig.reachable = false } else { rig.missing = need }
+            rig.center.appPhase(.active)
+            await rig.wait { rig.center.need != nil }
+            precondition(rig.center.need == need && rig.center.reason == need.text && rig.center.state == .off)
+            precondition(rig.audio.log.isEmpty && rig.detectors == 0, "\(need): nothing is touched")
+            (rig.missing, rig.reachable, rig.features) = (nil, true, Rig.all)
+            rig.center.recheck()
+            await rig.wait { rig.center.state == .listening }
+            precondition(rig.center.need == nil && rig.center.reason == nil)
+            // Taken back while armed: the next opening lets go and says so. A Mac that does not answer changes nothing.
+            rig.reachable = false
+            rig.center.appPhase(.background); rig.center.appPhase(.active)
+            await rig.settle()
+            precondition(rig.center.state == .listening)
+            rig.reachable = true
+            if need == .bridge { rig.features = [] } else { rig.missing = need }
+            rig.center.appPhase(.background); rig.center.appPhase(.active)
+            if need == .unreachable { await rig.settle(); precondition(rig.center.state == .listening); continue }
+            await rig.wait { rig.center.state == .off }
+            precondition(rig.center.need == need && rig.audio.log.last == "disarm")
+        }
+    }
+
+    static func armsWhenTheAppOpens() async {
+        // Turned on with the app away: nothing until he opens it (P1).
+        let rig = Rig(enabled: false)
+        rig.center.appPhase(.background)
+        rig.center.setEnabled(true)
+        await rig.settle()
+        precondition(rig.reads == 0 && rig.audio.log.isEmpty)
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        // The engine refused because the app had just left: off without a failure, and the next opening arms.
+        let raced = Rig()
+        raced.audio.armFault = .notActive
+        raced.center.appPhase(.active)
+        await raced.wait { raced.audio.log == ["arm par_mix", "disarm"] }
+        precondition(raced.center.state == .off && raced.center.reason == nil)
+        raced.audio.armFault = nil
+        raced.center.appPhase(.background); raced.center.appPhase(.active)
+        await raced.wait { raced.center.state == .listening }
+        // A real failure says so, and the next opening tries again.
+        let broken = Rig()
+        broken.audio.armFault = StandbyFault(code: 561_017_449)
+        broken.center.appPhase(.active)
+        await broken.wait { broken.center.state == .failed(.audio) }
+        precondition(broken.center.reason != nil)
+        await broken.settle()
+        precondition(broken.rows.map { $0["e"] as? String } == ["error"] && broken.rows[0]["fourcc"] as? String == "!pri" && broken.rows[0]["at"] as? String == "arm")
+        broken.audio.armFault = nil
+        broken.center.appPhase(.inactive); broken.center.appPhase(.active)
+        await broken.wait { broken.center.state == .listening }
+        // He turned it off while the microphone was starting: what comes back late starts nothing.
+        let late = Rig()
+        late.audio.slow = true
+        late.center.appPhase(.active)
+        await late.wait { late.audio.waiting != nil }
+        late.center.setEnabled(false)
+        late.audio.waiting?.resume()
+        await late.settle()
+        precondition(late.center.state == .off && late.audio.log == ["arm par_mix", "disarm"] && late.detectors == 1)
+        precondition(late.rows.isEmpty, "it never armed, so there is nothing to report")
+    }
+
+    static func signOutAndGateway() async {
+        for signingOut in [true, false] {
+            let rig = Rig()
+            rig.tuning = #"{"v":1,"tuning":{"threshold":-0.7}}"#
+            rig.center.appPhase(.active)
+            await rig.wait { rig.center.state == .listening && rig.defaults.data(forKey: "hm.standby.tuning") != nil }
+            let stream = rig.center.audio(from: 0)
+            rig.audio.hear(1_600)
+            rig.center.gatewayWillChange(signingOut: signingOut)
+            precondition(rig.center.state == .off && rig.audio.log.last == "disarm")
+            var heard = 0
+            for await piece in stream { heard += piece.count }
+            precondition(heard == 1_600, "the stream ends with Standby")
+            precondition(rig.defaults.data(forKey: "hm.standby.tuning") == nil, "the old Mac's tuning goes with it")
+            // The new Mac does not list Standby: the old one's yes does not count here.
+            rig.features = ["voice_v1"]
+            rig.center.recheck()
+            await rig.wait { rig.center.need == .bridge }
+            precondition(rig.center.state == .off && rig.audio.log.filter { $0.hasPrefix("arm") }.count == 1)
+        }
+        // The answer of the Mac he just left arrives late and is not taken for the new one's.
+        let rig = Rig()
+        rig.holdReads = true
+        rig.center.appPhase(.active)
+        await rig.wait { rig.heldRead != nil }
+        rig.center.gatewayWillChange(signingOut: false)
+        rig.holdReads = false
+        rig.features = []
+        rig.center.recheck()
+        rig.heldRead?.resume(returning: BridgeCapabilities(features: Rig.all, deviceID: "old", manageDevices: false))
+        await rig.settle()
+        precondition(rig.center.state == .off && rig.center.need == .bridge && rig.audio.log.isEmpty)
+    }
+}
+
+// MARK: wakes, audio, getting the microphone back
+
+extension StandbyCenterTests {
+    static func numbers(_ range: Range<Int64>) -> [Float] { range.map(Float.init) }
+
+    static func wakeConversationAndBack() async {
+        let rig = Rig(wakeAt: 48_000)
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        await rig.hear(until: { rig.wakes.count == 1 })
+        precondition(rig.states == [.arming, .listening, .conversation] && rig.wakes[0].phraseEnd == 48_000)
+        await rig.settle()
+        precondition(!rig.rows.contains { $0["e"] as? String == "wake" }, "the row waits until it is known whether a message went out")
+        rig.center.conversationEnded(StandbyConversationEnd(why: .silence, turns: 2, seconds: 31))
+        rig.center.conversationEnded(StandbyConversationEnd(why: .error))  // said twice
+        precondition(rig.states.last == .listening && rig.center.state == .listening)
+        await rig.settle()
+        let rows = rig.rows.filter { ["wake", "conv"].contains($0["e"] as? String) }
+        precondition(rows.count == 2 && rows[0]["sent"] as? Bool == true && rows[1]["why"] as? String == "silence" && rows[1]["turns"] as? Int == 2)
+        // Listening again starts at the present, and the next wake is still numbered from the start of the arming.
+        let again = rig.audio.heard
+        await rig.hear(until: { rig.wakes.count == 2 })
+        precondition(rig.wakes[1].phraseEnd == again + 48_000, "\(rig.wakes[1]) after \(again)")
+        precondition(rig.audio.log == ["arm par_mix"], "one arming, one input, all the way")
+        // Turned off in the middle of the conversation: it ends as off, whatever the conversation says later.
+        rig.center.setEnabled(false)
+        rig.center.conversationEnded(StandbyConversationEnd(why: .user, turns: 1, seconds: 4))
+        await rig.settle()
+        precondition(rig.center.state == .off && rig.rows.filter { $0["e"] as? String == "conv" }.count == 2)
+    }
+
+    static func audioAcrossTheBoundary() async {
+        let rig = Rig(wakeAt: 47_300)
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        await rig.hear(until: { rig.wakes.count == 1 })
+        // 200 ms before the phrase end: part of it is past, the rest has not been said yet.
+        let stream = rig.center.audio(after: rig.wakes[0])
+        precondition(rig.audio.heard > 47_300 && rig.audio.heard < 76_800)
+        for size in [1_600, 1, 799, 4_096, 1_600, 12_345, 20_000] { rig.audio.hear(size) }
+        let last = rig.audio.heard
+        rig.center.setEnabled(false)
+        var heard: [Float] = []
+        for await piece in stream { heard += piece }
+        precondition(heard == numbers(44_100..<last), "exact across the ring, the live audio and every piece size")
+    }
+
+    static func interruptionLadder() async {
+        let rig = Rig()
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        rig.center.appPhase(.background)
+        // Back in place at once.
+        rig.audio.onEvent?(.interruptionBegan); rig.audio.onEvent?(.interruptionBegan)
+        precondition(rig.center.state == .paused(.interrupted) && rig.audio.log.last == "halt" && rig.awake.last == true)
+        rig.audio.onEvent?(.interruptionEnded); rig.audio.onEvent?(.interruptionEnded)
+        await rig.wait { rig.center.state == .listening }
+        precondition(rig.audio.log == ["arm par_mix", "halt", "resume"] && rig.awake.last == false)
+        // Every try fails: 0, 0.3, 1, 3, 10 and 30 s after the end, then one notice.
+        rig.audio.log = []
+        rig.audio.resumeFault = StandbyFault(code: 560_557_684)
+        rig.audio.onEvent?(.interruptionBegan)
+        await rig.pass(seconds: 2)
+        let end = rig.clock.nowMs
+        rig.audio.onEvent?(.interruptionEnded)
+        let stream = rig.center.audio(from: 0)
+        await rig.pass(seconds: 60)
+        precondition(rig.audio.resumedAt.suffix(6).map { $0 - end } == [0, 300, 1_000, 3_000, 10_000, 30_000], "\(rig.audio.resumedAt)")
+        precondition(rig.center.state == .paused(.needsForeground) && rig.notices == [true] && rig.awake.last == false)
+        for await _ in stream {}
+        precondition(!rig.audio.log.contains("disarm") && !rig.audio.log.contains("arm par_mix"), "P1, P3: neither released nor armed from here")
+        let tries = rig.rows.filter { $0["e"] as? String == "resume" }
+        precondition(tries.map { $0["step"] as! Int } == [0, 0, 1, 2, 3, 4, 5] && tries[0]["ok"] as? Bool == true && tries[6]["code"] as? Int == 560_557_684)
+        precondition(rig.rows.filter { $0["e"] as? String == "pause" }.map { $0["why"] as! String } == ["interrupted", "interrupted", "needs_foreground"])
+        // He opens the app.
+        rig.audio.resumeFault = nil
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        precondition(rig.audio.log.last == "arm par_mix" && rig.notices == [true, false])
+    }
+
+    static func restartsBackOff() async {
+        let rig = Rig()
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        for _ in 0..<4 {
+            rig.audio.onEvent?(.stalled); rig.audio.onEvent?(.stalled); rig.audio.onEvent?(.engineStopped)
+            await rig.pass(seconds: 5)
+        }
+        precondition(rig.audio.restartedAt == [0, 6_000, 12_000, 19_000], "at once, then 1, 2 and 4 s after it stopped: \(rig.audio.restartedAt)")
+        await rig.settle()
+        let rows = rig.rows.compactMap { row in (row["e"] as? String).flatMap { ["stall", "restart"].contains($0) ? "\($0) \(row["n"]!)" : nil } }
+        precondition(rows == ["stall 1", "restart 1", "stall 2", "restart 2", "stall 3", "restart 3", "stall 4", "restart 4"], "\(rows)")
+        precondition(rig.states == [.arming, .listening], "listening all along")
+        // The restart fails: that is P4 now.
+        await rig.pass(seconds: 60)
+        rig.audio.restartFault = .noBuffers
+        rig.audio.onEvent?(.engineStopped)
+        await rig.wait { rig.states.suffix(2) == [.paused(.interrupted), .listening] }
+        precondition(rig.audio.log.suffix(2) == ["restart", "resume"])
+    }
+
+    static func heartbeatByAudio() async {
+        let rig = Rig(beatEvery: 2)
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening }
+        rig.center.appPhase(.background)
+        rig.audio.readings.buffers = 20
+        rig.audio.readings.otherAudio = true
+        rig.date += 2
+        await rig.hear(seconds: 2.1)
+        await rig.wait { rig.beats.count == 1 }
+        rig.audio.readings.buffers = 55
+        rig.date += 598
+        await rig.hear(seconds: 2)
+        await rig.wait { rig.beats.count == 2 }
+        await rig.pass(seconds: 3_600)
+        precondition(rig.beats.count == 2, "no audio, no heartbeat: time alone does not make one")
+        precondition(rig.beats.map { $0["up"] as! Int } == [2, 600] && rig.beats.map { $0["bufs"] as! Int } == [20, 35], "counts are since the beat before")
+        let beat = rig.beats[0]
+        precondition(beat["state"] as? String == "listening" && beat["batt"] as? Int == 80 && beat["other"] as? Bool == true && beat["mem_mb"] as? Int == 200)
+    }
+}
+
+// MARK: tuning, borrowers, failures
+
+extension StandbyCenterTests {
+    static func tuningFromTheMac() async {
+        let rig = Rig()
+        rig.tuning = #"{"v":1,"tuning":{"threshold":-0.7,"lead_ms":100,"recipe":"par_mix_hq"}}"#
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .listening && rig.tuningReads == 1 && rig.defaults.data(forKey: "hm.standby.tuning") != nil }
+        await rig.settle()
+        let stored = rig.defaults.data(forKey: "hm.standby.tuning")!
+        precondition(stored == Data(rig.tuning.utf8), "kept as it came")
+        precondition(rig.audio.log == ["arm par_mix"], "P2: a new recipe waits for the next arming")
+        precondition(rig.center.state == .listening && rig.prepared.suffix(1).map(\.threshold) == [-0.7], "the detection keys take hold now")
+        let from = rig.center.audio(after: WakeEvent(score: 0, phraseEnd: 3_200, variant: 0, look: 1, lookMs: 1))
+        rig.audio.hear(4_000)
+        rig.center.appPhase(.background); rig.center.appPhase(.active)
+        await rig.wait { rig.tuningReads == 2 }
+        rig.center.setEnabled(false)
+        var first: Float?
+        for await piece in from { first = first ?? piece.first }
+        precondition(first == 1_600, "the lead comes from the tuning")
+        rig.center.setEnabled(true)
+        await rig.wait { rig.center.state == .listening }
+        precondition(rig.audio.log.last == "arm par_mix_hq")
+        // A Mac without the route is not asked for it, and a failed request keeps what is known.
+        let old = Rig(stored: #"{"v":1,"tuning":{"threshold":-0.5}}"#)
+        old.features = ["standby_v1"]
+        old.center.appPhase(.active)
+        await old.wait { old.center.state == .listening }
+        await old.settle()
+        precondition(old.tuningReads == 0 && old.prepared.map(\.threshold) == [-0.5] && old.bodies.isEmpty, "and gets no rows it would refuse")
+    }
+
+    static func borrowersAndCalls() async {
+        let rig = Rig()
+        rig.center.borrowersChanged(true)  // voice mode runs when he opens the app
+        rig.center.appPhase(.active)
+        await rig.settle()
+        precondition(rig.audio.log.isEmpty && rig.center.state == .off)
+        rig.center.borrowersChanged(false)
+        await rig.wait { rig.center.state == .listening }
+        rig.center.borrowersChanged(true)
+        precondition(rig.center.state == .paused(.borrowerBusy))
+        rig.center.borrowersChanged(false)
+        rig.audio.onEvent?(.callBegan)
+        precondition(rig.center.state == .paused(.call) && rig.center.reason != nil)
+        rig.audio.onEvent?(.interruptionBegan); rig.audio.onEvent?(.interruptionEnded)
+        await rig.settle()
+        precondition(!rig.audio.log.contains("resume"), "not during the call")
+        rig.audio.onEvent?(.callEnded)
+        await rig.wait { rig.center.state == .listening }
+        rig.audio.onEvent?(.routeChanged)
+        precondition(rig.audio.log == ["arm par_mix", "halt", "resume", "route"])
+    }
+
+    static func detectorFailure() async {
+        let rig = Rig(detectorError: NSError(domain: "wake", code: 7))
+        rig.center.appPhase(.active)
+        await rig.wait { rig.center.state == .failed(.detector) }
+        precondition(rig.audio.log == ["arm par_mix", "disarm"], "no microphone held for a detector that cannot listen")
+        await rig.settle()
+        let errors = rig.rows.filter { $0["e"] as? String == "error" }
+        precondition(errors.count == 1 && errors[0]["at"] as? String == "detector" && errors[0]["code"] as? Int == 7 && errors[0]["fourcc"] == nil)
+        precondition(rig.rows.last?["why"] as? String == "failed")
+    }
+
+    @MainActor final class FakeMicrophone: StandbyAudio {
+        var onEvent: ((StandbyAudioEvent) -> Void)?
+        var onFault: ((StandbyFault, StandbyFault.Site) -> Void)?
+        var readings = StandbyReadings(out: .speaker, input: .micBuiltIn, rate: 48_000)
+        var armFault: StandbyFault?, resumeFault: StandbyFault?, restartFault: StandbyFault?
+        var log: [String] = [], resumedAt: [Int] = [], restartedAt: [Int] = []
+        var slow = false, waiting: CheckedContinuation<Void, Never>?
+        private(set) var heard: Int64 = 0
+        private var sink: (@Sendable ([Float]) -> Void)?
+        private let clock: ManualClock
+        init(_ clock: ManualClock) { self.clock = clock }
+
+        func arm(_ recipe: StandbyRecipe, samples: @escaping @Sendable ([Float]) -> Void) async -> StandbyFault? {
+            log.append("arm " + recipe.id)
+            if slow { await withCheckedContinuation { waiting = $0 } }
+            if let armFault { if armFault != .notActive { onFault?(armFault, .arm) }; return armFault }
+            (sink, heard) = (samples, 0)
+            return nil
+        }
+        func resume() async -> StandbyFault? { log.append("resume"); resumedAt.append(clock.nowMs); return resumeFault }
+        func restart() async -> StandbyFault? { log.append("restart"); restartedAt.append(clock.nowMs); return restartFault }
+        func checkRoute() { log.append("route") }
+        func halt() { log.append("halt") }
+        func disarm() { log.append("disarm"); sink = nil }
+
+        func hear(_ count: Int) {
+            let from = heard
+            heard += Int64(count)
+            sink?((from..<heard).map(Float.init))
+        }
+    }
+}
+
+// MARK: the rig
+
+extension StandbyCenterTests {
+    /// Remembers what it was prepared with. The wakes are the script's.
+    actor Detector: WakeDetecting {
+        private let script: ScriptedWakeDetector, error: Error?
+        private let prepared: @MainActor @Sendable (WakeTuning) -> Void
+        init(wakeAt: Int64?, error: Error?, prepared: @escaping @MainActor @Sendable (WakeTuning) -> Void) {
+            script = ScriptedWakeDetector(events: wakeAt.map { [WakeEvent(score: -0.2, phraseEnd: $0, variant: 0, look: 2, lookMs: 180)] } ?? [])
+            (self.error, self.prepared) = (error, prepared)
+        }
+        func prepare(_ phrases: WakePhraseSet, tuning: WakeTuning) async throws {
+            if let error { throw error }
+            await prepared(tuning)
+            try await script.prepare(phrases, tuning: tuning)
+        }
+        func feed(_ samples: [Float]) async -> WakeEvent? { await script.feed(samples) }
+        func reset() async { await script.reset() }
+        func stats() async -> WakeStats { await script.stats() }
+    }
+
+    @MainActor final class Rig {
+        static let all = ["voice_v1", "standby_v1", "standby_config_v1", "standby_diagnostics_v1"]
+
+        let clock = ManualClock(), audio: FakeMicrophone, defaults: UserDefaults
+        private let suite = "StandbyCenterTests-" + UUID().uuidString
+        private(set) var center: StandbyCenter!
+        var features = Rig.all, reachable = true, missing: StandbyNeed?
+        var tuning = #"{"v":1,"tuning":{}}"#
+        var date = Date(timeIntervalSince1970: 1_798_160_000)
+        var holdReads = false, heldRead: CheckedContinuation<BridgeCapabilities?, Never>?
+        private(set) var reads = 0, tuningReads = 0, detectors = 0, stops = 0
+        private(set) var states: [StandbyState] = [], wakes: [WakeEvent] = [], prepared: [WakeTuning] = []
+        private(set) var bodies: [[String: Any]] = [], notices: [Bool] = [], awake: [Bool] = []
+
+        var rows: [[String: Any]] { bodies.flatMap { $0["rows"] as! [[String: Any]] } }
+        var beats: [[String: Any]] { rows.filter { $0["e"] as? String == "beat" } }
+
+        init(enabled: Bool = true, wakeAt: Int64? = nil, beatEvery: Double? = nil, detectorError: Error? = nil, stored: String? = nil) {
+            audio = FakeMicrophone(clock)
+            defaults = UserDefaults(suiteName: suite)!
+            defaults.set(enabled, forKey: "hm.standby.enabled")
+            if let stored { defaults.set(Data(stored.utf8), forKey: "hm.standby.tuning") }
+            let reporter = StandbyReporter(version: "1.1.1", build: "101", post: { [weak self] in
+                { body in await MainActor.run { self?.bodies.append(body) } }
+            }, wait: { _ in })
+            var deps = StandbyDependencies(
+                audio: audio, settings: StandbySettings(defaults: defaults), clock: clock, reporter: reporter,
+                makeDetector: { [unowned self] in
+                    detectors += 1
+                    return Detector(wakeAt: wakeAt, error: detectorError) { [weak self] in self?.prepared.append($0) }
+                },
+                missing: { [unowned self] in missing },
+                capabilities: { [unowned self] in
+                    reads += 1
+                    if holdReads { return await withCheckedContinuation { heldRead = $0 } }
+                    return reachable ? BridgeCapabilities(features: features, deviceID: "phone", manageDevices: false) : nil
+                },
+                tuning: { [unowned self] in
+                    tuningReads += 1
+                    guard reachable else { throw APIError.badResponse }
+                    return Data(tuning.utf8)
+                },
+                converse: { [unowned self] in wakes.append($0) })
+            deps.stopBorrowers = { [unowned self] in stops += 1 }
+            deps.notice = { [unowned self] in notices.append($0) }
+            deps.stayAwake = { [unowned self] in awake.append($0) }
+            deps.vitals = { StandbyVitals(battery: 80, charging: false, thermal: .fair, lowPower: false, memoryMB: 200) }
+            deps.now = { [unowned self] in date }
+            deps.beatEvery = beatEvery
+            center = StandbyCenter(deps)
+            center.onTransition = { [unowned self] in states.append($0) }
+        }
+
+        deinit { defaults.removePersistentDomain(forName: suite) }
+
+        /// Lets every task that can run do so. Time stands still.
+        func settle() async {
+            for _ in 0..<20 { await Task.yield(); try? await Task.sleep(for: .microseconds(300)) }
+        }
+
+        func wait(_ line: Int = #line, until done: () -> Bool) async {
+            for _ in 0..<4_000 {
+                if done() { return }
+                await Task.yield()
+                try? await Task.sleep(for: .microseconds(500))
+            }
+            preconditionFailure("line \(line): still waiting. State \(center.state), need \(String(describing: center.need)), audio \(audio.log)")
+        }
+
+        /// Moves the clock in tenths of a second and lets the tasks run in between.
+        func pass(seconds: Double) async {
+            await settle()
+            for _ in 0..<Int((seconds * 10).rounded()) {
+                clock.advance(by: 100)
+                for _ in 0..<12 { await Task.yield() }
+            }
+            await settle()
+        }
+
+        /// Tap-sized pieces at a pace the listener can follow, until something happened.
+        func hear(_ line: Int = #line, until done: () -> Bool) async {
+            for _ in 0..<600 where !done() {
+                audio.hear(1_600)
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            precondition(done(), "line \(line): 60 s of audio and it did not happen")
+        }
+
+        func hear(seconds: Double) async {
+            for _ in 0..<Int((seconds * 10).rounded()) { audio.hear(1_600); try? await Task.sleep(for: .milliseconds(1)) }
+        }
+    }
+}

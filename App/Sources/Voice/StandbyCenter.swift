@@ -1,1 +1,588 @@
-// Reserved for the Standby lifecycle owner (phase B1).
+import Foundation
+import Observation
+
+/// What happened to the microphone underneath Standby.
+enum StandbyAudioEvent: Equatable, Sendable {
+    case interruptionBegan, interruptionEnded, callBegan, callEnded, routeChanged, mediaReset
+    /// The input runs and delivers nothing, or only exact zeros (P8).
+    case stalled
+    /// iOS stopped the engine, as it does when the hardware format changes.
+    case engineStopped
+}
+
+/// The input and its route right now, for the diagnostics. Buffers count from the start of the arming.
+struct StandbyReadings: Equatable, Sendable {
+    var buffers = 0, zeroBuffers = 0
+    var out: StandbyPort?, input: StandbyPort?
+    var rate = 0
+    var otherAudio = false
+}
+
+/// The phone's own condition, for the heartbeat.
+struct StandbyVitals: Equatable, Sendable {
+    var battery: Int?, charging: Bool?
+    var thermal = StandbyBeat.Thermal.nominal
+    var lowPower = false
+    var memoryMB: Int?
+}
+
+/// The microphone side of Standby. `StandbyEngine` is the device's; tests use a fake. Calls take effect in the order
+/// they are made, and none of them blocks the main thread.
+@MainActor
+protocol StandbyAudio: AnyObject {
+    var onEvent: ((StandbyAudioEvent) -> Void)? { get set }
+    /// Every system call that failed, those it recovered from included.
+    var onFault: ((StandbyFault, StandbyFault.Site) -> Void)? { get set }
+    var readings: StandbyReadings { get }
+    /// Foreground only (P1, P2). Takes the base hold, sets up the session and starts the input, which hands `samples`
+    /// 16 kHz mono off the main thread, in order. Nil once the microphone delivers. On a fault it has let go of everything.
+    func arm(_ recipe: StandbyRecipe, samples: @escaping @Sendable ([Float]) -> Void) async -> StandbyFault?
+    /// P4: a new engine on the live session, `setActive(true)` only if that fails.
+    func resume() async -> StandbyFault?
+    /// P8: a new engine on the live session.
+    func restart() async -> StandbyFault?
+    func checkRoute()
+    /// Stops the input and leaves the session alone (P3).
+    func halt()
+    /// Gives the session and the base hold back.
+    func disarm()
+}
+
+/// The last 8 s the microphone heard, in memory only, numbered from the first sample of this arming, and everyone who
+/// listens on from there. The numbers count what was heard: across an interruption they go on without a jump.
+final class StandbyRing: @unchecked Sendable {
+    static let rate = 16_000
+
+    private struct Reader {
+        var next: Int64
+        let out: AsyncStream<[Float]>.Continuation
+    }
+
+    private let lock = NSLock()
+    private var store: [Float]
+    private var end: Int64 = 0
+    private var readers: [UUID: Reader] = [:]
+    private var arrival: AsyncStream<Void>.Continuation?
+    private var beatEvery: Int64, nextBeat: Int64
+    private var closed = false
+
+    init(seconds: Int = 8, beatEvery: Double = 600) {
+        store = [Float](repeating: 0, count: seconds * Self.rate)
+        self.beatEvery = Int64(beatEvery * Double(Self.rate))
+        nextBeat = self.beatEvery
+    }
+
+    /// The number the next sample gets.
+    var head: Int64 { lock.withLock { end } }
+
+    /// Counts the seconds between heartbeats from now on.
+    func beat(every seconds: Double) {
+        lock.withLock { beatEvery = Int64(seconds * Double(Self.rate)); nextBeat = end + beatEvery }
+    }
+
+    /// True when this piece makes a heartbeat due. The audio is the clock, so it also ticks with the phone locked.
+    func append(_ samples: [Float]) -> Bool {
+        lock.withLock {
+            guard !closed, !samples.isEmpty else { return false }
+            let start = end
+            for (offset, sample) in samples.enumerated() { store[Int((start + Int64(offset)) % Int64(store.count))] = sample }
+            end += Int64(samples.count)
+            for (id, reader) in readers where reader.next < end {
+                reader.out.yield(Array(samples[Int(max(0, reader.next - start))...]))
+                readers[id]?.next = end
+            }
+            arrival?.yield()
+            guard end >= nextBeat else { return false }
+            nextBeat = end + beatEvery
+            return true
+        }
+    }
+
+    /// At most `limit` samples from `index` on, with the number of the first: later than asked once `index` has left
+    /// the ring.
+    func read(from index: Int64, limit: Int = .max) -> (start: Int64, samples: [Float]) {
+        lock.withLock { let start = first(from: index); return (start, copy(start..<min(end, start + Int64(min(limit, store.count))))) }
+    }
+
+    /// What is still in the ring from `index` on, then the live audio: no gap, no repeat, because joining and appending
+    /// share one lock. Ends when Standby stops.
+    func stream(from index: Int64) -> AsyncStream<[Float]> {
+        AsyncStream { out in
+            let id = UUID()
+            out.onTermination = { [weak self] _ in self?.leave(id) }
+            let joined = lock.withLock { () -> Bool in
+                guard !closed else { return false }
+                let start = first(from: index)
+                if start < end { out.yield(copy(start..<end)) }
+                readers[id] = Reader(next: max(start, end), out: out)
+                return true
+            }
+            if !joined { out.finish() }
+        }
+    }
+
+    /// One tick whenever something was appended, however much. For the one listener.
+    func arrivals() -> AsyncStream<Void> {
+        let (ticks, out) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        let old = lock.withLock { () -> AsyncStream<Void>.Continuation? in
+            defer { arrival = closed ? nil : out }
+            return arrival
+        }
+        old?.finish()
+        if lock.withLock({ closed }) { out.finish() }
+        return ticks
+    }
+
+    /// Forgets the audio and ends every stream.
+    func close() {
+        let (outs, tick) = lock.withLock { () -> ([Reader], AsyncStream<Void>.Continuation?) in
+            defer { closed = true; store = [0]; readers = [:]; arrival = nil }
+            return (Array(readers.values), arrival)
+        }
+        // Outside the lock: finishing calls back into `leave`.
+        for reader in outs { reader.out.finish() }
+        tick?.finish()
+    }
+
+    private func leave(_ id: UUID) { lock.withLock { readers[id] = nil } }
+
+    /// Call with the lock held.
+    private func first(from index: Int64) -> Int64 { max(index, end - min(end, Int64(store.count))) }
+
+    private func copy(_ range: Range<Int64>) -> [Float] { range.map { store[Int($0 % Int64(store.count))] } }
+}
+
+/// Feeds the detector from the ring: one task, in order, never on the audio thread. The detector numbers its audio from
+/// its last reset; this turns its positions back into the ring's.
+@MainActor
+final class StandbyListener {
+    /// Half a second at most, so a pause takes hold soon.
+    nonisolated private static let piece = StandbyRing.rate / 2
+
+    private let detector: any WakeDetecting
+    private let ring: StandbyRing
+    private let onWake: (WakeEvent) -> Void
+    private var wanted = false
+    private var run = 0
+    private var loop: Task<Void, Never>?
+    private var preparing: Task<Void, Error>?
+    /// What the detector counted before its last reset.
+    private var before = WakeStats()
+
+    init(_ detector: any WakeDetecting, ring: StandbyRing, onWake: @escaping (WakeEvent) -> Void) {
+        (self.detector, self.ring, self.onWake) = (detector, ring, onWake)
+    }
+
+    /// Loads or changes what it listens for, in the middle of listening too. One at a time and never beside a feed, so
+    /// the last call decides.
+    func prepare(_ phrases: WakePhraseSet, tuning: WakeTuning) async throws {
+        // Taken now: a loop started later waits for this task, and must not be waited for by it.
+        let earlier = preparing, running = loop
+        running?.cancel()
+        let mine = Task { [detector, weak self] in
+            _ = await earlier?.result
+            await running?.value
+            self?.bank(await detector.stats())
+            try await detector.prepare(phrases, tuning: tuning)
+        }
+        preparing = mine
+        try await mine.value
+        if wanted, preparing == mine { start() }
+    }
+
+    /// Listens from now on. What was said before, the phrase that woke it included, is not heard again.
+    func start() {
+        wanted = true
+        run += 1
+        // "Now" is this call, not the moment the task gets its turn: nothing said in between is lost.
+        let last = loop, mine = run, loading = preparing, from = ring.head
+        last?.cancel()
+        loop = Task.detached(priority: .utility) { [detector, ring, weak self] in
+            await last?.value  // so two feeds never overlap
+            _ = await loading?.result
+            guard !Task.isCancelled else { return }
+            var base = from, next = from
+            await Self.reset(detector, self)
+            for await _ in ring.arrivals() {
+                while !Task.isCancelled {
+                    let (start, samples) = ring.read(from: next, limit: Self.piece)
+                    if samples.isEmpty { break }
+                    if start != next {  // more than the ring behind: begin again after the hole
+                        await Self.reset(detector, self)
+                        base = start
+                    }
+                    next = start + Int64(samples.count)
+                    guard var wake = await detector.feed(samples) else { continue }
+                    guard !Task.isCancelled else { return }
+                    wake.phraseEnd += base
+                    await self?.heard(wake, in: mine)
+                    return  // quiet until it is started again
+                }
+                if Task.isCancelled { return }
+            }
+        }
+    }
+
+    func stop() {
+        wanted = false
+        loop?.cancel()
+    }
+
+    /// Everything counted since the arming.
+    func stats() async -> WakeStats { Self.sum(before, await detector.stats()) }
+
+    private func heard(_ wake: WakeEvent, in run: Int) {
+        guard wanted, run == self.run else { return }
+        wanted = false
+        onWake(wake)
+    }
+
+    private func bank(_ stats: WakeStats) { before = Self.sum(before, stats) }
+
+    nonisolated private static func reset(_ detector: any WakeDetecting, _ owner: StandbyListener?) async {
+        let counted = await detector.stats()
+        await detector.reset()
+        await owner?.bank(counted)
+    }
+
+    nonisolated private static func sum(_ a: WakeStats, _ b: WakeStats) -> WakeStats {
+        WakeStats(fedSeconds: a.fedSeconds + b.fedSeconds, gateOpenSeconds: a.gateOpenSeconds + b.gateOpenSeconds, looks: a.looks + b.looks,
+                  lookMsP50: b.looks > 0 ? b.lookMsP50 : a.lookMsP50, lookMsP90: b.looks > 0 ? b.lookMsP90 : a.lookMsP90, wakes: a.wakes + b.wakes)
+    }
+}
+
+/// Everything the center uses, injected so the tests can swap any of it. `StandbyCenter.app` is the real set.
+struct StandbyDependencies {
+    var audio: any StandbyAudio
+    var settings = StandbySettings()
+    var clock: any VoiceClock
+    var reporter: StandbyReporter
+    var makeDetector: () -> any WakeDetecting
+    /// The first thing missing on this phone, nil when all is settled. The bridge's own part is `capabilities`.
+    var missing: () async -> StandbyNeed?
+    /// Nil when the Mac did not answer.
+    var capabilities: () async -> BridgeCapabilities?
+    /// The JSON of `GET /m/standby/config`.
+    var tuning: () async throws -> Data
+    /// Starts the conversation for a wake. Report its end with `conversationEnded`.
+    var converse: (WakeEvent) async -> Void
+    /// Ends voice mode if it is borrowing the session: borrowers stop before Standby lets go (section 4).
+    var stopBorrowers: () -> Void = {}
+    var notice: (Bool) -> Void = { _ in }
+    var stayAwake: (Bool) -> Void = { _ in }
+    var vitals: () -> StandbyVitals = { StandbyVitals() }
+    /// Seconds of audio between heartbeats in place of the Mac's, for a test.
+    var beatEvery: Double?
+    var now: () -> Date = { Date() }
+}
+
+/// Standby for the whole app (docs/voice/STANDBY.md): holds the state, does what the state machine asks for, and hands
+/// the microphone's audio to a conversation. Owned by `AppModel`; needs no screen.
+@MainActor @Observable
+final class StandbyCenter {
+    enum Phase { case active, inactive, background }
+
+    private struct Arming: Equatable {
+        let id = UUID()
+        let began: Date
+        /// Its `arm` row went out, so its end is reported too.
+        var told = false
+        var stalls = 0, restarts = 0
+    }
+    private struct Talk { let wake: WakeEvent, arm: UUID, time: Int }
+
+    private(set) var state = StandbyState.off
+    /// What keeps Standby from arming. Nil when nothing does, or when it has not looked yet.
+    private(set) var need: StandbyNeed?
+    /// Every change of state, in order.
+    @ObservationIgnored var onTransition: ((StandbyState) -> Void)?
+
+    @ObservationIgnored private let deps: StandbyDependencies
+    @ObservationIgnored private var machine = StandbyMachine()
+    @ObservationIgnored private var inbox: [StandbyEvent] = []
+    @ObservationIgnored private var tuning: StandbyTuning
+    /// What the signed-in Mac's bridge listed last. `gateway` changes with the Mac, so a late answer is not kept.
+    @ObservationIgnored private var listed: BridgeCapabilities?
+    @ObservationIgnored private var listedJustNow = false
+    @ObservationIgnored private var gateway = UUID()
+    @ObservationIgnored private var arming: Arming?
+    @ObservationIgnored private var ring: StandbyRing?
+    @ObservationIgnored private var listener: StandbyListener?
+    @ObservationIgnored private var talk: Talk?
+    @ObservationIgnored private var climbBegan = 0
+    @ObservationIgnored private var timer: (any VoiceTimer)?
+    @ObservationIgnored private var beaten: (at: Date, stats: WakeStats, readings: StandbyReadings)?
+
+    init(_ deps: StandbyDependencies) {
+        self.deps = deps
+        tuning = StandbyTuning(answer: deps.settings.tuningData)
+        deps.audio.onEvent = { [weak self] in self?.heard($0) }
+        deps.audio.onFault = { [weak self] in self?.report(.error($0, at: $1)) }
+    }
+
+    // MARK: what the app and the screens call
+
+    var enabled: Bool { deps.settings.enabled }
+
+    /// Why Standby is not listening though it should be, in one plain line.
+    var reason: String? {
+        if let need { return need.text }
+        switch state {
+        case .failed(.audio): return "The microphone could not start. Open Prometheus again to retry."
+        case .failed(.detector): return "The wake phrase models could not start. Open Prometheus again to retry."
+        case .paused(.interrupted): return "Paused: another app has the microphone."
+        case .paused(.call): return "Paused during your call."
+        case .paused(.needsForeground): return "Paused. Open Prometheus to turn it back on."
+        case .paused(.borrowerBusy): return "Paused while voice mode or a recording runs."
+        case .off, .arming, .listening, .conversation: return nil
+        }
+    }
+
+    func setEnabled(_ on: Bool) {
+        deps.settings.enabled = on
+        send(on ? .turnedOn : .turnedOff)
+    }
+
+    func appPhase(_ phase: Phase) {
+        if machine.enabled != enabled { send(enabled ? .turnedOn : .turnedOff) }
+        send(phase == .active ? .appActive : .appNotActive)
+    }
+
+    /// Something Standby waits for may have changed: signed in, the Mac answers again, a permission, a download.
+    func recheck() { send(.recheck) }
+
+    /// Before the app signs out or switches to another Mac.
+    func gatewayWillChange(signingOut: Bool) {
+        send(signingOut ? .signedOut : .gatewayChanged)
+        deps.reporter.close()
+        (gateway, listed, listedJustNow) = (UUID(), nil, false)
+        deps.settings.tuningData = nil
+        tuning = .standard
+    }
+
+    /// Voice mode or the memo recorder started or ended.
+    func borrowersChanged(_ busy: Bool) { send(busy ? .borrowerBegan : .borrowerEnded) }
+
+    /// He changed the phrase or enrolled a new spelling: listen for it from now on.
+    func phraseChanged() { if let listener { prepare(listener, machine.arming) } }
+
+    /// 16 kHz mono from the sample numbered `index` on (`WakeEvent.phraseEnd` counts the same way): what the last 8 s
+    /// still hold, then live, without a gap or a repeat. Ends when Standby stops or loses the microphone for good.
+    func audio(from index: Int64) -> AsyncStream<[Float]> { ring?.stream(from: index) ?? AsyncStream { $0.finish() } }
+
+    /// What a conversation's recognizer should hear: from a little before the end of the phrase (`lead_ms`).
+    func audio(after wake: WakeEvent) -> AsyncStream<[Float]> {
+        audio(from: wake.phraseEnd - Int64(tuning.wake.leadMs * StandbyRing.rate / 1_000))
+    }
+
+    /// The conversation a wake started is over. Standby listens again.
+    func conversationEnded(_ end: StandbyConversationEnd) {
+        guard let talk else { return }
+        self.talk = nil
+        report(.wake(talk.wake, sent: end.turns > 0), arm: talk.arm, at: talk.time)
+        report(.conversation(end), arm: talk.arm)
+        send(.conversationEnded)
+    }
+}
+
+// MARK: the state machine and what it asks for
+
+extension StandbyCenter {
+    private var seconds: Int { Int(deps.now().timeIntervalSince1970) }
+
+    /// Only to a bridge that takes these rows.
+    private func report(_ event: StandbyRow.Event, arm: UUID? = nil, at time: Int? = nil) {
+        guard let arm = arm ?? arming?.id, listed?.standbyDiagnostics == true else { return }
+        deps.reporter.add(StandbyRow(time: time ?? seconds, event: event), arm: arm)
+        deps.reporter.flush()
+    }
+
+    /// One event at a time. One that arrives while another's effects are carried out waits for its turn.
+    private func send(_ event: StandbyEvent) {
+        inbox.append(event)
+        guard inbox.count == 1 else { return }
+        while let next = inbox.first { step(next); inbox.removeFirst() }
+    }
+
+    private func step(_ event: StandbyEvent) {
+        let (next, effects) = StandbyMachine.reduce(machine, event)
+        let changed = next.state != machine.state
+        machine = next
+        if need != next.need { need = next.need }
+        if case .stalled = event, !effects.isEmpty, let count = arming?.stalls {
+            arming?.stalls = count + 1
+            report(.stall(count + 1))
+        }
+        if changed {
+            state = next.state
+            if case .paused(let why) = state { report(.pause(why)) }
+            onTransition?(state)
+        }
+        effects.forEach(perform)
+    }
+
+    private func heard(_ event: StandbyAudioEvent) {
+        let now = Double(deps.clock.nowMs) / 1_000
+        switch event {
+        case .interruptionBegan: send(.interruptionBegan)
+        case .interruptionEnded: send(.interruptionEnded)
+        case .callBegan: send(.callBegan)
+        case .callEnded: send(.callEnded)
+        case .routeChanged: send(.routeChanged)
+        case .mediaReset: send(.mediaReset)
+        case .stalled: send(.stalled(at: now))
+        case .engineStopped: send(.engineStopped(at: now))
+        }
+    }
+
+    private func perform(_ effect: StandbyEffect) {
+        switch effect {
+        case .check(let id): Task { await check(id) }
+        case .arm(let id, let why): arm(id, why)
+        case .refresh(let id): Task { await refresh(id) }
+        case .feed(let on): if on { listener?.start() } else { listener?.stop() }
+        case .halt: deps.audio.halt()
+        case .resume(let id, let step): resume(id, step)
+        case .resumeLater(let id, let step, let at):
+            later(Int(at * 1_000) - (deps.clock.nowMs - climbBegan), .resumeDue(id, step: step))
+        case .restart(let id): restart(id)
+        case .restartLater(let id, let wait): later(Int(wait * 1_000), .restartDue(id))
+        case .checkRoute: deps.audio.checkRoute()
+        case .converse(let wake):
+            talk = Talk(wake: wake, arm: arming?.id ?? UUID(), time: seconds)
+            Task { await deps.converse(wake) }
+        case .notice(let on): deps.notice(on)
+        case .stayAwake(let on): deps.stayAwake(on)
+        case .letGo: letGo()
+        case .disarm(let why):
+            deps.stopBorrowers()
+            letGo()
+            deps.audio.disarm()
+            deps.stayAwake(false)
+            if arming?.told == true { report(.disarm(why)) }
+            (arming, beaten) = (nil, nil)
+        }
+    }
+
+    /// One timer is enough: a restart waits only while the microphone is live, a resume only while it is lost.
+    private func later(_ ms: Int, _ event: StandbyEvent) {
+        timer?.cancel()
+        timer = deps.clock.schedule(afterMs: max(0, ms)) { [weak self] in self?.send(event) }
+    }
+
+    // MARK: arming
+
+    private func check(_ id: Int) async {
+        let mac = gateway
+        if let missing = await deps.missing() { return send(.notReady(id, missing)) }
+        // Once the bridge has said yes it is not asked before arming: the time he has the app open can be short.
+        // `refresh` asks right after.
+        if listed?.standby != true {
+            let answer = await deps.capabilities()
+            guard mac == gateway else { return }
+            guard let answer else { return send(.notReady(id, .unreachable)) }
+            (listed, listedJustNow) = (answer, true)
+        }
+        send(listed?.standby == true ? .ready(id) : .notReady(id, .bridge))
+    }
+
+    private func arm(_ id: Int, _ why: StandbyArmReason) {
+        letGo()
+        let recipe = deps.settings.recipe(from: tuning), ring = StandbyRing(beatEvery: deps.beatEvery ?? tuning.beatEvery)
+        let listener = StandbyListener(deps.makeDetector(), ring: ring) { [weak self] in self?.send(.wake($0)) }
+        (self.ring, self.listener, arming, beaten) = (ring, listener, Arming(began: deps.now()), nil)
+        let heard: @Sendable ([Float]) -> Void = { [weak self] samples in
+            if ring.append(samples) { Task { @MainActor in self?.beat() } }
+        }
+        Task {
+            let fault = await deps.audio.arm(recipe, samples: heard)
+            guard self.ring === ring else { return }  // he turned it off while it started
+            if let fault { return send(.armFailed(id, notActive: fault == .notActive)) }
+            let now = deps.audio.readings
+            arming?.told = true
+            report(.arm(recipe: recipe, out: now.out, input: now.input, rate: now.rate, why: why))
+            send(.armed(id))
+            prepare(listener, id)
+            await refresh(id)
+        }
+    }
+
+    private func prepare(_ listener: StandbyListener, _ id: Int) {
+        Task {
+            do {
+                try await listener.prepare(deps.settings.phrases, tuning: tuning.wake)
+                send(.detectorReady(id))
+            } catch {
+                guard self.listener === listener else { return }
+                report(.error(StandbyFault(error), at: .detector))
+                send(.detectorFailed(id))
+            }
+        }
+    }
+
+    /// While armed: is Standby still allowed, and has his Mac new tuning? A Mac that does not answer changes nothing.
+    private func refresh(_ id: Int) async {
+        let mac = gateway
+        if !listedJustNow, let answer = await deps.capabilities(), mac == gateway { listed = answer }
+        listedJustNow = false
+        guard mac == gateway else { return }
+        if listed?.standby == false { return send(.notReady(id, .bridge)) }
+        if let missing = await deps.missing(), missing != .unreachable { return send(.notReady(id, missing)) }
+        guard mac == gateway, listed?.standbyTuning == true, let answer = try? await deps.tuning(), mac == gateway else { return }
+        let old = tuning
+        deps.settings.tuningData = answer
+        tuning = StandbyTuning(answer: answer)
+        if deps.beatEvery == nil, tuning.beatEvery != old.beatEvery { ring?.beat(every: tuning.beatEvery) }
+        if tuning.wake != old.wake, let listener { prepare(listener, machine.arming) }
+    }
+
+    /// Ends the audio streams, forgets what was heard and drops the detector with its models.
+    private func letGo() {
+        timer?.cancel()
+        listener?.stop()
+        ring?.close()
+        (timer, listener, ring) = (nil, nil, nil)
+    }
+
+    // MARK: getting the microphone back
+
+    private func resume(_ id: Int, _ step: Int) {
+        if step == 0 { climbBegan = deps.clock.nowMs }
+        let arm = arming?.id
+        Task {
+            let fault = await deps.audio.resume()
+            guard arm == arming?.id else { return }
+            report(.resume(step: step, ok: fault == nil, code: fault?.code))
+            send(.resumed(id, step: step, fault == nil ? .ok : fault == .categoryLost ? .hopeless : .failed))
+        }
+    }
+
+    private func restart(_ id: Int) {
+        let count = (arming?.restarts ?? 0) + 1
+        arming?.restarts = count
+        report(.restart(count))
+        Task { send(.restarted(id, ok: await deps.audio.restart() == nil)) }
+    }
+
+    // MARK: the heartbeat
+
+    private func beat() {
+        guard let listener, let arming else { return }
+        Task {
+            let stats = await listener.stats()
+            guard self.arming?.id == arming.id else { return }
+            let now = deps.now(), readings = deps.audio.readings, vitals = deps.vitals()
+            let last = beaten ?? (arming.began, WakeStats(), StandbyReadings())
+            let looks = max(0, stats.looks - last.stats.looks), fed = stats.fedSeconds - last.stats.fedSeconds
+            let open = stats.gateOpenSeconds - last.stats.gateOpenSeconds, passed = max(1, now.timeIntervalSince(last.at))
+            beaten = (now, stats, readings)
+            report(.beat(StandbyBeat(
+                up: Int(now.timeIntervalSince(arming.began)), battery: vitals.battery, charging: vitals.charging, thermal: vitals.thermal,
+                lowPower: vitals.lowPower, gatePercent: fed > 0 ? Int((open / fed * 100).rounded()) : 0, looks: looks,
+                lookMsP50: stats.lookMsP50, lookMsP90: stats.lookMsP90,
+                stage2Percent: Int((Double(looks * stats.lookMsP50) / 10 / passed).rounded()), buffers: readings.buffers - last.readings.buffers,
+                zeroBuffers: readings.zeroBuffers - last.readings.zeroBuffers, out: readings.out, otherAudio: readings.otherAudio,
+                memoryMB: vitals.memoryMB, wakes: max(0, stats.wakes - last.stats.wakes), state: state)))
+        }
+    }
+}
