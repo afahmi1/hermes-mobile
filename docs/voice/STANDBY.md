@@ -33,12 +33,21 @@ exactly as they are (including voice mode's own resume after an interruption).
   `cannotInterruptOthers` ('!int') and the session is lost. Set the category only in the foreground and only when
   category, mode or options differ from the session's current ones.
 - P3. While armed, never deactivate the session and never stop the input for longer than an engine restart. With no
-  input running iOS suspends the app within seconds and the microphone cannot be taken back.
-- P4. After an interruption ends (a call, Siri, an alarm), resume in place: a new engine on the live session first,
-  `setActive(true)` only if that fails, then a ladder of retries (0.3, 1, 3, 10, 30 s). Do not wait for the
-  `shouldResume` hint: a mixable session may resume without it. If the ladder fails, state `paused(needsForeground)`.
+  input running iOS suspends the app within seconds and the microphone cannot be taken back. One exception, for a test
+  on his phone: the tuning `resume_deactivate` (section 14) gives the session back between two tries of P4.
+- P4. After an interruption ends (a call, Siri, an alarm), resume in place: `setActive(true)` first, and only when that
+  worked one new engine. No engine starts on a session the interruption made inactive. Then a ladder of retries (0.3, 1,
+  3, 10, 30 s). Do not wait for the `shouldResume` hint: a mixable session may resume without it. A new word from iOS
+  that it is over starts the ladder again, once.
+  The activation is refused: the ladder goes on with activations only. After it the state is `paused(needsForeground)`,
+  but with '!pri' (something still has the microphone) it stays `paused(interrupted)`, he is told once, and the tries
+  every 60 s go on.
+  The activation works and the engine does not start: after `resume_starts` such tries of one interruption (section 14)
+  while the app is not active, `paused(needsForeground)` at once and not after the rest of the ladder.
   iOS may never announce the end of an interruption. So while paused for an interruption or a call, try the same
-  resume once every 60 s while no call is active and the app still runs. A failed try of this kind writes no row.
+  resume once every 60 s while no call is active and the app still runs. A refused try of this kind writes no row.
+  A background task is held from the moment the microphone is taken until it is back or given up, and is always ended,
+  in its expiration handler too.
 - P5. In Standby: no voice processing, no `voiceChat` or `measurement` mode, no `allowBluetoothHFP`, no `duckOthers`,
   no preferred sample rate, no preferred IO buffer. Convert to 16 kHz mono in software.
 - P6. `setAllowHapticsAndSystemSoundsDuringRecording(true)` while armed, or the phone loses haptics and key clicks.
@@ -46,6 +55,8 @@ exactly as they are (including voice mode's own resume after an interruption).
   entitlement this app does not have.
 - P8. Restarts back off (1, 2, 4 ... 30 s). No tight restart loop. A tap that delivers only exact zeros for 5 s
   counts as a stall.
+- P9. While armed, `setPrefersNoInterruptionsFromSystemAlerts(true)`: a call that rings as a banner takes the microphone
+  only when he accepts it. Set back on disarm. A refusal is written down and Standby arms all the same.
 
 ## 4. One audio session, one owner at a time (phase S0, built)
 - A pure policy next to `InlineAudioPolicy` knows a **base hold**. Beginning a hold transfers responsibility for the
@@ -101,8 +112,8 @@ Rules:
   `paused(needsForeground)`.
 - Call began: stop feeding the detector and expect an interruption. Call ended or interruption ended: P4.
 - Sign-out or gateway change: disarm.
-- `paused(needsForeground)`: one local notification, "Wake phrase is paused. Open Prometheus to turn it back on."
-  Not repeated until Standby has listened again.
+- `paused(needsForeground)`: one local notification, "Wake phrase stopped listening. Open Prometheus to turn it back
+  on." The same one when P4's ladder ends with '!pri'. Not repeated until Standby has listened again.
 - A call that begins also stops an arming or a restart that is under way.
 - One more not-ready reason: the Mac does not answer, so its features are unknown.
 - Stopped without a word: while armed, every heartbeat moves one pending local notification to two heartbeats
@@ -181,6 +192,9 @@ A scripted `WakeDetecting` for tests and the demo lives in the same pure file.
   silence after a reply finishes. A turn still running after 5 minutes with nobody speaking ends the conversation,
   not the turn. The goodbye phrases end it, and so do "stop" or "never mind" said to a silent phone. Then Standby
   listens again. If the target chat cannot be made ready the conversation ends at once and says nothing.
+- The Mac ended a reply (`turn_end`) that has text in the chat, and no sound of it came: the two falling notes at once,
+  and the conversation is over (`no_audio`). The turn goes on in the chat. A reply that is only late has no `turn_end`
+  yet and is spoken.
 - While a turn runs, what the microphone hears is a steer for 8 s of quiet. After that it is ignored until the
   reply has played, so talk near a pocketed phone during a long job never becomes a message.
 - A turn that needs an approval or asks a question: the session says one fixed line ("That needs your OK in the
@@ -267,7 +281,10 @@ So the owner's Mac can tune detection without a new build.
 - Keys and limits (the bridge drops unknown keys and out-of-range values; the app clamps again):
   `threshold` (-2.0 to 0.0), `first_look_s` (0.5 to 2.0), `look_every_s` (0.25 to 2.0), `stop_after_s` (1 to 10),
   `tail_every_s` (0, or 1 to 10), `cooldown_s` (0.5 to 10), `lead_ms` (0 to 500), `gate_open` (0.1 to 0.95),
-  `gate_close` (0.05 to 0.9), `beat_every_s` (60 to 3600), `recipe` (a recipe id the app knows).
+  `gate_close` (0.05 to 0.9), `beat_every_s` (60 to 3600), `recipe` (a recipe id the app knows),
+  `resume_order` (`activate_first` or `engine_first`), `resume_starts` (1 to 6), `resume_deactivate` (`never` or
+  `after_failed_start`).
+- `resume_starts` is a whole number. `engine_first` is build 101's order, kept to compare the two on his phone.
 - The bridge reads them from `standby.json` in its state folder. `python3 Bridge/bridge_standby.py show`,
   `set key=value ...` and `clear` edit that file with an atomic write.
 - The app fetches when it arms and when it becomes active while armed, keeps the last answer in
@@ -287,3 +304,24 @@ Sections 10 and 14 are read by tests on both sides, so their lists stay exactly 
   two routes follow the switch alone; the three features also need voice, so an armed phone keeps reporting while
   speech is down.
 - Size: the standby log has its own cap, larger than the shared one, so a week of battery runs fits.
+
+## 16. Diagnostics, version 2 (e1)
+- Feature `standby_diagnostics_v2`: `POST /m/diagnostics/standby` also takes `"v":2`. A phone sends that only to a bridge
+  that lists it. Version 1 stays as section 10 has it, and a report of version 1 with any of this is refused.
+- Version 2 takes every row of section 10, and on top (numbers and these words only, all optional):
+  - `intr` (what iOS said about an interruption, its old notification and the one of iOS 27 in one row): `n`,
+    `old` (`began`, `ended`), `new` (`inactive`, `recommendation`), `reason` (`default`, `app_was_suspended`,
+    `built_in_mic_muted`, `scene_was_backgrounded`, `route_disconnected`, `device_unauthenticated`, `other`),
+    `resume` (bool), `suspended` (bool), `src` (`app`, `system`, `other`), `why` (`default`, `app_was_suspended`,
+    `built_in_mic_muted`, `scene_was_backgrounded`, `route_disconnected`, `device_unauthenticated`, `other`),
+    `rec` (`should_resume`, `should_not_resume`, `other`), `app` (`active`, `inactive`, `background`), `other` (bool),
+    `since` (0 to 86400), `left` (0 to 999)
+  - `try` (one call of one try of P4): `n`, `step` (0 to 5), `call` (`activate`, `start`, `deactivate`), `ok` (bool),
+    `code` (integer), `domain` (`avfaudio`, `osstatus`, `other`), `ms` (0 to 60000), `order` (`activate_first`,
+    `engine_first`), `starts` (1 to 6), `deact` (`never`, `after_failed_start`), `app` (`active`, `inactive`,
+    `background`), `other` (bool), `since` (0 to 86400), `left` (0 to 999)
+  - `pause`: `n`
+  - `resume`: `n`
+  - `conv`: `why` (`no_audio`)
+- `n` is the number of the interruption in its arming, from 1. `since` is in seconds from its beginning, `left` the
+  seconds of background time, 999 for no limit. A version 1 bridge gets `error` for `no_audio`.
