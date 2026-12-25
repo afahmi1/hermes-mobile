@@ -14,6 +14,9 @@ sys.path.insert(0, str(ROOT / "Bridge"))
 import bridge_diagnostics as diag
 import bridge_standby as standby
 
+# Built before the contract had words for them (REPORT-e1.md proposes some). Each is compared from the day it has.
+PENDING_KEYS = {"resume_order", "resume_starts", "resume_deactivate"}
+PENDING_FEATURES = {"standby_diagnostics_v2"}
 CONTRACT = Path(os.environ.get("HM_STANDBY_CONTRACT") or ROOT / "docs" / "voice" / "STANDBY.md")
 SPAN = re.compile(r"`([^`]*)`|([()])|([^`()]+)")
 
@@ -72,6 +75,33 @@ class Contract(unittest.TestCase):
                         self.assertEqual([False, True, True, False],
                                          [diag._fits(n, rule) for n in (low - 1, low, high, high + 1)])
 
+    def test_what_version_2_adds(self):
+        """Its own section, with "version 2" in the title and bullets like those of section 10."""
+        text = CONTRACT.read_text(encoding="utf-8")
+        found = re.search(r"(?m)^## (\d+)\. .*version 2", text)
+        if not found:
+            self.skipTest("the contract has no words for version 2 yet")
+        events = {}
+        for bullet in self.bullets(int(found[1]), "  "):
+            names, _, body = bullet.partition(": ")
+            for event in re.findall(r"`(\w+)`", names):
+                events[event] = fields(body)
+        self.assertEqual({event: set(rules) for event, rules in diag.STANDBY_ADDED.items()},
+                         {event: set(said) for event, said in events.items()})
+        for event, said in events.items():
+            for field, (words, note) in said.items():
+                rule = diag.STANDBY_ADDED[event][field]
+                with self.subTest(event=event, field=field):
+                    if words:
+                        old = diag.STANDBY_EVENTS.get(event, {}).get(field, frozenset())
+                        self.assertEqual(words, set(rule) - old)
+                    self.assertEqual(note.startswith("bool"), rule is bool)
+                    limits = re.match(r"(\d+) to (\d+)", note)
+                    if limits:
+                        low, high = map(int, limits.groups())
+                        self.assertEqual([False, True, True, False],
+                                         [diag._fits(n, rule) for n in (low - 1, low, high, high + 1)])
+
     def test_the_post(self):
         text = self.section(10)
         self.assertIn("at most %d rows" % diag.STANDBY_ROWS, text)
@@ -83,11 +113,17 @@ class Contract(unittest.TestCase):
     def test_the_tuning_keys_and_limits(self):
         text = next(b for b in self.bullets(14, "") if b.startswith("Keys and limits"))
         found = {name: note for name, (_, note) in fields(text.partition("again): ")[2]).items()}
-        self.assertEqual(set(standby.KEYS), set(found))
+        self.assertLessEqual(set(standby.KEYS) - set(found), PENDING_KEYS)
+        self.assertEqual(set(), set(found) - set(standby.KEYS))
         for key, (low, high) in standby.LIMITS.items():
+            if key not in found:
+                continue
             zero, _, limits = found[key].rpartition("or ")
             self.assertEqual([low, high], [float(n) for n in limits.split(" to ")], key)
             self.assertEqual(bool(zero), standby.allowed(key, 0) and not low <= 0 <= high, key)
+        words = {name: words for name, (words, _) in fields(text.partition("again): ")[2]).items() if words}
+        for key in (set(standby.WORDS) - {"recipe"}) & set(found):
+            self.assertEqual(set(standby.WORDS[key]), words[key], key)
         recipes = re.findall(r"(?m)^\| `(\w+)` \|", self.section(5))
         self.assertEqual(list(standby.RECIPES), recipes)
 
@@ -101,8 +137,9 @@ class Contract(unittest.TestCase):
                          {name: float(level) for name, level in own.items()}, "WakeTuning's defaults moved: GATE too")
 
     def test_the_features_and_the_route(self):
-        named = set(re.findall(r"`(standby_\w*v1)`", "".join(map(self.section, (9, 10, 14)))))
-        self.assertEqual(set(standby.FEATURES), named)
+        named = set(re.findall(r"`(standby_\w*v\d)`", CONTRACT.read_text(encoding="utf-8")))
+        self.assertLessEqual(named, set(standby.FEATURES))
+        self.assertLessEqual(set(standby.FEATURES) - named, PENDING_FEATURES)
         self.assertIn("`GET %s`" % standby.CONFIG_PATH, self.section(14))
         self.assertIn("`HERMES_MOBILE_STANDBY=1`", self.section(9))
         self.assertIn("`python3 Bridge/bridge_standby.py on`", self.section(9))

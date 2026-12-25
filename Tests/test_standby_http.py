@@ -15,7 +15,7 @@ import bridge_diagnostics as diag
 import bridge_standby as standby
 
 LOG, CONFIG = "/m/diagnostics/standby", "/m/standby/config"
-FEATURES = ["standby_v1", "standby_diagnostics_v1", "standby_config_v1"]
+FEATURES = ["standby_v1", "standby_diagnostics_v1", "standby_config_v1", "standby_diagnostics_v2"]
 
 
 class StandbyHTTP(VoiceHTTPHarness):

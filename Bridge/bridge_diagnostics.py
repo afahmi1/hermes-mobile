@@ -18,6 +18,7 @@ a table (ms since the phone's send arrived), then the median and worst of the ma
 
 Use --kind standby for one summary of what the wake-phrase standby did on the phone (standby.jsonl): hours armed, wakes,
 pauses and resumes, battery, memory, and the ear test's answers. --days counts back from now by the phone's own times.
+Then each interruption by itself: what iOS said, which call of which try failed and how, and whether it came back.
 """
 import argparse
 from collections import Counter, deque
@@ -32,6 +33,7 @@ import threading
 import time
 
 from bridge_latency import SPEECH_ERRORS
+from bridge_standby import WORDS as _TUNING
 
 try:
     import fcntl
@@ -198,7 +200,7 @@ _RECIPE, _FOURCC = re.compile(r"[a-z0-9_]{1,24}"), re.compile(r"[ -~]{4}")
 _RELEASE = re.compile(r"[0-9.]{1,24}|unknown")
 _PORTS = _words("speaker receiver headphones bt_a2dp bt_hfp bt_le airplay carplay usb hdmi line mic_builtin "
                 "mic_headset mic_bt other")
-STANDBY_HEAD = {"v": range(1, 2), "arm": re.compile(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}"),
+STANDBY_HEAD = {"v": range(1, 3), "arm": re.compile(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}"),
                 "version": _RELEASE, "build": _RELEASE}
 STANDBY_EVENTS = {
     "arm": {"recipe": _RECIPE, "out": _PORTS, "in": _PORTS, "rate": (0, 384_000),
@@ -220,6 +222,25 @@ STANDBY_EVENTS = {
             "diffs": [_words("quieter thinner earpiece bt_quality paused")], "sham": bool, "part": range(1, 3),
             "out": _PORTS},
 }
+# What a report of version 2 may hold on top (feature `standby_diagnostics_v2`; docs/voice/bridge.md, "Version 2"). `intr`:
+# what iOS said about an interruption, one row for its old notification and the one of iOS 27 together. `try`: one call of
+# one try to get the microphone back. `n` numbers the interruptions of an arming, and `since` counts seconds from its
+# beginning. A report of version 1 with any of it is refused, as it always was.
+_REASONS = _words("default app_was_suspended built_in_mic_muted scene_was_backgrounded route_disconnected "
+                  "device_unauthenticated other")
+_AROUND = {"app": _words("active inactive background"), "other": bool, "since": range(_DAY + 1), "left": range(1000)}
+STANDBY_ADDED = {
+    "intr": {"n": _COUNT, "old": _words("began ended"), "new": _words("inactive recommendation"), "reason": _REASONS,
+             "resume": bool, "suspended": bool, "src": _words("app system other"), "why": _REASONS,
+             "rec": _words("should_resume should_not_resume other"), **_AROUND},
+    "try": {"n": _COUNT, "step": range(6), "call": _words("activate start deactivate"), "ok": bool, "code": _CODE,
+            "domain": _words("avfaudio osstatus other"), "ms": _MS, "order": frozenset(_TUNING["resume_order"]),
+            "starts": range(1, 7), "deact": frozenset(_TUNING["resume_deactivate"]), **_AROUND},
+    "pause": {"n": _COUNT}, "resume": {"n": _COUNT},
+    "conv": {"why": STANDBY_EVENTS["conv"]["why"] | {"no_audio"}},
+}
+_STANDBY_RULES = {1: STANDBY_EVENTS, 2: {event: {**STANDBY_EVENTS.get(event, {}), **STANDBY_ADDED.get(event, {})}
+                                         for event in (*STANDBY_EVENTS, "intr", "try")}}
 
 
 def _fits(value, rule):
@@ -234,11 +255,11 @@ def _fits(value, rule):
     return isinstance(value, str) and (value in rule if isinstance(rule, frozenset) else bool(rule.fullmatch(value)))
 
 
-def _standby_row(row, times):
+def _standby_row(row, times, events):
     """True when a row is one of the contract's events and every field is that event's own and inside its rule."""
-    if not isinstance(row, dict) or not isinstance(row.get("e"), str) or row["e"] not in STANDBY_EVENTS:
+    if not isinstance(row, dict) or not isinstance(row.get("e"), str) or row["e"] not in events:
         return False
-    rules = {"t": times, **STANDBY_EVENTS[row["e"]]}
+    rules = {"t": times, **events[row["e"]]}
     return "t" in row and all(key == "e" or key in rules and _fits(row[key], rules[key]) for key in row)
 
 
@@ -248,7 +269,9 @@ def clean_standby(report, now):
             or not all(_fits(report[key], rule) for key, rule in STANDBY_HEAD.items())):
         return None
     rows, times = report["rows"], range(int(now) - _DAY, int(now) + _DAY + 1)
-    if type(rows) is not list or not 0 < len(rows) <= STANDBY_ROWS or not all(_standby_row(row, times) for row in rows):
+    events = _STANDBY_RULES[report["v"]]
+    if (type(rows) is not list or not 0 < len(rows) <= STANDBY_ROWS
+            or not all(_standby_row(row, times, events) for row in rows)):
         return None
     # The other kinds call this time `at`. Here an error row has an `at` of its own: where it happened.
     head = {"received": round(now, 3), "arm": report["arm"], "version": report["version"], "build": report["build"]}
@@ -525,17 +548,92 @@ def _ear_side(rows):
     return {**{word: answers[word] for word in _ANSWERS}, "diffs": diffs}
 
 
+def _letters(code):
+    """A code that is four letters packed into a number, as Core Audio's are, or the number."""
+    text = code.to_bytes(4, "big") if type(code) is int and 0 <= code < 2 ** 32 else b""
+    return text.decode("ascii") if _FOURCC.fullmatch(text.decode("latin-1")) and text.isascii() else code
+
+
+def _interruptions(group):
+    """Each time an arming lost the microphone, oldest first: what iOS said, what was tried and how it ended. Rows of
+    version 1 carry no number, so there a pause begins one, and it is over once something shows that Standby listens."""
+    found, numbered, now = [], {}, None
+
+    def begin(row):
+        found.append({"t": row["t"], "why": None, "said": [], "calls": [], "tries": [], "end": None, "end_t": None})
+        return found[-1]
+
+    for r in group:
+        event = r["e"]
+        n = r.get("n") if event in ("intr", "try", "pause", "resume") else None  # a stall's or a restart's is a count
+        if n is not None:
+            now = numbered[n] = numbered.get(n) or begin(r)
+            now["t"] = min(now["t"], r["t"])
+        elif event in ("beat", "wake") and r.get("state", "listening") in ("arming", "listening", "conversation"):
+            now = None  # the microphone was back by then
+        elif event == "pause" and r.get("why") in ("interrupted", "call") and now is None:
+            now = begin(r)
+        if now is None:
+            continue
+        if event == "pause" and r.get("why") == "needs_foreground":
+            now.update(end="gave up", end_t=r["t"])
+        elif event == "pause":
+            now["why"] = now["why"] or r.get("why")
+        elif event == "intr":
+            now["said"].append(r)
+        elif event == "try" or (event == "error" and r.get("at") == "resume"):
+            now["calls"].append(r)
+        elif event == "resume":
+            now["tries"].append(r)
+            if r.get("ok"):
+                now.update(end="back", end_t=r["t"])
+        if n is None and now["end"]:
+            now = None
+    for one in found:
+        if any(r["e"] == "try" for r in one["calls"]):  # the error rows say less about the same calls
+            one["calls"] = [r for r in one["calls"] if r["e"] == "try"]
+    return found
+
+
+def _calls(rows):
+    """The calls of an interruption's tries by kind and answer, in the order they first came: how many, and how long."""
+    out = {}
+    for r in rows:
+        said = "ok" if r.get("ok") else _letters(r.get("code"))
+        one = out.setdefault((r.get("call"), said, r.get("domain")), {"count": 0, "ms": []})
+        one["count"] += 1
+        one["ms"] += [r["ms"]] if "ms" in r else []
+    return [{"call": call, "said": said, "domain": domain, "count": one["count"],
+             "ms": [min(one["ms"]), max(one["ms"])] if one["ms"] else None} for (call, said, domain), one in out.items()]
+
+
+def _told(one, begun, armings):
+    """One interruption as data. Times are seconds from its beginning."""
+    start, tries, plan = one["t"], one["tries"], next((r for r in one["calls"] if "order" in r), None)
+    later = next((t for t in armings if t > start), None)
+    after = lambda t: None if t is None else t - start
+    quiet = {"t", "e", "arm", "version", "build", "received", "n", "since"}
+    return {
+        "t": start, "armed_for_s": None if begun is None else start - begun, "why": one["why"],
+        "said": [{"s": r["t"] - start, **{k: v for k, v in r.items() if k not in quiet}} for r in one["said"]],
+        "tries": len(tries), "tried_s": [after(tries[0]["t"]), after(tries[-1]["t"])] if tries else None,
+        "plan": {k: plan.get(k) for k in ("order", "starts", "deact")} if plan else None,
+        "calls": _calls(one["calls"]), "end": one["end"], "end_s": after(one["end_t"]),
+        "armed_again_s": after(later) if one["end"] != "back" else None,
+    }
+
+
 def summarize_standby(rows, since=0.0):
     """Totals over the Standby rows the phone wrote from `since` on. None means too little to say."""
     # A post whose answer got lost is sent, and stored, again. The same row counts once.
     rows = {json.dumps({k: v for k, v in r.items() if k != "received"}, sort_keys=True): r for r in rows}.values()
     rows = sorted(rows, key=lambda r: r["t"])
-    of = {event: [r for r in rows if r["e"] == event] for event in STANDBY_EVENTS}
+    of = {event: [r for r in rows if r["e"] == event] for event in _STANDBY_RULES[2]}
     groups = {}
     for r in rows:
         groups.setdefault(r["arm"], []).append(r)
     armings = armed = drop = drained = 0
-    stage2 = []
+    stage2, lost, starts = [], [], [r["t"] for r in of["arm"]]
     for group in groups.values():
         beats = [r for r in group if r["e"] == "beat"]
         begun = next((r["t"] for r in group if r["e"] == "arm"), None)
@@ -547,6 +645,7 @@ def summarize_standby(rows, since=0.0):
         end = next((r["t"] for r in group if r["e"] == "disarm"), group[-1]["t"])
         armings += 1
         armed += max(0, end - max(start, since))
+        lost += [_told(one, start, starts) for one in _interruptions(group)]
         before = begun
         for beat in beats:  # a beat's percentages cover the time since the beat before it
             if before is not None and "stage2_pct" in beat:
@@ -583,9 +682,65 @@ def summarize_standby(rows, since=0.0):
         "errors": [{"at": at, "code": code, "fourcc": letters, "count": n}
                    for (at, code, letters), n in errors.most_common()],
         "stalls": len(of["stall"]), "restarts": len(of["restart"]),
+        "interruptions": sorted(lost, key=lambda one: one["t"]),
         "ear": [{"recipe": recipe, "out": out, "real": _ear_side(sides[0]), "sham": _ear_side(sides[1])}
                 for (recipe, out), sides in sorted(ear.items())],
     }
+
+
+def _span(seconds):
+    minutes, left = divmod(seconds, 60)
+    if minutes >= 60:
+        return "%d h %d min" % divmod(minutes, 60)
+    return "%d min %d s" % (minutes, left) if minutes else "%d s" % left
+
+
+INTERRUPTIONS_SHOWN = 12
+
+
+def _said_line(r):
+    """What iOS said at one moment, in both its ways, and what the app was doing then."""
+    old = {"began": "began (%s)" % r.get("reason", "no reason"),
+           "ended": "ended (%s)" % {True: "should resume", False: "no hint to resume"}.get(r.get("resume"), "no option")}
+    new = {"inactive": "inactive (%s, %s)" % (r.get("src", "no source"), r.get("why", "no reason")),
+           "recommendation": "recommendation (%s)" % r.get("rec", "none")}
+    words = [old[r["old"]]] if "old" in r else []
+    words += ["iOS 27: " + new[r["new"]]] if "new" in r else []
+    words += ["the app was suspended"] if r.get("suspended") else []
+    around = ["app " + r["app"]] if "app" in r else []
+    around += ["other audio" if r["other"] else "no other audio"] if "other" in r else []
+    around += ["%d s of background time" % r["left"]] if "left" in r and r["left"] < 999 else []
+    return "%s: %s. %s" % (_span(r["s"]), ", ".join(words) or "nothing", ", ".join(around))
+
+
+def _interruption_lines(one):
+    ends = {"back": "Back after %s", "gave up": "Not back: gave up after %s", None: "No end in the log"}
+    end = ends[one["end"]] % (() if one["end"] is None else _span(one["end_s"]))
+    if one["armed_again_s"] is not None:
+        end += ", armed again after %s" % _span(one["armed_again_s"])
+    held = "" if one["armed_for_s"] is None else ", armed for %s" % _span(one["armed_for_s"])
+    out = ["  %s%s: %s. %s." % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(one["t"])), held,
+                                one["why"] or "microphone lost", end)]
+    out += ["    iOS said at " + _said_line(r) for r in one["said"]] or ["    what iOS said: not in these rows"]
+    if not one["tries"]:
+        return out + ["    no try in these rows"]
+    first, last = one["tried_s"]
+    plan = one["plan"]
+    how = " (%s, starts %s, deactivate %s)" % (plan["order"], plan["starts"], plan["deact"]) if plan else ""
+    when = "at %s" % _span(first) if first == last else "from %s to %s" % (_span(first), _span(last))
+
+    def call(c):
+        name = "%s " % c["call"] if c["call"] else ""
+        said = "ok" if c["said"] == "ok" else "'%s'" % c["said"] if isinstance(c["said"], str) else "error %s" % c["said"]
+        spent = " in %s ms" % " to ".join("%d" % ms for ms in sorted(set(c["ms"]))) if c["ms"] else ""
+        return "%s%s%s x%d%s" % (name, said, " (%s)" % c["domain"] if c["domain"] else "", c["count"], spent)
+    calls = ", ".join(map(call, one["calls"]))
+    if calls and not any(c["call"] for c in one["calls"]):
+        # Version 1. Its rows do not name the call, and two equal ones in a second count once, so a number would be wrong.
+        calls = "%s (these rows do not say which call)" % ", ".join(
+            call({**c, "count": 0}).replace(" x0", "") for c in one["calls"])
+    tries = "%d %s" % (one["tries"], "try" if one["tries"] == 1 else "tries")
+    return out + ["    %s %s%s: %s" % (tries, when, how, calls or "worked")]
 
 
 def render_standby(s):
@@ -621,6 +776,11 @@ def render_standby(s):
         several(s["armings"], "arming"), several(s["rows"], "row"),
         time.strftime("%Y-%m-%d %H:%M", time.localtime(s["last"])), ", ".join(s["builds"]))]
     out += ["  %-16s %s" % line for line in lines]
+    if s["interruptions"]:
+        shown = s["interruptions"][-INTERRUPTIONS_SHOWN:]
+        rest = len(s["interruptions"]) - len(shown)
+        out += ["", "Interruptions" + (" (the last %d, %d before them)" % (len(shown), rest) if rest else "")]
+        out += [line for one in shown for line in _interruption_lines(one)]
     if s["ear"]:
         out += ["", "Ear test answers (sham: nothing was changed)"]
         out += ["  %s, %s: %s | sham: %s" % (e["recipe"], e["out"], answers(e["real"]), answers(e["sham"]))

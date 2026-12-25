@@ -21,12 +21,14 @@ import bridge_standby as standby
 LIMITS = {
     "threshold": (-2.0, 0.0), "first_look_s": (0.5, 2.0), "look_every_s": (0.25, 2.0), "stop_after_s": (1, 10),
     "tail_every_s": (1, 10), "cooldown_s": (0.5, 10), "lead_ms": (0, 500), "gate_open": (0.1, 0.95),
-    "gate_close": (0.05, 0.9), "beat_every_s": (60, 3600),
+    "gate_close": (0.05, 0.9), "beat_every_s": (60, 3600), "resume_starts": (1, 6),
 }
 RECIPES = ("par_mix",)
+WORDS = {"recipe": RECIPES, "resume_order": ("activate_first", "engine_first"),
+         "resume_deactivate": ("never", "after_failed_start")}
 FULL = {"threshold": -0.5, "first_look_s": 0.8, "look_every_s": 0.5, "stop_after_s": 4, "tail_every_s": 0,
         "cooldown_s": 3, "lead_ms": 250, "gate_open": 0.6, "gate_close": 0.3, "beat_every_s": 120,
-        "recipe": "par_mix"}
+        "recipe": "par_mix", "resume_order": "engine_first", "resume_starts": 6, "resume_deactivate": "after_failed_start"}
 # The gate closes below the level it opens at (section 15), so on these two limits a key needs the other one beside it.
 BESIDE = {("gate_open", 0.1): {"gate_close": 0.05}, ("gate_close", 0.9): {"gate_open": 0.95}}
 # (gate_open, gate_close), None for a key that is not there: judged by the app's own 0.5 and 0.35.
@@ -66,13 +68,14 @@ class Tuning(unittest.TestCase):
 
 class Reading(Tuning):
     def test_the_keys_and_limits_are_the_contracts(self):
-        self.assertEqual((LIMITS, RECIPES), (standby.LIMITS, standby.RECIPES))
+        self.assertEqual((LIMITS, RECIPES, WORDS), (standby.LIMITS, standby.RECIPES, standby.WORDS))
         self.assertEqual(FULL, self.read(FULL))
-        self.assertEqual({*LIMITS, "recipe"}, set(FULL))
+        self.assertEqual({*LIMITS, *WORDS}, set(FULL))
+        self.assertEqual({*LIMITS, *WORDS}, set(standby.KEYS))
 
     def test_values_on_a_limit_stay_and_values_outside_are_dropped(self):
         for key, (low, high) in LIMITS.items():
-            for value in (low, high, (low + high) / 2):
+            for value in (low, high, 4 if key == "resume_starts" else (low + high) / 2):
                 saved = {key: value, **BESIDE.get((key, value), {})}
                 self.assertEqual(saved, self.read(saved), (key, value))
             for value in (low - 0.01, high + 0.01, -1e9, 1e9):
@@ -80,6 +83,18 @@ class Reading(Tuning):
         self.assertEqual({"tail_every_s": 0}, self.read({"tail_every_s": 0}))
         for value in (0.5, -0.5, 0.99):
             self.assertEqual({}, self.read({"tail_every_s": value}), value)
+
+    def test_the_way_back_after_an_interruption_takes_its_own_words_and_whole_numbers(self):
+        for key in ("resume_order", "resume_deactivate"):
+            for word in WORDS[key]:
+                self.assertEqual({key: word}, self.read({key: word}))
+            others = {word for words in WORDS.values() for word in words} - set(WORDS[key])
+            for value in (*others, "", WORDS[key][0].upper(), WORDS[key][0] + " ", 1, True, None, [WORDS[key][0]], {}):
+                self.assertEqual({"threshold": -1}, self.read({"threshold": -1, key: value}), (key, value))
+        for starts in range(1, 7):
+            self.assertEqual({"resume_starts": starts}, self.read({"resume_starts": starts}))
+        for value in (0, 7, 2.5, 3.0, "3", True):
+            self.assertEqual({}, self.read({"resume_starts": value}), value)
 
     def test_the_wrong_type_and_unknown_keys_are_dropped_and_the_rest_stays(self):
         for key in LIMITS:
@@ -171,7 +186,9 @@ class CommandLine(Tuning):
         bad = ["threshold=0.1", "threshold=-2.5", "threshold=", "threshold", "=1", "", "threshold=low", "threshold=nan",
                "threshold=-inf", "threshold=true", "threshold=-0.5x", "threshold=-1_0", "treshold=-0.5",
                "THRESHOLD=-0.5", "tail_every_s=0.5", "lead_ms=501", "gate_open=1", "recipe=par_mix_hq",
-               "recipe=par_mx", "recipe=", "v=1", "threshold==-1"]
+               "recipe=par_mx", "recipe=", "v=1", "threshold==-1", "resume_starts=0", "resume_starts=7",
+               "resume_starts=2.5", "resume_starts=3.0", "resume_order=engine", "resume_order=", "resume_order=never",
+               "resume_deactivate=true", "resume_deactivate=activate_first"]
         for wrong in bad:
             code, out, err = self.run_cli("set", wrong)
             self.assertEqual((2, "", []), (code, out, self.files()), wrong)
@@ -196,6 +213,10 @@ class CommandLine(Tuning):
         self.assertIn("gate_close (0.6) must be below gate_open (0.2).",
                       self.run_cli("set", "gate_open=0.2", "gate_close=0.6")[2])
         self.assertIn("recipe=par_mx is not a recipe the app has (par_mix).", self.run_cli("set", "recipe=par_mx")[2])
+        self.assertIn("resume_order=x is not one the app has (activate_first, engine_first).",
+                      self.run_cli("set", "resume_order=x")[2])
+        self.assertIn("resume_starts=2.5 is not a whole number.", self.run_cli("set", "resume_starts=2.5")[2])
+        self.assertIn("resume_starts=7 is outside 1 to 6.", self.run_cli("set", "resume_starts=7")[2])
         unknown = self.run_cli("set", "treshold=-1")[2]
         self.assertIn("There is no treshold.", unknown)
         for key in FULL:
