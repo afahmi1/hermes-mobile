@@ -55,6 +55,21 @@ protocol VoiceChat: AnyObject {
     /// Where a draft of his words would go (contract v1.4, "Drafts"): this chat's profile and its id on the Mac. Nil
     /// when the chat cannot take one now: it has no id on the Mac yet, or a turn is starting or running in it.
     var draftChat: (profile: String, session: String)? { get }
+    /// A turn here waits for his approval or an answer. Only a conversation from Standby asks: it has no screen.
+    var needsPerson: Bool { get }
+    /// This chat on the Mac; nil until its first message made it there.
+    var place: VoicePlace? { get }
+}
+
+extension VoiceChat {
+    var needsPerson: Bool { false }
+    var place: VoicePlace? { nil }
+}
+
+/// A bot and one of its chats, or a new chat there when `session` is nil.
+struct VoicePlace: Equatable, Sendable {
+    var bot: String
+    var session: String?
 }
 
 /// Where voice mode is, for the screens a later change adds. Captions and progress ride on the states.
@@ -154,4 +169,109 @@ struct VoiceSpokenSentence: Equatable, Sendable {
     var turnID: String?
     var kind: String
     var text: String
+}
+
+// MARK: a conversation Standby starts (docs/voice/STANDBY.md, section 8)
+
+/// Made by the Standby center when it hears the wake phrase.
+struct StandbyConversationRequest {
+    /// 16 kHz mono. It starts 200 ms before the phrase ended and goes on live, with no gap.
+    var audio: AsyncStream<[Float]>
+    /// Play the short "I heard you" sound first.
+    var earcon: Bool
+}
+
+struct StandbyConversationResult: Equatable, Sendable {
+    enum Why: String, Sendable { case silence, goodbye, noSpeech = "no_speech", error, user, interrupted, notReady = "not_ready" }
+    var why: Why
+    /// At least one message went out.
+    var sent: Bool
+    /// How many of his messages went out: new turns, and words for a turn that was running.
+    var turns: Int
+    var seconds: Double
+
+    /// Nothing was started and nothing was said.
+    static let notReady = Self(why: .notReady, sent: false, turns: 0, seconds: 0)
+}
+
+/// When a conversation is over by itself, in milliseconds on the session's clock.
+struct VoiceConversationLimits: Equatable, Sendable {
+    /// He has said nothing this long after it began to listen.
+    var noSpeechMs = 6_000
+    /// Silence after a reply has finished.
+    var silenceMs = 8_000
+    /// Nobody has said a thing for this long while a turn runs. The turn goes on; its reply comes as a notification.
+    var idleTurnMs = 300_000
+    /// How long after a turn ended the Mac may still be sending its last words, if it never says that it is done.
+    var lateReplyMs = 15_000
+    /// How long "That needs your OK in the app." may take to come and be said.
+    var closingLineMs = 10_000
+}
+
+/// What a session keeps while it is a conversation Standby started: where its audio comes from, what is still the wake
+/// phrase, and what it needs to tell when it is over. The rules are at the end of VoiceSessionPlayback.swift.
+@MainActor
+final class VoiceConversation {
+    let audio: VoiceHandedAudio
+    let earcon: Bool
+    let limits: VoiceConversationLimits
+    /// Until the first thing he says is done.
+    private(set) var tail: VoiceWakeTail?
+    private var heard = ""
+    private var heardMs = 0
+    private var caughtUp = false
+
+    var startedMs: Int?
+    var turns = 0
+    /// Why it ended; the first reason counts.
+    var why: StandbyConversationResult.Why?
+    var seconds = 0.0
+    /// Since when nobody is talking and no reply is on its way; nil while one is.
+    var quietSinceMs: Int?
+    /// Since when a turn runs with nothing heard and nothing spoken.
+    var idleSinceMs: Int?
+    var lastTurn: String?
+    var turnStoppedMs: Int?
+    /// Set once it only has "That needs your OK in the app." left to say.
+    var closingSinceMs: Int?
+    var closingHeard = false
+
+    init(_ request: StandbyConversationRequest, phrases: [String] = [], limits: VoiceConversationLimits = .init()) {
+        audio = VoiceHandedAudio(request.audio)
+        earcon = request.earcon
+        self.limits = limits
+        tail = VoiceWakeTail(phrases: phrases)
+    }
+
+    /// How far the recognizer is behind the audio it was given, while it works through what he said before the session
+    /// was ready. It hears that faster than he said it, so a pause in it is counted in its own time. Zero for good once
+    /// it has caught up.
+    var lagMs: Int { caughtUp ? 0 : max(0, audio.takenSamples / 16 - heardMs) }
+
+    /// What the recognizer says, without the wake phrase. Nil when there is nothing of his in it.
+    func own(_ event: VoiceRecognizerEvent) -> VoiceRecognizerEvent? {
+        switch event {
+        case .activity(let voiced, let ms):
+            heardMs += ms
+            if lagMs < 300 { caughtUp = true }
+            guard tail != nil else { return event }
+            return .activity(voiced: tail?.frame(voiced: voiced, durationMs: ms, heard: heard) == true, durationMs: ms)
+        case .speechStarted, .endOfUtterance:
+            return tail?.isOver == false ? nil : event  // the voiced frame that follows says whose voice it is
+        case .partial(let text):
+            heard = text
+            return .partial(tail?.trim(text) ?? text)
+        case .final(let text):
+            defer { recognizerForgot() }
+            return .final(tail?.trim(text) ?? text)
+        case .failed:
+            return event
+        }
+    }
+
+    /// The recognizer starts from nothing again: what it had made of the phrase is gone too.
+    func recognizerForgot() {
+        tail = nil
+        heard = ""
+    }
 }

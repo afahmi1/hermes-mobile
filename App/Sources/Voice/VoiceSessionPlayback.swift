@@ -337,3 +337,18 @@ extension VoiceSession {
         }
     }
 }
+
+extension VoiceSession {
+    // MARK: a conversation Standby started (docs/voice/STANDBY.md, section 8)
+
+    /// How it went, once it is over. Nil in a session Standby did not start.
+    var conversationResult: StandbyConversationResult? {
+        guard let conversation else { return nil }
+        // Ended by anything but a rule, a person or an interruption: something broke.
+        return StandbyConversationResult(why: conversation.why ?? .error, sent: conversation.turns > 0,
+                                         turns: conversation.turns, seconds: conversation.seconds)
+    }
+
+    func playEarcon() {}
+    func earconToEnd() async {}
+}

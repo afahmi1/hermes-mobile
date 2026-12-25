@@ -25,6 +25,10 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     var onSamples: (@Sendable ([Float]) -> Void)? {
         didSet { capture.sink = onSamples }
     }
+    /// False for a conversation from Standby (docs/voice/STANDBY.md, section 8): Standby's own engine listens and this
+    /// one only plays. No tap, no session call, no watch for a stalled input, and the input node is never touched:
+    /// just reading it would give this engine an input of its own.
+    var capturesMicrophone = true
     var onEvent: ((VoiceAudioEvent) -> Void)?
     var onPlayback: ((VoicePlaybackPosition?) -> Void)?
     private(set) var isRunning = false
@@ -43,7 +47,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
     private let echoCancellation: Bool
     /// A borrower never deactivates, even if the base owner has already torn its hold down.
     private var borrowed = false
-    private var borrowingSession: Bool { borrowed || InlineAudio.shared.hasBaseHold }
+    private var borrowingSession: Bool { borrowed || !capturesMicrophone || InlineAudio.shared.hasBaseHold }
     var allowsEchoCancellation: Bool { !borrowingSession }
     private var utteranceID = ""
     private var utteranceOffset = 0
@@ -99,10 +103,11 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
               String(engine.isRunning), audioSession.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ","),
               audioSession.currentRoute.inputs.map(\.portType.rawValue).joined(separator: ","), audioSession.outputVolume,
               audioSession.mode.rawValue, String(audioSession.categoryOptions.contains(.allowBluetoothA2DP)),
-              String(audioSession.categoryOptions.contains(.allowBluetoothHFP)), String(engine.inputNode.isVoiceProcessingEnabled))
+              String(audioSession.categoryOptions.contains(.allowBluetoothHFP)),
+              String(plan.installsTap && engine.inputNode.isVoiceProcessingEnabled))
         #endif
         if observers.isEmpty { observe() }
-        startStallWatch()
+        if plan.installsTap { startStallWatch() }
     }
 
     func stop() {
@@ -164,7 +169,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
 
     private func startGraph() throws {
         connectPlayback()
-        try installTap()
+        if sessionPlan.installsTap { try installTap() }
         engine.prepare()
         try engine.start()
         isRunning = true
@@ -357,7 +362,7 @@ final class VoiceAudioEngine: VoiceAudio, VoicePlaybackReporting {
 
     private var sessionPlan: VoiceAudioSessionPlan {
         VoiceAudioSessionPlan(borrowed: borrowingSession, echoCancellation: echoCancellation,
-                              headsetMicrophone: useHeadsetMicrophone, route: route)
+                              headsetMicrophone: useHeadsetMicrophone, route: route, handedIn: !capturesMicrophone)
     }
 
     private func installTap() throws {

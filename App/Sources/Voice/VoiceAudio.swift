@@ -39,10 +39,15 @@ struct VoiceAudioSessionPlan {
     let echoCancellation: Bool
     let headsetMicrophone: Bool
     let route: VoiceAudioRoute
+    /// The microphone's samples come from the base hold's own input (docs/voice/STANDBY.md, section 8): the engine
+    /// only plays. Such a session is a borrower even if the hold has just ended.
+    var handedIn = false
 
-    var enableVoiceProcessing: Bool { !borrowed && echoCancellation }
+    var installsTap: Bool { !handedIn }
+    private var leavesSessionAlone: Bool { borrowed || handedIn }
+    var enableVoiceProcessing: Bool { !leavesSessionAlone && echoCancellation }
     var start: [Call] {
-        guard !borrowed else { return [] }
+        guard !leavesSessionAlone else { return [] }
         var options: Set<Option> = [.defaultToSpeaker, .allowBluetoothA2DP]
         if headsetMicrophone { options.insert(.allowBluetoothHFP) }
         return [
@@ -54,11 +59,11 @@ struct VoiceAudioSessionPlan {
 
     /// Voice I/O can select voiceChat implicitly. Restore the A2DP-only recipe if it did, before rendering.
     func afterGraphSetup(modeIsDefault: @autoclosure () -> Bool, hasHFP: @autoclosure () -> Bool) -> [Call] {
-        guard !borrowed, !headsetMicrophone, !modeIsDefault() || hasHFP() else { return [] }
+        guard !leavesSessionAlone, !headsetMicrophone, !modeIsDefault() || hasHFP() else { return [] }
         return start
     }
 
-    var stop: [Call] { Self.stop(borrowed: borrowed) }
+    var stop: [Call] { Self.stop(borrowed: leavesSessionAlone) }
 
     static func recorderStart(borrowed: Bool) -> [Call] {
         borrowed ? [] : [.setPlayAndRecord(.spokenAudio, [.defaultToSpeaker, .allowBluetoothHFP]), .activate]
@@ -80,6 +85,8 @@ struct VoicePlaybackPosition: Equatable, Sendable {
 protocol VoiceAudio: AnyObject {
     /// 16 kHz mono samples from the microphone, delivered off the main thread as they arrive.
     var onSamples: (@Sendable ([Float]) -> Void)? { get set }
+    /// False when the samples are handed to the session (`VoiceHandedAudio`): no tap, no session call, play only.
+    var capturesMicrophone: Bool { get set }
     var onEvent: ((VoiceAudioEvent) -> Void)? { get set }
     var isRunning: Bool { get }
     /// False for raw I/O on a borrowed session. Voice mode then closes its mic while replies play.
@@ -103,6 +110,7 @@ protocol VoiceAudio: AnyObject {
 }
 
 extension VoiceAudio {
+    var capturesMicrophone: Bool { get { true } set {} }
     var allowsEchoCancellation: Bool { true }
     var hasQueuedAudio: Bool { position != nil }
     func finishUtterance() {}
@@ -161,6 +169,58 @@ final class VoiceCaptureLatch: @unchecked Sendable {
     }
 
     func close() { lock.withLock { isOpen = false } }
+}
+
+/// Microphone audio another part of the app records and hands to the session (docs/voice/STANDBY.md, section 8): 16 kHz
+/// mono samples in order. Nothing is read before `begin`, so what he says while the session gets ready waits in the
+/// stream. From then on one task reads every block once, in order, and passes it to `sink`. There is no sink while the
+/// microphone is closed: that block is gone, so what the phone heard of its own reply is never listened to later.
+final class VoiceHandedAudio: @unchecked Sendable {
+    typealias Sink = @Sendable ([Float]) -> Void
+
+    private let stream: AsyncStream<[Float]>
+    private let lock = NSLock()
+    private var taker: Sink?
+    private var reader: Task<Void, Never>?
+    private var read = 0
+    private var taken = 0
+
+    init(_ stream: AsyncStream<[Float]>) { self.stream = stream }
+
+    var sink: Sink? {
+        get { lock.withLock { taker } }
+        set { lock.withLock { taker = newValue } }
+    }
+    /// Samples read from the stream so far, and how many of them a sink got.
+    var readSamples: Int { lock.withLock { read } }
+    var takenSamples: Int { lock.withLock { taken } }
+
+    /// `ended` runs when the stream is over without `stop()`: whoever records has lost the microphone.
+    func begin(ended: @escaping @MainActor () -> Void) {
+        let task = Task.detached(priority: .userInitiated) { [stream, weak self] in
+            for await samples in stream { self?.pass(samples) }
+            guard !Task.isCancelled else { return }
+            await ended()
+        }
+        lock.withLock { reader = task }
+    }
+
+    func stop() {
+        let task = lock.withLock { () -> Task<Void, Never>? in
+            defer { reader = nil; taker = nil }
+            return reader
+        }
+        task?.cancel()
+    }
+
+    private func pass(_ samples: [Float]) {
+        let sink = lock.withLock { () -> Sink? in
+            if taker != nil { taken += samples.count }
+            return taker
+        }
+        sink?(samples)
+        lock.withLock { read += samples.count }
+    }
 }
 
 /// A player that says when the utterance coming out of the speaker changes (a piece starts, or the queue runs dry:
