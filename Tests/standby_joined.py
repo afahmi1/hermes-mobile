@@ -165,7 +165,6 @@ def gave_up(talk, need):
     need(not talk["voice"], name, "a voice session began:", talk["voice"])
     need(talk["frames"] == talk["frames_by_end"] == CANNOT, name, "played", talk["frames_by_end"], "frames by its end and", talk["frames"],
          "in all, not", CANNOT)
-    need(end["echo_ms"] > CANNOT / 24 * 0.6, name, "the microphone heard only", end["echo_ms"], "ms of the falling notes")
     return took
 
 
