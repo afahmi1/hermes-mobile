@@ -346,8 +346,9 @@ wake phrase in the background. The bridge's part is a switch, a log of what Stan
 ### The log
 
 One post holds 1 to 24 rows and at most 4096 bytes. The events, their fields and the allowed words are contract section
-10; `STANDBY_EVENTS` in `Bridge/bridge_diagnostics.py` is that list, and `Tests/test_standby_diagnostics.py` writes it
-out a second time.
+10, and `STANDBY_EVENTS` in `Bridge/bridge_diagnostics.py` is that list. `Tests/test_standby_contract.py` compares the
+two, and the tuning limits, with the contract's own text once that file is in the tree (`HM_STANDBY_CONTRACT=<file>`
+points it at a copy).
 
 - One unknown event, field or word, one wrong type or one number out of bounds refuses the whole post (400), and nothing
   of it is stored. The only strings outside the fixed lists are `recipe` (at most 24 lower-case letters, digits and
@@ -382,9 +383,11 @@ Read it: `python3 Bridge/bridge_diagnostics.py --kind standby [--path FILE] [--d
   the second (the app was killed, or is armed now) the last row ends it. Only hours inside `--days` count.
 - Battery: the whole phone's drain, not Standby's share of it. It adds up neighbouring beats of one arming that are both
   off the charger, and leaves out a pair with a rise, which means a charge in between. Without such a pair it says
-  `not enough data` (`null` and a `note` with `--json`), like stage 2, look time and memory without beats.
+  `not enough data` (`null` and a `note` with `--json`), like stage 2, look time and memory without beats. The level
+  comes in whole percents, so the number means little until the hours beside it are several.
 - Stage 2 weighs each beat by the time it covers. Look time is the typical beat's p50 and p90, weighted by looks, so
   silent hours do not count as 0 ms.
+- Ear answers: both parts of the test together, by recipe and output.
 
 ### Tuning
 
