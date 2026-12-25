@@ -10,6 +10,7 @@ struct StandbySettings {
         static let chat = "hm.standby.chat"
         static let earcon = "hm.standby.earcon"
         static let recipe = "hm.standby.recipe"
+        /// Reserved (docs/voice/STANDBY.md, section 5). Nothing reads it or writes it.
         static let airPodsMicrophone = "hm.standby.airpodsMic"
         static let tuning = "hm.standby.tuning"
     }
@@ -46,10 +47,6 @@ struct StandbySettings {
         get { defaults.string(forKey: Key.recipe) }
         nonmutating set { defaults.set(newValue, forKey: Key.recipe) }
     }
-    var airPodsMicrophone: Bool {
-        get { defaults.bool(forKey: Key.airPodsMicrophone) }
-        nonmutating set { defaults.set(newValue, forKey: Key.airPodsMicrophone) }
-    }
     /// The Mac's last answer to `GET /m/standby/config`, as JSON.
     var tuningData: Data? {
         get { defaults.data(forKey: Key.tuning) }
@@ -58,11 +55,9 @@ struct StandbySettings {
 
     var phrases: WakePhraseSet { WakePhraseSet(phrase: phrase, variants: variants) }
 
-    /// The recipe the next arming uses: the Mac's if it names one, then the one kept on this phone, then the AirPods
-    /// switch, then the safe default. An id this build does not know counts as none.
-    func recipe(from tuning: StandbyTuning) -> StandbyRecipe {
-        tuning.recipe ?? .named(recipeID) ?? (airPodsMicrophone ? .parMixHQ : .parMix)
-    }
+    /// The recipe the next arming uses: the Mac's if it names one, then the one kept on this phone, then the safe default.
+    /// An id this build does not know counts as none.
+    func recipe(from tuning: StandbyTuning) -> StandbyRecipe { tuning.recipe ?? .named(recipeID) ?? .parMix }
 }
 
 /// Where a conversation from Standby goes: a new chat on the default bot, or one pinned chat.

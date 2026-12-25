@@ -11,14 +11,8 @@ struct StandbyRecipe: Codable, Equatable, Sendable {
     enum Mode: String, Codable, Sendable { case standard = "default" }
     enum Option: String, Codable, Sendable {
         case mixWithOthers, defaultToSpeaker, allowBluetoothA2DP
-        /// iOS 26 and later. iOS ignores it on headphones that cannot do it.
-        case bluetoothHighQualityRecording
     }
-    enum Microphone: String, Codable, Sendable {
-        case builtIn
-        /// The AirPods when they can record in high quality, otherwise the iPhone's own. Never their call mode.
-        case airPods
-    }
+    enum Microphone: String, Codable, Sendable { case builtIn }
 
     let id: String
     let category: Category
@@ -29,11 +23,9 @@ struct StandbyRecipe: Codable, Equatable, Sendable {
     /// The default: no lasting change on the iPhone's speaker in the owner's ear test (2026-12-24).
     static let parMix = Self(id: "par_mix", category: .playAndRecord, mode: .standard,
                              options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP], microphone: .builtIn)
-    static let parMixHQ = Self(id: "par_mix_hq", category: .playAndRecord, mode: .standard,
-                               options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP, .bluetoothHighQualityRecording],
-                               microphone: .airPods)
-    static let all = [parMix, parMixHQ]
+    static let all = [parMix]
 
+    /// Nil for a name this build does not know, `par_mix_hq` of the builds before it included.
     static func named(_ id: String?) -> Self? { all.first { $0.id == id } }
 }
 

@@ -14,11 +14,11 @@ struct StandbyRecipeTests {
     }
 
     static func recipes() throws {
-        let mix = StandbyRecipe.parMix, hq = StandbyRecipe.parMixHQ
-        precondition(StandbyRecipe.all.map(\.id) == ["par_mix", "par_mix_hq"])
+        let mix = StandbyRecipe.parMix
+        precondition(StandbyRecipe.all.map(\.id) == ["par_mix"] && StandbyRecipe.named("par_mix") == mix)
         precondition(mix.options == [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP] && mix.microphone == .builtIn)
-        precondition(hq.options == mix.options + [.bluetoothHighQualityRecording] && hq.microphone == .airPods)
-        precondition(StandbyRecipe.named("par_mix_hq") == hq && StandbyRecipe.named("par_voicechat") == nil && StandbyRecipe.named(nil) == nil)
+        // The builds before had a second one. Its name can still be on the phone or on the Mac.
+        for id in ["par_mix_hq", "par_voicechat", nil] { precondition(StandbyRecipe.named(id) == nil, id ?? "none") }
         for recipe in StandbyRecipe.all {
             precondition(recipe.category == .playAndRecord && recipe.mode == .standard)
             let copy = try JSONDecoder().decode(StandbyRecipe.self, from: JSONEncoder().encode(recipe))
@@ -27,7 +27,8 @@ struct StandbyRecipeTests {
         // P5: a recipe that would change how his other audio sounds cannot be written down, so it cannot arrive as data.
         let text = String(decoding: try JSONEncoder().encode(mix), as: UTF8.self)
         for (safe, unsafe) in [("\"default\"", "\"voiceChat\""), ("\"default\"", "\"measurement\""), ("allowBluetoothA2DP", "allowBluetoothHFP"),
-                               ("mixWithOthers", "duckOthers"), ("\"playAndRecord\"", "\"record\"")] {
+                               ("mixWithOthers", "duckOthers"), ("\"playAndRecord\"", "\"record\""),
+                               ("allowBluetoothA2DP", "bluetoothHighQualityRecording"), ("\"builtIn\"", "\"airPods\"")] {
             precondition(text.contains(safe), safe)
             precondition((try? JSONDecoder().decode(StandbyRecipe.self, from: Data(text.replacingOccurrences(of: safe, with: unsafe).utf8))) == nil, unsafe)
         }
@@ -66,29 +67,29 @@ struct StandbyRecipeTests {
         defer { defaults.removePersistentDomain(forName: name) }
         var settings = StandbySettings(defaults: defaults)
         precondition(!settings.enabled && settings.phrase == "Hey Prometheus" && settings.variants.isEmpty)
-        precondition(settings.chat == "new" && settings.earcon && !settings.airPodsMicrophone && settings.tuningData == nil)
+        precondition(settings.chat == "new" && settings.earcon && settings.tuningData == nil)
         precondition(settings.phrases == WakePhraseSet(phrase: "Hey Prometheus", variants: []))
         settings.enabled = true
         settings.phrase = "Okay Firebringer"
         settings.variants = ["okay fire bringer"]
         settings.chat = "default/abc"
         settings.earcon = false
-        settings.airPodsMicrophone = true
         settings.tuningData = Data("{}".utf8)
         for (key, value) in ["enabled": true, "phrase": "Okay Firebringer", "variants": ["okay fire bringer"], "chat": "default/abc",
-                             "earcon": false, "airpodsMic": true, "tuning": Data("{}".utf8)] as [String: any Equatable] {
+                             "earcon": false, "tuning": Data("{}".utf8)] as [String: any Equatable] {
             precondition((defaults.object(forKey: "hm.standby." + key) as? NSObject)?.isEqual(value) == true, key)
         }
-        // The Mac's recipe wins, then the one kept on the phone, then the AirPods switch, then the safe default.
-        precondition(settings.recipe(from: .standard) == .parMixHQ)
+        // The Mac's recipe wins, then the one kept on the phone, then the safe default.
         settings.recipeID = "par_mix"
         precondition(settings.recipe(from: .standard) == .parMix && defaults.string(forKey: "hm.standby.recipe") == "par_mix")
-        settings.recipeID = "gone_in_this_build"
-        settings.airPodsMicrophone = false
-        precondition(settings.recipe(from: .standard) == .parMix)
-        var tuning = StandbyTuning.standard
-        tuning.recipe = .parMixHQ
-        precondition(settings.recipe(from: tuning) == .parMixHQ)
+        // What a build before this one left behind changes nothing: section 5 has one recipe, and the AirPods key is reserved.
+        defaults.set(true, forKey: "hm.standby.airpodsMic")
+        for old in ["par_mix_hq", "gone_in_this_build", nil] {
+            settings.recipeID = old
+            for asked in [StandbyTuning.standard, StandbyTuning(answer: Data(#"{"v":1,"tuning":{"recipe":"par_mix_hq"}}"#.utf8))] {
+                precondition(asked.recipe == nil && settings.recipe(from: asked) == .parMix, old ?? "none")
+            }
+        }
         precondition(StandbyTarget("new") == StandbyTarget(profile: nil, session: nil) && StandbyTarget("") == StandbyTarget("new"))
         precondition(StandbyTarget("career/20261224_a/b") == StandbyTarget(profile: "career", session: "20261224_a/b"))
     }
@@ -101,11 +102,11 @@ struct StandbyRecipeTests {
         }
         let all = parsed("""
             {"threshold":-0.6,"first_look_s":1.5,"look_every_s":0.75,"stop_after_s":4,"tail_every_s":0,"cooldown_s":5,"lead_ms":300,
-             "gate_open":0.6,"gate_close":0.2,"beat_every_s":120,"recipe":"par_mix_hq"}
+             "gate_open":0.6,"gate_close":0.2,"beat_every_s":120,"recipe":"par_mix"}
             """)
         precondition(all.wake == WakeTuning(threshold: -0.6, firstLook: 1.5, lookEvery: 0.75, stopAfter: 4, tailEvery: 0, cooldown: 5, leadMs: 300,
                                             gateOpen: 0.6, gateClose: 0.2))
-        precondition(all.recipe == .parMixHQ && all.beatEvery == 120)
+        precondition(all.recipe == .parMix && all.beatEvery == 120)
         // The app clamps again, whatever the Mac let through.
         let wild = parsed("""
             {"threshold":-9,"first_look_s":0,"look_every_s":99,"stop_after_s":-1,"tail_every_s":0.2,"cooldown_s":1e300,"lead_ms":1e300,

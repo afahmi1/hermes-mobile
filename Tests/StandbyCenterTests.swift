@@ -444,7 +444,7 @@ extension StandbyCenterTests {
         precondition(first == 1_600, "the lead comes from the tuning")
         rig.center.setEnabled(true)
         await rig.wait { rig.center.state == .listening }
-        precondition(rig.audio.log.last == "arm par_mix_hq")
+        precondition(rig.audio.log == ["arm par_mix", "disarm", "arm par_mix"], "this build has no recipe of the name the Mac still sends")
         // The Mac may ask for a longer lead than the conversation can take the phrase out of (section 8).
         for (asked, used) in [(500, 300), (301, 300), (300, 300), (0, 0)] {
             let long = Rig(stored: #"{"v":1,"tuning":{"lead_ms":\#(asked)}}"#)

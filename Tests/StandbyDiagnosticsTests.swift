@@ -24,7 +24,7 @@ struct StandbyDiagnosticsTests {
                                lookMsP50: 210, lookMsP90: 480, stage2Percent: 7, buffers: 864_000, zeroBuffers: 3, out: .btA2DP,
                                otherAudio: true, memoryMB: 312, wakes: 9, state: .paused(.borrowerBusy))
         var events: [StandbyRow.Event] = [
-            .arm(recipe: .parMixHQ, out: .speaker, input: .micBuiltIn, rate: 48_000, why: .foreground), .beat(beat),
+            .arm(recipe: .parMix, out: .speaker, input: .micBuiltIn, rate: 48_000, why: .foreground), .beat(beat),
             .resume(step: 5, ok: false, code: 560_557_684), .resume(step: 0, ok: true, code: nil), .stall(3), .restart(4),
             .wake(WakeEvent(score: -0.321_49, phraseEnd: 48_000, variant: 2, look: 3, lookMs: 214), sent: true),
             .error(StandbyFault(code: 560_557_684), at: .resume), .error(StandbyFault(code: -50), at: .engine),

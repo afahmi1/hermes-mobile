@@ -337,10 +337,9 @@ private final class StandbyDriver: @unchecked Sendable {
     }
 
     private func microphone(for recipe: StandbyRecipe) -> AVAudioSessionPortDescription? {
-        let ports = session.availableInputs ?? []
-        if recipe.microphone == .airPods, #available(iOS 26.0, *),
-           let airPods = ports.first(where: { $0.bluetoothMicrophoneExtension?.highQualityRecording.isSupported == true }) { return airPods }
-        return ports.first { $0.portType == .builtInMic }
+        switch recipe.microphone {
+        case .builtIn: return session.availableInputs?.first { $0.portType == .builtInMic }
+        }
     }
 
     // MARK: the engine
@@ -399,14 +398,12 @@ private final class StandbyDriver: @unchecked Sendable {
 private extension StandbyRecipe {
     var sessionCategory: AVAudioSession.Category { switch category { case .playAndRecord: .playAndRecord } }
     var sessionMode: AVAudioSession.Mode { switch mode { case .standard: .default } }
-    /// An option this iOS does not have is left out.
     var sessionOptions: AVAudioSession.CategoryOptions {
         options.reduce(into: []) { out, option in
             switch option {
             case .mixWithOthers: out.insert(.mixWithOthers)
             case .defaultToSpeaker: out.insert(.defaultToSpeaker)
             case .allowBluetoothA2DP: out.insert(.allowBluetoothA2DP)
-            case .bluetoothHighQualityRecording: if #available(iOS 26.0, *) { out.insert(.bluetoothHighQualityRecording) }
             }
         }
     }
