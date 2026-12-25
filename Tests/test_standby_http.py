@@ -1,0 +1,130 @@
+"""Standby on the real bridge handler: hidden without the owner's switch, and what its two routes answer with it."""
+import _isolation  # noqa: F401  (must precede any bridge import; see Tests/_isolation.py)
+import json
+import os
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
+
+from test_standby_diagnostics import ROWS, SAID, report, row
+from test_voice_http import VoiceHTTPHarness
+
+import bridge_diagnostics as diag
+import bridge_standby as standby
+
+LOG, CONFIG = "/m/diagnostics/standby", "/m/standby/config"
+FEATURES = ["standby_v1", "standby_diagnostics_v1", "standby_config_v1"]
+
+
+class StandbyHTTP(VoiceHTTPHarness):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ))
+        self.switch(None)
+        self.state = self.bridge.STATE_DIR
+        self.log = self.state / "diagnostics" / "standby.jsonl"
+        self.now = int(self.bridge.time.time())
+
+    def switch(self, value):
+        os.environ.pop("HERMES_MOBILE_STANDBY", None)
+        if value is not None:
+            os.environ["HERMES_MOBILE_STANDBY"] = value
+
+    def features(self):
+        self.clock.now += 5  # past the health cache
+        return self.req("GET", "/m/capabilities")[1]["features"]
+
+    def answer(self, method, path, body=None, who="phone"):
+        """All a phone can see of an answer, but the date."""
+        conn, response = self.exchange(method, path, body, who)
+        try:
+            return response.status, sorted(h for h in response.getheaders() if h[0] != "Date"), response.read()
+        finally:
+            response.close()
+            conn.close()
+
+    def rows(self, *events):
+        return report(*[row(event, t=self.now) for event in events])
+
+    def test_the_features_need_the_switch_and_voice(self):
+        without = self.features()
+        self.assertIn("voice_v1", without)
+        self.assertEqual([], [f for f in without if "standby" in f])
+        for value in ("0", "", "true", "yes", "on", " 1", "11"):
+            self.switch(value)
+            self.assertEqual(without, self.features(), value)
+        self.switch("1")
+        shown = self.features()
+        self.assertEqual(FEATURES, [f for f in shown if "standby" in f])
+        self.assertEqual(without, [f for f in shown if f not in FEATURES])  # nothing else moved
+        self.fake.loaded = False
+        voiceless = self.features()
+        self.assertEqual([], [f for f in voiceless if f == "voice_v1" or "standby" in f])
+        self.fake.loaded = True
+        self.assertEqual(shown, self.features())
+
+    def test_without_the_switch_both_routes_are_unknown(self):
+        big = {**self.rows("arm"), "padding": "x" * (2 * diag.MAX_BODY)}  # an unknown route has no small limit either
+        (self.state / standby.FILE).write_text('{"threshold": -0.5}')
+        for value in (None, "0"):
+            self.switch(value)
+            for path in (LOG, CONFIG):
+                unknown = path.rsplit("/", 1)[0] + "/nothing"
+                for method, body in (("GET", None), ("POST", None), ("POST", self.rows("arm")), ("POST", big),
+                                     ("PUT", {}), ("DELETE", None)):
+                    for who in ("phone", None):
+                        self.assertEqual(self.answer(method, unknown, body, who), self.answer(method, path, body, who),
+                                         (value, method, path, who))
+            self.assertEqual((404, {"error": "not found"}), self.req("POST", LOG, self.rows("arm")))
+            self.assertEqual((404, {"error": "not found"}), self.req("GET", CONFIG))
+        self.assertFalse(self.log.parent.exists())
+
+    def test_the_phones_rows_reach_the_log(self):
+        self.switch("1")
+        self.assertEqual(401, self.req("POST", LOG, self.rows("arm"), who=None)[0])
+        for bad in (self.rows("arm") | {"text": SAID}, report(row("arm", t=self.now, why=SAID)),
+                    report(row("arm", t=1)), report(row("beat", t=self.now), {"t": self.now, "e": "heard"}), {}, []):
+            self.assertEqual((400, {"error": "Not a standby diagnostics report."}), self.req("POST", LOG, bad))
+        self.assertEqual(413, self.req("POST", LOG)[0])
+        self.assertEqual(413, self.req("POST", LOG, {**self.rows("arm"), "padding": "x" * diag.MAX_BODY})[0])
+        self.assertFalse(self.log.parent.exists())
+        self.assertEqual((200, {"ok": True}), self.req("POST", LOG, self.rows(*ROWS)))
+        kept = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual(list(ROWS), [line["e"] for line in kept])
+        self.assertLess(abs(kept[0]["received"] - self.now), 60)
+        wakes = [row("wake", t=self.now, look=100 + n) for n in range(diag.STANDBY_ROWS)]  # a full post
+        self.assertEqual((200, {"ok": True}), self.req("POST", LOG, report(*wakes)))
+        self.assertEqual((404, {"error": "not found"}), self.req("GET", LOG))
+        self.assertEqual([self.log], list(self.log.parent.iterdir()))
+        with redirect_stdout(StringIO()) as out, patch.dict(os.environ, HERMES_MOBILE_STATE_DIR=str(self.state)):
+            self.assertEqual(0, diag.main(["--kind", "standby", "--json"]))  # finds the bridge's own folder
+        said = json.loads(out.getvalue())
+        self.assertEqual((35, 1, 25), (said["rows"], said["armings"], said["wakes"]["count"]))
+
+    def test_the_tuning_the_phone_gets(self):
+        self.switch("1")
+        self.assertEqual(401, self.req("GET", CONFIG, who=None)[0])
+        self.assertEqual((200, {"v": 1, "tuning": {}}), self.req("GET", CONFIG))
+        with redirect_stdout(StringIO()), patch.dict(os.environ, HERMES_MOBILE_STATE_DIR=str(self.state)):
+            self.assertEqual(0, standby.main(["set", "threshold=-0.5", "recipe=par_mix_hq"]))
+        tuned = {"threshold": -0.5, "recipe": "par_mix_hq"}
+        self.assertEqual((200, {"v": 1, "tuning": tuned}), self.req("GET", CONFIG))
+        (self.state / standby.FILE).write_text('{"threshold": 3, "gate_open": 0.6, "phrase": "%s"}' % SAID)
+        self.assertEqual((200, {"v": 1, "tuning": {"gate_open": 0.6}}), self.req("GET", CONFIG))
+        (self.state / standby.FILE).write_text("{")
+        self.assertEqual((200, {"v": 1, "tuning": {}}), self.req("GET", CONFIG))
+        for method in ("POST", "PUT", "DELETE"):
+            self.assertEqual(404, self.req(method, CONFIG, {})[0], method)
+
+    def test_a_silent_speech_service_loses_no_rows(self):
+        """The features follow voice; the routes follow the switch, so a phone that is already armed keeps reporting."""
+        self.switch("1")
+        self.fake.down = True
+        self.assertEqual([], [f for f in self.features() if "standby" in f])
+        self.assertEqual((200, {"ok": True}), self.req("POST", LOG, self.rows("beat")))
+        self.assertEqual(200, self.req("GET", CONFIG)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

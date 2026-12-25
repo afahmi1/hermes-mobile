@@ -17,6 +17,8 @@ returns its existing receipt, not a second speech job. Voice attachment is not d
   with `HERMES_MOBILE_VOICE_LANE_RECORD=1`), and lists or takes one out by hand.
 - `Bridge/bridge_lane_drafts.py`: voice drafts (contract v1.4): the lean lane starts on the words before the send
   confirms them, in memory only, and the send adopts or discards it ("Voice drafts" below).
+- `Bridge/bridge_standby.py`: the wake phrase's switch and tuning file. Its log is the kind `standby` of
+  `Bridge/bridge_diagnostics.py` ("Standby" below).
 - `Bridge/hermes_mobile_bridge.py`: capability and authenticated route dispatch, reuse
   of the SSE device-grant watcher, and the optional send hook.
 - `Tests/test_voice_*.py`: shared binary fixture, fake chunked speech service, HTTP and
@@ -320,3 +322,87 @@ runs no agent turn in it). Attachments and project or persona turns never use on
   Only on voice sends while drafts are on.
 - `draft_lead_ms`: for a used draft, how long before `request_received` its lean call started.
 - A used draft's `ms.lane_first_text` is 0 when the lean model's first text was ready before the send arrived.
+
+## Standby
+
+Contract: `docs/voice/STANDBY.md` (it comes to `main` with the app half), sections 9, 10 and 14. The phone listens for a
+wake phrase in the background. The bridge's part is a switch, a log of what Standby did, and a small tuning file. Code:
+`Bridge/bridge_standby.py` (switch, tuning) and `Bridge/bridge_diagnostics.py` (kind `standby`). Tests:
+`Tests/test_standby_*.py`.
+
+### The switch
+
+`HERMES_MOBILE_STANDBY=1`, a service setting that `Bridge/install.sh` carries like every `HERMES_MOBILE_*` variable:
+
+    HERMES_MOBILE_STANDBY=1 Bridge/install.sh
+
+- With it, `/m/capabilities` lists three more features whenever it lists `voice_v1`: `standby_v1` (the app shows the
+  wake phrase at all), `standby_diagnostics_v1` (`POST /m/diagnostics/standby`) and `standby_config_v1`
+  (`GET /m/standby/config`).
+- Off: `HERMES_MOBILE_STANDBY= Bridge/install.sh`. Without it, or with any value but `1`, none of the three is listed
+  and both routes answer what any unknown route answers: 404 `{"error": "not found"}`.
+- The routes follow the switch alone. A phone that is already armed keeps reporting while the speech service is down.
+
+### The log
+
+One post holds 1 to 24 rows and at most 4096 bytes. The events, their fields and the allowed words are contract section
+10, and `STANDBY_EVENTS` in `Bridge/bridge_diagnostics.py` is that list. `Tests/test_standby_contract.py` compares the
+two, and the tuning limits, with the contract's own text once that file is in the tree (`HM_STANDBY_CONTRACT=<file>`
+points it at a copy).
+
+- One unknown event, field or word, one wrong type or one number out of bounds refuses the whole post (400), and nothing
+  of it is stored. The only strings outside the fixed lists are `recipe` (at most 24 lower-case letters, digits and
+  underscores) and `fourcc` (4 printable ASCII characters).
+- Bounds the contract leaves open: `t` within a day of the Mac's clock, `score` -100 to 0, look times 0 to 60000 ms,
+  `code` any 64-bit integer, `secs` up to a day, `up` up to a year. `t`, counts, steps and codes are whole numbers; a
+  measurement may have decimals.
+- Each row is one line of `<STATE_DIR>/diagnostics/standby.jsonl` (0600, trimmed to its newer half past 512 KB): the
+  bridge's own time as `received`, then `arm`, `version` and `build`, then the row. The other kinds call that time `at`;
+  here `at` is a field of the `error` rows.
+- That is 5 to 10 days of being armed at the default beat of 10 minutes, and less than a day at `beat_every_s=60`.
+- A post the phone repeats after a lost answer is stored twice. The reader counts equal rows once.
+
+Read it: `python3 Bridge/bridge_diagnostics.py --kind standby [--path FILE] [--days N] [--json]`. For example:
+
+    Standby: 2 armings, 29 rows, last 2026-12-24 05:46, Prometheus 1.1.1 (101)
+      hours armed      2.17
+      wakes            3, 2 followed by a message
+      pauses           call 1, interrupted 1
+      resume attempts  3, 2 worked (66.7%)
+      battery          4.5% per hour, over 1.33 h off the charger
+      stage 2          5.0% of the time
+      look time        p50 70 ms, p90 95 ms
+      peak memory      260 MB
+      errors           engine !int x2, arm -10875 x1; 1 stall, 1 restart
+
+    Ear test answers (sham: nothing was changed)
+      par_mix, speaker: same 2, click 1, different 1 (quieter 1, thinner 1) | sham: same 1, click 0, different 1 (quieter 1)
+      par_mix_hq, bt_a2dp: same 1, click 0, different 0 | sham: none
+
+- Hours armed: from the `arm` row to the `disarm` row. If the first never arrived, `beat.up` says when it began; without
+  the second (the app was killed, or is armed now) the last row ends it. Only hours inside `--days` count.
+- Battery: the whole phone's drain, not Standby's share of it. It adds up neighbouring beats of one arming that are both
+  off the charger, and leaves out a pair with a rise, which means a charge in between. Without such a pair it says
+  `not enough data` (`null` and a `note` with `--json`), like stage 2, look time and memory without beats. The level
+  comes in whole percents, so the number means little until the hours beside it are several.
+- Stage 2 weighs each beat by the time it covers. Look time is the typical beat's p50 and p90, weighted by looks, so
+  silent hours do not count as 0 ms.
+- Ear answers: both parts of the test together, by recipe and output.
+
+### Tuning
+
+    python3 Bridge/bridge_standby.py show
+    python3 Bridge/bridge_standby.py set threshold=-0.5 cooldown_s=3
+    python3 Bridge/bridge_standby.py clear
+
+- The keys and limits are contract section 14; `show` prints them with their values. `set` changes the keys it is given
+  and keeps the others. An unknown key or a value outside its limits: a plain message, exit code 2, nothing changed.
+- The file is `<STATE_DIR>/standby.json`, always replaced whole. The command finds the folder as the reader does:
+  `HERMES_MOBILE_STATE_DIR`, else the installed service's, else `mobile` in the Hermes home.
+- `GET /m/standby/config` answers `{"v": 1, "tuning": {...}}` from that file at every request, so no restart is needed.
+  The phone asks when Standby arms and when Prometheus is opened while it is armed. A new `recipe` waits for the next
+  arming with the app open.
+- `{}` means the app's own defaults: after `clear`, and for a missing or broken file. After an edit by hand, `show`
+  names what the phone will not get.
+- Keep `gate_close` below `gate_open` (the app's own are 0.35 and 0.5). Each has only its own limits, and a gate that
+  closes above the level it opens at cuts speech short.

@@ -15,9 +15,12 @@ Use --kind voice to read one content-free snapshot per voice session (voice.json
 
 Use --kind voice-latency to read the bridge's own per-turn timings (voice-latency.jsonl): the last 20 voice turns as
 a table (ms since the phone's send arrived), then the median and worst of the main gaps.
+
+Use --kind standby for one summary of what the wake-phrase standby did on the phone (standby.jsonl): hours armed, wakes,
+pauses and resumes, battery, memory, and the ear test's answers. --days counts back from now by the phone's own times.
 """
 import argparse
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -42,7 +45,7 @@ MAX_COUNT = 1_000_000
 MAX_BYTES = 512 * 1024
 LATENCY_MAX_BYTES = 256 * 1024  # about 400 rows; older half is dropped past this
 LATENCY_SHOWN = 20
-PATHS = {f"/m/diagnostics/{kind}": kind for kind in ("scroll", "voice")}
+PATHS = {f"/m/diagnostics/{kind}": kind for kind in ("scroll", "voice", "standby")}
 _TEXT = re.compile(r"[A-Za-z0-9 ._,()-]{1,32}")
 _lock = threading.Lock()
 _recent_ids = deque(maxlen=200)
@@ -175,6 +178,80 @@ def clean_voice(report):
     return out
 
 
+# Kind `standby`: what the wake-phrase standby did on the phone, one row per event. docs/voice/STANDBY.md, section 10,
+# owns these lists. A field's rule is bool, a range (a whole number), a (low, high) pair (a measurement, whole or not),
+# a frozenset (one of these words), a list around one (some of these words) or a pattern. Nothing else is taken, so
+# what he said, the phrase and a device's name have no way in.
+def _words(text):
+    return frozenset(text.split())
+
+
+STANDBY_ROWS = 24
+_DAY = 86400
+_COUNT = range(10 ** 10 + 1)  # tap buffers are counted for the whole arming and pass MAX_COUNT in little over a day
+_CODE = range(-2 ** 63, 2 ** 63)  # whatever an NSError holds: refusing an odd one would lose the post that reports it
+_MS, _PERCENT = (0, 60_000), (0, 100)
+_RECIPE, _FOURCC = re.compile(r"[a-z0-9_]{1,24}"), re.compile(r"[ -~]{4}")
+_RELEASE = re.compile(r"[0-9.]{1,24}|unknown")
+_PORTS = _words("speaker receiver headphones bt_a2dp bt_hfp bt_le airplay carplay usb hdmi line mic_builtin "
+                "mic_headset mic_bt other")
+STANDBY_HEAD = {"v": range(1, 2), "arm": re.compile(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}"),
+                "version": _RELEASE, "build": _RELEASE}
+STANDBY_EVENTS = {
+    "arm": {"recipe": _RECIPE, "out": _PORTS, "in": _PORTS, "rate": (0, 384_000),
+            "why": _words("user foreground intent")},
+    "disarm": {"why": _words("user signed_out gateway not_ready failed")},
+    "pause": {"why": _words("interrupted call needs_foreground borrower")},
+    "resume": {"step": range(6), "ok": bool, "code": _CODE},
+    "wake": {"score": (-100, 0), "look": _COUNT, "look_ms": _MS, "variant": _COUNT, "sent": bool},
+    "conv": {"why": _words("silence goodbye no_speech error user interrupted"), "turns": _COUNT, "secs": (0, _DAY)},
+    "stall": {"n": _COUNT},
+    "restart": {"n": _COUNT},
+    "error": {"code": _CODE, "fourcc": _FOURCC, "at": _words("arm engine resume detector conversation play")},
+    "beat": {"up": (0, 366 * _DAY), "batt": _PERCENT, "chg": bool, "therm": _words("nominal fair serious critical"),
+             "lpm": bool, "gate_pct": _PERCENT, "looks": _COUNT, "look_ms_p50": _MS, "look_ms_p90": _MS,
+             "stage2_pct": _PERCENT, "bufs": _COUNT, "zero_bufs": _COUNT, "out": _PORTS, "other": bool,
+             "mem_mb": (0, 65_536), "wakes": _COUNT,
+             "state": _words("off arming listening conversation paused failed")},
+    "ear": {"recipe": _RECIPE, "ans": _words("same click different"),
+            "diffs": [_words("quieter thinner earpiece bt_quality paused")], "sham": bool, "part": range(1, 3),
+            "out": _PORTS},
+}
+
+
+def _fits(value, rule):
+    if rule is bool:
+        return type(value) is bool
+    if isinstance(rule, range):
+        return type(value) is int and value in rule
+    if isinstance(rule, tuple):
+        return type(value) in (int, float) and rule[0] <= value <= rule[1]  # NaN is never between them
+    if isinstance(rule, list):
+        return type(value) is list and len(value) <= len(rule[0]) and all(_fits(word, rule[0]) for word in value)
+    return isinstance(value, str) and (value in rule if isinstance(rule, frozenset) else bool(rule.fullmatch(value)))
+
+
+def _standby_row(row, times):
+    """True when a row is one of the contract's events and every field is that event's own and inside its rule."""
+    if not isinstance(row, dict) or not isinstance(row.get("e"), str) or row["e"] not in STANDBY_EVENTS:
+        return False
+    rules = {"t": times, **STANDBY_EVENTS[row["e"]]}
+    return "t" in row and all(key == "e" or key in rules and _fits(row[key], rules[key]) for key in row)
+
+
+def clean_standby(report, now):
+    """The lines to store, one per row, or None: anything outside the lists refuses the whole report."""
+    if (not isinstance(report, dict) or set(report) != {*STANDBY_HEAD, "rows"}
+            or not all(_fits(report[key], rule) for key, rule in STANDBY_HEAD.items())):
+        return None
+    rows, times = report["rows"], range(int(now) - _DAY, int(now) + _DAY + 1)
+    if type(rows) is not list or not 0 < len(rows) <= STANDBY_ROWS or not all(_standby_row(row, times) for row in rows):
+        return None
+    # The other kinds call this time `at`. Here an error row has an `at` of its own: where it happened.
+    head = {"received": round(now, 3), "arm": report["arm"], "version": report["version"], "build": report["build"]}
+    return [{**head, **row} for row in rows]
+
+
 def _store_voice(path, entry):
     """Replace a background checkpoint with the newer snapshot, including on out-of-order delivery."""
     with _lock:
@@ -198,13 +275,37 @@ def _store_voice(path, entry):
     return True
 
 
+def _append(path, entries):
+    """Append one JSON line per entry (0600), under _lock. Past MAX_BYTES the older half goes: True when it did."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write("".join(json.dumps(entry, separators=(",", ":")) + "\n" for entry in entries))
+    if path.stat().st_size <= MAX_BYTES:
+        return False
+    lines = path.read_text().splitlines(keepends=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.writelines(lines[len(lines) // 2:])
+    os.replace(tmp, path)
+    return True
+
+
 def store(path, report, now=None, *, kind="scroll"):
     """Store a cleaned report. Invalid bodies return False; retries never create a second line for the same id."""
+    now, path = time.time() if now is None else now, Path(path)
+    if kind == "standby":  # no id to tell a retry by: its rows are stored again, and the reader counts them once
+        rows = clean_standby(report, now)
+        if rows is None:
+            return False
+        with _lock:
+            _append(path, rows)
+        return True
     entry = clean_voice(report) if kind == "voice" else clean(report)
     if entry is None:
         return False
-    entry = {"at": round(time.time() if now is None else now, 3), **entry}
-    path = Path(path)
+    entry = {"at": round(now, 3), **entry}
     if kind == "voice":
         return _store_voice(path, entry)
     global _recent_file
@@ -216,17 +317,7 @@ def store(path, report, now=None, *, kind="scroll"):
             _recent_file = stamp
         if entry.get("id") and entry["id"] in _recent_ids:
             return True
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "a") as f:
-            f.write(json.dumps(entry, separators=(",", ":")) + "\n")
-        if path.stat().st_size > MAX_BYTES:
-            lines = path.read_text().splitlines(keepends=True)
-            tmp = path.with_name(path.name + ".tmp")
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.writelines(lines[len(lines) // 2:])
-            os.replace(tmp, path)
+        if _append(path, [entry]):
             _recent_file = None  # reload retained rows after rotation
         else:
             _recent_ids.append(entry.get("id"))
@@ -329,7 +420,7 @@ def render_latency(rows):
     return "\n".join(out)
 
 
-def read(path, since=0.0):
+def read(path, since=0.0, key="at"):
     try:
         lines = Path(path).read_text().splitlines()
     except OSError:
@@ -340,7 +431,7 @@ def read(path, since=0.0):
             entry = json.loads(line)
         except ValueError:
             continue
-        if isinstance(entry, dict) and entry.get("at", 0) >= since:
+        if isinstance(entry, dict) and entry.get(key, 0) >= since:
             out.append(entry)
     return out
 
@@ -396,6 +487,135 @@ def render(rows):
     return "\n\n".join(out)
 
 
+_ANSWERS = ("same", "click", "different")
+_THIN = "not enough data"
+
+
+def _tally(words):
+    """{word: how often}, the commonest first."""
+    return dict(sorted(Counter(words).items(), key=lambda item: (-item[1], item[0])))
+
+
+def _middle(pairs):
+    """The weighted median of (value, weight) pairs, or None."""
+    pairs = sorted(pair for pair in pairs if pair[1] > 0)
+    half, seen = sum(weight for _, weight in pairs) / 2, 0
+    for value, weight in pairs:
+        seen += weight
+        if seen >= half:
+            return value
+    return None
+
+
+def _ear_side(rows):
+    answers = Counter(r.get("ans") for r in rows)
+    diffs = _tally(word for r in rows for word in set(r.get("diffs", ())))
+    return {**{word: answers[word] for word in _ANSWERS}, "diffs": diffs}
+
+
+def summarize_standby(rows, since=0.0):
+    """Totals over the Standby rows the phone wrote from `since` on. None means too little to say."""
+    # A post whose answer got lost is sent, and stored, again. The same row counts once.
+    rows = {json.dumps({k: v for k, v in r.items() if k != "received"}, sort_keys=True): r for r in rows}.values()
+    rows = sorted(rows, key=lambda r: r["t"])
+    of = {event: [r for r in rows if r["e"] == event] for event in STANDBY_EVENTS}
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["arm"], []).append(r)
+    armings = armed = drop = drained = 0
+    stage2 = []
+    for group in groups.values():
+        beats = [r for r in group if r["e"] == "beat"]
+        begun = next((r["t"] for r in group if r["e"] == "arm"), None)
+        if begun is None and not beats:
+            continue  # the ear test's own id: nothing says Standby was armed
+        # Without the arm row its beats still say how long it had been armed; without a disarm row (the app was killed,
+        # or it is on now) it counts up to its last row.
+        start = beats[0]["t"] - beats[0].get("up", 0) if begun is None else begun
+        end = next((r["t"] for r in group if r["e"] == "disarm"), group[-1]["t"])
+        armings += 1
+        armed += max(0, end - max(start, since))
+        before = begun
+        for beat in beats:  # a beat's percentages cover the time since the beat before it
+            if before is not None and "stage2_pct" in beat:
+                stage2.append((beat["stage2_pct"], beat["t"] - before))
+            before = beat["t"]
+        levels = [r for r in beats if "batt" in r and "chg" in r]
+        for a, b in zip(levels, levels[1:]):
+            if not a["chg"] and not b["chg"] and b["batt"] <= a["batt"]:  # a rise is a charge between the two beats
+                drop += a["batt"] - b["batt"]
+                drained += b["t"] - a["t"]
+    battery = {"pct_per_hour": round(3600 * drop / drained, 1) if drained else None, "hours": round(drained / 3600, 2)}
+    if not drained:
+        battery["note"] = _THIN
+    covered = sum(seconds for _, seconds in stage2)
+    worked = sum(r.get("ok") is True for r in of["resume"])
+    errors = Counter((r.get("at", "unknown"), r.get("code"), r.get("fourcc")) for r in of["error"])
+    ear = {}
+    for r in of["ear"]:
+        ear.setdefault((r.get("recipe", "unknown"), r.get("out", "unknown")), ([], []))[r.get("sham", False)].append(r)
+    return {
+        "rows": len(rows), "armings": armings, "last": rows[-1]["t"] if rows else None,
+        "builds": sorted({"%s (%s)" % (r["version"], r["build"]) for r in rows}),
+        "hours_armed": round(armed / 3600, 2),
+        "wakes": {"count": len(of["wake"]), "sent": sum(r.get("sent") is True for r in of["wake"])},
+        "pauses": _tally(r.get("why", "unknown") for r in of["pause"]),
+        "resumes": {"attempts": len(of["resume"]), "ok": worked,
+                    "success_pct": round(100 * worked / len(of["resume"]), 1) if of["resume"] else None},
+        "battery": battery,
+        "stage2_pct": round(sum(pct * seconds for pct, seconds in stage2) / covered, 1) if covered else None,
+        # Weighted by looks: a silent hour reports 0 ms for its 0 looks.
+        "look_ms": {p: _middle((r["look_ms_" + p], r.get("looks", 1)) for r in of["beat"] if "look_ms_" + p in r)
+                    for p in ("p50", "p90")},
+        "peak_mem_mb": max((r["mem_mb"] for r in of["beat"] if "mem_mb" in r), default=None),
+        "errors": [{"at": at, "code": code, "fourcc": letters, "count": n}
+                   for (at, code, letters), n in errors.most_common()],
+        "stalls": len(of["stall"]), "restarts": len(of["restart"]),
+        "ear": [{"recipe": recipe, "out": out, "real": _ear_side(sides[0]), "sham": _ear_side(sides[1])}
+                for (recipe, out), sides in sorted(ear.items())],
+    }
+
+
+def render_standby(s):
+    if not s["rows"]:
+        return ("No Standby diagnostics yet. On the phone: Settings > Voice > Share voice diagnostics with your Mac, "
+                "then turn on the wake phrase.")
+    listed = lambda counts: ", ".join("%s %d" % item for item in counts.items()) or "none"
+    several = lambda n, word: "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+    def answers(side):
+        if not any(side[word] for word in _ANSWERS):
+            return "none"
+        text = listed({word: side[word] for word in _ANSWERS})
+        return "%s (%s)" % (text, listed(side["diffs"])) if side["diffs"] else text
+
+    wakes, resumes, battery, look = s["wakes"], s["resumes"], s["battery"], s["look_ms"]
+    named = lambda e: e["fourcc"] or ("without a code" if e["code"] is None else e["code"])
+    errors = ", ".join("%s %s x%d" % (e["at"], named(e), e["count"]) for e in s["errors"]) or "none"
+    lines = [
+        ("hours armed", "%.2f" % s["hours_armed"]),
+        ("wakes", "%d, %d followed by a message" % (wakes["count"], wakes["sent"])),
+        ("pauses", listed(s["pauses"])),
+        ("resume attempts", "%d, %d worked (%s%%)" % (resumes["attempts"], resumes["ok"], resumes["success_pct"])
+         if resumes["attempts"] else "none"),
+        ("battery", _THIN if battery["pct_per_hour"] is None else
+         "%s%% per hour, over %.2f h off the charger" % (battery["pct_per_hour"], battery["hours"])),
+        ("stage 2", _THIN if s["stage2_pct"] is None else "%s%% of the time" % s["stage2_pct"]),
+        ("look time", _THIN if None in look.values() else "p50 %g ms, p90 %g ms" % (look["p50"], look["p90"])),
+        ("peak memory", _THIN if s["peak_mem_mb"] is None else "%g MB" % s["peak_mem_mb"]),
+        ("errors", "%s; %s, %s" % (errors, several(s["stalls"], "stall"), several(s["restarts"], "restart"))),
+    ]
+    out = ["Standby: %s, %s, last %s, Prometheus %s" % (
+        several(s["armings"], "arming"), several(s["rows"], "row"),
+        time.strftime("%Y-%m-%d %H:%M", time.localtime(s["last"])), ", ".join(s["builds"]))]
+    out += ["  %-16s %s" % line for line in lines]
+    if s["ear"]:
+        out += ["", "Ear test answers (sham: nothing was changed)"]
+        out += ["  %s, %s: %s | sham: %s" % (e["recipe"], e["out"], answers(e["real"]), answers(e["sham"]))
+                for e in s["ear"]]
+    return "\n".join(out)
+
+
 def _started(row):
     try:
         return datetime.fromisoformat(str(row["started_at"]).replace("Z", "+00:00"))
@@ -413,13 +633,18 @@ def main(argv=None):
     parser.add_argument("--days", type=float, default=30)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--path", default=None)
-    parser.add_argument("--kind", choices=("scroll", "voice", "voice-latency"), default="scroll")
+    parser.add_argument("--kind", choices=("scroll", "voice", "voice-latency", "standby"), default="scroll")
     args = parser.parse_args(argv)
     if args.kind == "voice-latency":
         rows = read(args.path or default_path(args.kind))  # rows carry started_at, not a numeric time
         cutoff = datetime.now(timezone.utc) - timedelta(days=args.days)
         rows = [r for r in rows if _started(r) is None or _started(r) >= cutoff]
         print(json.dumps(rows[-LATENCY_SHOWN:], indent=2) if args.json else render_latency(rows))
+        return 0
+    if args.kind == "standby":
+        since = time.time() - args.days * 86400
+        summary = summarize_standby(read(args.path or default_path(args.kind), since, "t"), since)
+        print(json.dumps(summary, indent=2) if args.json else render_standby(summary))
         return 0
     entries = read(args.path or default_path(args.kind), time.time() - args.days * 86400)
     if args.kind == "voice":
