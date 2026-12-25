@@ -13,9 +13,10 @@ struct VoiceHandedAudioTests {
         wakePhraseSpellings()
         await phraseThenAPause()
         await phraseInTheSameBreath()
+        hisFirstWordIsNeverThePhrases()
         await onlyTheFirstWords()
         await wordsSaidBeforeItWasReady()
-        print("VoiceHandedAudio: ok (9 scenarios)")
+        print("VoiceHandedAudio: ok (10 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -192,6 +193,17 @@ struct VoiceHandedAudioTests {
         await rig.drain()
         precondition(rig.recognizer.finishes == 1 && rig.chat.sends.isEmpty && rig.session.state == .listening)
         rig.session.end()
+    }
+
+    /// The recognizer can have his first words before the voice-activity frame that says he is talking, and that frame can
+    /// still read as silence when he starts softly. Losing his words would be worse than keeping a stray "yes".
+    static func hisFirstWordIsNeverThePhrases() {
+        var tail = VoiceWakeTail(phrases: ["Hey Prometheus"])
+        func hears(_ voiced: Bool, _ words: String) -> Bool { tail.frame(voiced: voiced, durationMs: 256, heard: words) }
+        precondition(!hears(true, "") && !hears(false, "yes") && !hears(false, "yes"))
+        precondition(!hears(false, "yes check the"), "his first frame, missed")
+        precondition(hears(true, "yes check the logs"))
+        precondition(tail.trim("yes check the logs for today") == "check the logs for today", tail.trim("yes check the logs for today"))
     }
 
     /// Only the first thing he says is trimmed. Later the name is a word like any other.

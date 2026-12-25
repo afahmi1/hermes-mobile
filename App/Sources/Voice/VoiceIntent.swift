@@ -91,8 +91,9 @@ enum VoiceIntent: Equatable, Sendable {
 /// Keeps the wake phrase out of his first message. The audio handed to a conversation starts 200 ms before the phrase
 /// ended (docs/voice/STANDBY.md, section 8), so the recognizer hears the end of it and sometimes makes a word of that
 /// ("yes", "theus"). Two rules:
-/// - Voice in the first two voice-activity frames is the end of the phrase, not speech. If he then pauses, every word
-///   heard by the end of the pause came from the phrase, whatever word it is.
+/// - Voice in the first two voice-activity frames is the end of the phrase, not speech. If he then pauses, the words
+///   heard before the pause came from the phrase, whatever words they are. A word counts as heard before the pause once
+///   another quiet frame has followed it: his own first word can come in a frame that still reads as silence.
 /// - If he talks straight on there is no pause to go by. Then the phrase, or the end of it, goes by its spelling.
 struct VoiceWakeTail: Equatable {
     /// Two frames of 256 ms: the 200 ms before the phrase's end and as much again for its echo and a late estimate.
@@ -101,6 +102,7 @@ struct VoiceWakeTail: Equatable {
     private let phrases: [String]
     private var passedMs = 0
     private var phraseWords = 0
+    private var wordsAtLastPause = 0
     /// He is talking: his first words have begun.
     private(set) var isOver = false
 
@@ -111,7 +113,7 @@ struct VoiceWakeTail: Equatable {
     mutating func frame(voiced: Bool, durationMs: Int, heard: String) -> Bool {
         passedMs += durationMs
         if !isOver {
-            if !voiced { phraseWords = heard.split(whereSeparator: \.isWhitespace).count }
+            if !voiced { (phraseWords, wordsAtLastPause) = (wordsAtLastPause, heard.split(whereSeparator: \.isWhitespace).count) }
             isOver = voiced && passedMs > Self.endMs
         }
         return voiced && isOver
