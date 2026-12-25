@@ -29,7 +29,7 @@ returns its existing receipt, not a second speech job. Voice attachment is not d
 - `PVOICE_URL` defaults to `http://127.0.0.1:9145`. The fast voice lane adds four variables (below).
   `/m/capabilities` advertises `voice_v1` only with a loaded model, using a 1 s health
   timeout and a 5 s cache. Creation checks fresh health; synthesis starts lazily.
-- Each attached turn or `say` line gets one upstream session. Jobs on a phone session
+- Each attached turn or `say` line gets one upstream session, opened with its first text. Jobs on a phone session
   are ordered, audio PCM is unchanged, and sentence events omit upstream `raw`. A new
   reader replaces an existing reader without replay. A disconnect cancels current
   upstream work; the phone session can reconnect and receive new speech. With no
@@ -37,12 +37,17 @@ returns its existing receipt, not a second speech job. Voice attachment is not d
 - `barge` discards queued audio, writes `flushed`, mutes the attached turn, and attempts
   `interrupted` feedback. The next voice send carries `interrupted: true` once. The
   gateway turn is not stopped. Revoked device grants lose the audio connection.
-- Control calls and audio connection setup use a 2 s timeout. The live upstream body
-  can be quiet while Hermes works; a 2 s stall when audio is expected cuts the speech
-  job. Transport, synthesis, and queue failures never fail the text turn or its SSE.
+- A sentence has 10 s for its first audio (`SPEECH_WAIT`), counted from when its text came, and that includes what the
+  speech service takes to answer each call. A cold or busy service is late, not gone: his model once needed over 2 s,
+  the limit then, and he heard nothing. Audio that stops half way gets 10 s too. After that the speech job ends and its
+  text is never sent again, because the service may have taken it. While no audio is expected, the upstream body may be
+  quiet for as long as Hermes works. Health, feedback and delete calls keep a 2 s timeout.
+- Only the speech job waits. Transport, synthesis, and queue failures never fail the text turn or its SSE.
   Feedback relay failure returns 503, except barge still succeeds once local audio is cut.
 - `voice_turn: true` uses Hermes's existing spoken-reply route. Hermes can pick
   `auxiliary.voice_chat` for that turn; the bridge does not choose or change models.
+- When no sound of a reply could be made, the phone's stream still gets that turn's `turn_end`, with no `sentence_start`
+  and no audio before it. The turn's own events carry the whole text, and usually end first.
 - No acknowledgement: the bridge never speaks a line like "One moment." at the start of a
   turn, so the phone never receives a `kind: ack` piece. A turn with no reply text stays silent
   until a tool has run 4 seconds, then speaks a progress line, repeating every 10 seconds.
@@ -59,17 +64,20 @@ returns its existing receipt, not a second speech job. Voice attachment is not d
 ## Speech warm-up
 
 The speech model is slow on the first sentence after idle (about 1 s after a long idle, 0.37 s
-after a minute, 0.16 s when recent). The model that writes the reply takes longer than that, so
-the bridge warms speech early: `POST /v1/warm` with `{}` when a voice session is created, and
-again when a voice turn begins (`begin_send`).
+after a minute, 0.16 s when recent). When the Mac is short of memory it is far slower: 1.8 to 4.3 s for a
+warm call within a minute of the last one (2026-12-25). The bridge warms speech as early as it can know that
+he will need it: `POST /v1/warm` with `{}` when the phone reads its Standby tuning (it armed, or was opened),
+when a voice session is created, and when a voice turn begins (`begin_send`). No timer keeps it warm.
 
-- The call runs on a daemon thread with a 3 s timeout. Nothing waits for it, and no session lock
-  is held while it runs. Every error is swallowed. Create and send behave the same with or without it.
+- The call runs on a daemon thread. Nothing waits for it, and no session lock is held while it runs. Every
+  error is swallowed. The config answer, create and send behave the same with or without it.
+- It gets 30 s (`WARM_TIMEOUT`). The service stops a warm whose caller hangs up, so a short timeout leaves a
+  cold model cold. The reply that comes meanwhile waits for the warm, then is spoken.
 - Only one warm call is in flight at a time. A turn that starts while one is out shares it.
-- Any error or an HTTP 404 (an older service) stops warm calls for 10 minutes, then the bridge
-  tries again. During that time the turn row says `unavailable`.
-- The service answers `{"ok": bool, "skipped": bool, "ms": float}`. `ok` true and `skipped` false
-  is `warmed`, `skipped` true is `skipped`, anything else is `unavailable`.
+- An HTTP 404 (an older service) stops warm calls for 10 minutes, then the bridge tries again. Nothing else
+  does: after a timeout or a refused connection the next session, turn or config read calls again.
+- The service answers `{"ok": bool, "skipped": bool, "ms": float}`. `ok` true and `skipped` false is `warmed`,
+  `skipped` true is `skipped`. No answer in time is `timeout`, anything else is `unavailable`.
 
 ## Latency record
 
@@ -92,13 +100,24 @@ Row fields:
   turn), `first_reasoning` (first `reasoning.delta` or `thinking.delta`), `first_tool_started`,
   `first_text_delta` (first visible reply text, not `<think>` text), `first_sentence_ready`
   (first reply write the policy emitted), `speech_request_sent` (first text sent to the speech
-  service), `speech_first_pcm` (first PCM read back), `phone_first_pcm_queued` (PCM put in the
+  service, once it opened a session for it), `speech_first_pcm` (first PCM read back), `phone_first_pcm_queued` (PCM put in the
   attached reader's queue), `phone_first_pcm_written` (PCM written and flushed to the phone's
   audio socket), `turn_finished` (terminal gateway event).
 - `tools`: tools started. `reply_chars`: reply characters sent to speech. `sentences`: reply
   sentences the speech service returned.
-- `phone_pcm`: `written`, `queued` (queued, never written) or `none` (no reader attached, so
-  the bridge dropped the audio; it never replays).
+- `phone_pcm`: `written`, `queued` (queued, never written) or `none` (no audio was made, or no reader
+  was attached, so the bridge dropped it; it never replays). `speech_error` says which.
+- `speech_error`: why a reply was not spoken, or not to its end. Left out for a spoken reply, and for a turn
+  without reply text whose speech job did not fail. One of (`SPEECH_ERRORS` in `Bridge/bridge_latency.py`):
+  - `timeout`: the speech service was there and sent no audio for 10 s, or did not answer a call in that time.
+  - `refused`: nothing listens on its port. `status`: it answered with an HTTP error.
+  - `stream`: its audio broke off or made no sense.
+  - `stopped`: he talked over the reply, or the phone closed or lost its stream, before the first sound.
+  - `unread`: the audio was made, and no phone was reading it. `empty`: the text had nothing to say in it.
+
+  The first four also stand beside `phone_pcm: written`: the reply was cut short. The bridge's log gets one line
+  for each such turn, without any of its text (`grep ' voice: ' ~/.hermes/mobile/bridge.log`):
+  `2026-12-25 09:19:31 voice: the reply of turn_e8a1... was not spoken: refused` (or `was cut short: ...`).
 - `end`: `finished` if the turn finished while its speech job ran, else `cut` (barge, close, error).
 - `phone_timing`, `speech_end_to_send_ms`, `hold_ms`: the phone may add these two integers to
   the send's `voice` object. Each is copied only if it is an int, at least 0 and under 60000;
@@ -110,7 +129,7 @@ Row fields:
 - `session_model`, `session_provider`: the chat's own setting, from the `prompt.submit` receipt or
   the usage on `message.complete`. It can differ from `model`. No extra request is made.
 - `speech_warm`, `speech_warm_ms`: the result of this turn's speech warm-up, added only when a
-  warm call was made or skipped for back-off. `speech_warm` is `warmed`, `skipped`, `unavailable`
+  warm call was made or skipped for back-off. `speech_warm` is `warmed`, `skipped`, `timeout`, `unavailable`
   or `pending` (had not returned when the row was written). `speech_warm_ms` is the service's
   `ms`, rounded, and only appears once the call returned.
 - `lane`, `lane_error`, `lane_recorded`, stage `lane_first_text`: the fast voice lane, only when its mode
@@ -119,10 +138,11 @@ Row fields:
 
 Read it: `python3 Bridge/bridge_diagnostics.py --kind voice-latency [--path FILE] [--days N] [--json]`
 prints the last 20 turns as a table (ms since request_received, `-` for a stage that did not
-happen, then the `warm`, `lane` and `draft` labels), then median and worst for: request to first
+happen, then `unspoken` (the `speech_error`; `?` is a reply without sound in a row from before there was one)
+and the `warm`, `lane` and `draft` labels), then median and worst for: request to first
 text, first text to first sentence ready, first sentence ready to first PCM from speech, that to the
 first PCM written to the phone, and request to the first PCM written to the phone. Turns missing
-either end of a gap are skipped for it.
+either end of a gap are skipped for it. The last line counts the replies that were not spoken, by reason.
 
 Limits: `first_event` is stamped when the bridge loop handles an event, so it cannot be earlier
 than `prompt_submitted`. `speech_first_pcm` can be a progress line, not the reply. A turn
@@ -409,7 +429,7 @@ Read it: `python3 Bridge/bridge_diagnostics.py --kind standby [--path FILE] [--d
   `HERMES_MOBILE_STATE_DIR`, else the installed service's, else `mobile` in the Hermes home.
 - `GET /m/standby/config` answers `{"v": 1, "tuning": {...}}` from that file at every request, so no restart is needed.
   The phone asks when Standby arms and when Prometheus is opened while it is armed. A new `recipe` waits for the next
-  arming with the app open.
+  arming with the app open. Asking also warms the speech model ("Speech warm-up" above); the answer does not wait for it.
 - `{}` means the app's own defaults: after `clear`, and for a missing or broken file. After an edit by hand, `show`
   names what the phone will not get.
 - `gate_close` must be below `gate_open`; one of them alone is judged by the app's own value of the other (0.35 and
