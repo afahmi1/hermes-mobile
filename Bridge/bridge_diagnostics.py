@@ -175,6 +175,79 @@ def clean_voice(report):
     return out
 
 
+# Kind `standby`: what the wake-phrase standby did on the phone, one row per event. docs/voice/STANDBY.md, section 10,
+# owns these lists. A field's rule is bool, a range (a whole number), a (low, high) pair (a measurement, whole or not),
+# a frozenset (one of these words), a list around one (some of these words) or a pattern. Nothing else is taken, so
+# what he said, the phrase and a device's name have no way in.
+def _words(text):
+    return frozenset(text.split())
+
+
+STANDBY_ROWS = 24
+_DAY = 86400
+_COUNT = range(10 ** 10 + 1)  # tap buffers are counted for the whole arming and pass a million within a day
+_CODE = range(-2 ** 31, 2 ** 32)  # an OSStatus, signed or not
+_MS, _PERCENT = (0, 60_000), (0, 100)
+_RECIPE, _FOURCC = re.compile(r"[a-z0-9_]{1,24}"), re.compile(r"[ -~]{4}")
+_RELEASE = re.compile(r"[0-9.]{1,24}|unknown")
+_PORTS = _words("speaker receiver headphones bt_a2dp bt_hfp bt_le airplay carplay usb hdmi line mic_builtin mic_headset "
+                "mic_bt other")
+STANDBY_HEAD = {"v": range(1, 2), "arm": re.compile(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}"),
+                "version": _RELEASE, "build": _RELEASE}
+STANDBY_EVENTS = {
+    "arm": {"recipe": _RECIPE, "out": _PORTS, "in": _PORTS, "rate": (0, 384_000), "why": _words("user foreground intent")},
+    "disarm": {"why": _words("user signed_out gateway not_ready failed")},
+    "pause": {"why": _words("interrupted call needs_foreground borrower")},
+    "resume": {"step": range(6), "ok": bool, "code": _CODE},
+    "wake": {"score": (-100, 0), "look": _COUNT, "look_ms": _MS, "variant": _COUNT, "sent": bool},
+    "conv": {"why": _words("silence goodbye no_speech error user interrupted"), "turns": _COUNT, "secs": (0, _DAY)},
+    "stall": {"n": _COUNT},
+    "restart": {"n": _COUNT},
+    "error": {"code": _CODE, "fourcc": _FOURCC, "at": _words("arm engine resume detector conversation play")},
+    "beat": {"up": (0, 366 * _DAY), "batt": _PERCENT, "chg": bool, "therm": _words("nominal fair serious critical"),
+             "lpm": bool, "gate_pct": _PERCENT, "looks": _COUNT, "look_ms_p50": _MS, "look_ms_p90": _MS,
+             "stage2_pct": _PERCENT, "bufs": _COUNT, "zero_bufs": _COUNT, "out": _PORTS, "other": bool,
+             "mem_mb": (0, 65_536), "wakes": _COUNT,
+             "state": _words("off arming listening conversation paused failed")},
+    "ear": {"recipe": _RECIPE, "ans": _words("same click different"),
+            "diffs": [_words("quieter thinner earpiece bt_quality paused")], "sham": bool, "part": range(1, 3),
+            "out": _PORTS},
+}
+
+
+def _fits(value, rule):
+    if rule is bool:
+        return type(value) is bool
+    if isinstance(rule, range):
+        return type(value) is int and value in rule
+    if isinstance(rule, tuple):
+        return type(value) in (int, float) and rule[0] <= value <= rule[1]  # NaN is never between them
+    if isinstance(rule, list):
+        return type(value) is list and len(value) <= len(rule[0]) and all(_fits(word, rule[0]) for word in value)
+    return isinstance(value, str) and (value in rule if isinstance(rule, frozenset) else bool(rule.fullmatch(value)))
+
+
+def _standby_row(row, times):
+    """True when a row is one of the contract's events and every field is that event's own and inside its rule."""
+    if not isinstance(row, dict) or not isinstance(row.get("e"), str) or row["e"] not in STANDBY_EVENTS:
+        return False
+    rules = {"t": times, **STANDBY_EVENTS[row["e"]]}
+    return "t" in row and all(key == "e" or key in rules and _fits(row[key], rules[key]) for key in row)
+
+
+def clean_standby(report, now):
+    """The lines to store, one per row, or None: anything outside the lists refuses the whole report."""
+    if (not isinstance(report, dict) or set(report) != {*STANDBY_HEAD, "rows"}
+            or not all(_fits(report[key], rule) for key, rule in STANDBY_HEAD.items())):
+        return None
+    rows, times = report["rows"], range(int(now) - _DAY, int(now) + _DAY + 1)
+    if type(rows) is not list or not 0 < len(rows) <= STANDBY_ROWS or not all(_standby_row(row, times) for row in rows):
+        return None
+    # The other kinds call this time `at`. Here an error row has an `at` of its own: where it happened.
+    head = {"received": round(now, 3), "arm": report["arm"], "version": report["version"], "build": report["build"]}
+    return [{**head, **row} for row in rows]
+
+
 def _store_voice(path, entry):
     """Replace a background checkpoint with the newer snapshot, including on out-of-order delivery."""
     with _lock:
@@ -198,13 +271,37 @@ def _store_voice(path, entry):
     return True
 
 
+def _append(path, entries):
+    """Append one JSON line per entry (0600), under _lock. Past MAX_BYTES the older half goes: True when it did."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write("".join(json.dumps(entry, separators=(",", ":")) + "\n" for entry in entries))
+    if path.stat().st_size <= MAX_BYTES:
+        return False
+    lines = path.read_text().splitlines(keepends=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.writelines(lines[len(lines) // 2:])
+    os.replace(tmp, path)
+    return True
+
+
 def store(path, report, now=None, *, kind="scroll"):
     """Store a cleaned report. Invalid bodies return False; retries never create a second line for the same id."""
+    now, path = time.time() if now is None else now, Path(path)
+    if kind == "standby":  # no id to tell a retry by: its rows are stored again, and the reader counts them once
+        rows = clean_standby(report, now)
+        if rows is None:
+            return False
+        with _lock:
+            _append(path, rows)
+        return True
     entry = clean_voice(report) if kind == "voice" else clean(report)
     if entry is None:
         return False
-    entry = {"at": round(time.time() if now is None else now, 3), **entry}
-    path = Path(path)
+    entry = {"at": round(now, 3), **entry}
     if kind == "voice":
         return _store_voice(path, entry)
     global _recent_file
@@ -216,17 +313,7 @@ def store(path, report, now=None, *, kind="scroll"):
             _recent_file = stamp
         if entry.get("id") and entry["id"] in _recent_ids:
             return True
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "a") as f:
-            f.write(json.dumps(entry, separators=(",", ":")) + "\n")
-        if path.stat().st_size > MAX_BYTES:
-            lines = path.read_text().splitlines(keepends=True)
-            tmp = path.with_name(path.name + ".tmp")
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.writelines(lines[len(lines) // 2:])
-            os.replace(tmp, path)
+        if _append(path, [entry]):
             _recent_file = None  # reload retained rows after rotation
         else:
             _recent_ids.append(entry.get("id"))
