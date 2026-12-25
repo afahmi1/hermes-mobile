@@ -422,8 +422,9 @@ struct ChatScreen: View {
             Task { await openPath(path, session: sid) }
         }
         .quickLookPreview($pathPreview)
-        // A chat running somewhere else (a subagent, the desktop, Telegram): follow it while it works.
-        .task(id: chat.sessionId) { await followElsewhere() }
+        // A chat running somewhere else (a subagent, the desktop, Telegram): follow it while it works. Only on screen: with
+        // the wake phrase on, the app stays awake behind the lock screen all day.
+        .task(id: scenePhase == .active ? chat.sessionId ?? "" : nil) { if scenePhase == .active { await followElsewhere() } }
         .onReceive(NotificationCenter.default.publisher(for: .hermesForeground)) { _ in
             // Anything waiting to go tries again right away, then backs off quietly.
             chat.outboxWake()
