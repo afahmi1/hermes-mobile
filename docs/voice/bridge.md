@@ -364,10 +364,10 @@ neither needs a restart or an install. The phone sees the change the next time P
   changes the service's definition, and `off` does not undo it.
 - `show` says whether the switch is on and which of the two made it so. The environment it reads is the installed
   service's, or the shell's own when that service uses another state folder.
-- On, `/m/capabilities` lists three more features whenever it lists `voice_v1`: `standby_v1` (the app shows the
-  wake phrase at all), `standby_diagnostics_v1` (`POST /m/diagnostics/standby`) and `standby_config_v1`
-  (`GET /m/standby/config`).
-- Off (no flag, and no variable or any value but `1`), none of the three is listed and both routes answer what any
+- On, `/m/capabilities` lists four more features whenever it lists `voice_v1`: `standby_v1` (the app shows the
+  wake phrase at all), `standby_diagnostics_v1` (`POST /m/diagnostics/standby`), `standby_diagnostics_v2` (the same
+  route takes reports of version 2, below) and `standby_config_v1` (`GET /m/standby/config`).
+- Off (no flag, and no variable or any value but `1`), none of the four is listed and both routes answer what any
   unknown route answers: 404 `{"error": "not found"}`.
 - The routes follow the switch alone. A phone that is already armed keeps reporting while the speech service is down.
 
@@ -391,6 +391,27 @@ points it at a copy).
   of being armed at the default beat of 10 minutes, and 4 to 8 days at `beat_every_s=60`.
 - A post the phone repeats after a lost answer is stored twice. The reader counts equal rows once.
 
+#### Version 2
+
+A report says its version (`v`). Version 1 is the list above and nothing else, so a phone sends `"v": 2` only to a bridge
+that lists `standby_diagnostics_v2`. Version 2 takes every row of version 1 and adds these (`STANDBY_ADDED`), all numbers
+or listed words:
+
+- `intr`: what iOS said about an interruption. iOS 27 says everything twice, in the notification it always had and in two
+  new ones, so one row holds both. `old` (`began`, `ended`) and `new` (`inactive`, `recommendation`) name the ones that
+  came. With `began`: `reason`, and `suspended` if iOS still sends that key. With `ended`: `resume`, the should-resume
+  option. With `inactive`: `src` (`app`, `system`, `other`), who ended the session, and `why`, its reason. With
+  `recommendation`: `rec` (`should_resume`, `should_not_resume`, `other`).
+- `reason` and `why` are the SDK's reasons: `default`, `app_was_suspended`, `built_in_mic_muted`, `scene_was_backgrounded`,
+  `route_disconnected`, `device_unauthenticated`, `other`. None of them names a call, Siri or an alarm.
+- `try`: one call of one try to get the microphone back. `step` (0 to 5, the ladder's), `call` (`activate`, `start`,
+  `deactivate`), `ok`, `ms`, and for a failure `code` and `domain`: `osstatus` (NSOSStatusErrorDomain, the audio session's),
+  `avfaudio` (com.apple.coreaudio.avfaudio, the engine's) or `other`. `order`, `starts` and `deact` are the tuning in force.
+- Both have what was so at that moment: `app` (`active`, `inactive`, `background`), `other` (other audio played), `left`
+  (seconds of background time, 0 to 999, 999 for no limit) and `since` (seconds since the interruption began).
+- `n` on these two, `pause` and `resume` is the number of the interruption in its arming, from 1.
+- `conv` has one more `why`: `no_audio`. The Mac ended a reply that had text, and none of its sound had come.
+
 Read it: `python3 Bridge/bridge_diagnostics.py --kind standby [--path FILE] [--days N] [--json]`. For example:
 
     Standby: 2 armings, 29 rows, last 2026-12-24 05:46, Prometheus 1.1.1 (101)
@@ -404,6 +425,12 @@ Read it: `python3 Bridge/bridge_diagnostics.py --kind standby [--path FILE] [--d
       peak memory      260 MB
       errors           engine !int x2, arm -10875 x1; 1 stall, 1 restart
 
+    Interruptions
+      2026-12-25 10:03:39, armed for 1 h 17 min: interrupted. Not back: gave up after 2 min 9 s, armed again after 14 min 58 s.
+        iOS said at 0 s: began (default), iOS 27: inactive (system, default). app background, no other audio
+        iOS said at 2 min 7 s: ended (should resume), iOS 27: recommendation (should_resume). app background, no other audio, 28 s of background time
+        3 tries from 2 min 7 s to 2 min 8 s (activate_first, starts 3, deactivate never): activate ok x3 in 9 to 40 ms, start 'what' (avfaudio) x3 in 31 to 33 ms
+
     Ear test answers (sham: nothing was changed)
       par_mix, speaker: same 2, click 1, different 1 (quieter 1, thinner 1) | sham: same 1, click 0, different 1 (quieter 1)
       par_mix_hq, bt_a2dp: same 1, click 0, different 0 | sham: none
@@ -416,6 +443,9 @@ Read it: `python3 Bridge/bridge_diagnostics.py --kind standby [--path FILE] [--d
   comes in whole percents, so the number means little until the hours beside it are several.
 - Stage 2 weighs each beat by the time it covers. Look time is the typical beat's p50 and p90, weighted by looks, so
   silent hours do not count as 0 ms.
+- Interruptions: the last twelve, all of them with `--json`. The times count from the beginning of each. "Back" is a try
+  that worked, "gave up" the `needs_foreground` pause, and "armed again" the next `arm` row, which is when he opened the
+  app. Rows of version 1 do not say what iOS said, which call failed or how often: two equal rows of one second count once.
 - Ear answers: both parts of the test together, by recipe and output.
 
 ### Tuning

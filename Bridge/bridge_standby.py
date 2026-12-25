@@ -24,7 +24,7 @@ import re
 import sys
 import tempfile
 
-FEATURES = ("standby_v1", "standby_diagnostics_v1", "standby_config_v1")
+FEATURES = ("standby_v1", "standby_diagnostics_v1", "standby_config_v1", "standby_diagnostics_v2")
 CONFIG_PATH = "/m/standby/config"
 SETTING = "HERMES_MOBILE_STANDBY"
 FLAG = "standby.on"  # only its being there counts, not what is in it
