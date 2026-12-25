@@ -141,11 +141,9 @@ class RealSpeech(VoiceTurns):
         audio = self.audio(path)
         turn = self.send_turn({"voice": {"session": session.id}, "submission_id": uuid4().hex})
         # wait for the first audio, then talk over it
-        while True:
-            frame = self.next_frame(audio)
-            self.assertIsNotNone(frame)
-            if frame[0] == 2:
-                break
+        while (frame := self.next_frame(audio)) and frame[0] != 2:
+            self.assertNotEqual(frame[1].get("type"), "turn_end", "the reply was not spoken")
+        self.assertIsNotNone(frame)
         t0 = time.monotonic()
         status, body = self.req("POST", path + "/barge", {"heard_ms": 300})
         self.assertEqual((status, body.get("ok")), (200, True))
