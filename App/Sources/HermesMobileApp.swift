@@ -280,7 +280,8 @@ struct MainTabs: View {
                 misses = app.healthFailure == nil ? 0 : misses + 1
                 let transitioning = ["starting", "restarting", "draining", "stopping", "waiting"].contains(app.health?.phase ?? "")
                 // After a miss, retry fast (1, 2, 4 s): a waking tunnel usually answers within seconds.
-                let wait = misses > 0 ? Double(min(1 << (misses - 1), 15)) : transitioning ? 3 : 15
+                // The shift is capped: past 63 it gives 0 or less, and the loop would then ask without a pause.
+                let wait = misses > 0 ? Double(min(1 << min(misses - 1, 4), 15)) : transitioning ? 3 : 15
                 try? await Task.sleep(for: .seconds(wait))
             }
         }
