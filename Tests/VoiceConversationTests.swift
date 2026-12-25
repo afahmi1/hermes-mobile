@@ -1,7 +1,7 @@
 import Foundation
 
-// Parts B and D of a conversation from Standby (docs/voice/STANDBY.md, section 8): the "I heard you" sound, and how it
-// ends by itself. The fakes and `Rig` are in VoiceFakes.swift.
+// Parts B, D and E of a conversation from Standby (docs/voice/STANDBY.md, section 8): the "I heard you" sound, how it
+// ends by itself, and a turn that needs him. The fakes and `Rig` are in VoiceFakes.swift.
 
 @main @MainActor
 struct VoiceConversationTests {
@@ -22,7 +22,10 @@ struct VoiceConversationTests {
         await interrupted()
         await aTurnThatTakesForever()
         await otherSessionsNeverEndThemselves()
-        print("VoiceConversation: ok (14 scenarios)")
+        await aTurnThatNeedsHim()
+        await theLineThatNeverCame()
+        await alreadyWaitingForHim()
+        print("VoiceConversation: ok (17 scenarios)")
     }
 
     static func waitFor(_ what: String, _ condition: () -> Bool) async {
@@ -333,5 +336,75 @@ struct VoiceConversationTests {
         rig.audio.onEvent?(.interruptionBegan)
         precondition(rig.session.state == .paused)
         rig.session.end()
+    }
+
+    // MARK: a turn that needs his approval, or asks him something
+
+    static let line = "That needs your OK in the app."
+    static let spokenLine = VoiceDemoStream.frame(type: 1, payload: Data(
+        #"{"type":"sentence_start","index":0,"utterance_id":"u_line","kind":"notice","spoken":"That needs your OK in the app."}"#.utf8))
+        + VoiceDemoStream.frame(type: 2, payload: Data(count: 9_600))
+    static let flushed = VoiceDemoStream.frame(type: 1, payload: Data(#"{"type":"flushed"}"#.utf8))
+
+    static func aTurnThatNeedsHim() async {
+        let rig = await started()
+        await rig.say("check the logs for today")
+        // The Mac reads the question itself out loud. On a locked phone the fixed line is said instead.
+        let asked = #"{"type":"sentence_start","index":0,"utterance_id":"u_ask","turn_id":"turn_a","kind":"prompt","spoken":"Hermes wants approval to delete the logs; you can answer on screen."}"#
+        await rig.receive(VoiceDemoStream.frame(type: 1, payload: Data(asked.utf8)) + VoiceDemoStream.frame(type: 2, payload: Data(count: 4_800)))
+        rig.play("u_ask", ms: 40)
+        rig.chat.needsPerson = true
+        rig.clock.advance(by: VoiceSession.tickMs)
+        await rig.drain()
+        precondition(rig.audio.drops >= 1 && rig.audio.queuedBytes == 0, "the Mac's own words are cut")
+        let calls = rig.transport.calls.map(\.name)
+        precondition(calls.firstIndex(of: "barge")! < calls.firstIndex(of: "say")!, "in this order, or the line is dropped too")
+        precondition(rig.transport.calls("say").map(\.args) == [[line, "notice"]])
+        // More of the question was on its way: it is not heard.
+        await rig.receive(VoiceDemoStream.frame(type: 2, payload: Data(count: 4_800)))
+        precondition(rig.audio.queuedBytes == 0)
+        // His words are not an answer to something he has not seen.
+        rig.recognizer.emit(.activity(voiced: true, durationMs: 256))
+        rig.recognizer.emit(.partial("yes do it"))
+        rig.recognizer.emit(.final("yes do it"))
+        await rig.drain()
+        precondition(rig.chat.steers.isEmpty && rig.chat.sends.count == 1 && rig.session.state.isActive)
+
+        rig.audio.holdsQueue = true
+        await rig.receive(flushed + spokenLine)
+        precondition(rig.audio.queuedBytes == 9_600)
+        rig.play("u_line", ms: 100)
+        rig.clock.advance(by: 1_500)
+        precondition(rig.session.state == .speaking(caption: line, utteranceID: "u_line"), "\(rig.session.state)")
+        rig.audio.finishPlaying()
+        rig.clock.advance(by: 700)
+        let ended = await result(rig)
+        precondition(ended.why == .silence && ended.sent && ended.turns == 1 && rig.chat.stops == 0, "the turn waits for him: \(ended)")
+        precondition(rig.transport.calls("say").count == 1, "said once")
+    }
+
+    static func theLineThatNeverCame() async {
+        let rig = await started()
+        await rig.say("check the logs for today")
+        rig.chat.needsPerson = true
+        rig.clock.advance(by: 9_900)
+        precondition(rig.session.state.isActive)
+        rig.clock.advance(by: 300)
+        let ended = await result(rig)
+        precondition(ended.why == .silence && ended.sent)
+    }
+
+    /// The pinned chat was waiting for him before he said a word: he hears why nothing will happen.
+    static func alreadyWaitingForHim() async {
+        let rig = Rig.conversation()
+        rig.chat.needsPerson = true
+        rig.chat.runningTurnID = "turn_old"
+        await rig.start()
+        rig.clock.advance(by: VoiceSession.tickMs)
+        await rig.drain()
+        precondition(rig.transport.calls("say").map(\.args) == [[line, "notice"]])
+        rig.clock.advance(by: 11_000)
+        let ended = await result(rig)
+        precondition(ended.why == .silence && !ended.sent)
     }
 }

@@ -253,6 +253,7 @@ final class VoiceSession {
     func handle(_ heard: VoiceRecognizerEvent) {
         guard let event = conversation == nil ? heard : conversation?.own(heard) else { return }
         guard state.isActive, heldSince == nil else { return }
+        if conversation?.closingSinceMs != nil, !event.isFailure { return }
         if micMuted, !event.isFailure { return }
         if !echoCancellation, playbackPosition != nil, !event.isFailure { return }
         if talkMode == .holdToTalk, !event.isFailure {

@@ -384,6 +384,8 @@ extension VoiceSession {
     /// is not speech.
     func checkConversation() {
         guard let talk = conversation, state.isActive else { return }
+        if let since = talk.closingSinceMs { return checkClosingLine(talk, since: since) }
+        if chat.needsPerson { return sayItNeedsHim(talk) }
         talk.turnStoppedMs = talk.replyDue && chat.runningTurnID == nil ? talk.turnStoppedMs ?? now : nil
         switch state {
         case .listening, .hearing:
@@ -408,5 +410,39 @@ extension VoiceSession {
         default:
             (talk.quietSinceMs, talk.idleSinceMs) = (nil, nil)
         }
+    }
+
+    static let needsHimLine = "That needs your OK in the app."
+
+    /// A turn waits for his approval or an answer. The Mac reads the question out loud; with no screen in front of him
+    /// one fixed line is said instead, nothing he says is taken for the answer, and the conversation is over. The chat
+    /// posts its own notification for it, which opens it (`ChatModel.notify`).
+    private func sayItNeedsHim(_ talk: VoiceConversation) {
+        guard let id = voiceSessionID else { return }
+        talk.closingSinceMs = now
+        disconnectMicrophone()
+        resetEndpoint()
+        cancelDraft()
+        awaitingFinal = false
+        partial = ""
+        deps.recognizer.reset()
+        let heard = deps.audio.position
+        deps.audio.dropQueued()
+        resetAudioBoundary()
+        playbackStopped()
+        dropUntilFlushed = true
+        state = .waiting
+        run { [transport = deps.transport] in
+            // One after the other: the barge empties the Mac's queue, and the line must not be in it yet.
+            try? await transport.bargeVoice(session: id, utteranceID: heard?.utteranceID, heardMs: heard?.playedMs)
+            try? await transport.sayVoice(session: id, text: Self.needsHimLine, kind: .notice)
+        }
+    }
+
+    /// Over once the line has been said (a gap in it is not its end), or when it does not come.
+    private func checkClosingLine(_ talk: VoiceConversation, since: Int) {
+        let limit = talk.limits.closingLineMs
+        if deps.audio.hasQueuedAudio, now - since < 2 * limit { (talk.closingHeard, talk.quietSinceMs) = (true, now); return }
+        if now - (talk.quietSinceMs ?? now) >= 400 && talk.closingHeard || now - since >= limit { end(why: .silence) }
     }
 }
