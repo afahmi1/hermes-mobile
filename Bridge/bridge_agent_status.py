@@ -1,8 +1,11 @@
 """Read-only chat identity and model metadata shared by the dashboard and phone bridge."""
 from __future__ import annotations
 
+import ctypes
 import json
+import os
 import sqlite3
+import sys
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +18,12 @@ _SOURCE_LABELS = {
     "hermes_browser": "Browser", "web": "Browser", "phone": "Phone",
     "cron": "Cron", "subagent": "Subagent",
 }
+
+# The sources Hermes gives the session of a `hermes chat` process: a terminal chat, a one-shot run, a tool's run.
+_COMMAND_LINE = ("cli", "oneshot", "tool")
+# Seconds a run may take to open its session. Well under one as a rule, but a run that meets a restarting gateway
+# waits for it, for up to about half an hour.
+_OPENS_WITHIN = 1900
 
 
 def source_label(source):
@@ -35,6 +44,34 @@ def _mapping(value):
 def title_snippet(value, length=88):
     text = " ".join((value or "").split())
     return (text[:length - 1].rstrip() + "…" if len(text) > length else text) or None
+
+
+def one_shot_title(prompt, folder):
+    """What a one-shot run was asked to do: the first line of its prompt, else the folder it runs in.
+
+    A deepwork prompt is a standing header, a `---` line, then the brief. A brief can open with a section on how to
+    work (`## ...`) that every run shares, so its own `# ` heading is the better line when it has one."""
+    lines = [line.strip() for line in (prompt or "").strip().splitlines()]
+    if lines and lines[0] == "# Deepwork run":
+        lines = lines[lines.index("---") + 1:] if "---" in lines else []
+    first = next(filter(None, lines), "")
+    if first.startswith("##"):
+        first = next((line for line in lines if line.startswith("# ")), first)
+    return title_snippet(first.lstrip("#")) or title_snippet(Path(folder or "").name)
+
+
+def process_folder(pid):
+    """The folder a running process works in, or None where the system does not say (Windows, someone else's)."""
+    try:
+        if sys.platform != "darwin":
+            return os.readlink("/proc/%d/cwd" % int(pid))
+        # proc_pidinfo's PROC_PIDVNODEPATHINFO: 152 bytes about the working folder, its path (1024), then the
+        # same again for the root folder.
+        info = ctypes.create_string_buffer(2352)
+        size = ctypes.CDLL(None).proc_pidinfo(int(pid), 9, ctypes.c_uint64(0), info, len(info))
+        return os.fsdecode(info.raw[152:1176].split(b"\0", 1)[0]) or None if size == len(info) else None
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
 
 
 class AgentSessions:
@@ -101,23 +138,61 @@ class AgentSessions:
             row = children[0]
         return row
 
-    def first_user(self, sid):
-        rows = self.query("SELECT substr(content, 1, 500) AS content FROM messages WHERE session_id=? "
+    def _command_line_sessions(self, leases):
+        """{position in `leases`: session ID} for the `hermes chat` processes whose lease names no stored session.
+
+        Such a process takes its lease under an ID it makes up. The gateway then opens the real session under
+        another one, and nothing writes that back to the lease. The two still share the folder the process runs
+        in, and the session opens right after the lease. The newest lease picks first and a session is given out
+        once, so runs started together in one folder show once each. A closed session is somebody else's: this
+        process is still running."""
+        found, taken, unnamed = {}, set(), []
+        for i, lease in enumerate(leases):
+            if lease.get("surface") != "cli":
+                continue
+            if row := self._resolve(lease.get("session_id"), _mapping(lease.get("metadata"))):
+                taken.add(row["id"])
+            elif isinstance(lease.get("started_at"), (int, float)):
+                unnamed.append((lease["started_at"], i))
+        for start, i in sorted(unnamed, reverse=True):
+            folder = process_folder(leases[i].get("pid"))
+            for row in self.query("SELECT id FROM sessions WHERE source IN (?,?,?) AND started_at BETWEEN ? AND ? "
+                                  "AND (? IS NULL OR cwd=?) ORDER BY started_at",
+                                  (*_COMMAND_LINE, start, start + _OPENS_WITHIN, folder, folder)):
+                tip = self._resolve(row["id"], {})  # empty when the store is busy
+                if tip and tip["id"] not in taken and tip.get("ended_at") is None:
+                    found[i] = tip["id"]
+                    taken.add(tip["id"])
+                    break
+        return found
+
+    def _first_prompt(self, sid, length):
+        rows = self.query("SELECT substr(content, 1, ?) AS content FROM messages WHERE session_id=? "
                           "AND role='user' AND length(trim(content, ' ' || char(9,10,13))) > 0 "
-                          "ORDER BY id LIMIT 1", (sid,))
-        return title_snippet(rows[0]["content"], 300) if rows else None
+                          "ORDER BY id LIMIT 1", (length, sid))
+        return rows[0]["content"] if rows else None
+
+    def first_user(self, sid):
+        return title_snippet(self._first_prompt(sid, 500), 300)
 
     def _title(self, chain, label, *, root_first=False):
         for row in reversed(chain) if root_first else chain:
             if title := _text(row.get("title")):
+                return title
+        root = chain[-1] if chain else {}
+        if root.get("source") == "oneshot":
+            if title := one_shot_title(self._first_prompt(root["id"], 8000), root.get("cwd")):
                 return title
         for row in reversed(chain):
             if text := self.first_user(row["id"]):
                 return title_snippet(text)
         return f"{label} chat" if label and label != "CLI" else label or "Chat"
 
-    def model_route(self, row, metadata, started_at):
-        """Prefer the live override and real replies, not auxiliary title/compression model calls."""
+    def model_route(self, row, metadata, started_at, *, use_default=True):
+        """Prefer the live override and real replies, not auxiliary title/compression model calls.
+
+        The bot's configured model stands in for a session that has made no call yet, or a cron run that names no
+        model. `use_default=False` is for a chat that was not found: it may be on any model, so it gets none."""
         try:
             config = _mapping(json.loads(row.get("model_config") or "{}"))
         except (TypeError, ValueError):
@@ -131,8 +206,9 @@ class AgentSessions:
                 (row["id"], started_at))), {})
         routes = [(_text(d.get("model")), _text(d.get("provider")) or _text(d.get("billing_provider")))
                   for d in (metadata, usage, runtime, row)]
-        default_model, default_provider = self.defaults
-        routes.append((_text(default_model), _text(default_provider)))
+        if use_default:
+            default_model, default_provider = self.defaults
+            routes.append((_text(default_model), _text(default_provider)))
         model = next((m for m, _ in routes if m), None)
         provider = next((p for m, p in routes if p and (m == model or m is None)), None)
         return {"model": model, "provider": provider}
@@ -145,8 +221,19 @@ class AgentSessions:
         return {
             "session_id": row.get("id"), "title": self._title(chain, label),
             "source": row.get("source") or metadata.get("platform"), "source_label": label,
-            **self.model_route(row, metadata, started_at),
+            **self.model_route(row, metadata, started_at, use_default=bool(row)),
         }
+
+    def chats(self, leases):
+        """(lease, chat) for each running chat in the gateway's lease registry, one row per session."""
+        opened = self._command_line_sessions(leases)
+        rows = [(lease, self.chat(opened.get(i) or lease.get("session_id"), metadata=lease.get("metadata"),
+                                  surface=lease.get("surface"), started_at=lease.get("started_at")))
+                for i, lease in enumerate(leases)]
+        # While it answers a command-line run the gateway holds a lease on it too, as a "Desktop" chat.
+        own = {chat["session_id"] for lease, chat in rows if lease.get("surface") == "cli"} - {None}
+        return [(lease, chat) for lease, chat in rows
+                if lease.get("surface") == "cli" or chat["session_id"] not in own]
 
     def parent_title(self, subagent):
         chain = self._ancestry(subagent, skip_workers=True)

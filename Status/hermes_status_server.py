@@ -480,14 +480,13 @@ def agents_status(jobs_payload):
     for prof, h in profiles.items():
         model, provider = defaults if prof == "default" else _model_default(h / "config.yaml")
         state = sessions[prof] = AgentSessions(h, model or defaults[0], provider or defaults[1])
-        for e in (read_json(h / "runtime" / "active_sessions.json", {}) or {}).get("entries", []):
+        leases = [e for e in (read_json(h / "runtime" / "active_sessions.json", {}) or {}).get("entries", [])
+                  # Hermes prunes leases left behind by a dead process on its next write.
+                  if not e.get("pid") or pid_alive(e["pid"])]
+        for e, chat in state.chats(leases):
             pid = e.get("pid")
-            if pid and not pid_alive(pid):
-                continue  # Hermes prunes leases left behind by a dead process on its next write.
             agents.append({
-                **state.chat(e.get("session_id"), metadata=e.get("metadata"), surface=e.get("surface"),
-                             started_at=e.get("started_at")),
-                "kind": "chat", "profile": prof, "surface": e.get("surface"), "pid": pid,
+                **chat, "kind": "chat", "profile": prof, "surface": e.get("surface"), "pid": pid,
                 "started_at": iso_from_epoch(e.get("started_at")), "pid_alive": True if pid else None,
             })
         for r in state.query("SELECT *, coalesce(last_activity_at, started_at) AS last FROM sessions "
