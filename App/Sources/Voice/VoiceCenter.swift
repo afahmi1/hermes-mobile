@@ -140,6 +140,8 @@ struct VoiceConversationSetup {
     var now: () -> Date = { Date() }
     /// Counts the Mac's time and how long it all took. One per conversation.
     var clock: @MainActor () -> VoiceClock = { SystemVoiceClock() }
+    /// The Mac's time ran out without an answer. The connection to it may be dead, and the next wake must not get it again.
+    var macSilent: @MainActor () -> Void = {}
     /// Plays the "I can't reach the Mac" sound when the conversation has no session to do it. Nil: no sound can be made now.
     var player: @MainActor () -> VoiceAudio? = { nil }
 }
@@ -198,10 +200,12 @@ final class VoiceMacTime {
     struct Over: LocalizedError { let errorDescription: String? = "The Mac did not answer in time." }
 
     private let clock: VoiceClock
+    private let silent: @MainActor () -> Void
     private var leftMs: Int
     private var end: (@MainActor (Error) -> Void)?
 
-    init(ms: Int, clock: VoiceClock) { (leftMs, self.clock) = (ms, clock) }
+    /// `silent` runs when the time is up and a request is still out.
+    init(ms: Int, clock: VoiceClock, silent: @escaping @MainActor () -> Void) { (leftMs, self.clock, self.silent) = (ms, clock, silent) }
 
     /// The Mac's answer. Throws `Over` when it does not come in time. The request is then cancelled, and so it is when the
     /// waiting task is cancelled. Nobody waits for one that does not listen to that.
@@ -222,7 +226,10 @@ final class VoiceMacTime {
                     finish(.failure(error))
                 }
                 end = stop
-                timer = clock.schedule(afterMs: leftMs) { stop(Over()) }
+                timer = clock.schedule(afterMs: leftMs) { [silent] in
+                    stop(Over())
+                    silent()
+                }
                 Task { @MainActor in finish(await request.result) }
             }
         } onCancel: {
@@ -241,7 +248,7 @@ extension VoiceCenter {
     func runStandbyConversation(_ request: StandbyConversationRequest) async -> StandbyConversationResult {
         guard let conversations else { return .notReady }
         let clock = conversations.clock(), woke = clock.nowMs, wake = UUID()
-        let mac = VoiceMacTime(ms: conversations.limits.macMs, clock: clock)
+        let mac = VoiceMacTime(ms: conversations.limits.macMs, clock: clock, silent: conversations.macSilent)
         let talk = VoiceConversation(request, phrases: conversations.phrases(), limits: conversations.limits, mac: mac)
         startRequest = wake
         macTime = mac

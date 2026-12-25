@@ -153,14 +153,10 @@ final class API: @unchecked Sendable {
     private init(_ login: GatewayLogin?) {
         self.login = login
         self.accountID = login.map(Self.accountID(for:))
-        self.session = Self.makeSession(stream: false, transport: transport)
-        self.streamSession = Self.makeSession(stream: true, transport: transport)
+        self.current = Self.makeSessions(transport)
     }
 
-    deinit {
-        session.invalidateAndCancel()
-        streamSession.invalidateAndCancel()
-    }
+    deinit { sessions.forEach { $0.invalidateAndCancel() } }
 
     /// All outstanding work keeps its original destination. Closing the old sessions detaches local streams.
     static func activate(_ login: GatewayLogin?) {
@@ -170,13 +166,38 @@ final class API: @unchecked Sendable {
             return previous
         }
         old.transport.detach()
-        for session in [old.session, old.streamSession] {
+        for session in old.sessions {
             session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
         }
     }
 
-    private let session: URLSession
-    private let streamSession: URLSession
+    private let sessionLock = NSLock()
+    private var current: (plain: URLSession, stream: URLSession)
+    /// Those `leaveConnections()` turned away from, as long as something still runs on them.
+    private let left = NSHashTable<URLSession>.weakObjects()
+    private var session: URLSession { sessionLock.withLock { current.plain } }
+    private var streamSession: URLSession { sessionLock.withLock { current.stream } }
+    private var sessions: [URLSession] { sessionLock.withLock { [current.plain, current.stream] + left.allObjects } }
+
+    private static func makeSessions(_ transport: BridgeTransport) -> (plain: URLSession, stream: URLSession) {
+        (makeSession(stream: false, transport: transport), makeSession(stream: true, transport: transport))
+    }
+
+    /// The Mac gave no answer in time, and nobody said that the connection is gone: it slept, or the phone was out of reach.
+    /// URLSession keeps an HTTP/2 connection like that and puts every later request into it, also after `flush()`, until TCP
+    /// gives it up, which can take minutes after both are back. So the next requests go to new sessions, on new connections.
+    /// What still runs on the old ones goes on there.
+    func leaveConnections() {
+        let fresh = Self.makeSessions(transport)
+        let old = sessionLock.withLock { () -> [URLSession] in
+            let old = [current.plain, current.stream]
+            old.forEach(left.add)
+            current = fresh
+            return old
+        }
+        // Later, because a task made on an ended session is a crash, and a request may have taken its session just now.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 120) { old.forEach { $0.finishTasksAndInvalidate() } }
+    }
 
     private static func makeSession(stream: Bool, transport: BridgeTransport) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
@@ -228,6 +249,9 @@ final class API: @unchecked Sendable {
     /// app is suspended, but URLSession keeps the dead ones pooled: the next request waits out its whole
     /// timeout before failing. Cancel stale reads and the live stream, and force new connections.
     func refreshConnections() async {
+        for s in sessionLock.withLock({ left.allObjects }) {
+            s.getAllTasks { tasks in tasks.filter { ($0.originalRequest?.httpMethod ?? "GET") == "GET" }.forEach { $0.cancel() } }
+        }
         for s in [session, streamSession] {
             for task in await s.allTasks where (task.originalRequest?.httpMethod ?? "GET") == "GET" { task.cancel() }
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in s.flush { done.resume() } }

@@ -203,8 +203,10 @@ struct VoiceConversationChatTests {
         StandbyConversationResult(why: .notReady, sent: false, turns: 0, seconds: seconds)
     }
 
-    /// After it gave up: he heard it, once, and nothing of this conversation is left on the phone.
-    static func checkItIsOver(_ rig: Fixture, _ what: String) async {
+    /// After it gave up: he heard it, once, and nothing of this conversation is left on the phone. The connection that brought
+    /// no answer is left behind with it; one that was refused is not there to be left.
+    static func checkItIsOver(_ rig: Fixture, _ what: String, silent: Bool = true) async {
+        precondition(rig.waysLeft == (silent ? 1 : 0), "\(what): \(rig.waysLeft)")
         precondition(rig.cannot.count == 1 && rig.cannot[0].begun == [VoiceEarcon.utteranceID]
             && rig.cannot[0].queuedBytes == VoiceEarcon.cannotPCM.count, "\(what): he hears that it can't")
         precondition(!rig.cannot[0].capturesMicrophone && rig.cannot[0].starts == 1 && rig.cannot[0].stops == 1, "\(what): it only plays")
@@ -219,7 +221,7 @@ struct VoiceConversationChatTests {
             let rig = Fixture(oneClock: true)
             let (result, run) = await wake(rig, takes: takes)
             precondition(result == nil && rig.clock.nowMs == 7_000, "seven seconds are fine: \(String(describing: result)) at \(rig.clock.nowMs), \(takes)")
-            precondition(rig.cannot.isEmpty && rig.audio[0].begun == [VoiceEarcon.utteranceID])
+            precondition(rig.cannot.isEmpty && rig.waysLeft == 0 && rig.audio[0].begun == [VoiceEarcon.utteranceID])
             await pass(rig, 9_000) { rig.result != nil }
             let quiet = await run.value
             precondition(quiet.why == .noSpeech && quiet.seconds == Double(rig.clock.nowMs) / 1_000 && quiet.seconds > 13,
@@ -257,7 +259,7 @@ struct VoiceConversationChatTests {
             rig.mac.refuses = what
             let (result, _) = await wake(rig, takes: [:])
             precondition(result == gaveUp(after: 0), "\(what): \(String(describing: result))")
-            await checkItIsOver(rig, "refused: " + what)
+            await checkItIsOver(rig, "refused: " + what, silent: false)
         }
     }
 
@@ -330,7 +332,8 @@ struct VoiceConversationChatTests {
                 precondition(rig.mac.waiting == 1 && rig.result == nil)
                 change(rig, run)
                 await waitFor("\(silent), \(what)") { rig.result != nil }
-                precondition(rig.result == gaveUp(after: 2) && rig.cannot.isEmpty && rig.center.origin != .standby, "\(silent), \(what): \(rig.result!)")
+                precondition(rig.result == gaveUp(after: 2) && rig.cannot.isEmpty && rig.waysLeft == 0 && rig.center.origin != .standby,
+                             "\(silent), \(what): \(rig.result!)")
                 await waitFor("\(silent), \(what): nothing waits") { rig.mac.waiting == 0 && rig.streamsOpen == 0 }
                 rig.center.stop()
             }
@@ -485,6 +488,8 @@ struct VoiceConversationChatTests {
         }
         /// The players that said that the Mac can't be reached.
         var cannot: [FakeAudio] = [], cannotHolds = false, cannotFails = false
+        /// How often the app was told that a connection brought no answer.
+        var waysLeft = 0
         var result: StandbyConversationResult?
         private nonisolated let lock = NSLock()
         private nonisolated(unsafe) var open = 0
@@ -516,7 +521,7 @@ struct VoiceConversationChatTests {
         }, standbyReady: { [unowned self] _ in ready },
            conversations: VoiceConversationSetup(host: { [unowned self] in gone ? nil : host }, chats: chats,
                                                  phrases: { ["Hey Prometheus"] }, now: { [unowned self] in now },
-                                                 clock: { [clock] in clock }, player: { [unowned self] in
+                                                 clock: { [clock] in clock }, macSilent: { [unowned self] in waysLeft += 1 }, player: { [unowned self] in
             let player = FakeAudio()
             player.holdsQueue = cannotHolds
             if cannotFails { player.startError = CocoaError(.featureUnsupported) }

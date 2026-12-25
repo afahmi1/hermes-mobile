@@ -102,7 +102,7 @@ extension VoiceCenter {
             guard API.shared.isSignedIn, AVAudioApplication.shared.recordPermission == .granted,
                   let chat = chat as? ChatModel else { return false }
             return AIConsent.shared.missing(chat.aiRecipients, sample: DemoMode.isOn).isEmpty
-        }, conversations: VoiceConversationSetup(host: { ReplyNotifier.shared.appRef }, player: {
+        }, conversations: VoiceConversationSetup(host: { ReplyNotifier.shared.appRef }, macSilent: { API.shared.leaveConnections() }, player: {
             // Only on the session Standby holds. Without it the engine would activate one of its own.
             InlineAudio.shared.hasBaseHold ? VoiceAudioEngine() : nil
         }))

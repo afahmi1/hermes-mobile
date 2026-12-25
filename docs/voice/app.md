@@ -337,6 +337,10 @@ silent request took 41 s: the app gives a GET 20 s and then tries it once more. 
 the phone's own and is not counted. A wake asks for the features with a request of its own. It does not join one that a
 screen started, because that one can hang since the Mac went away.
 
+The next wake must not meet the same dead connection. Tailscale serves the bridge over HTTP/2, and URLSession keeps such a
+connection when it goes silent: every later request goes into it and waits too, also after `flush()`, until TCP gives it up.
+So when the 8 s are over, `API.leaveConnections()` sends new requests to new sessions. What still runs on the old ones goes on.
+
 When a conversation ends as `not_ready`, he hears the same two notes falling (`VoiceEarcon.cannotPCM`, 300 ms), so he knows
 that the phone heard him and could not go on. A player of the same kind plays them, with no session call, and Standby
 listens again when they are over. There is no sound when the setting for the first one is off, when Standby no longer holds
