@@ -34,6 +34,7 @@ LIMITS = {
     "gate_close": (0.05, 0.9), "beat_every_s": (60, 3600),
 }
 RECIPES = ("par_mix",)  # section 5: the ones the app has
+GATE = {"gate_open": 0.5, "gate_close": 0.35}  # the app's own, for the one that is not set
 KEYS = (*LIMITS, "recipe")
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)", re.ASCII)
 
@@ -57,6 +58,23 @@ def allowed(key, value):
     return low <= value <= high or (key == "tail_every_s" and value == 0)  # 0: no looks after `stop_after_s`
 
 
+def _gate_problem(values):
+    """Section 15: the gate closes below the level it opens at. A sentence when these values say otherwise, else None."""
+    level = {**GATE, **values}
+    if level["gate_close"] < level["gate_open"]:
+        return None
+    close, opens = ("%s (%s%s)" % (key, level[key], "" if key in values else ", the app's own")
+                    for key in ("gate_close", "gate_open"))
+    return "%s must be below %s." % (close, opens)
+
+
+def _checked(saved):
+    """(values, gate problem): the known keys whose values are inside their limits, without a gate that cannot work."""
+    values = {key: saved[key] for key in KEYS if key in saved and allowed(key, saved[key])}
+    problem = _gate_problem(values)
+    return {key: value for key, value in values.items() if not problem or key not in GATE}, problem
+
+
 def _saved(path):
     """The file's object, or None when there is no file, or none that can be read as one."""
     try:
@@ -67,9 +85,8 @@ def _saved(path):
 
 
 def tuning(path):
-    """What the phone gets: the known keys whose values are inside their limits. {} means the app's own defaults."""
-    saved = _saved(path) or {}
-    return {key: saved[key] for key in KEYS if key in saved and allowed(key, saved[key])}
+    """What the phone gets of the file. {} means the app's own defaults."""
+    return _checked(_saved(path) or {})[0]
 
 
 def _write(path, text):
@@ -136,7 +153,8 @@ def render_switch(state):
 
 
 def render(path):
-    values, saved = tuning(path), _saved(path)
+    saved = _saved(path)
+    values, problem = _checked(saved or {})
     out = [str(path)]
     out += ["  %-13s %-12s (%s)" % (key, values.get(key, "app default"), _limits(key)) for key in KEYS]
     if saved is None and Path(path).exists():
@@ -144,6 +162,8 @@ def render(path):
     left = sorted(set(saved or ()) - set(values))
     if left:
         out.append("Left out, unknown or outside the limits: " + ", ".join(left))
+    if problem:
+        out.append(problem)
     return "\n".join(out)
 
 
@@ -166,7 +186,10 @@ def main(argv=None):
         elif args.command == "off":
             target.unlink(missing_ok=True)
         elif args.command == "set":
-            save(target, {**tuning(target), **dict(map(_pair, args.pairs))})
+            values = {**tuning(target), **dict(map(_pair, args.pairs))}
+            if problem := _gate_problem(values):
+                raise ValueError(problem)
+            save(target, values)
         elif args.command == "clear":
             save(target, {})
     except ValueError as exc:

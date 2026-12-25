@@ -149,11 +149,12 @@ class StandbyHTTP(VoiceHTTPHarness):
         tuned = {"threshold": -0.5, "recipe": "par_mix"}
         self.assertEqual((200, {"v": 1, "tuning": tuned}), self.req("GET", CONFIG))
         for saved in ('{"threshold": 3, "gate_open": 0.6, "phrase": "%s"}' % SAID,
-                      '{"gate_open": 0.6, "recipe": "par_mix_hq"}'):
+                      '{"gate_open": 0.6, "recipe": "par_mix_hq"}', '{"gate_open": 0.6, "gate_close": 5}'):
             (self.state / standby.FILE).write_text(saved)
             self.assertEqual((200, {"v": 1, "tuning": {"gate_open": 0.6}}), self.req("GET", CONFIG), saved)
-        (self.state / standby.FILE).write_text("{")
-        self.assertEqual((200, {"v": 1, "tuning": {}}), self.req("GET", CONFIG))
+        for saved in ("{", '{"gate_open": 0.4, "gate_close": 0.4}', '{"gate_open": 0.3}', '{"gate_close": 0.6}'):
+            (self.state / standby.FILE).write_text(saved)
+            self.assertEqual((200, {"v": 1, "tuning": {}}), self.req("GET", CONFIG), saved)
         for method in ("POST", "PUT", "DELETE"):
             self.assertEqual(404, self.req(method, CONFIG, {})[0], method)
 
