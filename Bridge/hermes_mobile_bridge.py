@@ -2444,7 +2444,7 @@ GZIP_TYPES = ("application/json", "text/")
 def diagnostics_kind(path):
     """The kind of report a path takes, or None. Without its switch Standby's path is unknown, its size limit too."""
     kind = bridge_diagnostics.PATHS.get(path)
-    return None if kind == "standby" and not bridge_standby.enabled() else kind
+    return None if kind == "standby" and not bridge_standby.enabled(STATE_DIR) else kind
 
 
 class H(BaseHTTPRequestHandler):
@@ -2687,7 +2687,7 @@ class H(BaseHTTPRequestHandler):
             features = ["device_grants", "pair_code", "push_v1", "push_v2", "gateway_battery_v1"]
             if turns and bridge_voice.HEALTH.available():
                 features.append("voice_v1")
-                if bridge_standby.enabled():
+                if bridge_standby.enabled(STATE_DIR):
                     features.extend(bridge_standby.FEATURES)  # POST /m/diagnostics/standby, GET /m/standby/config
             if turns and bridge_lane_drafts.enabled():
                 features.append(bridge_lane_drafts.FEATURE)  # POST/DELETE /m/voice/sessions/<vs>/draft
@@ -2747,7 +2747,7 @@ class H(BaseHTTPRequestHandler):
             if not bridge_diagnostics.store(STATE_DIR / "diagnostics" / (kind + ".jsonl"), self.json_body(), kind=kind):
                 return self.send(400, problem)
             return self.send(200, {"ok": True})
-        if path == bridge_standby.CONFIG_PATH and self.command == "GET" and bridge_standby.enabled():
+        if path == bridge_standby.CONFIG_PATH and self.command == "GET" and bridge_standby.enabled(STATE_DIR):
             return self.send(200, {"v": 1, "tuning": bridge_standby.tuning(STATE_DIR / bridge_standby.FILE)})
         if path == "/m/projects":
             return self.projects_route(u)

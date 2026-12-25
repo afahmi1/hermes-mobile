@@ -21,6 +21,7 @@ class StandbyHTTP(VoiceHTTPHarness):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.dict(os.environ))
+        self.enterContext(patch("hm_project._service_env", return_value={}))  # not the service installed on this Mac
         self.switch(None)
         self.state = self.bridge.STATE_DIR
         self.log = self.state / "diagnostics" / "standby.jsonl"
@@ -47,6 +48,23 @@ class StandbyHTTP(VoiceHTTPHarness):
     def rows(self, *events):
         return report(*[row(event, t=self.now) for event in events])
 
+    def command(self, *argv):
+        """Bridge/bridge_standby.py on this bridge's folder, while it runs."""
+        with redirect_stdout(StringIO()), patch.dict(os.environ, HERMES_MOBILE_STATE_DIR=str(self.state)):
+            self.assertEqual(0, standby.main(list(argv)), argv)
+
+    def assert_both_routes_are_unknown(self, note):
+        big = {**self.rows("arm"), "padding": "x" * (2 * diag.MAX_BODY)}  # an unknown route has no small limit either
+        for path in (LOG, CONFIG):
+            unknown = path.rsplit("/", 1)[0] + "/nothing"
+            for method, body in (("GET", None), ("POST", None), ("POST", self.rows("arm")), ("POST", big),
+                                 ("PUT", {}), ("DELETE", None)):
+                for who in ("phone", None):
+                    self.assertEqual(self.answer(method, unknown, body, who), self.answer(method, path, body, who),
+                                     (note, method, path, who))
+        self.assertEqual((404, {"error": "not found"}), self.req("POST", LOG, self.rows("arm")), note)
+        self.assertEqual((404, {"error": "not found"}), self.req("GET", CONFIG), note)
+
     def test_the_features_need_the_switch_and_voice(self):
         without = self.features()
         self.assertIn("voice_v1", without)
@@ -65,20 +83,40 @@ class StandbyHTTP(VoiceHTTPHarness):
         self.assertEqual(shown, self.features())
 
     def test_without_the_switch_both_routes_are_unknown(self):
-        big = {**self.rows("arm"), "padding": "x" * (2 * diag.MAX_BODY)}  # an unknown route has no small limit either
         (self.state / standby.FILE).write_text('{"threshold": -0.5}')
         for value in (None, "0"):
             self.switch(value)
-            for path in (LOG, CONFIG):
-                unknown = path.rsplit("/", 1)[0] + "/nothing"
-                for method, body in (("GET", None), ("POST", None), ("POST", self.rows("arm")), ("POST", big),
-                                     ("PUT", {}), ("DELETE", None)):
-                    for who in ("phone", None):
-                        self.assertEqual(self.answer(method, unknown, body, who), self.answer(method, path, body, who),
-                                         (value, method, path, who))
-            self.assertEqual((404, {"error": "not found"}), self.req("POST", LOG, self.rows("arm")))
-            self.assertEqual((404, {"error": "not found"}), self.req("GET", CONFIG))
+            self.assert_both_routes_are_unknown(value)
         self.assertFalse(self.log.parent.exists())
+
+    def test_the_command_turns_it_on_and_off_while_the_bridge_runs(self):
+        without = self.features()
+        self.assertEqual([], [f for f in without if "standby" in f])
+        self.assert_both_routes_are_unknown("never on")
+        for turn in (1, 2):
+            self.command("on")
+            shown = self.features()
+            self.assertEqual(FEATURES, [f for f in shown if "standby" in f])
+            self.assertEqual(without, [f for f in shown if f not in FEATURES])  # nothing else moved
+            self.assertEqual((200, {"v": 1, "tuning": {}}), self.req("GET", CONFIG))
+            self.assertEqual((200, {"ok": True}), self.req("POST", LOG, self.rows("arm")))
+            self.assertEqual(413, self.req("POST", LOG, {**self.rows("arm"), "padding": "x" * diag.MAX_BODY})[0])
+            self.assertEqual((401, 401), (self.req("GET", CONFIG, who=None)[0],
+                                          self.req("POST", LOG, self.rows("arm"), who=None)[0]))
+            self.command("clear")  # the tuning, not the switch
+            self.assertEqual(shown, self.features())
+            self.command("off")
+            self.assertEqual(without, self.features())
+            self.assert_both_routes_are_unknown(turn)
+            self.assertEqual(turn, len(self.log.read_text().splitlines()))  # what came while it was off is not kept
+
+    def test_the_flag_and_the_setting_do_not_need_each_other(self):
+        for value, command, listed in (("0", "on", FEATURES), ("1", "on", FEATURES), ("1", "off", FEATURES),
+                                       ("0", "off", [])):
+            self.switch(value)
+            self.command(command)
+            self.assertEqual(listed, [f for f in self.features() if "standby" in f], (value, command))
+            self.assertEqual(200 if listed else 404, self.req("GET", CONFIG)[0], (value, command))
 
     def test_the_phones_rows_reach_the_log(self):
         self.switch("1")
@@ -119,11 +157,13 @@ class StandbyHTTP(VoiceHTTPHarness):
 
     def test_a_silent_speech_service_loses_no_rows(self):
         """The features follow voice; the routes follow the switch, so a phone that is already armed keeps reporting."""
-        self.switch("1")
         self.fake.down = True
-        self.assertEqual([], [f for f in self.features() if "standby" in f])
-        self.assertEqual((200, {"ok": True}), self.req("POST", LOG, self.rows("beat")))
-        self.assertEqual(200, self.req("GET", CONFIG)[0])
+        for value, command in (("1", "off"), (None, "on")):
+            self.switch(value)
+            self.command(command)
+            self.assertEqual([], [f for f in self.features() if "standby" in f], command)
+            self.assertEqual((200, {"ok": True}), self.req("POST", LOG, self.rows("beat")), command)
+            self.assertEqual(200, self.req("GET", CONFIG)[0], command)
 
 
 if __name__ == "__main__":

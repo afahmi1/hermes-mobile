@@ -35,6 +35,7 @@ class Tuning(unittest.TestCase):
         self.state.mkdir()
         self.path = self.state / "standby.json"
         self.enterContext(patch.dict(os.environ, HERMES_MOBILE_STATE_DIR=str(self.state)))
+        self.enterContext(patch("hm_project._service_env", return_value={}))  # not the service installed on this Mac
 
     def read(self, saved):
         self.path.write_text(saved if isinstance(saved, str) else json.dumps(saved))
@@ -189,7 +190,8 @@ class CommandLine(Tuning):
     def test_as_a_command(self):
         def run(*argv):
             return subprocess.run([sys.executable, str(BRIDGE / "bridge_standby.py"), *argv], capture_output=True,
-                                  text=True, timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                                  text=True, timeout=60,
+                                  env={**os.environ, "HOME": str(self.state), "PYTHONDONTWRITEBYTECODE": "1"})
         self.assertEqual(0, run("set", "threshold=-0.5").returncode)
         refused = run("set", "threshold=9")
         self.assertEqual((2, "", {"threshold": -0.5}), (refused.returncode, refused.stdout, standby.tuning(self.path)))

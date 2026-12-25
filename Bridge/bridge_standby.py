@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Standby (the wake phrase) on the Mac's side: the switch that shows it to the phone, and the tuning the phone reads.
 
+    python3 Bridge/bridge_standby.py on
+    python3 Bridge/bridge_standby.py off
     python3 Bridge/bridge_standby.py show
     python3 Bridge/bridge_standby.py set threshold=-0.5 cooldown_s=3
     python3 Bridge/bridge_standby.py clear
 
-The tuning is standby.json in the bridge's state folder. The phone asks for it (GET /m/standby/config) when Standby arms
-and when Prometheus is opened while it is armed, so a change needs no new build and no bridge restart. The keys and the
-limits are those of docs/voice/STANDBY.md, section 14. Nothing else in the file reaches the phone, which clamps again.
+The switch is standby.on in the bridge's state folder: `on` writes that file, `off` removes it. HERMES_MOBILE_STANDBY=1
+in the service's environment is the same switch. The bridge looks at both at every request, so neither command needs a
+restart.
+
+The tuning is standby.json in the same folder. The phone asks for it (GET /m/standby/config) when Standby arms and when
+Prometheus is opened while it is armed, so a change needs no new build and no bridge restart. The keys and the limits
+are those of docs/voice/STANDBY.md, section 14. Nothing else in the file reaches the phone, which clamps again.
 """
 import argparse
 import json
@@ -19,6 +25,8 @@ import tempfile
 
 FEATURES = ("standby_v1", "standby_diagnostics_v1", "standby_config_v1")
 CONFIG_PATH = "/m/standby/config"
+SETTING = "HERMES_MOBILE_STANDBY"
+FLAG = "standby.on"  # only its being there counts, not what is in it
 FILE = "standby.json"
 LIMITS = {
     "threshold": (-2.0, 0.0), "first_look_s": (0.5, 2.0), "look_every_s": (0.25, 2.0), "stop_after_s": (1, 10),
@@ -30,9 +38,14 @@ KEYS = (*LIMITS, "recipe")
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)", re.ASCII)
 
 
-def enabled():
+def switches(state, environ=os.environ):
+    """(flag, setting): the two ways the owner's switch can be on. One of them is enough."""
+    return (Path(state) / FLAG).is_file(), environ.get(SETTING) == "1"
+
+
+def enabled(state):
     """The owner's switch. Without it the bridge lists no Standby feature and knows no Standby route."""
-    return os.environ.get("HERMES_MOBILE_STANDBY") == "1"
+    return any(switches(state))
 
 
 def allowed(key, value):
@@ -59,18 +72,22 @@ def tuning(path):
     return {key: saved[key] for key in KEYS if key in saved and allowed(key, saved[key])}
 
 
-def save(path, values):
+def _write(path, text):
     """All or nothing: a temporary file beside it, then a rename. A phone asking meanwhile gets the old or the new."""
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=FILE + ".", dir=path.parent)  # mode 0600
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)  # mode 0600
     try:
         with os.fdopen(fd, "w") as f:
-            f.write(json.dumps(values, indent=2) + "\n")
+            f.write(text)
         os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)
         raise
+
+
+def save(path, values):
+    _write(path, json.dumps(values, indent=2) + "\n")
 
 
 def state_file():
@@ -103,6 +120,21 @@ def _pair(text):
     return key, number
 
 
+def _bridge_environ(state):
+    """The environment of the bridge that uses this folder: the installed service's when the folder is its, else ours."""
+    from hm_project import _service_env, _state_dir
+    service = _service_env()
+    return service if service and _state_dir({}, service) == state else os.environ
+
+
+def render_switch(state):
+    flag, setting = switches(state, _bridge_environ(state))
+    why = ["the flag %s" % (state / FLAG)] if flag else []
+    if setting:
+        why.append("%s=1 in the bridge's environment (%s= Bridge/install.sh removes it)" % (SETTING, SETTING))
+    return "Standby is on: %s." % " and ".join(why) if why else "Standby is off."
+
+
 def render(path):
     values, saved = tuning(path), _saved(path)
     out = [str(path)]
@@ -116,26 +148,37 @@ def render(path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Read and change the wake-phrase tuning his phone gets from this Mac.")
+    parser = argparse.ArgumentParser(description="The wake phrase on his phone: its switch and its tuning on this Mac.")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("show", help="every key, its value and its limits")
+    commands.add_parser("on", help="show the wake phrase to his phone, without a restart")
+    commands.add_parser("off", help="hide it again")
+    commands.add_parser("show", help="the switch, then every key, its value and its limits")
     change = commands.add_parser("set", help="change some keys, keep the others")
     change.add_argument("pairs", nargs="+", metavar="key=value")
     commands.add_parser("clear", help="back to the app's defaults")
     args = parser.parse_args(argv)
     path = state_file()
-    if args.command != "show":
-        try:
-            values = {**tuning(path), **dict(map(_pair, args.pairs))} if args.command == "set" else {}
-        except ValueError as exc:
-            print("%s Nothing was changed." % exc, file=sys.stderr)
-            return 2
-        try:
-            save(path, values)
-        except OSError as exc:
-            print("Couldn't write %s: %s. Nothing was changed." % (path, exc), file=sys.stderr)
-            return 1
-    print(render(path))
+    switching = args.command in ("on", "off")
+    target = path.with_name(FLAG) if switching else path
+    try:
+        if args.command == "on":
+            _write(target, "The wake phrase is on while this file is here. Bridge/bridge_standby.py off removes it.\n")
+        elif args.command == "off":
+            target.unlink(missing_ok=True)
+        elif args.command == "set":
+            save(target, {**tuning(target), **dict(map(_pair, args.pairs))})
+        elif args.command == "clear":
+            save(target, {})
+    except ValueError as exc:
+        print("%s Nothing was changed." % exc, file=sys.stderr)
+        return 2
+    except OSError as exc:
+        verb = "remove" if args.command == "off" else "write"
+        print("Couldn't %s %s: %s. Nothing was changed." % (verb, target, exc), file=sys.stderr)
+        return 1
+    print(render_switch(path.parent))
+    if not switching:
+        print(render(path))
     return 0
 
 
