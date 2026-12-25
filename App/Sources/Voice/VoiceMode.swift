@@ -30,6 +30,10 @@ final class VoiceMode {
     /// The bridge lists `voice_draft_v1` (contract v1.4, "Drafts"), as VoiceCenter last read its capabilities. A session
     /// takes it when it starts.
     @ObservationIgnored var draftsListed = false
+    /// Set before `begin` when Standby starts the session (docs/voice/STANDBY.md, section 8).
+    @ObservationIgnored var conversation: VoiceConversation?
+    /// The session is gone, however it went; also when it was ended before it could start.
+    @ObservationIgnored var onFinished: ((VoiceSession) -> Void)?
 
     /// Makes the session for a chat; the second argument is `draftsListed` at that moment.
     @ObservationIgnored private let make: @MainActor (VoiceChat, Bool) -> VoiceSession
@@ -71,10 +75,11 @@ final class VoiceMode {
     }
 
     /// End, "type instead", and Cancel during the download. The chat and any running turn carry on.
-    func end() {
+    func end(why: StandbyConversationResult.Why = .user) {
         starting?.cancel()
         guard let session else { return }
-        if session.state.isActive || session.voiceSessionID != nil { session.end() } else { finish(session) }
+        session.conversation?.why = session.conversation?.why ?? why
+        if session.state.isActive || session.voiceSessionID != nil { session.end(why: why) } else { finish(session) }
     }
 
     func toggleMicrophone() {
@@ -98,6 +103,7 @@ final class VoiceMode {
         // Clips playing in the chat stop and hand the audio session back before the voice session sets it up.
         InlineAudio.shared.voiceWillStart("voice")
         let session = make(chat, draftsListed)
+        if let conversation { session.conversation = conversation }
         self.downloading = downloading
         feedbackUtterance = nil
         markedWrong = []
@@ -136,6 +142,7 @@ final class VoiceMode {
         downloading = false
         feedbackUtterance = nil
         InlineAudio.shared.voiceDidEnd("voice")
+        onFinished?(session)
     }
 
     /// The line left above the composer: short where the button says the rest.

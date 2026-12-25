@@ -98,7 +98,7 @@ extension VoiceCenter {
             guard API.shared.isSignedIn, AVAudioApplication.shared.recordPermission == .granted,
                   let chat = chat as? ChatModel else { return false }
             return AIConsent.shared.missing(chat.aiRecipients, sample: DemoMode.isOn).isEmpty
-        })
+        }, conversations: VoiceConversationSetup(host: { ReplyNotifier.shared.appRef }))
     }
     #endif
 }
