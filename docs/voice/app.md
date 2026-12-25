@@ -580,8 +580,9 @@ StandbyCenter     (@MainActor @Observable, `AppModel.standby`): state, the reaso
 Host suites: `StandbyState`, `StandbyRecipe`, `StandbyAudio`, `StandbyCenter`, `StandbyDiagnostics`, `StandbyResume`,
 `StandbyDriver` (`HM_SWIFT_SUITE=<name> bash Tests/run-swift.sh`). The diagnostics suite reads its field lists out of
 STANDBY.md, so the document and the app cannot drift apart. `StandbyResume` writes down every call of the way back, with a
-phone that answers from a script. `StandbyDriver` compiles the driver's own text (`Device/StandbyEngine.swift`) with
-stand-ins for the audio session and the engine calls. To see it fail on an older tree, copy it and `run-swift.sh` there.
+phone that answers from a script. `StandbyDriver` runs the app's center with the driver's own text (`Device/StandbyEngine.swift`)
+in it and stand-ins for the audio session and the engine calls. It compiles with build 101 too, where it lists every way back
+that goes wrong: copy it and `run-swift.sh` there. Neither suite shows what iOS answers in the background.
 
 Simulator, with the real center, engine and session (a Debug build; no Mac, models or speech service):
 

@@ -6,7 +6,8 @@
 The app hears a 16 kHz mono WAV of seeded noise at the microphone's own pace. Every slice of it is different, so a lost
 or repeated sample changes the sum of what a conversation reads. Needs no Mac, no models and no speech service.
 wake: a scripted wake at 3 s, a conversation that reads 2.0 s across it, listening again.
-interruption: iOS takes the microphone at 2 s, gives it back 2 s later, and a wake still lands after that.
+interruption: iOS takes the microphone at 2 s, gives it back 2 s later, and a wake still lands after that. The rows say what
+iOS said, and that the session was activated before the one new engine started. The simulator cannot refuse either call.
 background: another app comes to the front. Standby goes on, and its heartbeats pass the contract's field lists.
 away: the interruption of case two, with another app in front all the while.
 joined: everything at once (Tests/standby_joined.py). The app hears speech, the real detector finds the taught phrase in it,
@@ -35,6 +36,9 @@ import wave
 
 ROOT = Path(__file__).resolve().parent.parent
 RATE = 16_000
+
+sys.path.insert(0, str(ROOT / "Bridge"))
+from bridge_diagnostics import STANDBY_ADDED, clean_standby  # noqa: E402
 
 
 def noise(path, seconds=25):
@@ -70,10 +74,20 @@ def contract():
     return fields, values, ports
 
 
+def version_2(fields, values):
+    """The same with what version 2 adds (docs/voice/bridge.md), from the lists the bridge itself uses."""
+    words = {(event, name): values.get((event, name), set()) | rule for event, rules in STANDBY_ADDED.items()
+             for name, rule in rules.items() if isinstance(rule, frozenset)}
+    return {event: fields.get(event, set()) | set(STANDBY_ADDED.get(event, ())) for event in {*fields, *STANDBY_ADDED}}, {**values, **words}
+
+
 def check_batch(body, rules):
     fields, values, ports = rules
-    assert set(body) == {"v", "arm", "version", "build", "rows"} and body["v"] == 1, body
+    assert set(body) == {"v", "arm", "version", "build", "rows"} and body["v"] in (1, 2), body
+    if body["v"] == 2:
+        fields, values = version_2(fields, values)
     assert 0 < len(body["rows"]) <= 24 and len(json.dumps(body, separators=(",", ":"))) < 4096
+    assert clean_standby(json.loads(json.dumps(body)), time.time()), ("the bridge refuses it", body)
     for row in body["rows"]:
         event = row["e"]
         assert isinstance(row["t"], int) and event in fields, row
@@ -155,10 +169,14 @@ def interruption(app, samples, rules):
     app.wait("wake after the interruption", lambda: len(app.states) >= 7 and app.of("audio"))
     assert starts_with(app, expected), app.states
     app.wait("rows", lambda: any(row["e"] == "conv" for batch in app.of("batch") for row in batch["body"]["rows"]))
-    resumes = [row for batch in app.of("batch") for row in batch["body"]["rows"] if row["e"] == "resume"]
-    assert [(row["step"], row["ok"]) for row in resumes] == [(0, True)], resumes
+    rows = lambda event: [row for batch in app.of("batch") for row in batch["body"]["rows"] if row["e"] == event]
+    assert [(row["step"], row["ok"], row["n"]) for row in rows("resume")] == [(0, True, 1)], rows("resume")
+    assert [(row["call"], row["ok"], row["n"]) for row in rows("try")] == [("activate", True, 1), ("start", True, 1)], rows("try")
+    said = [row for row in rows("intr") if "old" in row]
+    assert [(row["old"], row["n"], row.get("resume")) for row in said] == [("began", 1, None), ("ended", 1, True)], rows("intr")
     check_audio(app, samples)
-    return f"states {' '.join(expected)}; resume step 0 ok; the wake after it read exact samples"
+    took = {row["call"]: row["ms"] for row in rows("try")}
+    return f"states {' '.join(expected)}; activate then start, {took} ms; the wake after it read exact samples"
 
 
 def another_app(app):
