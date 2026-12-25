@@ -333,8 +333,13 @@ does not do this.
 Not covered: a phrase end that was put about half a second too early, and no pause. Then a stray word can stay at the
 start of the message ("easy as what time is it").
 
-**The sound.** `VoiceEarcon` makes two soft notes (240 ms, peak 0.12) in code. It plays first, while the models load. The
-recognizer gets nothing until it is over, and then everything, also what he said over it.
+**The sound.** `VoiceEarcon` makes two soft notes (240 ms, peak 0.12) in code. They start at the wake: before the Mac is
+asked for anything and before the models load, so he knows at once that the phone heard him. `VoiceSound` plays them on a
+`VoiceAudioEngine` of its own (`VoiceConversationSetup.player`), which makes no session call and is gone when they are over.
+The session's own player is for the replies. Each conversation has one such sound. There is none when the setting is off, or
+when this phone knows by itself that nothing can start: signed out, no models, or Standby no longer holds the audio session.
+The recognizer gets nothing until the sound is over, and then everything, also what he said over it. Debug builds on the
+simulator log how long after the wake the player had it (`HMStandby {"e":"sound","ms":…}`).
 
 **A Mac that does not answer.** From the wake, everything the Mac has to do before the session can listen gets 8 s, all of
 it together (`VoiceConversationLimits.macMs`, counted by `VoiceMacTime`): its features, the bots, the chat, the voice
@@ -347,11 +352,34 @@ The next wake must not meet the same dead connection. Tailscale serves the bridg
 connection when it goes silent: every later request goes into it and waits too, also after `flush()`, until TCP gives it up.
 So when the 8 s are over, `API.leaveConnections()` sends new requests to new sessions. What still runs on the old ones goes on.
 
-When a conversation ends as `not_ready`, he hears the same two notes falling (`VoiceEarcon.cannotPCM`, 300 ms), so he knows
-that the phone heard him and could not go on. A player of the same kind plays them, with no session call, and Standby
-listens again when they are over. There is no sound when the setting for the first one is off, when Standby no longer holds
-the audio session, or when he started voice himself, changed the Mac or turned Standby off in the meantime. `seconds` in
-the result is all of it, from the wake to the end, for every way a conversation can end.
+**A question on its way.** The Mac has a message once it has answered `POST …/send-once` with the id of the turn it started.
+It gets 8 s for that from the moment the words are handed to the chat (`VoiceConversationLimits.takeMs`), a new chat made for
+them included. How long the turn then runs does not count. When the time is up, the request is cancelled, the app leaves the
+connection as above, and the conversation ends as `error` (the Mac's rows have no better word). Without the limit the question
+hung until the request gave up after 60 s, without a sound, while the phone was listening again.
+
+- His question does not go out later by itself. A send that was not confirmed is otherwise sent again when its chat is
+  opened. Here `ChatModel.sendVoiceTurn` takes it back, and his words are in the message box of that chat, beside what he had
+  typed there. If only the Mac's answer was lost, the turn runs all the same, and the chat shows it.
+- One message goes after the other (`VoiceConversation.handOver`). What he says while the question is on its way waits, goes out
+  once the Mac has the question, and is forgotten when it never does.
+- When he ends the conversation himself in these 8 s, or a call does, the question stays on its way, as one from a chat does.
+- The voice session on the Mac is not closed from here: nobody would answer. The bridge drops one without a listener after 120 s.
+
+**A Mac that goes silent in a reply.** Its stream of sound carries a keepalive at least every 10 s. After 45 s without
+anything the request for it gives up, and a conversation is over then: as `error`, with the falling notes, on a connection
+the next wake does not get. Four more tries only made him wait longer, 83 s in all in the simulator. What the reply had said
+by then stays in the chat, and the turn on the Mac is left alone. A stream that fails at once is tried again four times in
+7.5 s, and then it ends the same way. Voice mode started from a screen makes those four tries in both cases, as before. When
+the chat already had the whole text of the reply and only its sound is missing, the conversation ends sooner: 15 s for the
+sound and 8 s of silence, as `silence`, without the falling notes.
+
+When a conversation ends as `not_ready`, or because the Mac did not take a question or fell silent, he hears the same two
+notes falling (`VoiceEarcon.cannotPCM`, 300 ms), so he knows that the phone heard him and could not go on. A player of the
+same kind plays them, with no session call, after the first sound if that still plays, and Standby listens again when they
+are over. There is no sound when the setting for the first one is off, when Standby no longer holds the audio session, or
+when he started voice himself, changed the Mac or turned Standby off in the meantime. `seconds` in the result is all of it,
+from the wake to the end, for every way a conversation can end.
 
 **How it ends.** Times are in `VoiceConversationLimits`, on the session's clock. The end waits for the voice-activity
 frame that was being recorded, so speech that began in time is not cut off.
@@ -361,7 +389,7 @@ frame that was being recorded, so speech that began in time is not cut off.
 | `no_speech` | 6 s of listening and nothing said, also in a chat where a turn from before still runs. Noise without words does not start the count again. |
 | `silence` | 8 s after a reply has finished. Also after the closing line below, or 5 minutes of a running turn in which nobody said anything. The turn goes on. |
 | `goodbye` | a goodbye phrase. When nothing plays and no turn runs, any stop phrase ("never mind", "stop"). |
-| `error` | the voice session, the recognizer, the player or a send failed: the Mac answered with an error, or something broke later. |
+| `error` | the voice session, the recognizer, the player or a send failed: the Mac answered with an error, or something broke later. Also a question that the Mac did not take in its 8 s, and a Mac that fell silent in a reply: then he hears the two falling notes. |
 | `user` | End in the chat, or voice mode started in another chat. |
 | `interrupted` | a call, Siri or an alarm; the handed-in audio ended; the gateway changed; the waiting task was cancelled. |
 | `not_ready` | nothing started: signed out, no bots, no `voice_v1`, no AI consent for that chat's provider, no models, or a Mac that cannot be reached or needs more than its 8 s. He hears two falling notes. |
@@ -539,9 +567,15 @@ python3 Tests/StandbyProbe.py ~/.hermes/cache/scratch/<new folder> --app "$APP" 
   --case joined --repeat 3
 ```
 
+In every conversation the player must have the first sound within 0.5 s of the wake.
+
 `--case deadmac` is the same with a Mac that answers nothing from before the first wake until 30 s after it (the scratch
 bridge is stopped as a process, so it takes connections and is silent). That wake has to be over 8 s later with the falling
 notes played to their last frame, and the second one has to be an ordinary conversation.
+
+`--case lostquestion` has a Mac that falls silent in the moment his first question comes in, and never answers it. The
+conversation has to be over 8 s after the question was handed over, with the falling notes. The Mac then works again, gets no
+late copy of the question in 30 s, and the second wake has to be an ordinary conversation.
 
 The new folder has to be under `~/.hermes/cache/scratch`, the only place the scratch bridge writes to. `--models <folder>`
 names copies of `ctc/`, `vad/` and `parakeet-eou/`, which are put into the app if it has none. The Mac has to be fairly

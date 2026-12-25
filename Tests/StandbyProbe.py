@@ -10,10 +10,15 @@ interruption: iOS takes the microphone at 2 s, gives it back 2 s later, and a wa
 background: another app comes to the front. Standby goes on, and its heartbeats pass the contract's field lists.
 away: the interruption of case two, with another app in front all the while.
 joined: everything at once (Tests/standby_joined.py). The app hears speech, the real detector finds the taught phrase in it,
-and two spoken questions are answered out loud by a scratch bridge. OUT has to be under ~/.hermes/cache/scratch, and
---models names copies of the wake and voice models. It takes two and a half minutes and runs only when asked for.
+and two spoken questions are answered out loud by a scratch bridge. The player has the "I heard you" sound within 0.5 s of
+each wake. OUT has to be under ~/.hermes/cache/scratch, and --models names copies of the wake and voice models. It takes
+two and a half minutes and runs only when asked for.
 deadmac: `joined` with a Mac that answers nothing from before the first wake until 30 s after it. That wake is over after 8 s
-with two falling notes, and the second one is an ordinary conversation. Needs what `joined` needs.
+with two falling notes, after the rising ones at the wake, and the second one is an ordinary conversation. Needs what
+`joined` needs.
+lostquestion: `joined` with a Mac that falls silent when his first question comes in, and never answers it. That conversation
+is over 8 s after the question was handed over, with the falling notes. The Mac works again after it and gets no late copy of
+the question in 30 s, and the second wake is an ordinary conversation. Needs what `joined` needs.
 """
 import argparse
 import array
@@ -199,19 +204,22 @@ CASES = {
 }
 
 
-def run_joined(args, out, rules, dead):
+JOINED = ("joined", "deadmac", "lostquestion")
+
+
+def run_joined(args, out, rules, name):
     import standby_joined as chain
     recording = args.out / "recording"
     if not recording.exists():
         chain.install_models(args)
         chain.recording.build(recording)
     marks = json.loads((recording / "marks.json").read_text())
-    mac = chain.Mac(out, chain.bridge_python())
+    mac = chain.Mac(out, chain.bridge_python(), *(["lose"] if name == "lostquestion" else []))
     try:
         app = App(args, out, recording / "recording.wav", chain.FLAGS,
                   {**mac.app_env, "SIMCTL_CHILD_HMStandbyTakes": str(recording / "takes")})
         try:
-            return chain.joined(app, mac, args, marks, rules, check_batch, another_app, dead)
+            return chain.joined(app, mac, args, marks, rules, check_batch, another_app, name)
         finally:
             subprocess.run(["xcrun", "simctl", "io", args.udid, "screenshot", str(out / "screen.png")], capture_output=True)
             app.close()
@@ -219,18 +227,29 @@ def run_joined(args, out, rules, dead):
         mac.close()
 
 
+def ui_tests_run():
+    """By the programs that run. A shell that waits for a test run, or starts one later, has the same names in its text."""
+    for line in subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True, check=True).stdout.splitlines():
+        pid, _, program = line.strip().partition(" ")
+        name = program.strip().rsplit("/", 1)[-1]
+        if name == "HMUITests-Runner" or name == "xcodebuild" and re.search(
+                r" test( |-|$)", subprocess.run(["ps", "-o", "args=", "-p", pid], capture_output=True, text=True).stdout.strip()):
+            return True
+    return False
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("out", type=Path)
     p.add_argument("--app", type=Path, required=True)
     p.add_argument("--udid", required=True)
-    p.add_argument("--case", action="append", choices=[*CASES, "joined", "deadmac"])
+    p.add_argument("--case", action="append", choices=[*CASES, *JOINED])
     p.add_argument("--repeat", type=int, default=1, help="run the cases this many times, one after the other")
     p.add_argument("--models", type=Path, default=Path.home() / ".hermes/cache/scratch/wake-probe/models",
-                   help="joined, deadmac: a folder with ctc/, vad/ and parakeet-eou/, copied into the app if it has none")
-    p.add_argument("--front", action="store_true", help="joined, deadmac: keep Prometheus on the screen")
+                   help="joined, deadmac, lostquestion: a folder with ctc/, vad/ and parakeet-eou/, copied into the app if it has none")
+    p.add_argument("--front", action="store_true", help="joined, deadmac, lostquestion: keep Prometheus on the screen")
     args = p.parse_args()
-    if subprocess.run(["pgrep", "-fl", "xcodebuild test|HMUITests-Runner"], capture_output=True).returncode != 1:
+    if ui_tests_run():
         sys.exit("The simulator is busy with a test run")
     args.out = args.out.resolve()
     args.out.mkdir(parents=True)
@@ -243,8 +262,8 @@ def main():
     for turn, name in [(turn, name) for turn in range(1, args.repeat + 1) for name in args.case or CASES]:
         out = args.out / (name if turn == 1 else f"{name}-{turn}")
         out.mkdir()
-        if name in ("joined", "deadmac"):
-            print(f"{name}: ok. {run_joined(args, out, rules, name == 'deadmac')}", flush=True)
+        if name in JOINED:
+            print(f"{name}: ok. {run_joined(args, out, rules, name)}", flush=True)
             continue
         scenario, flags = CASES[name]
         app = App(args, out, wav, ["-HMStandbyArm", "1", *flags])

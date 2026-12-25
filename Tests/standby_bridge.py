@@ -3,7 +3,11 @@
 handler, voice sessions, turns, and the store and cleaner of the diagnostics) on a scratch Hermes home, with the bridge
 tests' fake gateway and a voice that answers with the clips of Tests/standby_recording.py.
 
-    python Tests/standby_bridge.py <run dir> <recording dir>
+    python Tests/standby_bridge.py <run dir> <recording dir> [lose]
+
+`lose`: the first question that is sent to it is never answered. The moment it is in, the whole process stops, as a Mac that
+goes to sleep: it takes connections and answers nobody. Tests/standby_joined.py wakes it (SIGCONT). It then drops that request
+and works again.
 
 Fenced as Tests/voice_draft_bridge.py is, whose guard and fence it uses: scratch folders only, this machine only, and
 never the live bridge, gateway or speech service. Writes <run>/bridge.ready.json (port and token, mode 0600) once it
@@ -116,12 +120,22 @@ def main():
         voice._write_stream = lambda handler, session, reader: (
             setattr(handler, "wfile", base.Tap(handler.wfile, session.id)), write_stream(handler, session, reader))[1]
 
+        to_lose, one_at_a_time = ["the first question"] if "lose" in sys.argv[3:] else [], threading.Lock()
+
         class Handler(bridge.H):
             def json_body(self):
                 body = super().json_body()
                 if self.path.endswith("/send-once"):
-                    base.log("message", text=body.get("text"), voice=(body.get("voice") or {}).get("session"),
+                    with one_at_a_time:
+                        lost = bool(to_lose) and to_lose.pop()
+                    base.log("lost" if lost else "message", text=body.get("text"), voice=(body.get("voice") or {}).get("session"),
                              chat=self.path.split("/")[-2], timing=body.get("voice"))
+                    if lost:
+                        os.kill(os.getpid(), signal.SIGSTOP)
+                        time.sleep(0.05)  # the other threads stop a moment later than this one
+                        base.log("awake")
+                        self.close_connection = True
+                        raise ConnectionAbortedError("the probe lost this one")
                 return body
 
             def log_request(self, code="-", size="-"):

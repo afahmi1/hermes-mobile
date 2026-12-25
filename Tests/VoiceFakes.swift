@@ -83,6 +83,8 @@ final class FakeAudio: VoiceAudio {
     var position: VoicePlaybackPosition?
     var begun: [String] = []
     var queuedBytes = 0
+    /// Every piece it was given to play, in order.
+    private(set) var given: [Data] = []
     var startError: Error?
     /// False when the session's samples are handed in: the engine only plays.
     var capturesMicrophone = true
@@ -97,7 +99,7 @@ final class FakeAudio: VoiceAudio {
     }
     func stop() { stops += 1; isRunning = false; position = nil }
     func beginUtterance(_ id: String) { begun.append(id) }
-    func enqueue(pcm: Data) { queuedBytes += pcm.count }
+    func enqueue(pcm: Data) { queuedBytes += pcm.count; given.append(pcm) }
     func dropQueued() { drops += 1; position = nil; queuedBytes = 0 }
 }
 
@@ -118,8 +120,14 @@ final class FakeChat: VoiceChat {
     var needsPerson = false
     var place: VoicePlace? = VoicePlace(bot: "default", session: "chat_test")
     var accepts = true
+    /// What the Mac does before it takes a message: it can take its time, or never get to it. A throw is a send that failed,
+    /// also one that was cancelled. `handedOver` has every message it was asked to take, `sends` only those it took.
+    var taking: (@MainActor () async throws -> Void)?
+    var handedOver: [String] = []
     func sendVoiceTurn(_ text: String, voiceSession: String, timing: VoiceSendTiming?) async -> Bool {
         guard accepts else { return false }
+        handedOver.append(text)
+        if let taking { do { try await taking() } catch { return false } }
         sends.append((text, voiceSession))
         timings.append(timing)
         runningTurnID = nextTurn
@@ -296,11 +304,14 @@ final class Rig {
     /// the recognizer.
     private(set) var conversation: VoiceConversation?
     private(set) var input: AsyncStream<[Float]>.Continuation?
+    /// The player of the "I heard you" sound, which began at the wake.
+    let bell = FakeAudio()
     lazy var ears = RecordingRecognizer(recognizer)
     /// In place of the scripted one, for a scenario about the recognizer itself.
     private var ownRecognizer: VoiceRecognizer?
 
-    /// A conversation from Standby. His talk-mode setting is Hold to talk, to show that it does not count here.
+    /// A conversation from Standby. His talk-mode setting is Hold to talk, to show that it does not count here. `earcon`: that
+    /// sound still plays when the session starts, until `bell.finishPlaying()`.
     static func conversation(earcon: Bool = false, phrases: [String] = ["Hey Prometheus"], pace: VoiceReplyPace = .default,
                              talkMode: VoiceTalkMode = .holdToTalk, recognizer: VoiceRecognizer? = nil) -> Rig {
         let rig = Rig(pace: pace, talkMode: talkMode)
@@ -308,6 +319,8 @@ final class Rig {
         let (audio, input) = AsyncStream.makeStream(of: [Float].self, bufferingPolicy: .unbounded)
         rig.input = input
         rig.conversation = VoiceConversation(StandbyConversationRequest(audio: audio, earcon: earcon), phrases: phrases)
+        rig.bell.holdsQueue = true
+        if earcon { rig.conversation?.sound = VoiceSound(VoiceEarcon.pcm, on: rig.bell, rig.clock) }
         rig.session.conversation = rig.conversation
         return rig
     }

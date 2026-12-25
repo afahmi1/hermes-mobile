@@ -1,6 +1,21 @@
 import Foundation
 
 @main struct SendRecoveryTests {
+    /// He asks with the phone locked in his pocket. A file with complete protection can be neither written nor read then, and a
+    /// message that cannot be saved does not go out. This Mac has the same protection classes as the phone. The simulator has
+    /// not: it gives every file the class that works.
+    static func savedWithThePhoneLocked(_ key: String) async throws {
+        try await InboxDisk.shared.saveOutgoing([Outgoing(id: UUID(), mode: "steer", text: "in celsius", created: Date())], key: key)
+        let outbox = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("HermesOutbox")
+        let saved = (FileManager.default.enumerator(at: outbox, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).filter { !$0.hasDirectoryPath }
+        precondition(saved.count == 2, "the message on its way and the one for the running reply: \(saved)")
+        for file in saved {
+            let protection = try file.resourceValues(forKeys: [.fileProtectionKey]).fileProtection
+            precondition(protection == .completeUntilFirstUserAuthentication, "a locked phone can't save this: \(protection?.rawValue ?? "no class")")
+        }
+        try await InboxDisk.shared.saveOutgoing([], key: key)
+    }
+
     @MainActor static func main() async throws {
         let account = UUID().uuidString
         let scope = "default|session/disconnected"
@@ -13,6 +28,7 @@ import Foundation
         let send = PendingSend(id: submission, text: "first", choice: .botDefault, project: nil,
                                attachments: [file], composerText: "first", composerPastes: [paste], returningToComposer: true)
         try await InboxDisk.shared.stage(send, key: key)
+        try await savedWithThePhoneLocked(key)
         try disk.write(Data("newer unsent message".utf8), part: .text, account: account, scope: scope, id: draft)
         let snapshot = try disk.restoreSend(send, account: account, scope: scope, id: draft)
         precondition(snapshot.text == "newer unsent message")

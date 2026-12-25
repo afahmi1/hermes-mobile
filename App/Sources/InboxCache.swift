@@ -314,6 +314,10 @@ actor InboxDisk {
     #else
     private static let protectedWrite: Data.WritingOptions = [.atomic, .completeFileProtection]
     #endif
+    /// A message is saved before it goes out, and voice mode and the wake phrase send with the phone locked in his pocket. iOS
+    /// lets nobody write or read a file with complete protection then, so such a message never went out. It gets the class of
+    /// the message box it could have been typed in (`ComposerDisk`). A cache can stay locked: it is filled again later.
+    private static let messageWrite: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
 
     private var forgotten = Set<String>()
     private var root: URL {
@@ -363,7 +367,7 @@ actor InboxDisk {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try directory.setResourceValues(values)
-        try JSONEncoder().encode(send).write(to: url, options: Self.protectedWrite)
+        try JSONEncoder().encode(send).write(to: url, options: Self.messageWrite)
     }
 
     // Follow-ups have their own small file next to the first-send record. Files ride along only until the
@@ -390,7 +394,7 @@ actor InboxDisk {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try dir.setResourceValues(values)
-        try JSONEncoder().encode(list).write(to: url, options: Self.protectedWrite)
+        try JSONEncoder().encode(list).write(to: url, options: Self.messageWrite)
     }
 
     func acknowledge(_ id: UUID, key: String) throws {

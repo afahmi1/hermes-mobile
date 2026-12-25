@@ -258,6 +258,46 @@ enum VoiceEarcon {
     }
 }
 
+/// One of those two sounds, on a player of its own: only that is needed for it, no voice session, no Mac and no speech
+/// models. The player makes no session call and is gone when the sound is over.
+@MainActor
+final class VoiceSound {
+    private let player: VoiceAudio, clock: VoiceClock
+    /// A player that never reports the end holds nothing up for long.
+    private let latest: Int
+    private var over = false
+
+    /// Handed to the player before this returns. Nil when there is no player, or it cannot start: then there is no sound.
+    init?(_ pcm: Data, on player: VoiceAudio?, _ clock: VoiceClock) {
+        guard let player else { return nil }
+        (self.player, self.clock, latest) = (player, clock, clock.nowMs + pcm.count / 48 + 1_000)
+        player.capturesMicrophone = false
+        do { try player.start(route: .automatic) } catch {
+            player.stop()
+            return nil
+        }
+        player.beginUtterance(VoiceEarcon.utteranceID)
+        player.enqueue(pcm: pcm)
+        player.finishUtterance()
+    }
+
+    /// Returns when it has left the speaker, or at once when it is not wanted any more.
+    func toEnd(while wanted: () -> Bool = { true }) async {
+        while !over, player.hasQueuedAudio, clock.nowMs < latest, wanted() {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                clock.schedule(afterMs: 20) { done.resume() }
+            }
+        }
+        stop()
+    }
+
+    func stop() {
+        guard !over else { return }
+        over = true
+        player.stop()
+    }
+}
+
 /// A player that says when the utterance coming out of the speaker changes (a piece starts, or the queue runs dry:
 /// nil), at the moment it happens and in order, even if the session is slow to look. The session then needs no
 /// polling to show each piece's caption. The demo player does this; the device engine is still read on the tick.

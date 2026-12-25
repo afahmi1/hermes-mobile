@@ -1,5 +1,5 @@
-"""The cases `joined` and `deadmac` of Tests/StandbyProbe.py: the whole chain in the app, from the wake phrase to the spoken
-reply, and what he hears when the Mac does not answer.
+"""The cases `joined`, `deadmac` and `lostquestion` of Tests/StandbyProbe.py: the whole chain in the app, from the wake phrase
+to the spoken reply, and what he hears when the Mac does not answer the wake, or does not take his question.
 
 The app's own Standby runs, signed in to a scratch bridge (Tests/standby_bridge.py): the real detector and its models, the
 real voice session and recognizer, chat, player and diagnostics. The microphone is a file (Tests/standby_recording.py), and
@@ -20,9 +20,11 @@ import standby_recording as recording
 ROOT = Path(__file__).resolve().parent.parent
 SCRATCH = Path.home() / ".hermes/cache/scratch"
 RATE = recording.RATE
-EARCON = 5_760  # frames of "I heard you" at 24 kHz, which the same player plays first
+EARCON = 5_760  # frames of "I heard you" at 24 kHz, which come first
 CANNOT = 7_200  # and of "I heard you, but I can't"
+SOON = 500  # milliseconds from the wake in which the player must have the first of them
 ASLEEP = 30  # seconds from the first wake that the Mac of `deadmac` still answers nothing
+LATE = 30  # seconds in which the Mac of `lostquestion`, awake again, must not get his lost question after all
 STATES = ["arming", "listening", "conversation", "listening", "conversation", "listening"]
 FLAGS = ["-HMStandbyJoined", "1", "-HMStandbyEcho", "0.5", "-hm.dataConsent", "YES", "-hm.aiConsent.providers", '("?")']
 # What the recognizer writes for words of the questions, where it is not what was said, each with the reason.
@@ -67,7 +69,7 @@ def bridge_python():
 class Mac:
     """The scratch bridge, as its own process with its own home."""
 
-    def __init__(self, run, python):
+    def __init__(self, run, python, *script):
         assert run.is_relative_to(SCRATCH), f"{run} must be inside {SCRATCH}: the scratch bridge writes nowhere else"
         self.run, home = run, run / "home"
         for part in (home / ".hermes", run / "state/markers", run / "tmp", run / "install-state"):
@@ -79,7 +81,7 @@ class Mac:
                "HM_PROBE_SCRATCH": str(SCRATCH), "HERMES_DISABLE_LAZY_INSTALLS": "1", "HERMES_MOBILE_TEST_LANE_MODEL": "unused",
                "HERMES_MOBILE_STANDBY": "1", "HERMES_API_PORT": "9", "PYTHONDONTWRITEBYTECODE": "1", "LANG": "en_US.UTF-8"}
         self.log = (run / "bridge.log").open("w")
-        self.proc = subprocess.Popen([python, "-B", str(ROOT / "Tests/standby_bridge.py"), str(run), str(run.parent / "recording")],
+        self.proc = subprocess.Popen([python, "-B", str(ROOT / "Tests/standby_bridge.py"), str(run), str(run.parent / "recording"), *script],
                                      env=env, stdout=self.log, stderr=subprocess.STDOUT)
         ready, end = run / "bridge.ready.json", time.monotonic() + 90
         while not ready.exists():
@@ -132,22 +134,37 @@ def system_log(args, since):
 
 
 def conversations(text):
-    """The app's console, cut at its own lines: for each conversation its wake, voice states, end, and frames played."""
+    """The app's console, cut at its own lines: for each conversation its wake, first sound, voice states, end, and frames
+    played. A `sound` line also gets `frames`: how many the player had been given by then."""
     found, current = [], None
     for line in text.splitlines():
         if played := re.search(r"HMVoice played-back callback samples=(\d+)", line):
             if current is not None:
                 current["frames"] += int(played[1])
+        elif given := re.search(r"HMVoice buffer scheduled samples=(\d+)", line):
+            if current is not None:
+                current["given"] += int(given[1])
         elif made := re.search(r"HMStandby (\{.*\})\s*$", line):
             event = json.loads(made[1])
             if event["e"] == "wake":
-                current = {"wake": event, "voice": [], "frames": 0, "end": None}
+                current = {"wake": event, "sounds": [], "voice": [], "given": 0, "frames": 0, "end": None}
                 found.append(current)
+            elif event["e"] == "sound" and current is not None:
+                current["sounds"].append({**event, "frames": current["given"]})
             elif event["e"] == "voice" and current is not None:
                 current["voice"].append(event)
             elif event["e"] == "conversation" and current is not None:
                 current["end"], current["frames_by_end"] = event, current["frames"]
     return found
+
+
+def first_sound(talk, name, need):
+    """He hears at once that it heard him, and once. How many milliseconds after the wake the player had that sound."""
+    sounds = talk["sounds"]
+    need([sound["frames"] for sound in sounds] == [EARCON], name, "the first sound, by the app:", sounds)
+    took = max((max(sound["ms"], sound["t"] - talk["wake"]["t"]) for sound in sounds), default=None)
+    need(took is None or took <= SOON, name, "he heard nothing for", took, "ms after the wake")
+    return took
 
 
 def gave_up(talk, need):
@@ -163,14 +180,39 @@ def gave_up(talk, need):
     # The microphone went on all the while.
     need(abs(took["heard_s"] - took["by_the_clock_s"]) < 1, name, "Standby's input delivered", took["heard_s"], "of", took["by_the_clock_s"], "s")
     need(not talk["voice"], name, "a voice session began:", talk["voice"])
-    need(talk["frames"] == talk["frames_by_end"] == CANNOT, name, "played", talk["frames_by_end"], "frames by its end and", talk["frames"],
-         "in all, not", CANNOT)
+    need(talk["frames"] == talk["frames_by_end"] == EARCON + CANNOT, name, "played", talk["frames_by_end"], "frames by its end and",
+         talk["frames"], "in all, not", EARCON, "and", CANNOT)
     return took
 
 
-def check(app, mac, args, marks, rules, check_batch, log, dead=False):
+def lost_question(talk, asked, over, mac, need):
+    """The first conversation of `lostquestion`: it heard him and sent his question, and the Mac fell silent with it. `over`:
+    when the Mac had been awake again for LATE seconds. Its times."""
+    wake, end, name = talk["wake"], talk["end"], "the question the Mac never took:"
+    need(end and (end["why"], end["turns"], end["sent"]) == ("error", 0, False), name, "ended as", end)
+    lost, sending = mac.of("lost"), [event for event in talk["voice"] if event["s"] == "sending"]
+    need(len(lost) == 1 and len(sending) == 1 and words(lost[0]["text"]) == asked, name, "it left the phone as", lost, sending)
+    if not end or not lost or not sending:
+        return {}
+    took = {"handed_over_to_end_s": round((end["t"] - sending[0]["t"]) / 1000, 2),
+            "handed_over_to_mac_s": round((lost[0]["t"] - sending[0]["t"]) / 1000, 2),
+            "by_the_clock_s": round((end["t"] - wake["t"]) / 1000, 2), "reported_s": round(end["seconds"], 2)}
+    need(7.5 <= took["handed_over_to_end_s"] <= 9.5, name, "over after", took["handed_over_to_end_s"], "s")
+    need(abs(took["reported_s"] - took["by_the_clock_s"]) < 0.3, name, "says it took", took["reported_s"], "of", took["by_the_clock_s"], "s")
+    need(talk["frames"] == talk["frames_by_end"] == EARCON + CANNOT, name, "played", talk["frames_by_end"], "frames by its end and",
+         talk["frames"], "in all, not", EARCON, "and", CANNOT)
+    # After that one request the Mac got nothing of it: no message, no draft, in any chat, until he asked something else.
+    late = [line for line in mac.of("message") if line["t"] < over or words(line["text"]) == asked]
+    need(not late, name, "a late copy reached the Mac:", late)
+    took["watched_s"] = round((over - mac.of("awake")[0]["t"]) / 1000, 1) if mac.of("awake") else None
+    need(took["watched_s"] and took["watched_s"] >= LATE, name, "the Mac was awake for only", took["watched_s"], "s before that was known")
+    return took
+
+
+def check(app, mac, args, marks, rules, check_batch, log, dead=False, lost=None):
     """Everything that has to hold, as (problems, what was measured). `at` in a line counts samples of the recording. `dead`:
-    the Mac slept through the first wake, so the second question is his only message and gets the first reply."""
+    the Mac slept through the first wake, so the second question is his only message and gets the first reply. `lost`: the
+    same, but it slept from his first question on, and this is when nothing of that could come any more."""
     problems, seconds = [], lambda samples: round(samples / RATE, 2)
 
     def need(ok, *what):
@@ -183,14 +225,18 @@ def check(app, mac, args, marks, rules, check_batch, log, dead=False):
     for frame in mac.of("pcm"):
         sent[frame["session"]] = sent.get(frame["session"], 0) + frame["bytes"] // 2
     parts, measured = [marks["first"], marks["second"]], []
-    answered = [(2, 1)] if dead else [(1, 1), (2, 2)]  # the conversation, and which message and reply are its own
+    alone = dead or lost  # only his second question was answered
+    answered = [(2, 1)] if alone else [(1, 1), (2, 2)]  # the conversation, and which message and reply are its own
 
     need(app.states == STATES, "states", app.states)
     need(len(wakes) == 2, len(wakes), "wakes, not 2:", [seconds(wake["at"]) for wake in wakes])
     need(len(messages) == len(answered), len(messages), "messages, not", len(answered), [message["text"] for message in messages])
     need(len({message["chat"] for message in messages}) == 1, "the second question went to another chat")
     waited = gave_up(talks[0], need) if dead and talks else {}
-    echoed = (talks[0]["end"] or {}).get("echo_ms", 0) if dead and talks else 0
+    if lost and talks:
+        waited = lost_question(talks[0], words(marks["questions"][0]), lost, mac, need)
+    heard_after = [first_sound(talk, f"wake {number}:", need) for number, talk in enumerate(talks, 1)]
+    echoed = (talks[0]["end"] or {}).get("echo_ms", 0) if alone and talks else 0
     # The voice player only plays: the one input is Standby's.
     players = re.findall(r"HMVoice engine started .* tap=(\w+)", console)
     need(players and set(players) == {"false"}, "voice players with a microphone of their own:", players)
@@ -249,11 +295,11 @@ def check(app, mac, args, marks, rules, check_batch, log, dead=False):
         need(clean_standby(json.loads(json.dumps(batch["body"])), time.time()), "the bridge's cleaner refused", batch["body"])
     need(len(mac.rows) == len(rows), "the Mac kept", len(mac.rows), "of", len(rows), "rows")
     # The rows have no word for "not ready": it is an error, and may have a row beside it that says where.
-    ends = [("error", 0) if dead else ("silence", 1), ("silence", 1)]
-    need([row["sent"] for row in rows if row["e"] == "wake"] == [not dead, True], "wake rows", [row for row in rows if row["e"] == "wake"])
+    ends = [("error", 0) if alone else ("silence", 1), ("silence", 1)]
+    need([row["sent"] for row in rows if row["e"] == "wake"] == [not alone, True], "wake rows", [row for row in rows if row["e"] == "wake"])
     talked = [row for row in rows if row["e"] == "conv"]
     need([(row["why"], row["turns"]) for row in talked] == ends, "conv rows", talked)
-    need(not dead or talked and 7 <= talked[0]["secs"] <= 10, "his Mac cannot see how long he waited:", talked)
+    need(not alone or waited and talked and abs(talked[0]["secs"] - waited["by_the_clock_s"]) <= 1, "his Mac cannot see how long he waited:", talked)
     odd = [row for row in rows if row["e"] not in ("arm", "wake", "conv", "beat") and not (dead and (row["e"], row.get("at")) == ("error", "conversation"))]
     need(not odd, "other rows:", odd)
 
@@ -264,16 +310,17 @@ def check(app, mac, args, marks, rules, check_batch, log, dead=False):
         need(not (leaked := [word for word in marks["rare"] if word in text.lower()]), "words of the other talk in the", name + ":", leaked)
     for name, text in phone.items():
         need(marks["phrase"].lower() not in text.lower(), "the phrase is in the", name)
-        # The question nobody answered was never sent, so it is written down nowhere.
-        need(not dead or "weather" not in text.lower(), "his unsent question is in the", name)
-    return problems, {"load": [round(value) for value in os.getloadavg()], **({"gave_up": waited} if dead else {}), "conversations": measured,
+        # The question nobody answered is written down nowhere here.
+        need(not alone or "weather" not in text.lower(), "his unsent question is in the", name)
+    return problems, {"load": [round(value) for value in os.getloadavg()], "wake_to_first_sound_ms": heard_after,
+                      **({"gave_up": waited} if alone else {}), "conversations": measured,
                       "looks_at_other_talk": looks, "taught": [
         {key: line[key] for key in ("usable", "spellings")} for line in app.of("taught")], "rows": len(rows),
         "session_calls": [line["call"] for line in app.of("session")]}
 
 
-def joined(app, mac, args, marks, rules, check_batch, another_app, dead=False):
-    started = time.time()
+def joined(app, mac, args, marks, rules, check_batch, another_app, name="joined"):
+    started, dead, lost = time.time(), name == "deadmac", None
     app.wait("teaching", lambda: app.of("taught"), 120)
     if not args.front:
         another_app(app)  # once it listens
@@ -284,11 +331,20 @@ def joined(app, mac, args, marks, rules, check_batch, another_app, dead=False):
         app.wait("wake while the Mac sleeps", lambda: app.of("wake"))
         time.sleep(ASLEEP)
         mac.wake()
+    if name == "lostquestion":
+        app.wait("question that the Mac gets and does not answer", lambda: mac.of("lost"))
+        app.wait("end of that conversation", lambda: app.of("conversation"), 90)
+        time.sleep(2)  # the Mac does not come back in the same moment
+        mac.wake()
+        app.wait("the Mac at work again", lambda: mac.of("awake"), 10)
+        time.sleep(LATE + 1)
+        lost = time.time() * 1000
+        assert len(app.of("wake")) == 1, "the second wake came before it was known that nothing comes late"
     limit = marks["samples"] / RATE + 60
     # A state that is not on the way ends the wait at once: what follows could only be another failure.
     app.wait("both conversations", lambda: len(app.states) >= len(STATES) or app.states != STATES[:len(app.states)], limit)
     time.sleep(3)  # the last rows are on their way
-    problems, measured = check(app, mac, args, marks, rules, check_batch, system_log(args, started - 5), dead)
+    problems, measured = check(app, mac, args, marks, rules, check_batch, system_log(args, started - 5), dead, lost)
     (mac.run / "measured.json").write_text(json.dumps(measured, indent=1))
     assert not problems, "\n  ".join(["not as it should be:", *problems, json.dumps(measured)])
     return json.dumps(measured)
