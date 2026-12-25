@@ -168,6 +168,54 @@ final class HMUIWakePhraseTests: XCTestCase {
         XCTAssertEqual(show("wake.switch").value as? String, "0", "without the model it is off")
     }
 
+    /// Nothing pretended but the Mac and the voice. `Tests/UI/wake_lesson.py` puts the real models in place, says the phrase every
+    /// 3 s in place of the microphone and checks afterwards what reached the Mac. Two takes while it is off, then three while it
+    /// listens, and the phrase wakes it as soon as the lesson is over.
+    func testALessonWithTheRealModel() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let mac = given["HM_LESSON_MAC"], let voice = given["HM_LESSON_VOICE"] else { throw XCTSkip("Tests/UI/wake_lesson.py runs this one") }
+        app = XCUIApplication(bundleIdentifier: "com.example.hermesmobile")
+        app.launchArguments = ["-HMServer", mac, "-HMToken", "sim-token", "-HMNoWhatsNew", "1", "-HMTab", "4", "-appTheme", "thermocline", "-HMSettingsScroll", "wakeTeach"]
+        app.launchEnvironment = ["HMStandbyWav": voice]
+        app.launch()
+        waitFor("wake.teach", "Not yet", 60)
+        openTeaching()
+        teach(until: 2)
+        app.navigationBars.buttons.firstMatch.tap()
+        waitFor("wake.teach", "2 of 5")
+        XCTAssertFalse(element("wake.line").exists, "it was off, and it is off again")
+        flip("wake.switch")
+        waitFor("wake.step", "AI provider", 60)
+        element("wake.stepAction").tap()
+        XCTAssertTrue(app.buttons["Allow"].waitForExistence(timeout: 10))
+        app.buttons["Allow"].tap()
+        waitFor("wake.line", "Listening for", 60)
+        openTeaching()
+        teach(until: 5)
+        waitFor("teach.note", "That’s all five.")
+        app.navigationBars.buttons.firstMatch.tap()
+        waitFor("wake.line", "In a conversation", 30)
+        // The pretend Mac has no voice service, so this conversation ends by itself. Then it listens again.
+        waitFor("wake.line", "Listening for", 90)
+    }
+
+    /// Goes on with the lesson until that many takes were good. A silent take, or one it cannot spell, is said again.
+    private func teach(until goal: Int) {
+        element("teach.button").tap()
+        for _ in 0..<20 {
+            usleep(500_000)
+            wait("ready for a take, or done", 60) {
+                let button = self.element("teach.button")
+                return button.exists && ["Tap, Then Say It", "Teach Again"].contains(button.label)
+            }
+            let good = (1...5).filter { element("teach.row.\($0)").label.contains("“") }.count
+            if good >= goal { return }
+            print("LESSON take \(good + 1) at \(Date().timeIntervalSince1970)")
+            element("teach.button").tap()
+        }
+        XCTFail("20 takes and not \(goal) good ones\n\(app.debugDescription)")
+    }
+
     /// Every scene and the screens behind it, light and dark, as PNG. For looking at, so it runs only with HM_SHOTS.
     func testShots() throws {
         guard let folder = ProcessInfo.processInfo.environment["HM_SHOTS"] else { throw XCTSkip("HM_SHOTS is not set") }

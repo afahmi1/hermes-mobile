@@ -539,6 +539,17 @@ Host suites `StandbySettings` (every state, missing item and scene), `StandbyCen
 `WakePhrase` (the take rules). UI class `HMUIWakePhraseTests`; with `TEST_RUNNER_HM_SHOTS=<folder>` its `testShots` saves
 every scene, light and dark. **Only his phone can show** how the model spells his voice and how often it then wakes.
 
+With nothing pretended but the Mac and the voice (a Debug build, about three minutes, copies of the models where `--models`
+points, and the app's data on that simulator is removed first):
+
+```bash
+python3 Tests/UI/wake_lesson.py <new folder> --app "$APP" --udid "$UDID"
+```
+
+A `say` voice stands in for the microphone and says the phrase all along. Two takes are taught while the wake phrase is off and
+three while it listens. It passes when no conversation started before the last take, the lesson read the one microphone, the
+phrase woke it right after and it listened again later, and nothing he taught was sent or kept as sound.
+
 ## What came from Zone
 
 `App/Packages/ZoneCoreVoice` vendors PersonalVocabulary, PersonalWordMatcher, TextStyle (with
