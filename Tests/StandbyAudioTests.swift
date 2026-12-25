@@ -149,7 +149,9 @@ struct StandbyAudioTests {
         try await Task.sleep(for: .milliseconds(20))
         _ = ring.append(numbers(1_600..<301_600))  // 18 s while one look hangs
         await detector.hold(false)
-        while await detector.pages.count < 2 { try await Task.sleep(for: .milliseconds(2)) }
+        for _ in 0..<2_000 where await detector.pages.count < 2 { try await Task.sleep(for: .milliseconds(2)) }
+        let again = await detector.pages.count
+        precondition(again == 2, "it did not begin again after the hole")
         try await feed(ring, 301_600..<500_000, until: { wakes.count == 1 })
         let pages = await detector.pages
         precondition(pages.count == 2 && pages[1].first == 173_600, "the hole is not fed across: it begins again at the oldest held")
