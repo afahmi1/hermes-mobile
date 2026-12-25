@@ -188,7 +188,7 @@ def _words(text):
 
 STANDBY_ROWS = 24
 _DAY = 86400
-_COUNT = range(10 ** 10 + 1)  # tap buffers are counted for the whole arming and pass a million within a day
+_COUNT = range(10 ** 10 + 1)  # tap buffers are counted for the whole arming and pass MAX_COUNT in little over a day
 _CODE = range(-2 ** 63, 2 ** 63)  # whatever an NSError holds: refusing an odd one would lose the post that reports it
 _MS, _PERCENT = (0, 60_000), (0, 100)
 _RECIPE, _FOURCC = re.compile(r"[a-z0-9_]{1,24}"), re.compile(r"[ -~]{4}")

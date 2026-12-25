@@ -114,7 +114,7 @@ class Rows(unittest.TestCase):
             self.assertTrue(self.taken(row(event, **{field: 0})), (event, field))
             for value in (-1, 10 ** 30):
                 self.assertIsNone(self.taken(row(event, **{field: value})), (event, field, value))
-        # The phone writes a score of -1.0 as -1, and its tap buffers pass a million within a day.
+        # The phone writes a score of -1.0 as -1, and a month's arming counts hundreds of millions of tap buffers.
         self.assertTrue(self.taken(row("wake", score=-1)))
         self.assertTrue(self.taken(row("beat", bufs=300_000_000, up=30 * 86400)))
 
