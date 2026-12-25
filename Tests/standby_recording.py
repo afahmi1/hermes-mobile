@@ -30,11 +30,12 @@ TALK = ("The orchard needs pruning before the frost comes back.", "My cousin bou
         "We could drive to Monterey if the tunnel is open again.", "Nobody remembered the saxophone, so the parade was quiet.",
         "The zucchini bread is cooling by the kitchen window.", "Somebody should return those bicycles on Thursday.")
 RARE = ("orchard", "pruning", "cousin", "canoe", "walnuts", "monterey", "saxophone", "parade", "zucchini", "bicycles")
-# Words a minute: how he talks in the recording, and in the five takes. `say` has only so many speeds (155 to 180 sound the
-# same), so `build` checks that no two of these six are one clip. At 185 both phrases woke the detector at each of the 64
-# places in its voice frames where they can fall, 1.02 s after their end at the latest; at 175 the second one missed once.
-PACE = 185
-TAKES = (130, 175, 192, 205, 225)
+# Words a minute. He asks the first question in one breath with the phrase, and calls the phrase out, slower, before the
+# second. The five takes are other speeds again; `say` has only so many (155 to 180 sound the same), so `build` checks that
+# no take is a clip of the recording. With these, both phrases wake the detector at each of the 64 places in its voice
+# frames where they can fall, with a stricter threshold than the app's too. Other speeds were missed at one or two of them.
+PACE, CALL_PACE = 185, 150
+TAKES = (175, 192, 205, 215, 225)
 LEAD_IN, REPLY_PAUSE, TAIL = 12.0, 45.0, 45.0
 SHORT_PAUSE = 0.7
 
@@ -108,17 +109,19 @@ def build(out):
     for index, sentence in enumerate(TALK):
         # Two people talk: he himself, and somebody with him.
         track.speech(cut(say(sentence, scratch, voice=(OTHER, HIS)[index % 2])))
-        track.quiet(0.45)
+        track.quiet(0.6)
     marks["talk"].append(len(track.samples))
+    assert marks["talk"][1] - marks["talk"][0] >= 20 * RATE, "less than twenty seconds of other talk"
     track.quiet(1.5)
-    said = track.speech(phrase)
+    call = cut(say(PHRASE + "!", scratch, words=CALL_PACE))
+    said = track.speech(call)
     track.quiet(SHORT_PAUSE)
     marks["second"] = {"phrase": said, "question": track.speech(cut(say(QUESTIONS[1] + "?", scratch)))}
     track.quiet(TAIL)
     marks["samples"] = len(track.samples)
     save(out / "recording.wav", track.samples)
 
-    said_so_far = [phrase]
+    said_so_far = [phrase, call]
     for number, words in enumerate(TAKES, 1):
         take, clip = Track(), cut(say(PHRASE, scratch, words=words))
         assert clip not in said_so_far, f"take {number} is a clip he already said: `say` has no such speed"
