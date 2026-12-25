@@ -43,6 +43,7 @@ MAX_BODY = 4096  # a report is a few hundred bytes
 _ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 MAX_COUNT = 1_000_000
 MAX_BYTES = 512 * 1024
+STANDBY_MAX_BYTES = 4 * 1024 * 1024  # kind `standby`: about 11000 beats, a week at one a minute
 LATENCY_MAX_BYTES = 256 * 1024  # about 400 rows; older half is dropped past this
 LATENCY_SHOWN = 20
 PATHS = {f"/m/diagnostics/{kind}": kind for kind in ("scroll", "voice", "standby")}
@@ -278,13 +279,13 @@ def _store_voice(path, entry):
     return True
 
 
-def _append(path, entries):
-    """Append one JSON line per entry (0600), under _lock. Past MAX_BYTES the older half goes: True when it did."""
+def _append(path, entries, cap):
+    """Append one JSON line per entry (0600), under _lock. Past `cap` bytes the older half goes: True when it did."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a") as f:
         f.write("".join(json.dumps(entry, separators=(",", ":")) + "\n" for entry in entries))
-    if path.stat().st_size <= MAX_BYTES:
+    if path.stat().st_size <= cap:
         return False
     lines = path.read_text().splitlines(keepends=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -303,7 +304,7 @@ def store(path, report, now=None, *, kind="scroll"):
         if rows is None:
             return False
         with _lock:
-            _append(path, rows)
+            _append(path, rows, STANDBY_MAX_BYTES)
         return True
     entry = clean_voice(report) if kind == "voice" else clean(report)
     if entry is None:
@@ -320,7 +321,7 @@ def store(path, report, now=None, *, kind="scroll"):
             _recent_file = stamp
         if entry.get("id") and entry["id"] in _recent_ids:
             return True
-        if _append(path, [entry]):
+        if _append(path, [entry], MAX_BYTES):
             _recent_file = None  # reload retained rows after rotation
         else:
             _recent_ids.append(entry.get("id"))
