@@ -117,6 +117,12 @@ struct VoiceWakeTail: Equatable {
         return voiced && isOver
     }
 
+    /// The recognizer says speech began. True when that is him: the end of the phrase has passed.
+    mutating func began() -> Bool {
+        isOver = isOver || passedMs >= Self.endMs
+        return isOver
+    }
+
     /// The words without the phrase at their start.
     func trim(_ text: String) -> String {
         let words = text.split(whereSeparator: \.isWhitespace).dropFirst(phraseWords)

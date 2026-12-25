@@ -161,6 +161,7 @@ final class VoiceSession {
         conversation?.audio.begin { [weak self] in self?.end(why: .interrupted) }
         openStream()
         state = .listening
+        conversation?.quietSinceMs = now
         scheduleTick()
         // Started during a running turn: speak the rest of its reply.
         if let turn = chat.runningTurnID { attach(turn) }
@@ -280,6 +281,8 @@ final class VoiceSession {
             if voiced, playbackPosition == nil, !awaitingFinal { state = .hearing(partial: partial) }
             if !voiced { updateSilenceHold() }
             checkEndpoint()
+            conversation?.frameAtMs = now
+            checkConversation()
         case .partial(let text):
             guard tracker.isHearing || isHoldingToTalk else { return }
             partial = text
@@ -402,10 +405,14 @@ final class VoiceSession {
         case .ignore:
             settleState()
         case .stopSpeaking:
+            // Said to a phone that is silent anyway, "stop" or "never mind" is about the conversation itself.
+            if conversation != nil, playbackPosition == nil, !deps.audio.hasQueuedAudio, chat.runningTurnID == nil {
+                return end(why: .goodbye)
+            }
             stopReplyAndListen()
         case .endVoice:
             stopSpeaking()
-            end()
+            end(why: .goodbye)
         case .stopTask:
             stopSpeaking()
             state = .listening
@@ -413,12 +420,15 @@ final class VoiceSession {
         case .steer(let words):
             state = .sending(text: words)
             if let turn = chat.runningTurnID, turn != attachedTurn { attach(turn) }
+            conversation?.sent(+1)
             run { [weak self, chat, voiceSessionID] in
                 let sent = await chat.steerSpoken(words, voiceSession: voiceSessionID)
+                if !sent { self?.conversation?.sent(-1) }
                 guard let self, case .sending = self.state else { return }
                 if !sent {
                     self.deps.diagnostics?.problem(.steer)
                     self.notice = "That didn’t reach the running reply. It’s still in the chat to retry."
+                    if self.conversation != nil { return self.end(notice: self.notice, why: .error) }
                 }
                 self.settleState()
             }
@@ -432,12 +442,15 @@ final class VoiceSession {
                 timing = timing ?? VoiceSendTiming()
                 timing?.draft = draft
             }
+            conversation?.sent(+1)
             run { [weak self, chat] in
                 let sent = await chat.sendVoiceTurn(words, voiceSession: id, timing: timing)
+                if !sent { self?.conversation?.sent(-1) }
                 guard let self, case .sending = self.state else { return }
                 if !sent {
                     self.deps.diagnostics?.problem(.send)
                     self.notice = "That didn’t send. Your words are in the chat."
+                    if self.conversation != nil { return self.end(notice: self.notice, why: .error) }
                 }
                 self.settleState()
             }
@@ -459,6 +472,7 @@ final class VoiceSession {
     func attach(_ turn: String) {
         guard let id = voiceSessionID else { return }
         attachedTurn = turn
+        conversation?.replyDue = true
         run { [weak self, transport = deps.transport] in
             do { try await transport.attachVoice(session: id, turnID: turn) }
             catch { if self?.voiceSessionID == id { self?.deps.diagnostics?.problem(.attach) } }

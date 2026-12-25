@@ -118,6 +118,7 @@ extension VoiceSession {
             deps.audio.beginUtterance(start.utteranceID)
         case .turnEnd(let turn):
             endedTurns.insert(turn)
+            conversation?.replyDue = false
             if audioTurnID == turn { deps.audio.finishUtterance(); resetAudioBoundary() }
         case .flushed:
             // Everything before it that is still unplayed is dropped; new audio is wanted again.
@@ -159,6 +160,8 @@ extension VoiceSession {
         tickTimer = deps.clock.schedule(afterMs: Self.tickMs) { [weak self] in
             guard let self, self.state.isActive else { return }
             self.tick()
+            self.checkConversation()
+            guard self.state.isActive else { return }
             self.scheduleTick()
         }
     }
@@ -259,6 +262,8 @@ extension VoiceSession {
         guard state.isActive else { return }
         switch event {
         case .interruptionBegan:
+            // Standby takes its microphone back by itself when a call or Siri is over; nobody would be waiting here.
+            if conversation != nil { return end(why: .interrupted) }
             guard InterruptionPolicy.began(heldSince == nil ? .recording : .held) == .hold else { return }
             deps.diagnostics?.count(.interruptions)
             heldSince = Date()
@@ -349,6 +354,59 @@ extension VoiceSession {
                                          turns: conversation.turns, seconds: conversation.seconds)
     }
 
-    func playEarcon() {}
-    func earconToEnd() async {}
+    /// "I heard you", through the session's own player and as early as possible: the models are still loading.
+    func playEarcon() {
+        audioStarted = true
+        do {
+            try deps.audio.start(route: deps.route)
+        } catch {
+            deps.diagnostics?.problem(.audioStart)
+            return fail("The sound could not start: \(error.localizedDescription)")
+        }
+        deps.audio.beginUtterance(VoiceEarcon.utteranceID)
+        deps.audio.enqueue(pcm: VoiceEarcon.pcm)
+        deps.audio.finishUtterance()
+    }
+
+    /// Waits until that sound has left the speaker. What the microphone heard meanwhile waits in the stream, his words
+    /// included, and all of it is read afterwards. A player that never reports the end holds nothing up for long.
+    func earconToEnd() async {
+        let latest = now + VoiceEarcon.durationMs + 1_000
+        while case .preparing = state, deps.audio.hasQueuedAudio, now < latest {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                deps.clock.schedule(afterMs: 20) { done.resume() }
+            }
+        }
+    }
+
+    /// On every tick and every voice-activity frame: is it over? The count starts when it begins to listen, and again
+    /// when a reply has finished. His voice holds the end back, but only words he sends start the count again: a cough
+    /// is not speech.
+    func checkConversation() {
+        guard let talk = conversation, state.isActive else { return }
+        talk.turnStoppedMs = talk.replyDue && chat.runningTurnID == nil ? talk.turnStoppedMs ?? now : nil
+        switch state {
+        case .listening, .hearing:
+            talk.idleSinceMs = nil
+            // The turn is over in the chat, but the Mac may still be making the sound of it.
+            let late = talk.turnStoppedMs.map { now - $0 < talk.limits.lateReplyMs } ?? false
+            guard !late, !deps.audio.hasQueuedAudio else { talk.quietSinceMs = nil; return }
+            let since = talk.quietSinceMs ?? now
+            talk.quietSinceMs = since
+            guard case .listening = state, !tracker.isHearing, !awaitingFinal else { return }
+            let answered = talk.turns > 0
+            let due = since + (answered ? talk.limits.silenceMs : talk.limits.noSpeechMs)
+            // Speech that began in time can still be in the frame the recognizer has not reported on: wait for that one.
+            guard now >= due, talk.frameAtMs >= due || now >= due + 2 * VoiceWakeTail.endMs else { return }
+            end(why: answered ? .silence : .noSpeech)
+        case .waiting:
+            talk.quietSinceMs = nil
+            guard !deps.audio.hasQueuedAudio else { talk.idleSinceMs = nil; return }
+            let since = talk.idleSinceMs ?? now
+            talk.idleSinceMs = since
+            if now - since >= talk.limits.idleTurnMs { end(why: .silence) }
+        default:
+            (talk.quietSinceMs, talk.idleSinceMs) = (nil, nil)
+        }
+    }
 }

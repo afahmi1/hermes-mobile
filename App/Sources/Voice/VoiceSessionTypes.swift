@@ -228,9 +228,13 @@ final class VoiceConversation {
     var seconds = 0.0
     /// Since when nobody is talking and no reply is on its way; nil while one is.
     var quietSinceMs: Int?
+    /// When the recognizer last reported on a piece of audio.
+    var frameAtMs = 0
     /// Since when a turn runs with nothing heard and nothing spoken.
     var idleSinceMs: Int?
-    var lastTurn: String?
+    /// The Mac still has to say that its speech about a turn is over (`turn_end`).
+    var replyDue = false
+    /// When the chat had no running turn any more while that was still due.
     var turnStoppedMs: Int?
     /// Set once it only has "That needs your OK in the app." left to say.
     var closingSinceMs: Int?
@@ -256,8 +260,10 @@ final class VoiceConversation {
             if lagMs < 300 { caughtUp = true }
             guard tail != nil else { return event }
             return .activity(voiced: tail?.frame(voiced: voiced, durationMs: ms, heard: heard) == true, durationMs: ms)
-        case .speechStarted, .endOfUtterance:
-            return tail?.isOver == false ? nil : event  // the voiced frame that follows says whose voice it is
+        case .speechStarted:
+            return tail?.began() == false ? nil : event
+        case .endOfUtterance:
+            return tail?.isOver == false ? nil : event
         case .partial(let text):
             heard = text
             return .partial(tail?.trim(text) ?? text)
@@ -267,6 +273,12 @@ final class VoiceConversation {
         case .failed:
             return event
         }
+    }
+
+    /// A message of his is on its way (+1), or did not go out after all (-1).
+    func sent(_ change: Int) {
+        turns += change
+        replyDue = change > 0
     }
 
     /// The recognizer starts from nothing again: what it had made of the phrase is gone too.

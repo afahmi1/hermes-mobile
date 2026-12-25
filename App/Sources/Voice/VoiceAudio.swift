@@ -223,6 +223,28 @@ final class VoiceHandedAudio: @unchecked Sendable {
     }
 }
 
+/// "I heard you": two short soft notes, made here so there is no sound file. 24 kHz s16le mono, like a reply, so the
+/// session's own player plays them.
+enum VoiceEarcon {
+    static let utteranceID = "earcon"
+    static let notes: [(hz: Double, ms: Int)] = [(659.26, 90), (987.77, 150)]  // E5, B5
+    static let peak = 0.12
+    static let durationMs = notes.reduce(0) { $0 + $1.ms }
+    static let pcm = notes.reduce(into: Data()) { $0.append(note($1.hz, ms: $1.ms)) }
+
+    /// Up in 8 ms and down to nothing by its end, so neither edge clicks.
+    private static func note(_ hz: Double, ms: Int) -> Data {
+        let count = ms * 24
+        var out = Data(capacity: count * 2)
+        for index in 0..<count {
+            let rise = min(1, Double(index) / 192), left = Double(count - 1 - index) / Double(count)
+            let value = peak * rise * left * left * sin(2 * .pi * hz * Double(index) / 24_000)
+            withUnsafeBytes(of: Int16((value * 32_767).rounded()).littleEndian) { out.append(contentsOf: $0) }
+        }
+        return out
+    }
+}
+
 /// A player that says when the utterance coming out of the speaker changes (a piece starts, or the queue runs dry:
 /// nil), at the moment it happens and in order, even if the session is slow to look. The session then needs no
 /// polling to show each piece's caption. The demo player does this; the device engine is still read on the tick.
