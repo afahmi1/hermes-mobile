@@ -352,7 +352,7 @@ Shortcuts from the installed app, so it cannot be hidden on a bridge without `vo
 
 **Debug.** `-HMStandbyConversation 1`, with `HMStandbyConversationWav=<16 kHz mono WAV>` in the launch environment, runs
 one conversation at launch with that file as the microphone and prints `HMStandby conversation {json}`. It needs the
-voice models in the app's container and a scripted bridge (`Tests/voice_draft_bridge.py`). Simulator Debug builds only.
+voice models in the app's container and a scripted bridge (`Tests/standby_bridge.py`). Simulator Debug builds only.
 
 Tests: `VoiceHandedAudio`, `VoiceConversation`, `VoiceConversationChat`. Not tested on a phone: playing in the background
 on Standby's session, and how loud the sound is.
@@ -475,8 +475,9 @@ StandbyCenter     (@MainActor @Observable, `AppModel.standby`): state, the reaso
   2 s, only zeros for 5 s) or a stopped engine restarts at once, then after 1, 2, 4 ... 30 s.
 - **Positions**: `WakeEvent.phraseEnd` and `audio(from:)` count the samples this arming heard. They do not jump across an
   interruption. A reader a minute behind is ended, not handed a hole.
-- **The next phase** replaces `AppModel.converse(after:)` in `Device/StandbyEngine.swift`: it reads
-  `standby.audio(after: wake)` and must call `standby.conversationEnded(_:)` once, whatever happens.
+- **A wake** goes to `AppModel.converse(after:)` in `Device/StandbyEngine.swift`. It gives `standby.audio(after: wake)` to
+  `VoiceCenter.runStandbyConversation(_:)` ("Conversation from Standby" above) and calls `standby.conversationEnded(_:)`
+  once, whatever happened. Then the detector listens again from that moment on.
 - **Keeping the app awake** means iOS no longer suspends it in the background. A loop in a view has to be tied to
   `scenePhase == .active`, or it runs all day.
 
@@ -495,6 +496,22 @@ own pace, and the probe compares a checksum of what a conversation read with the
 `-HMStandbyArm`, `-HMStandbyScriptWake`, `-HMStandbyInterruptAt`, `-HMStandbyBeat` and the environment's `HMStandbyWav`;
 Release has none of them. The interruption is the system's notification sent by the app itself, so it proves the handling
 and not that iOS lets a real one be resumed.
+
+`--case joined` runs everything at once, from the wake phrase to the spoken reply, with the app's own Standby in the
+background: the real detector, taught with five takes, the real voice session and recognizer, and this tree's bridge on a
+scratch home (`Tests/standby_bridge.py`), which answers two spoken questions with clips. The microphone is a recording made
+by `Tests/standby_recording.py`, and what the phone plays is mixed into it, with the phrase in his voice in each reply. The
+checks are in `Tests/standby_joined.py`. It takes three minutes:
+
+```bash
+python3 Tests/StandbyProbe.py ~/.hermes/cache/scratch/<new folder> --app "$APP" --udid "$(bash Tests/qa-sim.sh)" \
+  --case joined --repeat 3
+```
+
+The new folder has to be under `~/.hermes/cache/scratch`, the only place the scratch bridge writes to. `--models <folder>`
+names copies of `ctc/`, `vad/` and `parakeet-eou/`, which are put into the app if it has none. The Mac has to be fairly
+idle: under a load of 150 a look takes two seconds, and the wake comes too late. The app's side is `-HMStandbyJoined`,
+`-HMStandbyEcho` and the environment's `HMStandbyTakes`, all Debug simulator only.
 
 **Only his phone can show**: that nothing sounds different while it is armed (P5), that an activation or an engine start
 in the background is allowed after a real call, Siri or alarm (P1, P2, P4), that iOS keeps the app running for hours (P3),

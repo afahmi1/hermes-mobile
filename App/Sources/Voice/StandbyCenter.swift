@@ -414,6 +414,11 @@ final class StandbyCenter {
         audio(from: wake.phraseEnd - Int64(tuning.wake.leadMs * StandbyRing.rate / 1_000))
     }
 
+    #if DEBUG
+    /// The clock of the simulator probe.
+    var heardSamples: Int64 { ring?.head ?? 0 }
+    #endif
+
     /// The conversation a wake started is over. Standby listens again.
     func conversationEnded(_ end: StandbyConversationEnd) {
         guard let talk else { return }

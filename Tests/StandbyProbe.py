@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standby on the QA simulator: the real center, engine and audio session, with a file in place of the voice.
 
-    Tests/StandbyProbe.py OUT --app <Debug Hermes.app> --udid "$(bash Tests/qa-sim.sh)" [--case wake ...]
+    Tests/StandbyProbe.py OUT --app <Debug Hermes.app> --udid "$(bash Tests/qa-sim.sh)" [--case wake ...] [--repeat N]
 
 The app hears a 16 kHz mono WAV of seeded noise at the microphone's own pace. Every slice of it is different, so a lost
 or repeated sample changes the sum of what a conversation reads. Needs no Mac, no models and no speech service.
@@ -9,6 +9,9 @@ wake: a scripted wake at 3 s, a conversation that reads 2.0 s across it, listeni
 interruption: iOS takes the microphone at 2 s, gives it back 2 s later, and a wake still lands after that.
 background: another app comes to the front. Standby goes on, and its heartbeats pass the contract's field lists.
 away: the interruption of case two, with another app in front all the while.
+joined: everything at once (Tests/standby_joined.py). The app hears speech, the real detector finds the taught phrase in it,
+and two spoken questions are answered out loud by a scratch bridge. OUT has to be under ~/.hermes/cache/scratch, and
+--models names copies of the wake and voice models. It takes two and a half minutes and runs only when asked for.
 """
 import argparse
 import array
@@ -80,11 +83,11 @@ def check_batch(body, rules):
 class App:
     """The app with its console. `lines` are the `HMStandby {json}` ones."""
 
-    def __init__(self, args, out, wav, flags):
+    def __init__(self, args, out, wav, flags, env=None):
         self.udid, self.bundle, self.log = args.udid, args.bundle, out / "app.log"
         command = ["xcrun", "simctl", "launch", "--terminate-running-process", "--console", args.udid, args.bundle,
-                   "-HMNoWhatsNew", "1", "-HMStandbyArm", "1", *flags]
-        env = {**os.environ, "SIMCTL_CHILD_HMStandbyWav": str(wav)}
+                   "-HMNoWhatsNew", "1", *flags]
+        env = {**os.environ, "SIMCTL_CHILD_HMStandbyWav": str(wav), **(env or {})}
         self.handle = self.log.open("w")
         self.proc = subprocess.Popen(command, env=env, stdout=self.handle, stderr=subprocess.STDOUT)
 
@@ -194,12 +197,36 @@ CASES = {
 }
 
 
+def run_joined(args, out, rules):
+    import standby_joined as chain
+    recording = args.out / "recording"
+    if not recording.exists():
+        chain.install_models(args)
+        chain.recording.build(recording)
+    marks = json.loads((recording / "marks.json").read_text())
+    mac = chain.Mac(out, chain.bridge_python())
+    try:
+        app = App(args, out, recording / "recording.wav", chain.FLAGS,
+                  {**mac.app_env, "SIMCTL_CHILD_HMStandbyTakes": str(recording / "takes")})
+        try:
+            return chain.joined(app, mac, args, marks, rules, check_batch, another_app)
+        finally:
+            subprocess.run(["xcrun", "simctl", "io", args.udid, "screenshot", str(out / "screen.png")], capture_output=True)
+            app.close()
+    finally:
+        mac.close()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("out", type=Path)
     p.add_argument("--app", type=Path, required=True)
     p.add_argument("--udid", required=True)
-    p.add_argument("--case", action="append", choices=CASES)
+    p.add_argument("--case", action="append", choices=[*CASES, "joined"])
+    p.add_argument("--repeat", type=int, default=1, help="run the cases this many times, one after the other")
+    p.add_argument("--models", type=Path, default=Path.home() / ".hermes/cache/scratch/wake-probe/models",
+                   help="joined: a folder with ctc/, vad/ and parakeet-eou/, copied into the app if it has none")
+    p.add_argument("--front", action="store_true", help="joined: keep Prometheus on the screen")
     args = p.parse_args()
     if subprocess.run(["pgrep", "-fl", "xcodebuild test|HMUITests-Runner"], capture_output=True).returncode != 1:
         sys.exit("The simulator is busy with a test run")
@@ -211,11 +238,14 @@ def main():
     subprocess.run(["xcrun", "simctl", "privacy", args.udid, "grant", "microphone", args.bundle], check=True)
     wav, rules = args.out / "noise.wav", contract()
     samples = noise(wav)
-    for name in args.case or CASES:
-        scenario, flags = CASES[name]
-        out = args.out / name
+    for turn, name in [(turn, name) for turn in range(1, args.repeat + 1) for name in args.case or CASES]:
+        out = args.out / (name if turn == 1 else f"{name}-{turn}")
         out.mkdir()
-        app = App(args, out, wav, flags)
+        if name == "joined":
+            print(f"joined: ok. {run_joined(args, out, rules)}", flush=True)
+            continue
+        scenario, flags = CASES[name]
+        app = App(args, out, wav, ["-HMStandbyArm", "1", *flags])
         try:
             found = scenario(app, samples, rules)
             batches = app.of("batch")

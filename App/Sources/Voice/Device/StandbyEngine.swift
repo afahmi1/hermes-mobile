@@ -351,6 +351,9 @@ private final class StandbyDriver: @unchecked Sendable {
         stop()
         guard let intake else { return .noInput }
         let engine = AVAudioEngine(), (run, first) = intake.begin()
+        #if DEBUG && targetEnvironment(simulator)
+        Task { @MainActor in HMStandbyJoinedProbe.log("input", ["run": run]) }
+        #endif
         do { try AudioEngineGuard.startInput(of: engine, tapSeconds: 0.1) { buffer, _ in intake.take(buffer, run: run) } }
         catch { return failed(error, site) }
         self.engine = engine
@@ -465,8 +468,14 @@ extension StandbyCenter {
         deps.notice = { notice.show($0) }
         deps.stayAwake = { allowance.keep($0) }
         deps.vitals = { .now }
+        #if DEBUG && targetEnvironment(simulator)
+        if HMStandbyJoinedProbe.isOn { deps.beatEvery = 10 }
+        #endif
         let center = StandbyCenter(deps)
         InlineAudio.shared.onVoice = { [weak center] in center?.borrowersChanged($0) }
+        #if DEBUG && targetEnvironment(simulator)
+        HMStandbyJoinedProbe.begin(center, deps.reporter)
+        #endif
         return center
     }
 }
@@ -478,8 +487,16 @@ extension AppModel {
         #if DEBUG
         NSLog("HMStandby wake look=%d ms=%d score=%.2f", wake.look, wake.lookMs, wake.score)
         #endif
+        #if DEBUG && targetEnvironment(simulator)
+        HMStandbyJoinedProbe.log("wake", ["phrase_end": wake.phraseEnd, "look": wake.look, "look_ms": wake.lookMs,
+                                          "variant": wake.variant, "score": Double(wake.score)])
+        #endif
         let result = await voiceCenter.runStandbyConversation(
             StandbyConversationRequest(audio: standby.audio(after: wake), earcon: StandbySettings().earcon))
+        #if DEBUG && targetEnvironment(simulator)
+        HMStandbyJoinedProbe.log("conversation", ["why": result.why.rawValue, "turns": result.turns, "sent": result.sent, "seconds": result.seconds,
+                                                  "echo_ms": HMStandbyEcho.shared?.heardMs ?? 0])
+        #endif
         standby.conversationEnded(StandbyConversationEnd(
             why: .init(rawValue: result.why.rawValue) ?? .error,  // `not_ready` has no value of its own in the rows
             turns: result.turns, seconds: Int(result.seconds.rounded())))
@@ -671,11 +688,167 @@ enum StandbyProbe {
 }
 #endif
 
+#if DEBUG && targetEnvironment(simulator) && os(iOS) && canImport(FluidAudio)
+// MARK: the joined probe
+
+/// `-HMStandbyJoined 1`: the app's own Standby, signed in to the Mac that `HMServer` names, from the real detector to the
+/// spoken reply (Tests/StandbyProbe.py, case `joined`). Only the microphone is replaced, by `HMStandbyWav`.
+/// It starts as he does in the settings: five takes of the phrase (`HMStandbyTakes`, a folder) become its spellings, then
+/// the switch goes on. Every line has `at`, the samples this arming has heard, and none has a word of what was said.
+@MainActor
+enum HMStandbyJoinedProbe {
+    nonisolated static var isOn: Bool { UserDefaults.standard.bool(forKey: "HMStandbyJoined") }
+    private static weak var center: StandbyCenter?
+
+    static func log(_ event: String, _ fields: [String: Any] = [:]) {
+        guard isOn else { return }
+        StandbyProbe.log(event, fields.merging(["at": center?.heardSamples ?? 0]) { $1 })
+    }
+
+    static func begin(_ center: StandbyCenter, _ reporter: StandbyReporter) {
+        guard isOn else { return }
+        self.center = center
+        reporter.onBatch = { log("batch", ["body": $0]) }
+        center.onTransition = { state in
+            var fields = ["s": state.name]
+            if case .paused(let why) = state { fields["why"] = why.rawValue }
+            if case .failed(let why) = state { fields["why"] = why.rawValue }
+            log("state", fields)
+        }
+        HMStandbySessionWatch.start { call in Task { @MainActor in log("session", ["call": call]) } }
+        // With no takes this is a later launch: what he set stands, and Standby arms by itself or it does not.
+        guard let takes = ProcessInfo.processInfo.environment["HMStandbyTakes"] else { return }
+        let settings = StandbySettings()
+        (settings.enabled, settings.phrase, settings.variants) = (false, StandbySettings.defaultPhrase, [])
+        Task {
+            await teach(settings, from: URL(fileURLWithPath: takes))
+            center.setEnabled(true)
+        }
+    }
+
+    /// What the teaching screen does with his takes. The detector that hears them is not the one that listens later.
+    private static func teach(_ settings: StandbySettings, from folder: URL) async {
+        let detector = FluidWakeDetector()
+        var heard: [String] = []
+        for number in 1...5 {
+            guard let take = StandbyWav(path: folder.appendingPathComponent("take\(number).wav").path) else { continue }
+            if let spelling = await detector.spell(take.samples) { heard.append(spelling) }
+        }
+        settings.variants = WakeEnrollment.variants(phrase: settings.phrase, heard: heard)
+        log("taught", ["usable": heard.count, "spellings": settings.variants.count])
+    }
+
+    /// The states of a voice session by name. What it heard or says is in some of them and stays out.
+    static func follow(_ mode: VoiceMode) {
+        guard isOn else { return }
+        var last = ""
+        mode.onTransition = { state in
+            let name = String(String(describing: state).prefix { $0 != "(" })
+            if name != last { log("voice", ["s": name]) }
+            last = name
+        }
+    }
+}
+
+/// Tells of every call that changes the audio session, whoever makes it (docs/voice/STANDBY.md, P1 to P3).
+private enum HMStandbySessionWatch {
+    private typealias Fault = UnsafeMutableRawPointer?
+
+    static func start(_ told: @escaping @Sendable (String) -> Void) {
+        func watch(_ name: String, _ replacement: (IMP, Selector) -> AnyObject) {
+            let selector = NSSelectorFromString(name)
+            guard let method = class_getInstanceMethod(object_getClass(AVAudioSession.sharedInstance()), selector) else { return told("not watched: " + name) }
+            method_setImplementation(method, imp_implementationWithBlock(replacement(method_getImplementation(method), selector)))
+        }
+        watch("setCategory:mode:options:error:") { old, name in
+            typealias Call = @convention(c) (AVAudioSession, Selector, NSString, NSString, UInt, Fault) -> Bool
+            let block: @convention(block) (AVAudioSession, NSString, NSString, UInt, Fault) -> Bool = {
+                told("setCategory"); return unsafeBitCast(old, to: Call.self)($0, name, $1, $2, $3, $4)
+            }
+            return unsafeBitCast(block, to: AnyObject.self)
+        }
+        watch("setActive:withOptions:error:") { old, name in
+            typealias Call = @convention(c) (AVAudioSession, Selector, Bool, UInt, Fault) -> Bool
+            let block: @convention(block) (AVAudioSession, Bool, UInt, Fault) -> Bool = {
+                told($1 ? "activate" : "deactivate"); return unsafeBitCast(old, to: Call.self)($0, name, $1, $2, $3)
+            }
+            return unsafeBitCast(block, to: AnyObject.self)
+        }
+        watch("setPreferredInput:error:") { old, name in
+            typealias Call = @convention(c) (AVAudioSession, Selector, AVAudioSessionPortDescription?, Fault) -> Bool
+            let block: @convention(block) (AVAudioSession, AVAudioSessionPortDescription?, Fault) -> Bool = {
+                told("setPreferredInput"); return unsafeBitCast(old, to: Call.self)($0, name, $1, $2)
+            }
+            return unsafeBitCast(block, to: AnyObject.self)
+        }
+        watch("overrideOutputAudioPort:error:") { old, name in
+            typealias Call = @convention(c) (AVAudioSession, Selector, UInt, Fault) -> Bool
+            let block: @convention(block) (AVAudioSession, UInt, Fault) -> Bool = {
+                told("overrideOutput"); return unsafeBitCast(old, to: Call.self)($0, name, $1, $2)
+            }
+            return unsafeBitCast(block, to: AnyObject.self)
+        }
+        watch("setPreferredIOBufferDuration:error:") { old, name in
+            typealias Call = @convention(c) (AVAudioSession, Selector, Double, Fault) -> Bool
+            let block: @convention(block) (AVAudioSession, Double, Fault) -> Bool = {
+                told("setPreferredIOBufferDuration"); return unsafeBitCast(old, to: Call.self)($0, name, $1, $2)
+            }
+            return unsafeBitCast(block, to: AnyObject.self)
+        }
+        watch("setAllowHapticsAndSystemSoundsDuringRecording:error:") { old, name in
+            typealias Call = @convention(c) (AVAudioSession, Selector, Bool, Fault) -> Bool
+            let block: @convention(block) (AVAudioSession, Bool, Fault) -> Bool = {
+                told("allowHaptics"); return unsafeBitCast(old, to: Call.self)($0, name, $1, $2)
+            }
+            return unsafeBitCast(block, to: AnyObject.self)
+        }
+    }
+}
+
+/// `-HMStandbyEcho <gain>`: what the phone plays is in its own microphone too, as on a loudspeaker. The voice player's
+/// mixer hands its sound in; the file microphone adds it to the next thing it hears.
+final class HMStandbyEcho: @unchecked Sendable {
+    static let shared: HMStandbyEcho? = {
+        let gain = UserDefaults.standard.float(forKey: "HMStandbyEcho")
+        return gain > 0 ? HMStandbyEcho(gain) : nil
+    }()
+
+    private let gain: Float
+    private let lock = NSLock()
+    private let converter = VoiceCaptureTap(target: VoiceAudioEngine.captureFormat)
+    private var waiting: [Float] = []
+    private var heard = 0
+    /// How much sound of the phone's own the microphone has heard. Silence of the player does not count.
+    var heardMs: Int { lock.withLock { heard / (StandbyRing.rate / 1_000) } }
+
+    private init(_ gain: Float) {
+        self.gain = gain
+        converter.sink = { [weak self] samples in self?.lock.withLock { self?.waiting += samples } }
+    }
+
+    func played(_ buffer: AVAudioPCMBuffer) { converter.process(buffer) }
+
+    func added(to file: [Float]) -> [Float] {
+        lock.withLock {
+            let count = min(file.count, waiting.count)
+            guard count > 0 else { return file }
+            var out = file
+            for index in 0..<count {
+                out[index] = max(-1, min(1, out[index] + gain * waiting[index]))
+                if abs(waiting[index]) > 0.001 { heard += 1 }
+            }
+            waiting.removeFirst(count)
+            return out
+        }
+    }
+}
+#endif
+
 #if DEBUG && targetEnvironment(simulator)
 /// A 16 kHz mono file heard in place of the microphone, at the microphone's own pace: for every buffer the microphone
 /// delivers, as much of the file as that buffer lasted. After its end it starts over.
 private struct StandbyWav {
-    private let samples: [Float]
+    let samples: [Float]
     private var heard = 0.0
     private var sent = 0
 
@@ -691,7 +864,8 @@ private struct StandbyWav {
         heard += seconds
         let end = Int(heard * Double(StandbyRing.rate))
         defer { sent = end }
-        return (sent..<end).map { samples[$0 % samples.count] }
+        let file = (sent..<end).map { samples[$0 % samples.count] }
+        return HMStandbyEcho.shared?.added(to: file) ?? file
     }
 }
 #endif
