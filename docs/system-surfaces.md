@@ -1,7 +1,7 @@
 # Live Activity, widget and Shortcuts
 
-Prometheus shows a running turn on the Lock Screen and in the Dynamic Island, keeps a widget with the gateway's status
-and recent chats, and offers Shortcuts and Siri actions. All three live in the `Widgets` app extension
+Prometheus shows a running turn on the Lock Screen and in the Dynamic Island, and there too whether it listens for the wake
+phrase. It keeps a widget with the gateway's status and recent chats, and offers Shortcuts and Siri actions. All of it lives in the `Widgets` app extension
 (`App/Widgets`) and read data the app writes; the shared types are in `App/AgentShared`.
 
 ## Live Activity
@@ -56,6 +56,56 @@ pins the shape: the Python suite produces it and the Swift suite decodes it.
 3. A per-activity registration with the relay, like the device registration, so the bridge never holds the raw token.
 4. Budget. Each update is a queued delivery; the relay's daily operation budget (Relay/README.md) would need a
    separate, lower lane for Live Activity steps.
+
+## The wake phrase's Live Activity
+
+While Standby is on ([contract](voice/STANDBY.md)), a second kind of Live Activity says whether the phone listens. It has its own
+attributes (`StandbyActivityAttributes`) and view (`StandbyLiveActivity`), in the same extension. Only the running app updates
+it: no push, no token, nothing leaves the phone.
+
+| Standby is | Compact island | Held open and on the Lock Screen |
+| --- | --- | --- |
+| listening | an ear, and no word | Listening for your wake phrase. Say it to talk to Hermes. |
+| arming, or the detector starts again | an hourglass, and no word | Wake phrase is starting. Not ready yet. |
+| in a conversation | waveform, Talking | In a conversation. The wake phrase waits until it's over. |
+| paused by a call, by another app, by voice mode or a recording | pause sign, Paused | Wake phrase is paused, and by what |
+| paused until he opens the app | ear with a warning, Stopped | Wake phrase stopped listening. Open Prometheus to turn it back on. |
+| any of these, with no word from the app for two heartbeats | ear with a warning, Check | Wake phrase may have stopped. Open Prometheus to check. |
+| off or failed | nothing | nothing |
+
+- **Beside another app** the island shows the mark alone. A word that does not fit is left out, never cut.
+- **Who decides.** `StandbyIsland` (`Voice/StandbyState.swift`) is a pure type: facts in, effects out, at most one card. The center
+  tells it each change of state and each move of the alarm, always after the microphone's calls of that moment.
+  `StandbyIslandRunner` has the effects done one after the other, off the main thread, by `StandbyActivityCards`
+  (`AgentActivities.swift`), the only part that knows ActivityKit. Standby never waits for a card. If Live Activities are off in
+  the Settings app or iOS refuses one, nothing else changes, and the next opening tries again.
+- **Start.** iOS starts a Live Activity only while the app is open, so it comes with the arming. Each opening asks iOS whether it is
+  still there. A launch takes away what an earlier one left, also a launch in the background.
+- **Out of date.** Its stale date is the time at which the notification "Wake phrase stopped listening" is due: two heartbeats
+  ahead, 20 minutes by default, moved on by each one. So when iOS suspends or ends the app, both speak at the same time. iOS marks
+  nothing as stale sooner than two minutes after its last update.
+- **Eight hours.** iOS ends a Live Activity then and leaves its last content on the Lock Screen for up to four hours, where nothing
+  can change it any more. So an opening replaces one that is an hour old. If he does not open the app that long, the app ends it
+  itself at the last heartbeat before the limit, about ten minutes early: the island is empty, the Lock Screen says "Wake phrase
+  was on at 4:12 PM. iOS hides this after 8 hours. Open Prometheus to show it again.", and Standby goes on listening. These
+  words go too when Standby stops or the app is opened.
+- **A swipe** takes it away until the next arming, and Standby goes on.
+- **Beside a turn.** `AgentActivityRank` gives a turn 50, or 100 while it waits for you, and the wake phrase 0. The bridge's pushes
+  carry the same scores. So a running turn has the island, and the ear is back when it is done. The two are of different types
+  and each part of the app ends only its own.
+- **Privacy.** It never shows the phrase, and iOS does not get it: whoever picks up the phone could read it there and say it.
+- **A tap** opens the app where it was. There is no button.
+
+Host suite `StandbyIsland`. On a simulator with a Dynamic Island, with the app's Debug build and the microphone allowed:
+
+```bash
+xcrun simctl privacy "$UDID" grant microphone com.example.hermesmobile
+TEST_RUNNER_HM_SHOTS=<folder> bash Tests/UI/run-ui.sh "$UDID" -only-testing:HMUITests/HMUIStandbyIslandTests
+```
+
+It reads the card from SpringBoard and saves screenshots: listening, paused and back, an app that was killed, a swipe, a turn
+beside it, and the end before iOS's (`-HMStandbyCardLasts <s>` in place of the eight hours). A simulator cannot show a phone
+call, a microphone that is lost for good, or iOS's own end after eight hours.
 
 ## Widget
 

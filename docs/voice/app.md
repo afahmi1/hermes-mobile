@@ -530,6 +530,7 @@ StandbyCenter     (@MainActor @Observable, `AppModel.standby`): state, the reaso
   │    └─ StandbyDriver every session and engine call, on one queue; P1 and P2 are checked right before the call
   ├─ StandbyRing        the last 8 s in memory, numbered from the arming; `stream(from:)` replays, then goes on live
   ├─ StandbyListener    one task that feeds the detector (`WakeDetecting`) and turns its positions into the ring's
+  ├─ StandbyIsland      what the Dynamic Island and the Lock Screen say (../system-surfaces.md); the center only tells it
   └─ StandbyReporter    rows of section 10: at most 200 waiting, three tries, then dropped
 ```
 
@@ -578,7 +579,7 @@ StandbyCenter     (@MainActor @Observable, `AppModel.standby`): state, the reaso
   `scenePhase == .active`, or it runs all day.
 
 Host suites: `StandbyState`, `StandbyRecipe`, `StandbyAudio`, `StandbyCenter`, `StandbyDiagnostics`, `StandbyResume`,
-`StandbyDriver` (`HM_SWIFT_SUITE=<name> bash Tests/run-swift.sh`). The diagnostics suite reads its field lists out of
+`StandbyDriver`, `StandbyIsland` (`HM_SWIFT_SUITE=<name> bash Tests/run-swift.sh`). The diagnostics suite reads its field lists out of
 STANDBY.md, so the document and the app cannot drift apart. `StandbyResume` writes down every call of the way back, with a
 phone that answers from a script. `StandbyDriver` runs the app's center with the driver's own text (`Device/StandbyEngine.swift`)
 in it and stand-ins for the audio session and the engine calls. It compiles with build 101 too, where it lists every way back
@@ -592,8 +593,8 @@ python3 Tests/StandbyProbe.py <new folder> --app "$APP" --udid "$(bash Tests/qa-
 
 `--case wake`, `interruption`, `background` and `away` select one. The app hears a WAV of seeded noise at the microphone's
 own pace, and the probe compares a checksum of what a conversation read with the same slice of the file. Its flags are
-`-HMStandbyArm`, `-HMStandbyScriptWake`, `-HMStandbyInterruptAt`, `-HMStandbyBeat` and the environment's `HMStandbyWav`;
-Release has none of them. The interruption is the system's notification sent by the app itself, so it proves the handling
+`-HMStandbyArm`, `-HMStandbyScriptWake`, `-HMStandbyInterruptAt`, `-HMStandbyInterruptFor`, `-HMStandbyBeat` and the
+environment's `HMStandbyWav`; Release has none of them. The interruption is the system's notification sent by the app itself, so it proves the handling
 and not that iOS lets a real one be resumed.
 
 `--case joined` runs everything at once, from the wake phrase to the spoken reply, with the app's own Standby in the
@@ -784,7 +785,8 @@ never asks for the permission: without it only the settings screen tells him.
 - "Stopped" is one pending notification, two heartbeats ahead (`beat_every_s`, so 20 minutes). It is set with the microphone
   and moved by every heartbeat, so it comes by itself when nothing runs any more. Once Standby listens again, a copy that
   was shown is taken back. The state machine asks for it as a value (`StandbyAlarm`); `StandbyNotices` in
-  `Device/StandbyEngine.swift` carries it out.
+  `Device/StandbyEngine.swift` carries it out. The Live Activity goes out of date at the same moment and by the same value
+  ([the wake phrase's Live Activity](../system-surfaces.md#the-wake-phrases-live-activity)).
 - The try every 60 s needs a running app. When the audio stops, iOS gives the app about 30 s and may then suspend it. The tries
   go on when something else wakes the app, and the notification covers the rest.
 - In the log: `error` at `detector` with `look` (looks failed) or `hang` (no answer), `error` at `conversation` with `nrdy` (no
