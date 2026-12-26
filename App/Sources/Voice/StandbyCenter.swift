@@ -80,6 +80,57 @@ final class StandbyAllowance {
     }
 }
 
+/// iOS's side of the card in the Dynamic Island (`StandbyIsland`). Any of these may take its time, so none runs on the main thread.
+protocol StandbyCards: Sendable {
+    func clear() async
+    /// False when iOS did not take it. `gone` is told if it goes later and the app did not end it.
+    func show(_ card: StandbyIsland.Card, gone: @escaping @MainActor @Sendable (StandbyIsland.End) -> Void) async -> Bool
+    func change(_ card: StandbyIsland.Card) async
+    func close(_ card: StandbyIsland.Card) async
+    /// How it went, nil while it is there.
+    func check() async -> StandbyIsland.End?
+}
+
+/// Has done what the island decides, one after the other and beside everything else: Standby never waits for a card.
+@MainActor
+final class StandbyIslandRunner {
+    private let cards: any StandbyCards
+    /// "Listening" must not stay there because iOS suspended the app before it could say "paused".
+    private let allowance: StandbyAllowance
+    private let now: () -> Date
+    private var island = StandbyIsland()
+    private var last: Task<Void, Never>?
+    private var waiting = 0
+
+    init(_ cards: any StandbyCards, allowance: StandbyAllowance, now: @escaping () -> Date = { Date() }) {
+        (self.cards, self.allowance, self.now) = (cards, allowance, now)
+    }
+
+    func take(_ event: StandbyIsland.Event) {
+        let effects = island.take(event, at: now())
+        guard !effects.isEmpty else { return }
+        waiting += 1
+        allowance.keep(true)
+        last = Task { [last] in
+            await last?.value
+            for effect in effects { await perform(effect) }
+            waiting -= 1
+            if waiting == 0 { allowance.keep(false) }
+        }
+    }
+
+    private func perform(_ effect: StandbyIsland.Effect) async {
+        switch effect {
+        case .clear: await cards.clear()
+        case .show(let number, let card):
+            if await !cards.show(card, gone: { [weak self] in self?.take(.gone(number, $0)) }) { take(.refused(number)) }
+        case .change(let card): await cards.change(card)
+        case .close(let card): await cards.close(card)
+        case .check(let number): if let end = await cards.check() { take(.gone(number, end)) }
+        }
+    }
+}
+
 /// The last 8 s the microphone heard, in memory only, numbered from the first sample of this arming, and everyone who
 /// listens on from there. The numbers count what was heard: across an interruption they go on without a jump.
 final class StandbyRing: @unchecked Sendable {
@@ -339,6 +390,8 @@ struct StandbyDependencies {
     var notice: (Bool) -> Void = { _ in }
     var alarm: (StandbyAlarm) -> Void = { _ in }
     var stayAwake: (Bool) -> Void = { _ in }
+    /// For the Dynamic Island. It must return at once.
+    var island: (StandbyIsland.Event) -> Void = { _ in }
     var vitals: () -> StandbyVitals = { StandbyVitals() }
     var situation: () -> StandbySituation = { StandbySituation() }
     /// Seconds of audio between heartbeats in place of the Mac's, for a test.
@@ -433,6 +486,7 @@ final class StandbyCenter {
         if enabled { deps.audio.watch() }
         if machine.enabled != enabled { send(enabled ? .turnedOn : .turnedOff) }
         send(phase == .active ? .appActive : .appNotActive)
+        deps.island(phase == .active ? .opened : .closed)
     }
 
     /// Something Standby waits for may have changed: signed in, the Mac answers again, a permission, a download.
@@ -534,6 +588,9 @@ extension StandbyCenter {
             onTransition?(state)
         }
         effects.forEach(perform)
+        // After the microphone's calls, and out of date when the alarm would ring.
+        let holds = effects.compactMap { if case .alarm(.set(let after)) = $0 { return after } else { return nil } }.last
+        if changed || holds != nil { deps.island(.standby(state, holds: holds)) }
         if changed, state == .listening { pulse() }
     }
 

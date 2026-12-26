@@ -486,3 +486,134 @@ struct StandbyMachine: Equatable, Sendable {
 
     private mutating func nextID() -> Int { serial += 1; return serial }
 }
+
+// MARK: the Dynamic Island
+
+/// What Standby shows in the Dynamic Island and on the Lock Screen (docs/system-surfaces.md): one Live Activity, here "the
+/// card", that says what `StandbyState` says. iOS starts one only while the app is open and ends it after eight hours.
+struct StandbyIsland: Equatable, Sendable {
+    typealias Card = StandbyActivityAttributes.ContentState
+
+    /// How a card went that the app did not end: he took it away, or iOS did.
+    enum End: Equatable, Sendable { case swiped, ended }
+
+    enum Event: Equatable, Sendable {
+        /// A new process. The microphone of the one before it is off.
+        case launched
+        case opened, closed
+        /// `holds`: the alarm was just set to so many seconds from now, two heartbeats.
+        case standby(StandbyState, holds: Double?)
+        /// About the card of that number: iOS did not take it, or it is not there any more.
+        case refused(Int), gone(Int, End)
+    }
+
+    enum Effect: Equatable, Sendable {
+        /// Take away every card there is, an earlier launch's and a closed one's too.
+        case clear
+        case show(Int, Card)
+        case change(Card)
+        /// End it, with last words that stay on the Lock Screen for some hours.
+        case close(Card)
+        /// Ask iOS whether it is still there. Answer `gone` if not.
+        case check(Int)
+    }
+
+    /// Once iOS has ended a card nothing can change what it says, so the app ends it a little sooner.
+    static let longest = 8 * 3_600.0, ahead = 60.0
+    /// An opening replaces a card this old. So without opening the app he has one for seven hours at least.
+    static let old = 3_600.0
+    /// How long a new arming may take to its first heartbeat.
+    static let firstBeat = 1_200.0
+
+    private(set) var shown: Card?
+    private var state = StandbyState.off
+    /// When the alarm would ring. What is shown is not to be trusted from then on.
+    private var until: Date?
+    private var number = 0, began = Date.distantPast
+    private var open = false, swiped = false
+    /// A closed card may be on the Lock Screen. It says that the wake phrase was on.
+    private var lastWords = false
+
+    mutating func take(_ event: Event, at now: Date) -> [Effect] {
+        switch event {
+        case .launched: return [.clear]
+        case .opened:
+            open = true
+            guard shown != nil else { return update(now) }
+            return now < began + Self.old ? [.check(number)] : start(now)
+        case .closed:
+            open = false
+            return []
+        case .standby(let next, let holds):
+            if Self.goesOn(next), !Self.goesOn(state) { (swiped, until) = (false, now + Self.firstBeat) }
+            if let holds { until = now + holds }
+            state = next
+            // The heartbeat after this one would be too late to change it.
+            if shown != nil, Card.Phase(next) != nil, let holds, now + holds / 2 > limit { return open ? start(now) : close(now) }
+            return update(now)
+        case .refused(let id):
+            if id == number { shown = nil }  // the next news with the app open, or the next opening, tries again
+            return []
+        case .gone(let id, let end):
+            guard id == number, shown != nil else { return [] }
+            shown = nil
+            swiped = end == .swiped && now < limit
+            if swiped { return [] }
+            // What iOS left of it on the Lock Screen may be wrong by now.
+            return open && now > began + Self.ahead ? start(now) : [.clear]
+        }
+    }
+
+    private var limit: Date { began + Self.longest - Self.ahead }
+
+    /// It listens, or will again without him. An arming comes from the other states, and ends what a swipe meant.
+    private static func goesOn(_ state: StandbyState) -> Bool { state.isArmed && state != .paused(.needsForeground) }
+
+    private func card(_ now: Date) -> Card? {
+        guard let phase = Card.Phase(state) else { return nil }
+        return Card(phase: phase, at: now, until: phase == .stopped ? nil : until.map { min($0, began + Self.longest) })
+    }
+
+    private mutating func update(_ now: Date) -> [Effect] {
+        guard let card = card(now) else { return clear() }
+        guard let last = shown else {
+            if open, !swiped { return start(now) }
+            return Self.goesOn(state) ? [] : clear()
+        }
+        if card.phase == last.phase, card.until == last.until { return [] }
+        shown = card
+        return [.change(card)]
+    }
+
+    private mutating func start(_ now: Date) -> [Effect] {
+        (number, began, lastWords) = (number + 1, now, false)
+        shown = card(now)
+        return [.clear] + (shown.map { [.show(number, $0)] } ?? [])
+    }
+
+    private mutating func close(_ now: Date) -> [Effect] {
+        (shown, lastWords) = (nil, true)
+        return [.close(Card(phase: .expired, at: now, until: nil))]
+    }
+
+    private mutating func clear() -> [Effect] {
+        defer { (shown, lastWords) = (nil, false) }
+        return shown != nil || lastWords ? [.clear] : []
+    }
+}
+
+extension StandbyActivityAttributes.ContentState.Phase {
+    /// Nil when Standby has nothing to show.
+    init?(_ state: StandbyState) {
+        switch state {
+        case .off, .failed: return nil
+        case .arming: self = .starting
+        case .listening: self = .listening
+        case .conversation: self = .conversation
+        case .paused(.call): self = .call
+        case .paused(.interrupted): self = .interrupted
+        case .paused(.borrowerBusy): self = .borrowed
+        case .paused(.needsForeground): self = .stopped
+        }
+    }
+}

@@ -1,7 +1,7 @@
 import Foundation
 
-// The data behind Prometheus's system surfaces: the Live Activity for a running turn, the Home Screen and Lock Screen
-// widget, and the App Intents. Foundation only: the app, the widget extension and the Swift suites all link this file.
+// The data behind Prometheus's system surfaces: the Live Activities for a running turn and for the wake phrase, the Home
+// Screen and Lock Screen widget, and the App Intents. Foundation only: the app, the widget extension and the Swift suites all link this file.
 // Nothing here talks to the network. The app writes the widget snapshot into its own App Group folder on this phone.
 
 // MARK: - Live Activity
@@ -95,6 +95,14 @@ struct TurnSnapshot: Equatable {
     var error: String?
     var title: String?
     var session: String?
+}
+
+/// Which of the app's Live Activities iOS puts in the Dynamic Island when more than one runs: the one with the highest score.
+/// The bridge's pushes carry the same scores for a turn (Bridge/bridge_live_activity.py).
+enum AgentActivityRank {
+    /// The wake phrase is on all day. Whatever a chat is doing goes before it.
+    static let standby = 0.0
+    static func of(_ phase: AgentActivityAttributes.ContentState.Phase) -> Double { phase.needsYou ? 100 : 50 }
 }
 
 enum AgentActivityMapper {
@@ -203,6 +211,50 @@ enum AgentActivityMapper {
         var out = s.trimmingCharacters(in: .whitespacesAndNewlines)
         while out.hasSuffix("…") || out.hasSuffix(".") { out.removeLast() }
         return out
+    }
+}
+
+// MARK: - The wake phrase's Live Activity
+
+/// Standby (docs/voice/STANDBY.md) in the Dynamic Island and on the Lock Screen: whether the phone listens for the wake phrase.
+/// The phrase itself is not in here. Whoever picks up the phone can read the Lock Screen, and could then say it.
+struct StandbyActivityAttributes: Codable, Hashable {
+    /// The app's Thermocline accent when it started, as for a turn.
+    var accent: String
+
+    struct ContentState: Codable, Hashable {
+        /// `starting`: the microphone or the detector is not ready, so it does not listen yet. `stopped`: only opening the app
+        /// helps. `expired`: the last words of a card that is as old as iOS lets one get.
+        enum Phase: String, Codable, CaseIterable { case starting, listening, conversation, call, interrupted, borrowed, stopped, expired }
+
+        var phase: Phase
+        /// When the app said so.
+        var at: Date
+        /// From then on nobody can be sure any more: no heartbeat came. Nil for words that stay true.
+        var until: Date?
+
+        func isStale(_ now: Date) -> Bool { until.map { now >= $0 } ?? false }
+    }
+}
+
+extension StandbyActivityAttributes.ContentState {
+    struct Words: Equatable { var title: String, detail: String }
+
+    /// `stale`: iOS says that it is out of date, or its time is up. Then it claims nothing.
+    func words(stale: Bool) -> Words {
+        switch phase {
+        case .stopped: return Words(title: "Wake phrase stopped listening", detail: "Open Prometheus to turn it back on.")
+        case .expired:
+            return Words(title: "Wake phrase was on at \(at.formatted(date: .omitted, time: .shortened))",
+                         detail: "iOS hides this after 8 hours. Open Prometheus to show it again.")
+        case _ where stale: return Words(title: "Wake phrase may have stopped", detail: "Open Prometheus to check.")
+        case .starting: return Words(title: "Wake phrase is starting", detail: "It doesn’t listen yet.")
+        case .listening: return Words(title: "Listening for your wake phrase", detail: "Say it to talk to Hermes.")
+        case .conversation: return Words(title: "In a conversation", detail: "The wake phrase waits until it’s over.")
+        case .call: return Words(title: "Wake phrase is paused", detail: "You’re on a call.")
+        case .interrupted: return Words(title: "Wake phrase is paused", detail: "Another app has the microphone.")
+        case .borrowed: return Words(title: "Wake phrase is paused", detail: "Voice mode or a recording is on.")
+        }
     }
 }
 
