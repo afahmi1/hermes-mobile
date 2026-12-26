@@ -7,6 +7,7 @@ struct PrometheusWidgets: WidgetBundle {
     var body: some Widget {
         StatusWidget()
         AgentLiveActivity()
+        StandbyLiveActivity()
         if #available(iOS 18.0, *) {
             NewChatControl()
         }

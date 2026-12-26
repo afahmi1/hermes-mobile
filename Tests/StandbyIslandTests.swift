@@ -132,6 +132,15 @@ struct StandbyIslandTests {
         // He was told that it has stopped. That stays true.
         rig.on(.standby(.paused(.needsForeground), holds: nil))
         precondition(rig.shown?.phase == .stopped && rig.shown?.until == nil && !rig.shown!.isStale(rig.now + 9 * hour))
+        // iOS had the app asleep for hours with no word of it. The card that he gets at the next opening is out of date from its
+        // first moment, until a heartbeat comes.
+        var asleep = Rig.listening()
+        asleep.on(.closed)
+        asleep.now += 3 * hour
+        asleep.on(.opened)
+        precondition(asleep.last == [.clear, .show(2, asleep.shown!)] && asleep.shown!.isStale(asleep.now), "\(asleep.last)")
+        asleep.on(.standby(.listening, holds: 1_200))
+        precondition(asleep.last == [.change(asleep.shown!)] && !asleep.shown!.isStale(asleep.now + 1_199))
         // Another arming, whose first heartbeat is still to come: it does not start out of date, and it does not hold for ever.
         rig.now += 5 * hour / 60
         rig.on(.opened); rig.on(.standby(.arming, holds: nil))

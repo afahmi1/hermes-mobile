@@ -518,12 +518,13 @@ struct StandbyIsland: Equatable, Sendable {
         case check(Int)
     }
 
-    /// Once iOS has ended a card nothing can change what it says, so the app ends it a little sooner.
-    static let longest = 8 * 3_600.0, ahead = 60.0
-    /// An opening replaces a card this old. So without opening the app he has one for seven hours at least.
-    static let old = 3_600.0
+    /// iOS ends a card after so many seconds. From then on nothing can change what it says, so the app is a little sooner.
+    static let eightHours = 8 * 3_600.0, ahead = 60.0
     /// How long a new arming may take to its first heartbeat.
     static let firstBeat = 1_200.0
+
+    /// iOS's eight hours, or less for a test.
+    private let lasts: Double
 
     private(set) var shown: Card?
     private var state = StandbyState.off
@@ -534,13 +535,16 @@ struct StandbyIsland: Equatable, Sendable {
     /// A closed card may be on the Lock Screen. It says that the wake phrase was on.
     private var lastWords = false
 
+    init(lasts: Double = Self.eightHours) { self.lasts = lasts }
+
     mutating func take(_ event: Event, at now: Date) -> [Effect] {
         switch event {
         case .launched: return [.clear]
         case .opened:
             open = true
             guard shown != nil else { return update(now) }
-            return now < began + Self.old ? [.check(number)] : start(now)
+            // One that is an hour old is replaced. So without opening the app he has a card for seven hours at least.
+            return now < began + lasts / 8 ? [.check(number)] : start(now)
         case .closed:
             open = false
             return []
@@ -559,19 +563,20 @@ struct StandbyIsland: Equatable, Sendable {
             shown = nil
             swiped = end == .swiped && now < limit
             if swiped { return [] }
-            // What iOS left of it on the Lock Screen may be wrong by now.
-            return open && now > began + Self.ahead ? start(now) : [.clear]
+            // What iOS left of it on the Lock Screen may be wrong by now. One that went in its first minute is not replaced at once,
+            // or that could go on for ever.
+            return open && now > began + 60 ? start(now) : [.clear]
         }
     }
 
-    private var limit: Date { began + Self.longest - Self.ahead }
+    private var limit: Date { began + lasts - Self.ahead }
 
     /// It listens, or will again without him. An arming comes from the other states, and ends what a swipe meant.
     private static func goesOn(_ state: StandbyState) -> Bool { state.isArmed && state != .paused(.needsForeground) }
 
     private func card(_ now: Date) -> Card? {
         guard let phase = Card.Phase(state) else { return nil }
-        return Card(phase: phase, at: now, until: phase == .stopped ? nil : until.map { min($0, began + Self.longest) })
+        return Card(phase: phase, at: now, until: phase == .stopped ? nil : until.map { min($0, began + lasts) })
     }
 
     private mutating func update(_ now: Date) -> [Effect] {

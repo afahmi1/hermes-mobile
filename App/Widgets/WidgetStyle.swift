@@ -62,6 +62,42 @@ enum WidgetStyle {
         }
     }
 
+    // MARK: the wake phrase
+
+    typealias Standby = StandbyActivityAttributes.ContentState
+
+    /// Only the ear in the accent means that it listens. Warm: he has to open the app. Never gold, nobody waits for him.
+    static func mark(_ card: Standby, stale: Bool, accent: Thermocline.Accent) -> Color {
+        if card.asksForHim(stale: stale) { return Thermocline.warm }
+        switch card.phase {
+        case .listening, .conversation: return accent.tint
+        case .starting, .call, .interrupted, .borrowed, .stopped, .expired: return Thermocline.text3
+        }
+    }
+
+    static func symbol(_ card: Standby, stale: Bool) -> String {
+        if card.asksForHim(stale: stale) { return "ear.trianglebadge.exclamationmark" }
+        switch card.phase {
+        case .listening: return "ear"
+        case .conversation: return "waveform"
+        case .starting: return "hourglass"
+        case .call, .interrupted, .borrowed: return "pause.fill"
+        case .stopped, .expired: return "clock"
+        }
+    }
+
+    /// Beside the mark in the compact island, seven letters at most. None while it listens: that is most of the day, and the ear
+    /// says it.
+    static func word(_ card: Standby, stale: Bool) -> String? {
+        if card.phase == .stopped { return "Stopped" }
+        if card.asksForHim(stale: stale) { return "Check" }
+        switch card.phase {
+        case .starting, .listening, .stopped, .expired: return nil
+        case .conversation: return "Talking"
+        case .call, .interrupted, .borrowed: return "Paused"
+        }
+    }
+
     static func gatewayColor(_ gateway: WidgetSnapshot.Gateway) -> Color {
         switch gateway {
         case .online: return Thermocline.success

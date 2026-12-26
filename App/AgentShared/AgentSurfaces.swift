@@ -240,7 +240,10 @@ struct StandbyActivityAttributes: Codable, Hashable {
 extension StandbyActivityAttributes.ContentState {
     struct Words: Equatable { var title: String, detail: String }
 
-    /// `stale`: iOS says that it is out of date, or its time is up. Then it claims nothing.
+    /// Only opening the app helps, or shows whether it still listens. `stale`: iOS says that this is out of date.
+    func asksForHim(stale: Bool) -> Bool { phase == .stopped || stale && phase != .expired }
+
+    /// Once it is out of date it claims nothing.
     func words(stale: Bool) -> Words {
         switch phase {
         case .stopped: return Words(title: "Wake phrase stopped listening", detail: "Open Prometheus to turn it back on.")
@@ -248,7 +251,7 @@ extension StandbyActivityAttributes.ContentState {
             return Words(title: "Wake phrase was on at \(at.formatted(date: .omitted, time: .shortened))",
                          detail: "iOS hides this after 8 hours. Open Prometheus to show it again.")
         case _ where stale: return Words(title: "Wake phrase may have stopped", detail: "Open Prometheus to check.")
-        case .starting: return Words(title: "Wake phrase is starting", detail: "It doesn’t listen yet.")
+        case .starting: return Words(title: "Wake phrase is starting", detail: "Not ready yet.")
         case .listening: return Words(title: "Listening for your wake phrase", detail: "Say it to talk to Hermes.")
         case .conversation: return Words(title: "In a conversation", detail: "The wake phrase waits until it’s over.")
         case .call: return Words(title: "Wake phrase is paused", detail: "You’re on a call.")

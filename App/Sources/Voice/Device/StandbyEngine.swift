@@ -524,6 +524,7 @@ extension StandbyCenter {
         deps.notice = { notices.paused($0) }
         deps.alarm = { notices.perform($0) }
         deps.stayAwake = { allowance.keep($0) }
+        deps.island = { StandbyActivityCards.runner.take($0) }
         deps.vitals = { .now }
         deps.situation = { .now }
         #if DEBUG && targetEnvironment(simulator)
@@ -575,7 +576,7 @@ extension AppModel {
     }
 }
 
-private extension StandbyAllowance {
+extension StandbyAllowance {
     static func app() -> StandbyAllowance {
         StandbyAllowance(begin: { expired in
             let task = UIApplication.shared.beginBackgroundTask(withName: "Standby") { MainActor.assumeIsolated { expired() } }
@@ -671,6 +672,7 @@ import CryptoKit
 /// for this launch, with no Mac and no setting. The other flags change it only then:
 /// `-HMStandbyScriptWake <s>` wakes when that second of audio is fed, in place of the wake models;
 /// `-HMStandbyInterruptAt <s>` takes the microphone away for 2 s, through the real notification;
+/// `-HMStandbyInterruptFor <s>` for longer than that;
 /// `-HMStandbyBeat <s>` sets the seconds between heartbeats;
 /// `HMStandbyWav=<path>` in the environment (simulator only) is heard in place of the microphone.
 /// Every line it writes is `HMStandby {json}`.
@@ -714,6 +716,7 @@ enum StandbyProbe {
             tuning: { throw APIError.notSignedIn },
             converse: { wake in if let center { await converse(wake, center) } })
         deps.stayAwake = { allowance.keep($0) }
+        deps.island = { StandbyActivityCards.runner.take($0) }
         deps.vitals = { .now }
         deps.situation = { .now }
         deps.beatEvery = seconds("HMStandbyBeat")
@@ -754,8 +757,9 @@ enum StandbyProbe {
     private static func interruptOnce() {
         guard !interrupted, let after = seconds("HMStandbyInterruptAt") else { return }
         interrupted = true
+        let length = seconds("HMStandbyInterruptFor") ?? 2
         Task {
-            for (wait, type, key) in [(after, AVAudioSession.InterruptionType.began, AVAudioSessionInterruptionReasonKey), (2, .ended, AVAudioSessionInterruptionOptionKey)] {
+            for (wait, type, key) in [(after, AVAudioSession.InterruptionType.began, AVAudioSessionInterruptionReasonKey), (length, .ended, AVAudioSessionInterruptionOptionKey)] {
                 try? await Task.sleep(for: .seconds(wait))
                 NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(),
                                                 userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue, key: type == .ended ? 1 : 0])

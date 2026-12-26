@@ -194,7 +194,7 @@ final class AgentActivityCenter {
         let key = ObjectIdentifier(chat)
         watches[key]?.lastPushed = Date()
         let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(Self.staleAfter),
-                                      relevanceScore: state.phase.needsYou ? 100 : 50)
+                                      relevanceScore: AgentActivityRank.of(state.phase))
         // The approval itself already alerts as a time-sensitive notification. The Live Activity only lights up.
         let alertConfiguration = alert && UIApplication.shared.applicationState != .active
             ? AlertConfiguration(title: "\(state.title)", body: "\(state.step.title)", sound: .default) : nil
@@ -210,7 +210,8 @@ final class AgentActivityCenter {
         let attributes = AgentActivityAttributes(profile: chat.profile, botName: app.botName(chat.profile), account: account,
                                                  accent: HMTheme.thermoclineAccent.rawValue, sample: DemoMode.isOn)
         let state = AgentActivityMapper.state(snapshot(chat, watch: watch), startedAt: watch.startedAt)
-        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(Self.staleAfter), relevanceScore: 50)
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(Self.staleAfter),
+                                      relevanceScore: AgentActivityRank.of(state.phase))
         // Sample Mode never asks for a push token: nothing about the sample leaves the phone.
         let push: PushType? = DemoMode.isOn || !AgentActivityPush.shared.supported(account: account) ? nil : .token
         do {
@@ -308,7 +309,85 @@ final class AgentActivityCenter {
             state.phase = .working
             state.approval = nil
             state.step = .init(kind: .thinking, title: answer.approve ? "Approved" : "Denied", detail: nil)
-            await activity.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(Self.staleAfter)))
+            await activity.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(Self.staleAfter),
+                                                  relevanceScore: AgentActivityRank.of(state.phase)))
+        }
+    }
+}
+
+// MARK: - The wake phrase
+
+/// ActivityKit for `StandbyIslandRunner`, which decides what is shown and when. An actor, so that no call to iOS holds up the main
+/// thread. A turn's activities are of another type, so nothing here can end one.
+actor StandbyActivityCards: StandbyCards {
+    @MainActor static let runner = StandbyIslandRunner(StandbyActivityCards(), allowance: .app(), island: StandbyIsland(lasts: lasts))
+
+    /// `-HMStandbyCardLasts <s>` in a Debug build: iOS's eight hours pass sooner, to see what comes then.
+    private static var lasts: Double {
+        #if DEBUG
+        let seconds = UserDefaults.standard.double(forKey: "HMStandbyCardLasts")
+        if seconds > 0 { return seconds }
+        #endif
+        return StandbyIsland.eightHours
+    }
+
+    private typealias LiveActivity = Activity<StandbyActivityAttributes>
+    private static let log = Logger(subsystem: "wtf.zayd.hermesmobile", category: "LiveActivity")
+    private var activity: LiveActivity?
+    private var following: Task<Void, Never>?
+
+    func clear() async {
+        forget()
+        for card in LiveActivity.activities { await card.end(nil, dismissalPolicy: .immediate) }
+    }
+
+    func show(_ card: StandbyIsland.Card, gone: @escaping @MainActor @Sendable (StandbyIsland.End) -> Void) async -> Bool {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
+        do {
+            // No push token: only the running app knows whether it listens.
+            let new = try LiveActivity.request(attributes: StandbyActivityAttributes(accent: HMTheme.thermoclineAccent.rawValue),
+                                               content: Self.content(card), pushType: nil)
+            activity = new
+            following = Task {
+                for await state in new.activityStateUpdates {
+                    if let end = Self.end(state) { return await gone(end) }
+                }
+            }
+            return true
+        } catch {
+            Self.log.error("Wake phrase Live Activity request failed: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    func change(_ card: StandbyIsland.Card) async { await activity?.update(Self.content(card)) }
+
+    func close(_ card: StandbyIsland.Card) async {
+        let last = activity
+        forget()
+        await last?.end(Self.content(card), dismissalPolicy: .default)
+    }
+
+    func check() async -> StandbyIsland.End? {
+        guard let activity else { return nil }
+        return Self.end(LiveActivity.activities.first { $0.id == activity.id }?.activityState ?? .dismissed)
+    }
+
+    private func forget() {
+        following?.cancel()
+        (activity, following) = (nil, nil)
+    }
+
+    private static func content(_ card: StandbyIsland.Card) -> ActivityContent<StandbyIsland.Card> {
+        ActivityContent(state: card, staleDate: card.until, relevanceScore: AgentActivityRank.standby)
+    }
+
+    /// One that he swiped away and one that went because he turned Live Activities off look the same.
+    private static func end(_ state: ActivityState) -> StandbyIsland.End? {
+        switch state {
+        case .dismissed: return ActivityAuthorizationInfo().areActivitiesEnabled ? .swiped : .ended
+        case .ended: return .ended
+        default: return nil
         }
     }
 }

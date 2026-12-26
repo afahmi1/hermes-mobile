@@ -98,12 +98,12 @@ final class StandbyIslandRunner {
     /// "Listening" must not stay there because iOS suspended the app before it could say "paused".
     private let allowance: StandbyAllowance
     private let now: () -> Date
-    private var island = StandbyIsland()
+    private var island: StandbyIsland
     private var last: Task<Void, Never>?
     private var waiting = 0
 
-    init(_ cards: any StandbyCards, allowance: StandbyAllowance, now: @escaping () -> Date = { Date() }) {
-        (self.cards, self.allowance, self.now) = (cards, allowance, now)
+    init(_ cards: any StandbyCards, allowance: StandbyAllowance, island: StandbyIsland = StandbyIsland(), now: @escaping () -> Date = { Date() }) {
+        (self.cards, self.allowance, self.island, self.now) = (cards, allowance, island, now)
     }
 
     func take(_ event: StandbyIsland.Event) {

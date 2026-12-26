@@ -6,6 +6,9 @@ private final class NotificationDelegate: NSObject, UIApplicationDelegate {
         ReplyNotifier.shared.install()
         // Before any scene: iOS can launch the app in the background to run a Lock Screen approval.
         AgentActivityCenter.installIntentHandlers()
+        // The microphone went with the launch before this one, so what is left of its wake phrase card goes too, also when iOS
+        // launched the app in the background.
+        StandbyActivityCards.runner.take(.launched)
         if DemoMode.isOn { return true }  // fixtures: banners and taps work, nothing registers with APNs
         ReplyNotifier.shared.registerIfAuthorized()
         ScrollHitchSubscriber.shared.start()  // iOS's daily scroll-hitch figure, for the scroll diagnostics

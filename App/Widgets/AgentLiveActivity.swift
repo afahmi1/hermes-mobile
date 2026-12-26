@@ -220,3 +220,89 @@ private struct ElapsedText: View {
         }
     }
 }
+
+// MARK: - The wake phrase
+
+/// Standby in the Dynamic Island and on the Lock Screen. It is there all day, so while it listens it is one small ear, and a word
+/// comes with it when it does not. A tap opens the app.
+struct StandbyLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: StandbyActivityAttributes.self) { context in
+            StandbyCardView(context: context)
+                .padding(16)
+                .activityBackgroundTint(Thermocline.surface1)
+                .activitySystemActionForegroundColor(Thermocline.text)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.bottom) {
+                    StandbyCardView(context: context)
+                        .padding(.horizontal, 4)
+                        .environment(\.colorScheme, .dark)  // the island is black in Light too
+                }
+            } compactLeading: {
+                StandbyMark(context: context).environment(\.colorScheme, .dark)
+            } compactTrailing: {
+                if let word = WidgetStyle.word(context.state, stale: context.isOut) {
+                    // Beside another app's activity, or in large type, there is room for "Ch…" only. Then the mark says it alone.
+                    ViewThatFits(in: .horizontal) {
+                        Text(word).fixedSize()
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                    .font(Thermocline.Font.mono(12, weight: .medium, relativeTo: .caption))
+                    .foregroundStyle(WidgetStyle.mark(context.state, stale: context.isOut, accent: WidgetStyle.accent(context.attributes.accent)))
+                    .accessibilityHidden(true)
+                    .environment(\.colorScheme, .dark)
+                }
+            } minimal: {
+                StandbyMark(context: context).environment(\.colorScheme, .dark)
+            }
+        }
+    }
+}
+
+private extension ActivityViewContext where Attributes == StandbyActivityAttributes {
+    /// iOS marks nothing as stale in the first two minutes after an update, whatever date it was given. After a long sleep the
+    /// app can send a card that is out of date already.
+    var isOut: Bool { isStale || state.isStale(.now) }
+}
+
+private struct StandbyMark: View {
+    let context: ActivityViewContext<StandbyActivityAttributes>
+
+    var body: some View {
+        let (card, stale) = (context.state, context.isOut)
+        Image(systemName: WidgetStyle.symbol(card, stale: stale))
+            .fontWeight(.medium)
+            .foregroundStyle(WidgetStyle.mark(card, stale: stale, accent: WidgetStyle.accent(context.attributes.accent)))
+            .accessibilityLabel(card.words(stale: stale).title)
+    }
+}
+
+/// The mark, the state in plain words, and what he can do. The phrase itself is not shown: see `StandbyActivityAttributes`.
+private struct StandbyCardView: View {
+    let context: ActivityViewContext<StandbyActivityAttributes>
+
+    var body: some View {
+        let words = context.state.words(stale: context.isOut)
+        HStack(spacing: 12) {
+            StandbyMark(context: context)
+                .font(.title3)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(words.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Thermocline.text)
+                Text(words.detail)
+                    .font(.footnote)
+                    .foregroundStyle(Thermocline.text2)
+            }
+            Spacer(minLength: 0)
+            GodfireMark(monochrome: true)  // whose card it is; it draws in the primary ink, whatever the style
+                .frame(width: 14, height: 14)
+                .opacity(0.55)
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
