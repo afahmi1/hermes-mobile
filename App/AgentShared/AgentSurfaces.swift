@@ -1,7 +1,8 @@
 import Foundation
 
 // The data behind Prometheus's system surfaces: the Live Activities for a running turn and for the wake phrase, the Home
-// Screen and Lock Screen widget, and the App Intents. Foundation only: the app, the widget extension and the Swift suites all link this file.
+// Screen and Lock Screen widget, and the App Intents. Foundation only: the app, the widget extension and the Swift
+// suites all link this file.
 // Nothing here talks to the network. The app writes the widget snapshot into its own App Group folder on this phone.
 
 // MARK: - Live Activity

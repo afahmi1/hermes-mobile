@@ -561,10 +561,12 @@ extension StandbyIslandTests {
             func wait(_ state: StandbyState, _ line: Int = #line) async { await desk.wait(line) { center.state == state } }
             center.appPhase(.active)
             await wait(.listening)
+            // The date of the card is the alarm's: two heartbeats of the Mac's ten minutes.
+            precondition(kind == "none" || heard.contains(.standby(.arming, holds: 1_200)) && heard.contains(.standby(.listening, holds: 1_200)), "\(heard)")
             center.appPhase(.background)
+            let before = microphone.log.count
             microphone.onEvent?(.interruption(StandbyNotice(kind: .began)))
-            let taken = microphone.log.filter { $0 != "(card)" }
-            precondition(taken.last == "halt" && (kind == "none" || microphone.log.suffix(2) == ["halt", "(card)"]), "\(kind): \(microphone.log)")
+            precondition(microphone.log.dropFirst(before) == (kind == "none" ? ["halt"] : ["halt", "(card)"]), "\(kind): \(microphone.log)")
             microphone.onEvent?(.interruption(StandbyNotice(kind: .ended)))
             await wait(.listening)
             microphone.lost = true

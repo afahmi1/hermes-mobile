@@ -91,7 +91,7 @@ protocol StandbyCards: Sendable {
     func check() async -> StandbyIsland.End?
 }
 
-/// Has done what the island decides, one after the other and beside everything else: Standby never waits for a card.
+/// Carries out what the island decides, one thing after the other and beside everything else: Standby never waits for a card.
 @MainActor
 final class StandbyIslandRunner {
     private let cards: any StandbyCards

@@ -85,10 +85,10 @@ it: no push, no token, nothing leaves the phone.
   ahead, 20 minutes by default, moved on by each one. So when iOS suspends or ends the app, both speak at the same time. iOS marks
   nothing as stale sooner than two minutes after its last update.
 - **Eight hours.** iOS ends a Live Activity then and leaves its last content on the Lock Screen for up to four hours, where nothing
-  can change it any more. So an opening replaces one that is an hour old. If he does not open the app that long, the app ends it
-  itself at the last heartbeat before the limit, about ten minutes early: the island is empty, the Lock Screen says "Wake phrase
-  was on at 4:12 PM. iOS hides this after 8 hours. Open Prometheus to show it again.", and Standby goes on listening. These
-  words go too when Standby stops or the app is opened.
+  can change it any more. So an opening replaces one that is an hour old. If he does not open the app for that long, the app ends
+  it itself at its last heartbeat before the limit, after about 7 hours and 50 minutes. Then the island is empty, the Lock Screen
+  says "Wake phrase was on at 4:12 PM. iOS hides this after 8 hours. Open Prometheus to show it again.", and Standby goes on
+  listening. These words go when Standby stops, when the app is opened, or after four hours.
 - **A swipe** takes it away until the next arming, and Standby goes on.
 - **Beside a turn.** `AgentActivityRank` gives a turn 50, or 100 while it waits for you, and the wake phrase 0. The bridge's pushes
   carry the same scores. So a running turn has the island, and the ear is back when it is done. The two are of different types

@@ -139,9 +139,10 @@ final class HMUIStandbyIslandTests: XCTestCase {
 
     private func pressLock() { XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton")) }
 
-    /// Off and on again. iOS asks on the first cards of an app whether it may show them.
+    /// Off and on again: pressed too soon, the second time leaves the dimmed screen on. iOS asks on the first cards of an app
+    /// whether it may show them.
     private func lock() {
-        pressLock(); sleep(1); pressLock(); sleep(2)
+        pressLock(); sleep(3); pressLock(); sleep(2)
         for answer in ["Always Allow", "Allow"] where board.buttons[answer].exists { board.buttons[answer].tap(); sleep(1) }
     }
 
