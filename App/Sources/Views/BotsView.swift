@@ -72,7 +72,9 @@ struct BotRow: View {
 
 struct BotDetailView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
     let bot: Bot
+    var presentedFromChat = false
     @State private var sessions: [SessionSummary] = []
     @State private var cursor: String?
     @State private var showAutomations = false
@@ -134,6 +136,16 @@ struct BotDetailView: View {
         }
         .hmCanvas()
         .navigationTitle(bot.name)
+        .navigationBarTitleDisplayMode(presentedFromChat ? .inline : .automatic)
+        .toolbar {
+            if presentedFromChat {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { dismiss() } label: { Image(systemName: "xmark").hmTouchTarget() }
+                        .accessibilityLabel("Close bot page")
+                        .accessibilityIdentifier("identity.bot.close")
+                }
+            }
+        }
         .task(id: showAutomations) { skills = bot.skills; await load() }
         .task(id: bot.id) {
             let capabilities = try? await API.shared.capabilities()

@@ -328,11 +328,15 @@ struct ChatScreen: View {
     }
 
     @State private var botPage: Bot?
+    @State private var composerAccess = ChatComposerAccess()
 
     private var chatHeader: some View {
         HStack(spacing: 0) {
             if let bot {
-                Button { botPage = bot } label: {
+                Button {
+                    composerAccess.suspend()
+                    botPage = bot
+                } label: {
                     BotAvatar(id: bot.id, name: bot.name, size: 26)
                         .accessibilityHidden(true)
                         .hmTouchTarget()
@@ -359,7 +363,9 @@ struct ChatScreen: View {
             ToolbarItem(placement: .principal) { chatHeader }
             ToolbarItem(placement: .topBarTrailing) { trailingActions }
         }
-        .navigationDestination(item: $botPage) { BotDetailView(bot: $0) }
+        .sheet(item: $botPage, onDismiss: composerAccess.restore) { bot in
+            NavigationStack { BotDetailView(bot: bot, presentedFromChat: true) }
+        }
         .alert("Couldn't make the project", isPresented: makeProjectFailed) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -380,6 +386,7 @@ struct ChatScreen: View {
             if id != nil {
                 showThinking = false
                 showRuntime = false
+                botPage = nil
                 showSendAt = false
                 showPins = false
                 showCommands = false
@@ -751,7 +758,8 @@ struct ChatScreen: View {
     private func composerField(expanded: Bool) -> some View {
         ComposerField(text: $chat.draft, placeholder: "Message \(bot?.name ?? "Hermes")",
                       expanded: expanded, onPasteText: chat.absorbPaste, onPasteImage: importPastedImage,
-                      onPasteFile: importPastedFile)
+                      onPasteFile: importPastedFile,
+                      onMount: expanded ? nil : { composerAccess.field = $0 })
     }
 
     @ViewBuilder private var draftShelf: some View {
@@ -2084,6 +2092,24 @@ struct PasteTextArea: UIViewRepresentable {
 /// A native, growing text field that intercepts the standard paste gesture so an image on the
 /// pasteboard becomes an attachment instead of being dropped, and long text still rides the
 /// existing PasteSplit path. The pasteboard is never read on load — only inside `paste(_:)`.
+private final class ChatComposerAccess {
+    weak var field: PasteTextView?
+    private var selection: NSRange?
+
+    func suspend() {
+        guard let field, field.isFirstResponder else { selection = nil; return }
+        selection = field.selectedRange
+        field.resignFirstResponder()
+    }
+
+    func restore() {
+        defer { selection = nil }
+        guard let field, let selection, field.window != nil else { return }
+        field.becomeFirstResponder()
+        if NSMaxRange(selection) <= field.textStorage.length { field.selectedRange = selection }
+    }
+}
+
 struct ComposerField: UIViewRepresentable {
     @Binding var text: String
     var placeholder: String
@@ -2091,6 +2117,7 @@ struct ComposerField: UIViewRepresentable {
     var onPasteText: (String) -> Void
     var onPasteImage: (UIImage) -> Void
     var onPasteFile: (NSItemProvider, UTType) -> Void
+    var onMount: ((PasteTextView) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -2122,6 +2149,7 @@ struct ComposerField: UIViewRepresentable {
         view.text = text
         context.coordinator.current = text
         view.updatePlaceholder()
+        onMount?(view)
         return view
     }
 

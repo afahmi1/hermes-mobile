@@ -164,10 +164,16 @@ final class BotIdentityUITests: XCTestCase {
         let app = launch(["-HMOpenChat", "default/demo-thermocline"], tab: "0")
         let avatar = app.buttons["chat.botPage"]
         XCTAssertTrue(avatar.waitForExistence(timeout: 20))
+        let composer = app.textViews["Message Atlas"]
+        tap(composer, in: app)
+        composer.typeText("A draft")
         tap(avatar, in: app)
         XCTAssertTrue(app.navigationBars["Atlas"].waitForExistence(timeout: 10))
         XCTAssertTrue(item(app, "identity.card.user").waitForExistence(timeout: 10))
-        app.navigationBars["Atlas"].buttons.firstMatch.tap()
+        tap(app.buttons["identity.bot.close"], in: app)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        composer.typeText(" stays.")
+        XCTAssertEqual(composer.value as? String, "A draft stays.")
         let runtime = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Opus")).firstMatch
         tap(runtime, in: app)
         XCTAssertTrue(item(app, "contextSummary").waitForExistence(timeout: 10))
