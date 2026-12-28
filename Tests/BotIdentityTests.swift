@@ -12,6 +12,16 @@ struct BotIdentityTests {
         {"bot":"sample","user":{"enabled":false,"exists":true,"revision":"ab","used":7,"limit":10,"external_provider":"sample-only","entries":[{"id":"a1","text":"é"},{"id":"b2","text":"abc"}]},"memory":{"enabled":true,"exists":false,"revision":"cd","used":0,"limit":20,"external_provider":null,"entries":[]},"personality":{"exists":true,"revision":"ef","text":"Sample","used":6,"limit":20000},"undo":{"user":false,"memory":true,"personality":false}}
         """#
         let document = try JSONDecoder().decode(IdentityDocument.self, from: Data(json.utf8))
+        func capability(feature: Bool, owner: String) throws -> Bool {
+            let features = feature ? "[\"bot_identity_v1\"]" : "[]"
+            let json = "{\"features\":\(features),\"device_id\":\"demo\",\"manage_devices\":false\(owner)}"
+            return try JSONDecoder().decode(BridgeCapabilities.self, from: Data(json.utf8)).editsBotIdentity
+        }
+        let owner = try capability(feature: true, owner: ",\"can_edit_identity\":true")
+        let guest = try capability(feature: true, owner: ",\"can_edit_identity\":false")
+        let older = try capability(feature: true, owner: "")
+        let noFeature = try capability(feature: false, owner: ",\"can_edit_identity\":true")
+        check(owner && !guest && !older && !noFeature, "identity requires both the feature and the owner flag")
         check(document.bot == "sample" && !document.user.enabled && document.user.externalProvider == "sample-only", "owner document decodes with disabled store")
         check(document.canUndo(.memory) && !document.canUndo(.user) && !document.memory.exists, "undo flags and missing file stay distinct")
         check(IdentityDocument.characters("e\u{301}🐦") == 3, "count Python code points, not graphemes or UTF-16")

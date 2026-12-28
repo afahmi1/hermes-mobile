@@ -327,12 +327,12 @@ struct ChatScreen: View {
         }
     }
 
-    private struct BotPage: Hashable { let bot: Bot }
+    @State private var botPage: Bot?
 
-    @ViewBuilder private var chatHeader: some View {
+    private var chatHeader: some View {
         HStack(spacing: 0) {
             if let bot {
-                NavigationLink(value: BotPage(bot: bot)) {
+                Button { botPage = bot } label: {
                     BotAvatar(id: bot.id, name: bot.name, size: 26)
                         .accessibilityHidden(true)
                         .hmTouchTarget()
@@ -359,7 +359,7 @@ struct ChatScreen: View {
             ToolbarItem(placement: .principal) { chatHeader }
             ToolbarItem(placement: .topBarTrailing) { trailingActions }
         }
-        .navigationDestination(for: BotPage.self) { BotDetailView(bot: $0.bot) }
+        .navigationDestination(item: $botPage) { BotDetailView(bot: $0) }
         .alert("Couldn't make the project", isPresented: makeProjectFailed) {
             Button("OK", role: .cancel) {}
         } message: {

@@ -172,4 +172,76 @@ final class BotIdentityUITests: XCTestCase {
         tap(runtime, in: app)
         XCTAssertTrue(item(app, "contextSummary").waitForExistence(timeout: 10))
     }
+
+    /// Opt-in: the host captures the idle simulator framebuffer at each checkpoint.
+    func testCaptureIdentityScreens() throws {
+        let rawPath = ProcessInfo.processInfo.environment["HM_IDENTITY_SHOTS"]
+        try XCTSkipUnless(rawPath != nil, "run by Tests/UI/capture-identity.py")
+        let handoff = URL(fileURLWithPath: try XCTUnwrap(rawPath), isDirectory: true)
+        let modeFilter = ProcessInfo.processInfo.environment["HM_IDENTITY_SHOT_MODES"] ?? "accessibility,light,dark"
+        let conflictOnly = ProcessInfo.processInfo.environment["HM_IDENTITY_CONFLICT_ONLY"] == "1"
+        func checkpoint(_ name: String) throws {
+            let ready = handoff.appendingPathComponent(name + ".ready")
+            let done = handoff.appendingPathComponent(name + ".done")
+            let fallback = handoff.appendingPathComponent(name + ".fallback")
+            let png = handoff.appendingPathComponent(name + ".png")
+            try Data().write(to: ready, options: .atomic)
+            let files = FileManager.default
+            let deadline = Date().addingTimeInterval(20)
+            while !files.fileExists(atPath: done.path), Date() < deadline {
+                if files.fileExists(atPath: fallback.path), !files.fileExists(atPath: png.path) {
+                    try XCUIScreen.main.screenshot().pngRepresentation.write(to: png, options: .atomic)
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.10))
+            }
+            XCTAssertTrue(files.fileExists(atPath: done.path), "Host didn't capture \(name)")
+        }
+        for mode in modeFilter.split(separator: ",").map(String.init) {
+            func shot(_ screen: String) throws { try checkpoint(mode + "--" + screen) }
+            let size = mode == "accessibility" ? "UICTContentSizeCategoryAccessibilityM" : "UICTContentSizeCategoryL"
+            let app = launch(["-appMode", mode == "dark" ? "dark" : "light", "-HMDemoIdentityConflict", "1",
+                              "-UIPreferredContentSizeCategoryName", size])
+            openBot(app)
+            XCTAssertTrue(item(app, "identity.card.user").waitForExistence(timeout: 10))
+            if !conflictOnly { try shot("bot-page") }
+            openSection(app, "user")
+            if !conflictOnly {
+                try shot("list")
+                tap(button(app, containing: coffee), in: app, scroll: true)
+                let field = input(app)
+                XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+                try shot("fact-editor")
+                field.typeText(" " + String(repeating: "abcdefghijklmnopqrstuvwxyz ", count: 8))
+                XCTAssertTrue(item(app, "identity.overLimit").exists)
+                XCTAssertFalse(app.buttons["identity.save"].isEnabled)
+                try shot("over-limit")
+                tap(app.buttons["identity.cancel"], in: app)
+                tap(app.alerts.buttons["Discard"], in: app)
+                XCTAssertTrue(app.buttons["identity.cancel"].waitForNonExistence(timeout: 6))
+            }
+            tap(button(app, containing: coffee), in: app)
+            input(app).typeText(" On weekdays.")
+            tap(app.buttons["identity.save"], in: app)
+            XCTAssertTrue(app.staticTexts["The bot changed this while you were editing."].waitForExistence(timeout: 10))
+            try shot("conflict")
+            if conflictOnly { app.terminate(); continue }
+            tap(app.buttons["identity.useTheirs"], in: app, scroll: true)
+            app.navigationBars["About You"].buttons.firstMatch.tap()
+            openSection(app, "personality")
+            XCTAssertTrue(app.buttons["identity.personality.text"].waitForExistence(timeout: 10))
+            try shot("personality")
+            tap(app.buttons["identity.personality.edit"], in: app)
+            _ = input(app)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            try shot("personality-editor")
+            tap(app.buttons["identity.cancel"], in: app)
+            app.navigationBars["Personality"].buttons.firstMatch.tap()
+            app.navigationBars["Atlas"].buttons.firstMatch.tap()
+            openBot(app, "Research")
+            openSection(app, "memory")
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "No facts yet")).firstMatch.waitForExistence(timeout: 10))
+            try shot("empty")
+            app.terminate()
+        }
+    }
 }

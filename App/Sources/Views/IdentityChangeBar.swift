@@ -35,12 +35,14 @@ struct IdentityChangeBar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 if canUndo {
-                    Button("Undo") { Task { await undo() } }
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(HMDesign.link)
-                        .hmTouchTarget()
-                        .disabled(store.busy)
-                        .accessibilityIdentifier("identity.undo")
+                    Button { Task { await undo() } } label: {
+                        Text("Undo")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(HMDesign.link)
+                            .hmTouchTarget()
+                    }
+                    .disabled(store.busy)
+                    .accessibilityIdentifier("identity.undo")
                 }
             }
             .padding(.horizontal, HMDesign.gutter)

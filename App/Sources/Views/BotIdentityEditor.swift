@@ -17,6 +17,7 @@ struct BotIdentityEditor: View {
     @Environment(\.dismiss) private var dismiss
     let store: BotIdentityStore
     let edit: IdentityEdit
+    @State private var startingFactIDs: Set<String>
     @State private var draft: String
     @State private var failure: IdentityFailure?
     @State private var showDiscard = false
@@ -28,6 +29,7 @@ struct BotIdentityEditor: View {
     init(store: BotIdentityStore, edit: IdentityEdit) {
         self.store = store
         self.edit = edit
+        _startingFactIDs = State(initialValue: Set(store.document?.entries(in: edit.section)?.entries.map(\.id) ?? []))
         _draft = State(initialValue: edit.original)
     }
 
@@ -181,13 +183,24 @@ struct BotIdentityEditor: View {
                 readBlock("Current facts", "No facts remain.")
             } else {
                 // Entry IDs are content hashes. A changed hash can't identify which new row replaced the old one.
+                let changed = facts.entries.filter { !startingFactIDs.contains($0.id) }
                 VStack(alignment: .leading, spacing: HMDesign.small) {
-                    HMHeader("Current facts")
-                    ForEach(facts.entries) { entry in Text(entry.text).textSelection(.enabled) }
+                    if changed.isEmpty {
+                        readBlock("Current text", "That fact is no longer in the list.")
+                    } else {
+                        readBlock("New facts", changed.map(\.text).joined(separator: "\n\n"))
+                    }
+                    DisclosureGroup("All current facts") {
+                        VStack(alignment: .leading, spacing: HMDesign.small) {
+                            ForEach(facts.entries) { entry in Text(entry.text).textSelection(.enabled) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, HMDesign.small)
+                    }
+                    .frame(minHeight: HMDesign.touch, alignment: .leading)
+                    .padding(.horizontal, HMDesign.medium)
+                    .background(HMDesign.card, in: RoundedRectangle(cornerRadius: HMDesign.panelRadius))
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(HMDesign.medium)
-                .background(HMDesign.card, in: RoundedRectangle(cornerRadius: HMDesign.panelRadius))
             }
         } else {
             readBlock("Current text", document.personality.text.isEmpty ? "No personality text." : document.personality.text)

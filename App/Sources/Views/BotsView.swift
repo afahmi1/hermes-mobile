@@ -84,7 +84,9 @@ struct BotDetailView: View {
     var body: some View {
         List {
             Section {
-                NavigationLink(value: ChatRef(profile: bot.id, sessionId: nil)) {
+                NavigationLink {
+                    ChatView(ref: ChatRef(profile: bot.id, sessionId: nil))
+                } label: {
                     Label("New chat with \(bot.name)", systemImage: "square.and.pencil").font(.body.weight(.semibold))
                 }
             } footer: { Text("Default: \(bot.model) · \(bot.provider). You can switch per chat.") }.hmRows()
@@ -117,7 +119,9 @@ struct BotDetailView: View {
             ManageBotSection(bot: bot)  // build5 manage hook
             Section(header: HMHeader("Sessions")) {
                 ForEach(sessions) { s in
-                    NavigationLink(value: ChatRef(profile: s.profile, sessionId: s.id)) {
+                    NavigationLink {
+                        ChatView(ref: ChatRef(profile: s.profile, sessionId: s.id))
+                    } label: {
                         SessionRow(session: s, botName: bot.name)
                     }
                 }
