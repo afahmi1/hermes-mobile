@@ -180,7 +180,7 @@ struct ContextDetailView: View {
                     ForEach(ContextFormat.ordered(r.categories)) { ContextLegendRow(reading: r, category: $0, showMeaning: true) }
                 } header: { HMHeader("What fills it") } footer: {
                     Text(r.measured ? "The total is Hermes's measurement. The split is estimated from the chat's messages."
-                         : "Estimated from the chat's messages. Hermes measures it after its next reply.")
+                         : "Estimated from the chat's messages. Hermes measures it after its next reply.").foregroundStyle(HMDesign.text2)
                 }.hmRows()
                 if !r.biggest.isEmpty {
                     Section {
@@ -244,7 +244,7 @@ struct ContextDetailView: View {
         } footer: {
             Text(r.running ? "Hermes is replying. You can compact when it finishes."
                  : r.canCompact ? "Frees room by summarizing earlier turns. Hermes also compacts on its own as a chat fills up."
-                 : "To make room, send /compress in this chat.")
+                 : "To make room, send /compress in this chat.").foregroundStyle(HMDesign.text2)
         }.hmRows()
     }
 }

@@ -30,7 +30,7 @@ struct ProjectsView: View {
     var body: some View {
         NavigationStack(path: $path) {
             content
-                .hmCanvas()
+                .hmCanvas(tabEdge: .always)
                 .navigationTitle("Projects")
                 .modifier(ManageProjectsToolbar(reload: { await model.load() },  // build5 manage hook
                                                 fromChat: canMakeFromChat ? { fromChat = true } as () -> Void : nil))
@@ -39,7 +39,8 @@ struct ProjectsView: View {
                        let project = snapshot.projects.first(where: { $0.id == selection.id }) {
                         ProjectDetailView(project: project, snapshot: snapshot, workspaces: workspaces, made: justMade[project.id])
                     } else {
-                        ContentUnavailableView { Label("Project unavailable", icon: .folder, relativeTo: .largeTitle) }
+                        HMUnavailable(title: "Project unavailable", symbol: PrometheusIcon.folder.symbol)
+                            .padding(.horizontal, HMDesign.gutter)
                     }
                 }
                 .navigationDestination(for: Bot.self) { BotDetailView(bot: $0) }
@@ -148,8 +149,11 @@ struct ProjectsView: View {
             }
             List {
                 if HMTheme.isThermocline {
-                    HMSearchField(prompt: "Search projects", query: Bindable(model).query)
-                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                    // Its own section: sharing one with the projects squared off the top of their card.
+                    Section {
+                        HMSearchField(prompt: "Search projects", query: Bindable(model).query)
+                            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                    }
                 }
                 ForEach(shown) { project in
                     NavigationLink(value: Selection(id: project.id)) {
@@ -157,11 +161,15 @@ struct ProjectsView: View {
                     }
                 }.hmRows()
             }
+            .modifier(CompactSections())
             .overlay {
                 if shown.isEmpty {
                     if HMTheme.isThermocline {
-                        HMUnavailable(title: "No results for “\(model.query)”", symbol: "magnifyingglass",
-                                      message: "Check the spelling or try another word.")
+                        HMUnavailable(title: "No results.", symbol: "magnifyingglass",
+                                      message: "Nothing matches “\(model.query)”. Check the spelling or try another word.")
+                            .padding(.horizontal, HMDesign.gutter)
+                            .padding(.top, 72)  // under the search field
+                            .frame(maxHeight: .infinity, alignment: .top)
                             .allowsHitTesting(false)
                     } else {
                         ContentUnavailableView.search(text: model.query)
@@ -181,9 +189,17 @@ struct ProjectsView: View {
                                       @ViewBuilder actions: () -> Actions) -> some View {
         ScrollView {
             HMUnavailable(title: title, symbol: symbol, message: message) { actions() }
-                .frame(maxWidth: .infinity, minHeight: 360)
+                .padding(.horizontal, HMTheme.isThermocline ? HMDesign.gutter : 0)
+                .frame(maxWidth: .infinity, minHeight: HMTheme.isThermocline ? nil : 360)
         }
         .refreshable { await model.load() }
+    }
+}
+
+/// The search field sits close above the projects in Thermocline. Classic searches from the navigation bar.
+private struct CompactSections: ViewModifier {
+    func body(content: Content) -> some View {
+        if HMTheme.isThermocline { content.listSectionSpacing(.compact) } else { content }
     }
 }
 
@@ -208,10 +224,11 @@ struct ProjectRow: View {
         let head = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
         VStack(alignment: .leading, spacing: HMDesign.micro) {
             head {
-                Text(project.title).font(HMDesign.rowTitle)
+                Text(project.title).font(HMDesign.rowTitle).foregroundStyle(HMDesign.ink)
                 if let badge {
                     // Words only at accessibility sizes, so a wrapped marker reads as one block under the title.
                     Label { Text(badge.text) } icon: { if !large { HMIcon(badge.symbol, relativeTo: .footnote) } }
+                        .hmIconLabel(HMDesign.accent)
                         .font(HMDesign.data.weight(.semibold))
                         .foregroundStyle(HMDesign.accent)
                         .lineLimit(large ? 2 : 1)
@@ -224,12 +241,16 @@ struct ProjectRow: View {
             }
             if let hermes = project.hermes {
                 Label(hermes.line, icon: .folder, relativeTo: .footnote)
+                    .hmIconLabel(HMDesign.text3)
                     .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(1)
             } else {
                 Label { Text(botLine) } icon: { HMIcon(project.botIds.isEmpty ? "person.crop.circle.badge.questionmark" : PrometheusIcon.bots.symbol, relativeTo: .footnote) }
+                    .hmIconLabel(HMDesign.text3)
                     .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2).lineLimit(2)
             }
         }
+        // Every hairline starts under the title, not under the bot icon's label.
+        .modifier(HMSeparatorAtText())
         // The List sizes rows from an estimate; at large text that estimate clipped the summary's last line.
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, HMDesign.micro)
@@ -306,9 +327,9 @@ struct ProjectDetailView: View {
                     .accessibilityHint("Choose which bots can work in this project")
                 } header: {
                     if contents.phase == .loaded, contents.detail.contentsLine != nil { HMHeader("In this project") }
-                } footer: {
+                } footer: { Group {
                     if contents.phase != .loaded || contents.detail.contentsLine == nil { Text("Rules, instructions, files, chats and artifacts.") }
-                }.hmRows()
+                }.foregroundStyle(HMDesign.text2) }.hmRows()
             }
             if project.hermes == nil {
             ManageProjectSection(project: project)  // build5 manage hook
@@ -354,13 +375,14 @@ struct ProjectDetailView: View {
                 }
             } header: {
                 HMHeader("Related files")
-            } footer: {
+            } footer: { Group {
                 if refs.hidden > 0 { Text("\(refs.hidden) \(refs.hidden == 1 ? "reference is" : "references are") hidden because \(refs.hidden == 1 ? "it isn't" : "they aren't") a safe relative path in a known root.") }
-            }.hmRows()
+            }.foregroundStyle(HMDesign.text2) }.hmRows()
             }
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle(project.title)
+        .hmPageTitle()
         .navigationBarTitleDisplayMode(.inline)
         .task(id: hasWorkspace) {
             if hasWorkspace {
@@ -410,7 +432,7 @@ struct SpottedProjectSection: View {
         Section {
             SpottedProjectCard(auto: auto, busy: busy, keep: keep, dismiss: dismiss, showChats: showChats)
         } footer: {
-            Text("Hermes noticed this topic across your chats. Keep it as a project, or dismiss it so it isn't suggested again.")
+            Text("Hermes noticed this topic across your chats. Keep it as a project, or dismiss it so it isn't suggested again.").foregroundStyle(HMDesign.text2)
         }
         .hmRows()
     }
@@ -481,13 +503,13 @@ private struct HermesProjectSection: View {
             }
         } header: {
             HMHeader("Chats")
-        } footer: {
+        } footer: { Group {
             if !canStart {
                 Text("This project's folder isn't on your Mac anymore. Fix it in the Hermes desktop app to start chats here.")
             } else {
                 Text("From Hermes's Projects on your Mac. Rename it or change its folders in the desktop app.")
             }
-        }
+        }.foregroundStyle(HMDesign.text2) }
         .hmRows()
         .task(id: project.id) { await load() }
     }
@@ -576,7 +598,7 @@ struct ProjectContentsRows: View {
     private func row(_ title: String, _ detail: String, _ symbol: String) -> some View {
         Label {
             VStack(alignment: .leading, spacing: HMDesign.micro) {
-                Text(title).font(HMDesign.rowTitle)
+                Text(title).font(HMDesign.rowTitle).foregroundStyle(HMDesign.ink)
                 Text(detail).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(2)
             }
         } icon: { HMIcon(symbol) }
@@ -615,7 +637,7 @@ struct NewProjectFromChatView: View {
                             .accessibilityHint("Hermes makes a project from this chat")
                         }
                     } footer: {
-                        Text("Hermes reads the chat and related ones, then fills in the title, rules, instructions, Context.md and files, and links the chats. Nothing in the chat changes.")
+                        Text("Hermes reads the chat and related ones, then fills in the title, rules, instructions, Context.md and files, and links the chats. Nothing in the chat changes.").foregroundStyle(HMDesign.text2)
                     }
                     .hmRows()
                 } else if failed {

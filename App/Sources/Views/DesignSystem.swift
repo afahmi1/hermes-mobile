@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreMotion
+import CoreText
 #if canImport(ThinkingOrbs)
 import ThinkingOrbs
 #endif
@@ -95,6 +96,51 @@ enum HMType {
     static var data: Font { mono(.footnote) }
 }
 
+/// The one loud voice: Dela Gothic One, the display face of Abduel's own site (SIL OFL, Latin subset). It says one
+/// thing per screen: the screen's name, or the state of the Mac. Never body copy, labels, buttons or chat text.
+/// The file lives in the asset catalog as `DisplayFont`, so it needs no Info.plist entry. Its line box is tightened
+/// (ascent 960, descent -270) so a statement sits close to the line above it. Where the catalog is
+/// missing (the command-line suites) the system's heaviest weight stands in.
+enum HMDisplay {
+    static let name = "DelaGothicOne-Regular"
+    /// True once the face is registered with this process. Checked once.
+    static let ready: Bool = {
+        if UIFont(name: name, size: 12) != nil { return true }
+        guard let data = NSDataAsset(name: "DisplayFont")?.data, let provider = CGDataProvider(data: data as CFData),
+              let font = CGFont(provider) else { return false }
+        return CTFontManagerRegisterGraphicsFont(font, nil)
+    }()
+
+    /// Scales with Dynamic Type from `size` at the default setting.
+    static func font(_ size: CGFloat, relativeTo style: Font.TextStyle = .largeTitle) -> Font {
+        ready ? .custom(name, size: size, relativeTo: style) : .system(style, weight: .heavy)
+    }
+
+    /// The same face for UIKit bars.
+    static func uiFont(_ size: CGFloat, relativeTo style: UIFont.TextStyle = .largeTitle, maximum: CGFloat = 54) -> UIFont {
+        let heavy = UIFont.systemFont(ofSize: size, weight: .heavy)
+        guard ready, let face = UIFont(name: name, size: size) else { return UIFontMetrics(forTextStyle: style).scaledFont(for: heavy, maximumPointSize: maximum) }
+        // The subset is Latin. Any other script in a bot or project name keeps the weight in the system face.
+        let cascaded = face.fontDescriptor.addingAttributes([.cascadeList: [heavy.fontDescriptor]])
+        return UIFontMetrics(forTextStyle: style).scaledFont(for: UIFont(descriptor: cascaded, size: size), maximumPointSize: maximum)
+    }
+}
+
+extension View {
+    /// A statement in the display face. It grows with Dynamic Type up to accessibility 2, then shrinks to fit its line:
+    /// a single word never breaks, and longer ones take a second line.
+    func hmStatement(_ size: CGFloat, lines: Int = 1) -> some View {
+        font(HMDisplay.font(size)).foregroundStyle(HMDesign.ink)
+            .lineLimit(lines).minimumScaleFactor(0.5)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    /// Only the five tabs are loud. A page opened from one of them keeps a small title in Thermocline.
+    func hmPageTitle() -> some View {
+        navigationBarTitleDisplayMode(HMTheme.isThermocline ? .inline : .automatic)
+    }
+}
+
 extension View {
     /// Thermocline's label: mono 11, uppercase, 0.12 em tracking, text-3.
     func hmLabel(_ color: Color = Thermocline.text3) -> some View {
@@ -106,16 +152,27 @@ extension View {
 struct HMThemeSpec {
     var canvas, panel, card, raised, bar, separator, ink, text2, text3, accent, link, success, warning, caution, pending, danger, plum: Color
 
+    /// Ash is not black, so a sheet there needs no lift, and lighter cards would take its accents below 4.5:1.
+    private static var ash: Bool { UserDefaults.standard.string(forKey: Thermocline.Palette.darkCanvasKey) == "ash" }
+
     /// Thermocline cards on paper use surface-2: the approved glass renders at #F3F2EC there, well above surface-1.
     private static let thermoclineCard = Color(uiColor: UIColor { trait in
-        UIColor(trait.userInterfaceStyle == .dark ? Thermocline.surface1 : Thermocline.surface2).resolvedColor(with: trait)
+        let raised = trait.userInterfaceStyle != .dark || (trait.userInterfaceLevel == .elevated && !ash)
+        return UIColor(raised ? Thermocline.surface2 : Thermocline.surface1).resolvedColor(with: trait)
+    })
+
+    /// The canvas: paper in Light, true black in Dark. iOS marks a presented sheet as elevated; there Dark uses
+    /// surface-1, so the sheet has an edge against the black screen behind it.
+    static let thermoclineCanvas = Color(uiColor: UIColor { trait in
+        let sheet = trait.userInterfaceStyle == .dark && trait.userInterfaceLevel == .elevated && !ash
+        return UIColor(sheet ? Thermocline.surface1 : Thermocline.bg).resolvedColor(with: trait)
     })
 
     static var thermocline: HMThemeSpec {
         let accent = HMTheme.thermoclineAccent
         // `accent` is the tint role (text, icons, `.tint`, marks); fills go through `HMDesign.accentFill`.
         return HMThemeSpec(
-            canvas: Thermocline.bg, panel: Thermocline.surface1, card: thermoclineCard, raised: Thermocline.surface2,
+            canvas: thermoclineCanvas, panel: Thermocline.surface1, card: thermoclineCard, raised: Thermocline.surface2,
             bar: Thermocline.surface1, separator: Thermocline.line, ink: Thermocline.text, text2: Thermocline.text2,
             text3: Thermocline.text3, accent: accent.tint, link: Thermocline.link, success: Thermocline.success,
             warning: accent.spark, caution: Thermocline.warm, pending: Thermocline.warm, danger: Thermocline.danger,
@@ -294,11 +351,14 @@ enum HMTheme {
     /// Glass bars with a hairline, ink titles set semibold and tight, lead for the selected tab, text-3 for the rest.
     private static func thermoclineChrome() {
         let text = UIColor(Thermocline.text), quiet = UIColor(Thermocline.text3), lead = UIColor(HMTheme.thermoclineAccent.tint)
-        let hairline = UIColor(Thermocline.line), tint = UIColor(Thermocline.bg).withAlphaComponent(0.55)
+        let hairline = UIColor(Thermocline.line)
+        // Resolved per trait first: `withAlphaComponent` on a dynamic color would keep only one of its values.
+        let canvas = UIColor(HMThemeSpec.thermoclineCanvas)
+        let tint = UIColor { canvas.resolvedColor(with: $0).withAlphaComponent(0.55) }
         let title = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 17, weight: .semibold))
-        let large = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: .systemFont(ofSize: 34, weight: .semibold))
+        let large = HMDisplay.uiFont(40)
         let titleAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: text, .font: title, .kern: -0.2]
-        let largeAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: text, .font: large, .kern: -0.7]
+        let largeAttributes: [NSAttributedString.Key: Any] = [.foregroundColor: text, .font: large]
 
         let nav = UINavigationBarAppearance()
         nav.configureWithDefaultBackground()
@@ -324,9 +384,19 @@ enum HMTheme {
             item.selected.iconColor = lead
             item.selected.titleTextAttributes = [.foregroundColor: lead]
         }
+        for item in [tab.stackedLayoutAppearance, tab.inlineLayoutAppearance, tab.compactInlineLayoutAppearance] {
+            // It counts new bots and jobs as well as incidents, so it is the lead color, not an alarm. One fixed value
+            // in both modes, dark enough for the white digits iOS draws (6.7:1).
+            for state in [item.normal, item.selected] {
+                state.badgeBackgroundColor = UIColor(hex: 0x186377)
+                state.badgeTextAttributes = [.foregroundColor: UIColor.white]
+            }
+        }
         UITabBar.appearance().standardAppearance = tab
         UITabBar.appearance().scrollEdgeAppearance = tab
         UITabBar.appearance().unselectedItemTintColor = quiet
+        // Before iOS 26 the Dark canvas still sets its own tab bar background, which drops the badge color above.
+        UITabBarItem.appearance().badgeColor = UIColor(hex: 0x186377)
         UISearchTextField.appearance().backgroundColor = UIColor(HMThemeSpec.thermocline.card)
     }
 
@@ -356,6 +426,7 @@ enum HMTheme {
         UITabBar.appearance().standardAppearance = tab
         UITabBar.appearance().scrollEdgeAppearance = tab
         UITabBar.appearance().unselectedItemTintColor = nil
+        UITabBarItem.appearance().badgeColor = nil
         UISearchTextField.appearance().backgroundColor = nil
     }
 }
@@ -410,18 +481,25 @@ struct BotAvatar: View {
     let id: String
     let name: String
     var size: CGFloat = 40
+    /// The bot is answering right now. In Dark its disc lights up, so a glance down the list finds it.
+    var working = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.hmInsideGlow) private var insideGlow
 
     var body: some View {
         ZStack {
             if HMTheme.isThermocline {
-                // A solid disc in the bot's series color with the initials in the measured ink. In Dark the disc,
-                // never the initials, glows faintly in its own color.
+                // A flat disc in the bot's series color with the initials in the measured ink. In Dark a bot at rest
+                // keeps a close glow that stays inside its row; a bot that is working gets the full bloom.
                 let fill = Bot.thermoclineColor(for: id)
-                Circle().fill(fill).hmHalo(fill, active: scheme == .dark && !insideGlow)
-                Circle().strokeBorder(Thermocline.lineStrong, lineWidth: 0.5)
-                Text(initials).font(.system(size: size * 0.36, weight: .semibold)).tracking(0.4)
+                let glow = scheme == .dark && !insideGlow
+                // The ring is the lit state Light can show: a bloom needs a dark canvas.
+                if working { Circle().strokeBorder(fill, lineWidth: 2).padding(-4) }
+                Circle().fill(fill)
+                    .shadow(color: fill.opacity(glow ? (working ? HMGlow.coreOpacity : HMGlow.restOpacity) : 0),
+                            radius: working ? HMGlow.coreRadius : HMGlow.restRadius)
+                    .shadow(color: fill.opacity(glow && working ? HMGlow.bloomOpacity : 0), radius: working ? HMGlow.workingRadius : 0)
+                Text(initials).font(.system(size: size * 0.4, weight: .bold)).tracking(0.2)
                     .foregroundStyle(Thermocline.Palette.onAccentToken.color)
             } else {
                 Circle().fill(Bot.color(for: id))
@@ -442,7 +520,7 @@ struct BotAvatar: View {
 // MARK: - Canvas
 
 /// Dark: the palette's black canvas, nothing painted on it; the glow lives on colored objects (`hmHalo`).
-/// Light retains the two soft blooms and fine grain over paper. `animated` is kept for call sites; nothing moves.
+/// Light is paper with fine grain under one soft light from the upper left. `animated` is kept for call sites; nothing moves.
 struct HMDepthField: View {
     var animated = true
     @Environment(\.colorScheme) private var scheme
@@ -450,16 +528,15 @@ struct HMDepthField: View {
     var body: some View {
         Group {
             if scheme == .dark {
-                Thermocline.bg
+                HMThemeSpec.thermoclineCanvas
             } else {
                 GeometryReader { geo in
                     let r = max(geo.size.width, geo.size.height)
                     ZStack {
                         Thermocline.bg
-                        RadialGradient(colors: [Thermocline.lead.opacity(0.05), .clear],
-                                       center: .topTrailing, startRadius: 0, endRadius: r * 0.75)
-                        RadialGradient(colors: [Thermocline.secondary.opacity(0.05), .clear],
-                                       center: .bottomLeading, startRadius: 0, endRadius: r * 0.8)
+                        // One lamp, upper left. The two tinted blooms that were here grayed the paper to a dull green.
+                        RadialGradient(colors: [Thermocline.surface2.opacity(0.4), Thermocline.surface2.opacity(0)],
+                                       center: UnitPoint(x: 0.1, y: 0), startRadius: 0, endRadius: r * 0.55)
                         Image(uiImage: HMGrain.tile).resizable(resizingMode: .tile)
                             .opacity(0.025)
                             .blendMode(.multiply)
@@ -484,6 +561,11 @@ enum HMGlow {
     static let coreRadius: CGFloat = 5
     static let bloomOpacity = 0.38
     static let bloomRadius: CGFloat = 22
+    /// A bot's disc: close at rest, wider while it works. The wide bloom is for things that own their space
+    /// (bubble, send, selected chip); in a list it ran into the separators and the screen edge.
+    static let restOpacity = 0.35
+    static let restRadius: CGFloat = 4
+    static let workingRadius: CGFloat = 12
 }
 
 /// Silk silver as metal, not a grey. Metal is read from three things a flat gradient lacks:
@@ -641,10 +723,10 @@ extension EnvironmentValues {
 
 extension View {
     /// The halo: a shadow in `color` at 25%, radius 20, no offset. Apply it to a shape or fill, never to text.
-    @ViewBuilder func hmHalo(_ color: Color, active: Bool) -> some View {
+    @ViewBuilder func hmHalo(_ color: Color, active: Bool, bloom: CGFloat = HMGlow.bloomRadius) -> some View {
         if active {
             shadow(color: color.opacity(HMGlow.coreOpacity), radius: HMGlow.coreRadius)
-                .shadow(color: color.opacity(HMGlow.bloomOpacity), radius: HMGlow.bloomRadius)
+                .shadow(color: color.opacity(HMGlow.bloomOpacity), radius: bloom)
         } else { self }
     }
 
@@ -675,9 +757,10 @@ private struct HMBubbleFill<S: Shape>: View {
         // A crisp edge: the glow radiates out from a sharp bubble instead of smudging its outline.
         .overlay { if glow { shape.stroke(Color.black.opacity(0.28), lineWidth: 0.75) } }
         // The tight inner layer at about half strength (it hugged the edge in the bubble's own color, which read
-        // as fuzz); the wide outer bloom is unchanged, so the glow still carries.
+        // as fuzz). The wide bloom falls downward: the bubble touches the top of its transcript cell, which clips,
+        // and an even bloom ended there in a straight line that showed on black.
         .shadow(color: accent.haloColor.opacity(glow ? HMGlow.coreOpacity * 0.5 : 0), radius: HMGlow.coreRadius * 0.8)
-        .shadow(color: accent.haloColor.opacity(glow ? HMGlow.bloomOpacity : 0), radius: HMGlow.bloomRadius)
+        .shadow(color: accent.haloColor.opacity(glow ? HMGlow.bloomOpacity : 0), radius: 14, y: 8)
     }
 }
 
@@ -799,11 +882,88 @@ struct HMFinchBars: View {
 
 enum HMBarEdge { case top, bottom, none }
 
+private struct HMInTabsKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// True inside the five tabs, where a floating bar sits over the bottom of each root screen.
+    var hmInTabs: Bool {
+        get { self[HMInTabsKey.self] }
+        set { self[HMInTabsKey.self] = newValue }
+    }
+}
+
+/// The canvas rises over the last rows before they reach the floating tab bar. Without it half a row showed
+/// through the glass as garbled text. A plain gradient: no blur and no mask, so scrolling costs nothing extra.
+private struct HMTabEdge: View {
+    private let rise: CGFloat = 32
+    var body: some View {
+        GeometryReader { geo in
+            // The keyboard also reports as a bottom inset; the bar itself is never taller than this.
+            let bar = min(geo.safeAreaInsets.bottom, 96)
+            LinearGradient(stops: [.init(color: Thermocline.bg.opacity(0), location: 0),
+                                   .init(color: Thermocline.bg.opacity(0.92), location: rise / (rise + bar)),
+                                   .init(color: Thermocline.bg, location: 1)], startPoint: .top, endPoint: .bottom)
+                .frame(height: rise + bar)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .ignoresSafeArea(edges: .bottom)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Where the canvas rises over the last rows. `.always`: a page of rows under the tab bar, which also ends 32 pt higher
+/// to clear the fade. `.automatic`: the fade alone, and only where a tab bar really sits under the screen. A chat hides
+/// the bar and a sheet has none, so their composers and scroll geometry stay their own. `.none`: a page of text that
+/// already ends above the bar, where a fade would wash out its last line.
+enum HMTabEdgeUse { case automatic, always, none }
+
+/// Draws the fade only over a real tab bar. The bottom inset says so: the bar makes it 49 pt or more, the home indicator
+/// alone 34. It looks once, after the screen has settled: while a chat slides in or out the bar comes and goes under it,
+/// and the fade must not flash over the composer. (`isPresented` was tried and is not reliable for pushed pages.)
+private struct HMAutoTabEdge: View {
+    @State private var inset: CGFloat = 0
+    @State private var overBar: Bool?
+    var body: some View {
+        GeometryReader { geo in
+            Color.clear.onChange(of: geo.safeAreaInsets.bottom, initial: true) { _, now in inset = now }
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .overlay { HMTabEdge().opacity(overBar == true ? 1 : 0) }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task {
+            guard overBar == nil else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            if !Task.isCancelled { overBar = inset >= 45 }
+        }
+    }
+}
+
 private struct HMCanvas: ViewModifier {
     @AppStorage(HMTheme.themeKey) private var theme = HMThemeKind.thermocline.rawValue
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.hmInTabs) private var inTabs
+    let tabEdge: HMTabEdgeUse
+    /// Hides the fade while the screen puts its own bar there. A value, not a branch: swapping branches here would
+    /// rebuild the list under it and lose the reader's place.
+    let showsEdge: Bool
 
+    // Every condition below is fixed for the life of a screen, apart from a change of theme.
     func body(content: Content) -> some View {
+        if inTabs, theme != HMThemeKind.classic.rawValue {
+            if tabEdge == .always {
+                canvas(content.contentMargins(.bottom, 32, for: .scrollContent))
+                    .overlay { HMTabEdge().opacity(showsEdge ? 1 : 0) }
+            } else {
+                canvas(content).overlay { if tabEdge == .automatic { HMAutoTabEdge() } }
+            }
+        } else {
+            canvas(content)
+        }
+    }
+
+    @ViewBuilder private func canvas(_ content: some View) -> some View {
         if theme != HMThemeKind.classic.rawValue && scheme == .dark {
             let canvas = content.scrollContentBackground(.hidden)
                 .listRowSeparatorTint(Thermocline.line)
@@ -811,10 +971,12 @@ private struct HMCanvas: ViewModifier {
             if #available(iOS 26.0, *) {
                 // Forcing an opaque navigation background on Liquid Glass hides the large title.
                 // Its native scroll-edge treatment sits on the black canvas instead.
-                canvas.toolbarBackground(Thermocline.bg, for: .tabBar, .bottomBar)
-                    .toolbarBackground(.visible, for: .tabBar, .bottomBar)
+                // The tab bar keeps the appearance from `thermoclineChrome`: a background set here replaces all of it,
+                // badge color included. `HMTabEdge` is what keeps rows from showing through the glass.
+                canvas.toolbarBackground(HMThemeSpec.thermoclineCanvas, for: .bottomBar)
+                    .toolbarBackground(.visible, for: .bottomBar)
             } else {
-                canvas.toolbarBackground(Thermocline.bg, for: .navigationBar, .tabBar, .bottomBar)
+                canvas.toolbarBackground(HMThemeSpec.thermoclineCanvas, for: .navigationBar, .tabBar, .bottomBar)
                     .toolbarBackground(.visible, for: .navigationBar, .tabBar, .bottomBar)
             }
         } else if theme != HMThemeKind.classic.rawValue {
@@ -832,9 +994,12 @@ private struct HMCanvas: ViewModifier {
 
 extension View {
     /// Rows of a list section sit on the card color in Thermocline; Classic keeps the system row color.
+    /// Values in `LabeledContent` rows take text-2: the system's gray is only 3.3:1 on paper. Do not set a foreground
+    /// style here instead: it reaches plain buttons too, and a row that can be tapped then looks like text.
     func hmRows(onCanvasInDark: Bool = false) -> some View {
         listRowBackground(HMTheme.isThermocline ? (onCanvasInDark ? Color.clear : HMDesign.card) : nil)
             .listRowSeparatorTint(HMTheme.isThermocline ? Thermocline.line : nil)
+            .labeledContentStyle(HMLabeledStyle())
     }
     /// Full-width composer, pinned and selection bars use the canvas in Thermocline Dark, glass in Light.
     @ViewBuilder func hmBar(_ edge: HMBarEdge) -> some View {
@@ -853,13 +1018,13 @@ extension View {
         } else { self }
     }
     /// A screen's background: the theme canvas behind lists and forms instead of the system's black or gray.
-    func hmCanvas() -> some View {
-        modifier(HMCanvas())
+    func hmCanvas(tabEdge: HMTabEdgeUse = .automatic, showsEdge: Bool = true) -> some View {
+        modifier(HMCanvas(tabEdge: tabEdge, showsEdge: showsEdge))
     }
     /// A card on the canvas or in the transcript: unlifted glass in Thermocline, the panel fill in Classic.
     @ViewBuilder func hmPanel(radius: CGFloat = 14, classicStyle: RoundedCornerStyle = .continuous) -> some View {
         if HMTheme.isThermocline {
-            hmGlass(RoundedRectangle(cornerRadius: Thermocline.Radius.md, style: .continuous), lifted: false)
+            hmGlass(RoundedRectangle(cornerRadius: HMDesign.panelRadius, style: .continuous), lifted: false)
         } else {
             background(HMDesign.panel, in: RoundedRectangle(cornerRadius: radius, style: classicStyle))
         }
@@ -888,7 +1053,7 @@ struct HMGlassFill<S: Shape>: View {
 
     var body: some View {
         if flatDarkCanvas && scheme == .dark {
-            shape.fill(Thermocline.bg)
+            shape.fill(HMThemeSpec.thermoclineCanvas)
         } else if solid {
             shape.fill(Thermocline.surface1)
         } else {
@@ -932,11 +1097,39 @@ extension View {
 /// A label whose icon takes its own color while the title keeps the text color.
 struct HMTintedIconLabel: LabelStyle {
     let icon: Color
+    /// `.center` for the drawn Prometheus icons: they are images, so on a text baseline they ride above the words.
+    var align: VerticalAlignment = .firstTextBaseline
     func makeBody(configuration: Configuration) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: align, spacing: 6) {
             configuration.icon.foregroundStyle(icon)
             configuration.title
         }
+    }
+}
+
+extension View {
+    /// A Prometheus icon beside its words, close and centered. Classic keeps the system's label.
+    @ViewBuilder func hmIconLabel(_ icon: Color) -> some View {
+        if HMTheme.isThermocline { labelStyle(HMTintedIconLabel(icon: icon, align: .center)) } else { self }
+    }
+}
+
+/// A label in ink and its value in text-2. Classic keeps the system's row.
+struct HMLabeledStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        if HMTheme.isThermocline {
+            LabeledContent { configuration.content.foregroundStyle(Thermocline.text2) } label: { configuration.label }
+                .labeledContentStyle(.automatic)
+        } else {
+            LabeledContent(configuration).labeledContentStyle(.automatic)
+        }
+    }
+}
+
+/// Starts a row's hairline under its first line of text instead of under whatever label List finds. Thermocline only.
+struct HMSeparatorAtText: ViewModifier {
+    func body(content: Content) -> some View {
+        if HMTheme.isThermocline { content.alignmentGuide(.listRowSeparatorLeading) { $0[.leading] } } else { content }
     }
 }
 
@@ -1112,7 +1305,7 @@ struct HMSearchField: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Thermocline.Radius.sm, style: .continuous)
+        let shape = Capsule()
         HStack(spacing: HMDesign.small) {
             Image(systemName: "magnifyingglass").foregroundStyle(Thermocline.text3).accessibilityHidden(true)
             TextField(prompt, text: $query, prompt: Text(prompt).foregroundStyle(Thermocline.text3))
@@ -1131,8 +1324,8 @@ struct HMSearchField: View {
                 .accessibilityLabel("Clear search")
             }
         }
-        .padding(.leading, HMDesign.medium)
-        .padding(.trailing, query.isEmpty ? HMDesign.medium : 0)
+        .padding(.leading, HMDesign.gutter)
+        .padding(.trailing, query.isEmpty ? HMDesign.gutter : 0)
         .frame(minHeight: HMDesign.touch)
         .background(Thermocline.surface2, in: shape)
         .overlay { shape.strokeBorder(focused ? HMTheme.thermoclineAccent.tint : Thermocline.line, lineWidth: focused ? 1 : 0.5).allowsHitTesting(false) }
@@ -1186,11 +1379,11 @@ struct HMButtonStyle: ButtonStyle {
     @Environment(\.hmInsideGlow) private var insideGlow
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Thermocline.Radius.sm, style: .continuous)
+        let shape = Capsule()
         let accent = HMTheme.thermoclineAccent
         configuration.label
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 16)
+            .font(.subheadline.weight(.bold))
+            .padding(.horizontal, 20)
             // Only shows at large text sizes, where the label would otherwise touch the edges.
             .padding(.vertical, HMDesign.small)
             .frame(minHeight: HMDesign.touch)
@@ -1218,8 +1411,8 @@ struct HMButtonStyle: ButtonStyle {
     }
 }
 
-/// Empty and error states. Thermocline: the Horizon-eye mark (first-run) or a quiet text-3 symbol, a title in
-/// text, one line in text-2, then the action. Classic: the system's ContentUnavailableView.
+/// Empty and error states. Thermocline: the Prometheus mark on first run, a statement in the display face, one line
+/// in text-2, then the action, all on the page's left edge. Classic: the system's ContentUnavailableView.
 struct HMUnavailable<Actions: View>: View {
     let title: String
     let symbol: String
@@ -1230,23 +1423,23 @@ struct HMUnavailable<Actions: View>: View {
 
     var body: some View {
         if HMTheme.isThermocline {
-            VStack(spacing: HMDesign.medium) {
-                if mark {
-                    GodfireMark().frame(width: 64).padding(.bottom, HMDesign.micro).accessibilityHidden(true)
-                } else {
-                    HMIcon(symbol, relativeTo: .largeTitle).font(.system(.largeTitle, weight: .light)).foregroundStyle(Thermocline.text3)
-                        .padding(.bottom, HMDesign.micro).accessibilityHidden(true)
-                }
-                Text(title).font(.title3.weight(.semibold)).tracking(-0.3).foregroundStyle(Thermocline.text)
-                    .multilineTextAlignment(.center)
+            VStack(alignment: .leading, spacing: HMDesign.small) {
+                if mark { GodfireMark().frame(width: 64).padding(.bottom, HMDesign.micro).accessibilityHidden(true) }
+                Text(title.last.map { ".?!…”".contains($0) } == true ? title : title + ".").hmStatement(32, lines: 3).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
                 if let message {
-                    Text(message).font(.subheadline).foregroundStyle(Thermocline.text2).multilineTextAlignment(.center)
+                    Text(message).font(.body).foregroundStyle(Thermocline.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(spacing: HMDesign.small) { actions }.padding(.top, HMDesign.small)
+                // Side by side when they fit, stacked when a label would be cut.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: HMDesign.small) { actions }
+                    VStack(alignment: .leading, spacing: HMDesign.small) { actions }
+                }
+                .padding(.top, HMDesign.medium)
             }
-            .frame(maxWidth: 340)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: 360, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, HMDesign.section)
             .accessibilityElement(children: .contain)
         } else {
@@ -1269,6 +1462,16 @@ struct HMUnavailable<Actions: View>: View {
     }
 }
 
+/// An empty or error state that fills a page instead of a list row: the page's margins, words at the top.
+struct HMEmptyPage: ViewModifier {
+    func body(content: Content) -> some View {
+        if HMTheme.isThermocline {
+            // Scrolls only when it has to: at the largest text sizes the button would otherwise leave the screen.
+            ScrollView { content.padding(.horizontal, HMDesign.gutter) }.scrollBounceBehavior(.basedOnSize)
+        } else { content }
+    }
+}
+
 /// A first load: placeholder rows shaped like the rows that are coming (an optional disc, a title, two preview lines,
 /// a short mono meta line), so the screen keeps its layout and nothing jumps when the data lands. The bars breathe
 /// slowly on the standard curve; under Reduce Motion they hold still. VoiceOver hears one element, `label`.
@@ -1276,6 +1479,7 @@ struct HMLoadingRows: View {
     let label: String
     var rows = 4
     var disc = true
+    var lines = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var dim = false
@@ -1298,7 +1502,7 @@ struct HMLoadingRows: View {
                     .padding(.top, 3)
                 }
                 .padding(.vertical, HMDesign.medium)
-                if i < rows - 1 { Rectangle().fill(HMDesign.separator).frame(height: 0.5).padding(.leading, disc ? 50 : 0) }
+                if lines, i < rows - 1 { Rectangle().fill(HMDesign.separator).frame(height: 0.5).padding(.leading, disc ? 50 : 0) }
             }
         }
         .padding(.horizontal, HMDesign.gutter)

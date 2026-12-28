@@ -39,7 +39,7 @@ struct SettingsView: View {
                     Section {
                         Button("Leave Sample Mode") { app.leaveSample() }
                     } header: { HMHeader("Sample mode") } footer: {
-                        Text("These chats are samples stored on this iPhone. Leave to sign in to Hermes on your Mac.")
+                        Text("These chats are samples stored on this iPhone. Leave to sign in to Hermes on your Mac.").foregroundStyle(HMDesign.text2)
                     }.hmRows()
                 }
                 // Where this phone is connected, as one card. Other gateways live one tap in.
@@ -99,6 +99,7 @@ struct SettingsView: View {
                 } footer: {
                     HStack(spacing: 6) {
                         GodfireMark(monochrome: true).frame(width: 14).accessibilityHidden(true)
+                            .foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : Color.primary)
                         Text("Prometheus \(appVersion)")
                     }
                         .multilineTextAlignment(.center)
@@ -110,7 +111,7 @@ struct SettingsView: View {
             #if DEBUG
             .modifier(SettingsScrollHook())
             #endif
-            .hmCanvas()
+            .hmCanvas(tabEdge: .always)
             .navigationTitle("Settings")
             .sheet(isPresented: $showWhatsNew) { WhatsNewSheet() }
             #if DEBUG
@@ -188,11 +189,11 @@ private struct ModelSwitchSettings: View {
                             value: $contextSwitchLimit, in: 0...10, step: 0.05)
                 }
             } footer: {
-                Text("Smart checks the cost to re-read a large chat once. It asks if the price is unknown or reaches your limit. Cost and data-sharing warnings always ask.")
+                Text("Smart checks the cost to re-read a large chat once. It asks if the price is unknown or reaches your limit. Cost and data-sharing warnings always ask.").foregroundStyle(HMDesign.text2)
             }.hmRows()
         }
         .scrollContentBackground(.hidden)
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Model switching")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -210,7 +211,7 @@ private struct DraftsSection: View {
                 ForEach(app.recoverableDrafts) { orphan in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(orphan.drafts == 1 ? "1 draft from an earlier sign-in" : "\(orphan.drafts) drafts from an earlier sign-in")
-                        Text(orphan.preview).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                        Text(orphan.preview).font(.footnote).foregroundStyle(HMDesign.text2).lineLimit(2)
                         HStack {
                             Button("Move to This Mac") { app.adoptRecoverableDrafts(orphan.id) }
                             Spacer()
@@ -222,7 +223,7 @@ private struct DraftsSection: View {
                 }
                 Button("Delete Drafts on This Phone", role: .destructive) { confirmDelete = true }
             } header: { HMHeader("Drafts") } footer: {
-                Text("Unsent drafts stay when you sign out and come back when you sign in again.")
+                Text("Unsent drafts stay when you sign out and come back when you sign in again.").foregroundStyle(HMDesign.text2)
             }.hmRows()
         }
     }
@@ -239,7 +240,7 @@ private struct DiagnosticsSection: View {
                 Toggle("Share scroll diagnostics with your Mac", isOn: $diagnostics.sharing)
                     .accessibilityIdentifier("settings.scrollDiagnostics")
             } header: { HMHeader("Diagnostics") } footer: {
-                Text("Counts of how chats scrolled and how smooth iOS measured it, sent only to your Mac when you leave the app. No messages, chat names or other content. Nothing is counted while this is off.")
+                Text("Counts of how chats scrolled and how smooth iOS measured it, sent only to your Mac when you leave the app. No messages, chat names or other content. Nothing is counted while this is off.").foregroundStyle(HMDesign.text2)
             }.hmRows()
         }
     }
@@ -259,7 +260,7 @@ struct NotificationSettingsView: View {
             if systemStatus == .denied {
                 Section {
                     Label("Notifications are turned off for Prometheus in iOS Settings.", systemImage: "bell.slash.fill")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(HMDesign.text2)
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         Button("Open iOS Settings") { UIApplication.shared.open(url) }
                     }
@@ -267,7 +268,7 @@ struct NotificationSettingsView: View {
             } else if badgeDisabled {
                 Section {
                     Label("Badges are off in iOS Settings, so the app icon won't show unread chats.", systemImage: "app.badge")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(HMDesign.text2)
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         Button("Open iOS Settings") { UIApplication.shared.open(url) }
                     }
@@ -280,16 +281,17 @@ struct NotificationSettingsView: View {
                     toggle("Approvals and questions", "Hermes is waiting on you. These break through Focus.", \.approvals, prefs)
                     toggle("Long tasks", "A background job, subagent or scheduled task finished", \.tasks, prefs)
                 } footer: {
-                    Text("Notifications come from your Mac, so they arrive whether or not the app is open. The chat you are reading never notifies. The app icon shows how many chats have news you haven't opened.")
+                    Text("Notifications come from your Mac, so they arrive whether or not the app is open. The chat you are reading never notifies. The app icon shows how many chats have news you haven't opened.").foregroundStyle(HMDesign.text2)
                 }.hmRows()
             } else if let error {
-                Section { Text(error).foregroundStyle(.secondary) }.hmRows()
+                Section { Text(error).foregroundStyle(HMDesign.text2) }.hmRows()
             } else {
                 Section { ProgressView() }.hmRows()
             }
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Notifications")
+        .hmPageTitle()
         .task {
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             systemStatus = settings.authorizationStatus
@@ -314,7 +316,7 @@ struct NotificationSettingsView: View {
         })) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                Text(detail).font(.footnote).foregroundStyle(.secondary)
+                Text(detail).font(.footnote).foregroundStyle(HMDesign.text2)
             }
         }
     }
@@ -349,19 +351,22 @@ struct SettingsRow: View {
     }
     var body: some View {
         HStack(spacing: 12) {
-            Group {
-                if let icon = PrometheusIcon(symbol: symbol) {
-                    Image.prometheus(icon).resizable().scaledToFit().frame(width: 19, height: 19)
-                } else {
-                    Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
+            // Thermocline has no tile: the plain rows on this page never had one, so the page had two left edges.
+            if !HMTheme.isThermocline {
+                Group {
+                    if let icon = PrometheusIcon(symbol: symbol) {
+                        Image.prometheus(icon).resizable().scaledToFit().frame(width: 19, height: 19)
+                    } else {
+                        Image(systemName: symbol).font(.system(size: 14, weight: .semibold))
+                    }
                 }
-            }
-            .foregroundStyle(.white)
+                .foregroundStyle(.white)
                 .frame(width: 28, height: 28)
                 .background(tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            Text(title)
+            }
+            Text(title).foregroundStyle(HMDesign.ink)
             Spacer(minLength: 8)
-            if let value { Text(value).foregroundStyle(.secondary).lineLimit(1) }
+            if let value { Text(value).foregroundStyle(HMDesign.text2).lineLimit(1) }
         }
     }
 }
@@ -393,14 +398,14 @@ private struct GatewaysPage: View {
                         }
                     }
                     Button("Add Gateway", systemImage: "plus") { addingGateway = true }
-                    if let gatewayError { Label(gatewayError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                    if let gatewayError { Label(gatewayError, systemImage: "exclamationmark.triangle.fill").hmProblem() }
                 } header: {
-                    Text("Gateways")
+                    HMHeader("Gateways")
                 } footer: {
-                    Text("Chats, files and approvals stay on the gateway you choose.")
+                    Text("Chats, files and approvals stay on the gateway you choose.").foregroundStyle(HMDesign.text2)
                 }.hmRows()
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Gateways")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -456,9 +461,9 @@ private struct SettingsBotsList: View {
             ForEach(app.bots) { bot in
                 NavigationLink { BotDetailView(bot: bot) } label: { BotRow(bot: bot) }
                     .disabled(!bot.reachable)
-            }
+            }.hmRows()
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Bots")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await app.refreshBots() }
@@ -509,15 +514,16 @@ private struct DeviceAccessView: View {
                         Text("Expires at " + Date(timeIntervalSince1970: offer.expires).formatted(date: .omitted, time: .shortened))
                             .font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
                     }
-                } footer: { Text("A paired phone can access chats, tools and approvals on this bridge.") }.hmRows()
+                } footer: { Text("A paired phone can access chats, tools and approvals on this bridge.").foregroundStyle(HMDesign.text2) }.hmRows()
             } else {
                 Section {
                     Text("This phone has its own revocable sign-in. The bridge owner can manage devices on the host.")
                 }.hmRows()
             }
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Device access")
+        .hmPageTitle()
         .task { await reload() }
         .refreshable { await reload() }
         .confirmationDialog("Revoke this device’s access?", isPresented: Binding(
@@ -585,7 +591,7 @@ struct GatewayDestinationsView: View {
                         }
                     }
                     Button("Add gateway", systemImage: "plus") { adding = true }
-                } header: { HMHeader("Switch gateway") } footer: { Text("Chats, files and approvals stay on the gateway you choose.") }.hmRows()
+                } header: { HMHeader("Switch gateway") } footer: { Text("Chats, files and approvals stay on the gateway you choose.").foregroundStyle(HMDesign.text2) }.hmRows()
                 if app.savedGateways.count > 1 {
                     Section {
                         HStack {
@@ -595,7 +601,7 @@ struct GatewayDestinationsView: View {
                             Button("Search", action: submit)
                                 .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
-                    } footer: { Text("Search sends these words to each saved gateway.") }.hmRows()
+                    } footer: { Text("Search sends these words to each saved gateway.").foregroundStyle(HMDesign.text2) }.hmRows()
                     if search != nil {
                         ForEach(app.savedGateways, id: \.self) { url in
                             Section {
@@ -628,6 +634,7 @@ struct GatewayDestinationsView: View {
             }
             .hmCanvas()
             .navigationTitle("Gateways")
+            .hmPageTitle()
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             .sheet(isPresented: $adding) { SignInView(adding: true) }
             .task(id: search) { if let search { await find(search) } }
@@ -742,7 +749,7 @@ struct AppearanceSection: View {
                             classicSwatch(theme)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(theme.title).foregroundStyle(.primary)
-                                Text(theme.detail).font(.caption).foregroundStyle(.secondary)
+                                Text(theme.detail).font(.caption).foregroundStyle(HMDesign.text2)
                             }
                             Spacer()
                             if classicRaw == theme.rawValue {
@@ -777,13 +784,24 @@ struct AppearanceSection: View {
                     Toggle(isOn: $glass) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Liquid Glass")
-                            Text("Glass message box and controls. Off uses the theme's flat colors.").font(.caption).foregroundStyle(.secondary)
+                            Text("Glass message box and controls. Off uses the theme's flat colors.").font(.caption).foregroundStyle(HMDesign.text2)
                         }
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
                     }
                 }
             }
+            // Classic keeps everything in one section, as it was.
+            if !isThermocline { thinkingRows; listRows }
+        }.hmRows()
+        .sensoryFeedback(.selection, trigger: [themeRaw, modeRaw, classicRaw, accentRaw, thermoclineAccentRaw, thinkingRaw, iconRaw].joined(separator: "|"))
+        if isThermocline {
+            Section(header: HMHeader("Thinking")) { thinkingRows }.hmRows()
+            Section(header: HMHeader("Chats and Status")) { listRows }.hmRows()
+        }
+    }
+
+    @ViewBuilder private var thinkingRows: some View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Sprites").font(.subheadline).accessibilityAddTraits(.isHeader)
                 let accessible = typeSize.isAccessibilitySize
@@ -795,7 +813,7 @@ struct AppearanceSection: View {
                             layout {
                                 ThinkingIndicator(size: 18, style: style).frame(height: 24)
                                 Text(style.title).font(.caption2).lineLimit(accessible ? nil : 1).minimumScaleFactor(0.8)
-                                    .foregroundStyle(thinkingRaw == style.rawValue ? Color.primary : .secondary)
+                                    .foregroundStyle(thinkingRaw == style.rawValue ? HMDesign.ink : HMDesign.text2)
                             }
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: accessible ? .leading : .center)
                             .padding(.horizontal, accessible ? 12 : 4).padding(.vertical, 4)
@@ -831,15 +849,16 @@ struct AppearanceSection: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Kawaii faces")
                     Text("The little faces Hermes adds to its thinking lines.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(HMDesign.text2)
                 }
             }
+    }
+
+    @ViewBuilder private var listRows: some View {
             Picker("Chat icons", selection: $iconRaw) {
                 ForEach(ChatIconStyle.allCases) { Text($0.title).tag($0.rawValue) }
             }
             Toggle("Heartbeat strip on Status", isOn: $pulse)
-        }.hmRows()
-        .sensoryFeedback(.selection, trigger: [themeRaw, modeRaw, classicRaw, accentRaw, thermoclineAccentRaw, thinkingRaw, iconRaw].joined(separator: "|"))
     }
 
     private func themeCard(_ kind: HMThemeKind) -> some View {
@@ -1011,17 +1030,22 @@ private struct GatewayCardLabel: View {
     @ScaledMetric(relativeTo: .subheadline) private var lift: CGFloat = 1.5
 
     var body: some View {
-        let ok = app.health?.ok
+        // `health` keeps its last good value when the Mac stops answering. Classic reads it as it always did.
+        let ok = HMTheme.isThermocline && app.healthFailure != nil ? false : app.health?.ok
         let name = API.shared.baseURL.map(SavedGateways.displayName) ?? "Not connected"
-        let state = ok == true ? nil : ok == false ? "Not responding" : "Checking"
+        let state = ok == true ? nil : HMTheme.isThermocline && app.needsLogin ? "Sign in again" : ok == false ? "Not responding" : "Checking"
         let detail = [state, app.health?.version.map { "Hermes\u{00A0}" + $0 },
                       app.savedGateways.count > 1 ? "\(app.savedGateways.count) gateways" : nil].compactMap { $0 }
         HStack(spacing: 14) {
             // The Mac tile steps aside at accessibility sizes so the name and state keep the width.
             if !typeSize.isAccessibilitySize {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(HMDesign.accent.opacity(0.16))
-                    PIcon(.mac, relativeTo: .title3).foregroundStyle(HMDesign.accent)
+                    // Solid while the Mac answers, plain while it does not. The words beside it say which.
+                    let solid = HMTheme.isThermocline
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(solid ? (ok == true ? HMDesign.accentFill : Thermocline.surface3) : HMDesign.accent.opacity(0.16))
+                    PIcon(.mac, relativeTo: .title3)
+                        .foregroundStyle(solid ? (ok == true ? HMDesign.bubbleText : HMDesign.text2) : HMDesign.accent)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)

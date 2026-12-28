@@ -52,7 +52,7 @@ struct WorkspaceView: View {
             tabPicker.padding([.horizontal, .top], HMDesign.gutter).padding(.bottom, HMDesign.small)
             content
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle(scope.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -107,11 +107,10 @@ struct WorkspaceView: View {
         case .idle, .loading:
             ProgressView("Loading workspace…").frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let f):
-            ContentUnavailableView {
-                Label("Workspace unavailable", systemImage: "exclamationmark.triangle")
-            } description: { Text(f.message) } actions: {
+            HMUnavailable(title: "Workspace unavailable", symbol: "exclamationmark.triangle", message: f.message) {
                 Button("Try again") { Task { await model.load() } }.hmButton(.quiet, classic: .prominent)
             }
+            .modifier(HMEmptyPage())
         case .loaded:
             switch tab {
             case .context: contextTab
@@ -153,7 +152,7 @@ struct WorkspaceView: View {
                 .accessibilityIdentifier("ws.instructions")
                 .accessibilityHint("Opens the project instructions")
             } footer: {
-                Text("Saved on your Mac. Sent to a bot only when you switch project context on for a message.")
+                Text("Saved on your Mac. Sent to a bot only when you switch project context on for a message.").foregroundStyle(HMDesign.text2)
             }.hmRows()
             Section {
                 if model.detail.files.isEmpty { Text(model.detail.editable ? "No files yet. Use Add to create or import one." : "No files yet.").foregroundStyle(HMDesign.text2) }
@@ -175,7 +174,7 @@ struct WorkspaceView: View {
                     }
                 }
             } header: { HMHeader("Files (\(model.detail.files.count)/\(WorkspaceLimits.maxFiles))") } footer: {
-                Text(".txt, .md, .csv or .json; UTF-8, up to 8192 bytes each.")
+                Text(".txt, .md, .csv or .json; UTF-8, up to 8192 bytes each.").foregroundStyle(HMDesign.text2)
             }.hmRows()
         }
         .refreshable { await model.load() }
@@ -202,7 +201,7 @@ struct WorkspaceView: View {
                 } label: { Label("Start chat", systemImage: "square.and.pencil") }
                     .disabled(model.selectedBot == nil)
             } header: { HMHeader("New chat") } footer: {
-                Text(bots.isEmpty ? "No reachable bot is enabled for this project." : "Starting a chat opens a real session with the bot you choose.")
+                Text(bots.isEmpty ? "No reachable bot is enabled for this project." : "Starting a chat opens a real session with the bot you choose.").foregroundStyle(HMDesign.text2)
             }.hmRows()
             Section(header: HMHeader("Chats")) {
                 if model.detail.chats.isEmpty {
@@ -262,7 +261,7 @@ struct WorkspaceView: View {
             } header: {
                 HMHeader("Bot library")
             } footer: {
-                Text("Files this bot made in this project only. Other projects' files are never shown here.")
+                Text("Files this bot made in this project only. Other projects' files are never shown here.").foregroundStyle(HMDesign.text2)
             }.hmRows()
         }
     }
@@ -307,7 +306,7 @@ struct ArtifactListView: View {
                 HStack { Spacer(); ProgressView("Loading artifacts…"); Spacer() }.listRowBackground(Color.clear)
             }
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
@@ -373,7 +372,7 @@ struct ArtifactDetailView: View {
                 }
             }.hmRows()
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle(artifact.name)
         .navigationBarTitleDisplayMode(.inline)
         .fileExporter(isPresented: $exporting, document: ArtifactDocument(data: download?.data ?? Data()),

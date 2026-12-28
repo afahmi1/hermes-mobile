@@ -2,6 +2,16 @@
 
 Decisions from design reviews (app-design-review skill). Newest first. Read before proposing variants.
 
+## 2026-12-28 · The site's voice
+- Job: carry what Abduel learned making his personal site into the app. Sharpen, do not rebuild.
+- His rules used: one big idea per screen with empty room around it; nothing covers anything else unless it is on purpose; show, don't dump; one family; never fake a reading.
+- Three directions (type and statement, color and light, space and order) were drafted apart and judged for taste and for buildability. Landed: the statement idea with the order idea's row and page rules. From light: glow that means something, sheets that lift off black, one lamp on paper.
+- Turned down: letter tiles for bots (a costume of the site's props), a solid orange block on Status (one failing job would paint the page for days), no glow at rest (he asked for the glow), one-line previews (they cut the part that says what changed), "Mostly working." as a headline (a joke at the moment something failed).
+- Section headers were tried in plain sentence case. Abduel wants the small typewriter capitals, so they are back exactly as before.
+- Found on the way: the search field shared a section with the projects and squared off their card; the transcript clipped the bubble's glow in a straight line; the install sheet ignored the theme; "All good" showed when health was unknown.
+- Not touched, because other work was changing them that day: ChatView, BotsView, Models, DemoServer, the Xcode project.
+- Abduel's verdict: ship it to TestFlight, with the mono capitals kept.
+
 ## 2026-12-03 · Context breakdown (chat sheet and Status rows)
 - Job: see what is filling a chat's context, and free room if it is too full.
 - Variants (disclosure): A inline (every category as a row in the Model & Effort sheet, biggest items, Compact) · B drill-in (one summary row in the sheet: headline, stacked finch bar, "Mostly tool results · 57%"; tap for a Context page with meanings, biggest items, Compact) · C dense inline (two-column legend, top three items, Compact, all in the sheet).

@@ -74,7 +74,7 @@ struct RuntimeSheet: View {
             }
         } header: { HMHeader("This chat") } footer: {
             Text(s.cost?.unknown == true ? "Some steps ran on a model with no price on record, so they aren't counted."
-                 : "From Hermes's usage records, including background helpers like summaries and image reading. The desktop app uses the same model setting.")
+                 : "From Hermes's usage records, including background helpers like summaries and image reading. The desktop app uses the same model setting.").foregroundStyle(HMDesign.text2)
         }.hmRows()
         if let chain = bot?.fallbacks {
             Section {
@@ -98,7 +98,7 @@ struct RuntimeSheet: View {
             } header: { HMHeader("If this can't answer") } footer: {
                 Text(chain.contains { $0.kind == "paid" }
                      ? "A paid fallback is billed per use when your pick runs out. Change the order in Hermes on the Mac (fallback_providers)."
-                     : "Tried in order when your pick can't answer, like when a plan runs out. Change it in Hermes on the Mac (fallback_providers).")
+                     : "Tried in order when your pick can't answer, like when a plan runs out. Change it in Hermes on the Mac (fallback_providers).").foregroundStyle(HMDesign.text2)
             }.hmRows()
         }
         if !used.isEmpty {
@@ -131,9 +131,9 @@ struct RuntimeSheet: View {
                         }
                     }
                 }
-            } header: { HMHeader("Models that answered this chat") } footer: {
+            } header: { HMHeader("Models that answered this chat") } footer: { Group {
                 if !paid.isEmpty, !covered.isEmpty { Text("Paid models were billed per use; plan models cost nothing extra.") }
-            }.hmRows()
+            }.foregroundStyle(HMDesign.text2) }.hmRows()
         }
     }
     private var catalogState: CatalogState { scope.map { app.catalogStore.state($0) } ?? CatalogState() }
@@ -152,10 +152,10 @@ struct RuntimeSheet: View {
                 if let sessionId { ContextSection(profile: profile, session: sessionId) }
                 Section {
                     effortStrip
-                } header: { HMHeader("Effort") } footer: {
+                } header: { HMHeader("Effort") } footer: { Group {
                     if !reasoningSupported { Text("This model uses its own reasoning settings.") }
                     else if !reasoningKnown { Text("Hermes hasn’t reported reasoning support for this model. Default uses its own settings.") }
-                }.hmRows()
+                }.foregroundStyle(HMDesign.text2) }.hmRows()
                 .disabled(!reasoningSupported)
 
                 Section {
@@ -197,10 +197,10 @@ struct RuntimeSheet: View {
                     }
                     .disabled(catalogState.isRefreshing)
                     if loading { HStack { ProgressView(); Text("Loading models…").foregroundStyle(HMDesign.text2) } }
-                } header: { HMHeader("Provider") } footer: {
+                } header: { HMHeader("Provider") } footer: { Group {
                     if provider == nil, let bot { Text("Uses \(bot.name)'s own setting: \(bot.model) · \(bot.provider).") }
                     if !loading { Text(catalogState.caption(now: Date())) }
-                }.hmRows()
+                }.foregroundStyle(HMDesign.text2) }.hmRows()
 
                 if let provider, let model, let twin = catalog?.subscriptionTwin(of: model, on: provider) {
                     Section {
@@ -210,7 +210,7 @@ struct RuntimeSheet: View {
                             Label("Use \(ModelName.short(twin.model)) on your \(twin.provider.name) subscription", systemImage: "checkmark.seal")
                         }
                     } footer: {
-                        Text("This model is pay per use here. Your subscription has it, already paid for.")
+                        Text("This model is pay per use here. Your subscription has it, already paid for.").foregroundStyle(HMDesign.text2)
                     }
                 }
 

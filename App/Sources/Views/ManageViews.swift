@@ -54,7 +54,7 @@ struct ArchiveConfirmSheet: View {
                         .accessibilityLabel("Deletion PIN")
                         .accessibilityHint("Enter the four digit PIN you set on the Mac")
                     ManageErrorLabel(failure: model.failure)
-                } footer: { Text("The PIN is checked on your Mac and isn't saved on this phone.") }.hmRows()
+                } footer: { Text("The PIN is checked on your Mac and isn't saved on this phone.").foregroundStyle(HMDesign.text2) }.hmRows()
             }
             .hmCanvas()
             .navigationTitle("Archive \(noun)")
@@ -158,7 +158,7 @@ struct AddProjectView: View {
                         .accessibilityIdentifier("manage.project.id")
                     field(.id)
                 } header: { HMHeader("ID") } footer: {
-                    Text(model.effectiveID.isEmpty ? "The ID is made from the title." : "ID: \(model.effectiveID)")
+                    Text(model.effectiveID.isEmpty ? "The ID is made from the title." : "ID: \(model.effectiveID)").foregroundStyle(HMDesign.text2)
                         .accessibilityIdentifier("manage.project.slug")
                 }.hmRows()
                 if model.failure != nil { Section { ManageErrorLabel(failure: model.failure) }.hmRows() }
@@ -297,18 +297,15 @@ struct ArchivedView: View {
         case .idle, .loading:
             ProgressView("Loading archive…").frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let f):
-            ContentUnavailableView {
-                Label("Can't load the archive", systemImage: "exclamationmark.triangle")
-            } description: { Text(f.message) } actions: {
+            HMUnavailable(title: "Can't load the archive", symbol: "exclamationmark.triangle", message: f.message) {
                 Button("Try again") { Task { await model.load() } }.hmButton(.quiet, classic: .prominent)
             }
+            .modifier(HMEmptyPage())
         case .loaded(let info):
             if info.isEmpty {
-                ContentUnavailableView {
-                    Label("Nothing archived", icon: .archive, relativeTo: .largeTitle)
-                } description: {
-                    Text("Archived projects and bots show up here, and you can restore them.")
-                }
+                HMUnavailable(title: "Nothing archived", symbol: PrometheusIcon.archive.symbol,
+                              message: "Archived projects and bots show up here, and you can restore them.")
+                    .modifier(HMEmptyPage())
             } else {
                 List {
                     if let f = model.restoreFailure { Section { ManageErrorLabel(failure: f) }.hmRows() }
@@ -481,7 +478,7 @@ struct PersonaDetailView: View {
                 .accessibilityIdentifier("manage.persona.newChat")
                 ManageErrorLabel(failure: failure)
             } footer: {
-                Text("Runs the persona on \(persona.host.isEmpty ? "its host bot" : persona.host). It isn't a separate Hermes profile.")
+                Text("Runs the persona on \(persona.host.isEmpty ? "its host bot" : persona.host). It isn't a separate Hermes profile.").foregroundStyle(HMDesign.text2)
             }.hmRows()
             if !persona.persona.isEmpty { Section(header: HMHeader("Persona")) { Text(persona.persona).font(.callout) }.hmRows() }
             Section {
@@ -492,7 +489,7 @@ struct PersonaDetailView: View {
                 .accessibilityHint("Asks for your deletion PIN, then hides this bot. You can restore it later")
             } header: { HMHeader("Manage") }.hmRows()
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle(persona.name)
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $chat) { ChatView(ref: $0) }
