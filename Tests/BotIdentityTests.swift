@@ -56,5 +56,31 @@ struct BotIdentityTests {
         let wrongBot = BotIdentityStore(bot: "different") { _ in document }
         await wrongBot.load()
         check(wrongBot.document == nil && wrongBot.loadFailure == .malformed, "wrong-bot data never becomes visible")
+        try checkDemo()
+    }
+
+    private static func checkDemo() throws {
+        let server = DemoBotIdentity(longPersonality: true)
+        func request(_ path: [String] = [], _ method: String = "GET", _ body: [String: Any] = [:],
+                     bot: String = "default", conflict: Bool = false) -> (Int, [String: Any]) {
+            server.respond(bot: bot, path: path, method: method, body: body, conflict: conflict)
+        }
+        func decode(_ value: [String: Any]) throws -> IdentityDocument {
+            try JSONDecoder().decode(IdentityDocument.self, from: JSONSerialization.data(withJSONObject: value))
+        }
+        let atlas = try decode(request().1)
+        let research = try decode(request(bot: "research").1)
+        check(atlas.personality.used == 15_000 && !research.memory.enabled && research.memory.entries.isEmpty, "demo has long and disabled-empty fixtures")
+        let add = try decode(request(["user", "entries"], "POST", ["text": "I sketch sunsets."]).1)
+        let deleted = try decode(request(["user", "entries", add.user.entries.last!.id], "DELETE").1)
+        let undone = try decode(request(["user", "undo"], "POST").1)
+        let original = try decode(request(["user", "undo"], "POST").1)
+        check(deleted.user == atlas.user && undone.user == add.user && original == atlas, "demo supports consecutive undo")
+        let stillResearch = try decode(request(bot: "research").1)
+        check(stillResearch == research && atlas.user != research.user, "demo writes are isolated by bot")
+        let conflict = request(["user", "entries", atlas.user.entries[0].id], "PUT", ["text": "My draft"], conflict: true)
+        check(conflict.0 == 409 && conflict.1["code"] as? String == "gone" && conflict.1["identity"] != nil, "demo can trigger an entry conflict")
+        let tooLarge = request(["memory", "entries"], "POST", ["text": String(repeating: "a", count: 1400)])
+        check(tooLarge.0 == 409 && tooLarge.1["code"] as? String == "over_limit" && tooLarge.1["over"] as? Int ?? 0 > 0, "demo sends authoritative overflow counts")
     }
 }

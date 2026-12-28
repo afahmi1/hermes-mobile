@@ -318,13 +318,22 @@ final class DemoURLProtocol: URLProtocol {
         case ("DELETE", let p) where p.count == 3 && p[0] == "workspaces" && p[2] == "chats": body = ["ok": true]
         case ("GET", let p) where p.first == "workspace-artifacts": body = ["artifacts": [Any]()]
         case ("GET", ["manage", "bots"]): body = DemoFixtures.manageBots
+        case (_, let p) where p.count >= 4 && p[0] == "manage" && p[1] == "bots" && p[3] == "identity":
+            #if DEBUG
+            let conflict = UserDefaults.standard.bool(forKey: "HMDemoIdentityConflict")
+            #else
+            let conflict = false
+            #endif
+            let (status, identity) = DemoBotIdentity.shared.respond(bot: p[2], path: Array(p.dropFirst(4)),
+                                                                   method: method, body: jsonBody(), conflict: conflict)
+            return respond(status, identity)
         case ("GET", ["manage", "archived"]): body = ["projects": [Any](), "bots": [Any]()]
         case ("GET", ["manage", "pin"]): body = ["configured": true]
         case ("GET", ["capabilities"]):
-            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "project_rules_v1", "addons_v1", "schedule_v1", "gateway_battery_v1", "context_breakdown_v1"],
+            body = ["features": ["device_grants", "restart_v1", "auto_projects_v1", "project_rules_v1", "addons_v1", "schedule_v1", "gateway_battery_v1", "context_breakdown_v1", "bot_identity_v1"],
                     "battery": ["percent": 28, "state": "onBattery", "minutes": 29, "health": 100, "cycles": 428],
                     "device_id": "dev_demo",
-                    "manage_devices": true, "can_restart": true, "can_manage_addons": true]
+                    "manage_devices": true, "can_restart": true, "can_manage_addons": true, "can_edit_identity": true]
         case ("POST", ["autoprojects", "from-chat"]):
             body = ["id": "apj_demo", "state": "queued", "result": NSNull()]
         case ("GET", ["autoprojects", "jobs", "apj_demo"]):

@@ -48,6 +48,7 @@
 		54E3C2DFA8988DA353189141 /* AgentSurfaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 617C5AFAF562CEF59746B167 /* AgentSurfaces.swift */; };
 		569136F100411902E2211011 /* HermesMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6686DC90CF4C5218AD9EE3C5 /* HermesMobileApp.swift */; };
 		5886EF3156ECCA38D679210B /* PrometheusWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CAFE3F7FE13908E4DECBEB4 /* PrometheusWidgets.swift */; };
+		59C6F7A711AC042F2069DC4E /* DemoBotIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59A07FC45FDD08AFC8B1F082 /* DemoBotIdentity.swift */; };
 		6BFCE82C26EA31F0239C7BC8 /* MediaStaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = C87199BB4AB4041206610E84 /* MediaStaging.swift */; };
 		75E3FF43B6A32B69EBF53E10 /* NotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4AE99C7FBCE8F25EEF2DFFE7 /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		76D6BA0E07AD7BC36AE172AA /* DeletionPinView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 149305800C6FA857809273F1 /* DeletionPinView.swift */; };
@@ -190,6 +191,7 @@
 		4AE99C7FBCE8F25EEF2DFFE7 /* NotificationService.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		587EB11B4B0982F2A981F8F5 /* ProjectsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsView.swift; sourceTree = "<group>"; };
 		58F51569AD63B884F3438036 /* DemoServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoServer.swift; sourceTree = "<group>"; };
+		59A07FC45FDD08AFC8B1F082 /* DemoBotIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoBotIdentity.swift; sourceTree = "<group>"; };
 		617C5AFAF562CEF59746B167 /* AgentSurfaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSurfaces.swift; sourceTree = "<group>"; };
 		61E10ADFF2E3A4AFD313C17C /* NotificationActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationActions.swift; sourceTree = "<group>"; };
 		6686DC90CF4C5218AD9EE3C5 /* HermesMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesMobileApp.swift; sourceTree = "<group>"; };
@@ -283,6 +285,7 @@
 				83294454897080486389A430 /* ChatLanding.swift */,
 				253437064A2D952503C4677C /* ChatModel.swift */,
 				C53A4070F44EE6294AB808C0 /* ContextBreakdown.swift */,
+				59A07FC45FDD08AFC8B1F082 /* DemoBotIdentity.swift */,
 				58F51569AD63B884F3438036 /* DemoServer.swift */,
 				A65F9AB1D73559C3D9D97606 /* DesignReview.swift */,
 				14C08B6A83BC8185DDA27B07 /* DraftMirror.swift */,
@@ -683,6 +686,7 @@
 				7A53E883F4AA7D452B8B8B68 /* ContextBreakdownView.swift in Sources */,
 				B47E880B416A188BE65A86EB /* DebugShot.swift in Sources */,
 				76D6BA0E07AD7BC36AE172AA /* DeletionPinView.swift in Sources */,
+				59C6F7A711AC042F2069DC4E /* DemoBotIdentity.swift in Sources */,
 				D89CC64A6860A59B692B8DC3 /* DemoServer.swift in Sources */,
 				EEC89AC641DCF06A776F598D /* DesignReview.swift in Sources */,
 				08ED71C62E2C7AC742848AF9 /* DesignSystem.swift in Sources */,
