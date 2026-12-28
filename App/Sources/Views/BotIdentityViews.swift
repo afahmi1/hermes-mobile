@@ -135,6 +135,8 @@ struct BotFactsView: View {
     let store: BotIdentityStore
     let section: IdentitySection
     @State private var query = ""
+    @State private var edit: IdentityEdit?
+    @State private var failure: IdentityFailure?
 
     var body: some View {
         List {
@@ -160,10 +162,25 @@ struct BotFactsView: View {
                         }
                         if visible.isEmpty { Text("No matching facts.").foregroundStyle(HMDesign.text2) }
                         ForEach(visible) { entry in
-                            Text(entry.text)
-                                .foregroundStyle(HMDesign.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(minHeight: HMDesign.touch, alignment: .leading)
+                            Button { edit = IdentityEdit(section: section, fact: entry) } label: {
+                                Text(entry.text)
+                                    .foregroundStyle(HMDesign.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, minHeight: HMDesign.touch, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(store.busy)
+                            .accessibilityIdentifier("identity.fact.\(entry.id)")
+                            .swipeActions(edge: .trailing) {
+                                Button {
+                                    Task { await apply(.delete(section, id: entry.id)) }
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                                .tint(HMDesign.danger)
+                                .disabled(store.busy)
+                            }
                         }
                     }
                 }
@@ -173,26 +190,58 @@ struct BotFactsView: View {
         .hmCanvas()
         .navigationTitle(section.title)
         .scrollDismissesKeyboard(.immediately)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { edit = IdentityEdit(section: section) } label: {
+                    Image(systemName: "plus").hmTouchTarget()
+                }
+                .disabled(store.busy)
+                .accessibilityLabel("Add fact")
+                .accessibilityIdentifier("identity.add")
+            }
+        }
+        .sheet(item: $edit) { BotIdentityEditor(store: store, edit: $0) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            IdentityChangeBar(store: store, section: section, failure: failure) { await apply(.undo(section)) }
+        }
         .refreshable { await store.load() }
+    }
+
+    private func apply(_ action: IdentityAction) async {
+        failure = nil
+        do { try await store.perform(action) }
+        catch let error as IdentityFailure { failure = error }
+        catch { failure = .failed }
     }
 }
 
 struct BotPersonalityView: View {
     let store: BotIdentityStore
+    @State private var edit: IdentityEdit?
+    @State private var failure: IdentityFailure?
 
     var body: some View {
         ScrollView {
             if let personality = store.document?.personality {
                 VStack(alignment: .leading, spacing: HMDesign.medium) {
                     IdentityUsage(used: personality.used, limit: personality.limit)
-                    if personality.text.isEmpty {
-                        IdentityEmpty(section: .personality)
-                    } else {
-                        Text(personality.text)
-                            .foregroundStyle(HMDesign.ink)
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("identity.personality.text")
+                    Button { edit = IdentityEdit(section: .personality, personality: personality) } label: {
+                        Group {
+                            if personality.text.isEmpty {
+                                IdentityEmpty(section: .personality)
+                            } else {
+                                Text(personality.text)
+                                    .foregroundStyle(HMDesign.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: HMDesign.touch, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(store.busy)
+                    .accessibilityHint("Opens the personality editor")
+                    .accessibilityIdentifier("identity.personality.text")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(HMDesign.gutter)
@@ -200,7 +249,31 @@ struct BotPersonalityView: View {
         }
         .hmCanvas()
         .navigationTitle(IdentitySection.personality.title)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Edit") {
+                    if let personality = store.document?.personality {
+                        edit = IdentityEdit(section: .personality, personality: personality)
+                    }
+                }
+                .frame(minHeight: HMDesign.touch)
+                .disabled(store.busy || store.document == nil)
+                .accessibilityLabel("Edit personality")
+                .accessibilityIdentifier("identity.personality.edit")
+            }
+        }
+        .fullScreenCover(item: $edit) { BotIdentityEditor(store: store, edit: $0) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            IdentityChangeBar(store: store, section: .personality, failure: failure) { await undo() }
+        }
         .refreshable { await store.load() }
+    }
+
+    private func undo() async {
+        failure = nil
+        do { try await store.perform(.undo(.personality)) }
+        catch let error as IdentityFailure { failure = error }
+        catch { failure = .failed }
     }
 }
 

@@ -175,7 +175,10 @@ final class BotIdentityStore {
     private(set) var document: IdentityDocument?
     private(set) var busy = false
     private(set) var loadFailure: IdentityFailure?
+    enum ChangeKind { case saved, deleted, undone }
+
     private(set) var lastChangedSection: IdentitySection?
+    private(set) var lastChangeKind: ChangeKind?
 
     init(bot: String, call: @escaping (IdentityAction) async throws -> IdentityDocument) {
         self.bot = bot
@@ -205,9 +208,18 @@ final class BotIdentityStore {
             document = response
             switch action {
             case .load: break
-            case let .add(section, _), let .replace(section, _, _), let .delete(section, _), let .undo(section):
+            case let .add(section, _), let .replace(section, _, _):
                 lastChangedSection = section
-            case .personality: lastChangedSection = .personality
+                lastChangeKind = .saved
+            case let .delete(section, _):
+                lastChangedSection = section
+                lastChangeKind = .deleted
+            case let .undo(section):
+                lastChangedSection = section
+                lastChangeKind = .undone
+            case .personality:
+                lastChangedSection = .personality
+                lastChangeKind = .saved
             }
         } catch let failure as IdentityFailure {
             if let current = failure.current {
