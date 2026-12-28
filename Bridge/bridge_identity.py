@@ -6,12 +6,14 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import threading
 from types import SimpleNamespace
 from weakref import WeakValueDictionary
 
 FEATURE = "bot_identity_v1"
+ROUTE = re.compile(r"^/m/manage/bots/[^/]+/identity(?:/|$)")
 MAX_BODY = 4 * 1024 * 1024  # JSON escapes, including surrogate pairs, for Hermes's 500K dynamic cap.
 MEMORIES = ("user", "memory")
 SECTIONS = (*MEMORIES, "personality")
@@ -43,6 +45,14 @@ def load_api():
                            core_provider=is_core_memory_provider, soul_limit=_get_context_file_max_chars,
                            set_home=set_hermes_home_override, reset_home=reset_hermes_home_override,
                            write=atomic_write_text)
+
+
+def available():
+    try:
+        load_api()
+        return True
+    except Exception:
+        return False
 
 
 def _hash(text):
