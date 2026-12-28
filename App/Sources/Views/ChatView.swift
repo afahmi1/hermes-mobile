@@ -327,6 +327,28 @@ struct ChatScreen: View {
         }
     }
 
+    private struct BotPage: Hashable { let bot: Bot }
+
+    @ViewBuilder private var chatHeader: some View {
+        HStack(spacing: 0) {
+            if let bot {
+                NavigationLink(value: BotPage(bot: bot)) {
+                    BotAvatar(id: bot.id, name: bot.name, size: 26)
+                        .accessibilityHidden(true)
+                        .hmTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(bot.name) bot page")
+                .accessibilityIdentifier("chat.botPage")
+            }
+            Button { showRuntime = true } label: { titleBlock.frame(minHeight: HMDesign.touch).contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(runtimeLabel)
+                .accessibilityHint("Change model, provider and effort")
+                .disabled(chat.savingRuntime)
+        }
+    }
+
     private var presentedChat: some View {
         transcriptView
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
@@ -334,15 +356,10 @@ struct ChatScreen: View {
         .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Button { showRuntime = true } label: { titleBlock.frame(minHeight: HMDesign.touch).contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(runtimeLabel)
-                    .accessibilityHint("Change model, provider and effort")
-                    .disabled(chat.savingRuntime)
-            }
+            ToolbarItem(placement: .principal) { chatHeader }
             ToolbarItem(placement: .topBarTrailing) { trailingActions }
         }
+        .navigationDestination(for: BotPage.self) { BotDetailView(bot: $0.bot) }
         .alert("Couldn't make the project", isPresented: makeProjectFailed) {
             Button("OK", role: .cancel) {}
         } message: {
