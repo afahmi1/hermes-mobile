@@ -36,6 +36,7 @@ def load_api():
     # Optional imports: a Hermes upgrade must not break unrelated bridge routes.
     from agent.memory_provider import is_core_memory_provider
     from agent.prompt_builder import _get_context_file_max_chars
+    from bots.roster_probe import strip_legacy_protocol
     from hermes_cli.config import load_config_readonly
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from tools import memory_tool
@@ -44,7 +45,7 @@ def load_api():
     return SimpleNamespace(memory=memory_tool, get_config=load_config_readonly,
                            core_provider=is_core_memory_provider, soul_limit=_get_context_file_max_chars,
                            set_home=set_hermes_home_override, reset_home=reset_hermes_home_override,
-                           write=atomic_write_text)
+                           write=atomic_write_text, strip_legacy_soul=strip_legacy_protocol)
 
 
 def available():
@@ -81,6 +82,10 @@ def _snapshot(path):
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise OSError("Not a regular identity file.")
         return Snapshot(True, handle.read().decode("utf-8"))
+
+
+def _logical_text(text):
+    return io.StringIO(text, newline=None).read()
 
 
 class Identity:
@@ -127,7 +132,7 @@ class Identity:
     def _entries(self, store, snapshot):
         # Same BOM and universal-newline decoding as Hermes's _read_raw_checked,
         # from the exact same snapshot used for the revision. Parsing is Hermes's.
-        raw = io.StringIO(snapshot.text.removeprefix("\ufeff"), newline=None).read()
+        raw = _logical_text(snapshot.text.removeprefix("\ufeff"))
         return list(dict.fromkeys(store._parse_entries(raw)))
 
     def _history(self):
@@ -155,15 +160,17 @@ class Identity:
                         "before": {"exists": before.exists, "text": before.text}, "after": after.stamp()})
         self._save_history(updated[-HISTORY_LIMIT:])
         try:
-            if _snapshot(self._path(section)) != before:
-                raise self._changed("conflict", "This section changed while it was being saved.")
-            write()
+            if _snapshot(self._path(section)) == before:
+                write()
+                return
         except Exception:
             # Don't keep an undo for a refused write. If the write landed before an
             # error (e.g. directory fsync), don't throw away the only prior snapshot.
             if _snapshot(self._path(section)) != after:
                 self._save_history(history)
             raise
+        self._save_history(history)
+        raise self._changed("conflict", "This section changed while it was being saved.")
 
     def read(self):
         with self._scoped():
@@ -179,7 +186,8 @@ class Identity:
                                 used=len(self._delimiter.join(entries)), limit=store._char_limit(section),
                                 external_provider=provider, entries=[{"id": _hash(e), "text": e} for e in entries])
         soul = _snapshot(self._path("personality"))
-        doc["personality"] = dict(soul.stamp(), text=soul.text, used=len(soul.text), limit=self.api.soul_limit())
+        doc["personality"] = dict(soul.stamp(), text=soul.text, used=self._soul_used(soul.text),
+                                  limit=self.api.soul_limit())
         history = self._history()
         doc["undo"] = {section: self._undo_index(history, section) is not None for section in SECTIONS}
         return doc
@@ -212,48 +220,61 @@ class Identity:
                 if old is None:
                     raise self._changed("gone", "That entry is no longer there.")
             if action != "remove":
-                text = self._text(text).replace("\r\n", "\n").replace("\r", "\n").strip()
-                if "§" in text.split("\n"):
+                text = _logical_text(self._text(text)).strip()
+                if self._delimiter in f"\n{text}\n":
                     raise IdentityError(422, "blocked", "An entry cannot contain a line with only the section separator.")
-            self._edit_entry(store, path, section, action, old, text)
+                if text.startswith("\ufeff"):
+                    raise IdentityError(422, "blocked", "An entry cannot start with a byte order mark.")
+            self._edit_entry(store, section, action, old, text)
             return self._document()
 
-    def _edit_entry(self, store, path, section, action, old, text):
+    def _edit_entry(self, store, section, action, old, text):
         service, delimiter = self, self._delimiter
         api = self.api.memory
         attempted = None
+        locked_before = None
 
         class JournaledStore(type(store)):
             # The native mutation still owns its lock, reload, pinning, scan,
             # limit check and writer. These hooks bracket its write with history.
+            def _read_raw_checked(self, target_path):
+                nonlocal locked_before
+                locked_before = _snapshot(target_path)
+                return _logical_text(locked_before.text.removeprefix("\ufeff")), True
+
             def _mutate(self, target, mutate, *, skip_drift=False):
                 shortening = action == "replace" and len(text) < len(old)
 
                 def edit(entries, limit):
                     nonlocal attempted
-                    proposal = [text if e == old else e for e in entries] if action == "replace" else entries + [text]
-                    if action != "remove" and (action == "add" or old in entries):
-                        attempted = (len(delimiter.join(proposal)), limit)
+                    if action == "add":
+                        attempted = (len(delimiter.join(entries + [text])), limit)
+                    elif action == "replace" and old in entries:
+                        if old == text:
+                            return {"success": True}
+                        attempted = (len(delimiter.join([text if e == old else e for e in entries])), limit)
                     # Native replace rejects even a strict reduction above a newly
                     # lowered cap. Allow only a pinned, shorter replacement; the
                     # original (including any glued text) is journaled verbatim.
                     if shortening:
                         limit = max(limit, len(delimiter.join(entries)) - 1)
                     result = mutate(entries, limit)
-                    if not isinstance(result, dict) and result[0] == entries:
-                        return {"success": True}
+                    if isinstance(result, dict) and api.FAILURE_CLASS.get() == "over_budget":
+                        # Report the native budget refusal; a rejected write needs no drift backup.
+                        api.FAILURE_CLASS.set("other")
                     return result
 
-                return super()._mutate(target, edit, skip_drift=skip_drift or shortening)
+                # Pinned deletes and strict reductions get an exact, private bridge
+                # snapshot instead of Hermes's extra, default-umask drift backup.
+                return super()._mutate(target, edit, skip_drift=skip_drift or shortening or action == "remove")
 
             def _write_file(self, target_path, entries):
                 # Hermes presents an order-preserving set of facts. Don't put
                 # duplicates on disk when replacing one fact with another.
                 entries = list(dict.fromkeys(entries))
-                before = _snapshot(path)
                 after = Snapshot(True, delimiter.join(entries))
                 native_write = super()._write_file
-                service._change(section, before, after, lambda: native_write(target_path, entries))
+                service._change(section, locked_before, after, lambda: native_write(target_path, entries))
 
         edit_store = JournaledStore(store._char_limit("memory"), store._char_limit("user"))
         token = api.FAILURE_CLASS.set("other")
@@ -277,6 +298,9 @@ class Identity:
             raise self._over_limit(*attempted)
         raise IdentityError(500, "failed", "Hermes could not save this entry.")
 
+    def _soul_used(self, text):
+        return len(self.api.strip_legacy_soul(_logical_text(text).strip()).strip())
+
     def _write_soul(self, path, text):
         self.api.write(path, text, preserve_mode=True, create_mode=0o644)
 
@@ -288,8 +312,9 @@ class Identity:
             if before.stamp()["revision"] != revision:
                 raise self._changed("conflict", "Personality changed since you opened it.")
             limit = self.api.soul_limit()
-            if len(text) > limit and len(text) >= len(before.text):
-                raise self._over_limit(len(text), limit)
+            used = self._soul_used(text)
+            if used > limit and used >= self._soul_used(before.text):
+                raise self._over_limit(used, limit)
             self._change("personality", before, Snapshot(True, text), lambda: self._write_soul(path, text))
             return self._document()
 
