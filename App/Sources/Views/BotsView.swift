@@ -79,6 +79,7 @@ struct BotDetailView: View {
     @State private var skills: [String] = []
     @State private var skillEditor: SkillEditor?
     @State private var addons = false
+    @State private var editsIdentity = false
 
     var body: some View {
         List {
@@ -87,6 +88,7 @@ struct BotDetailView: View {
                     Label("New chat with \(bot.name)", systemImage: "square.and.pencil").font(.body.weight(.semibold))
                 }
             } footer: { Text("Default: \(bot.model) · \(bot.provider). You can switch per chat.") }.hmRows()
+            if editsIdentity { BotIdentityCards(bot: bot.id).id(bot.id) }
             Section {
                 Button { skillEditor = SkillEditor(name: "", appending: false) } label: {
                     Label("Teach a skill", systemImage: "plus")
@@ -129,7 +131,12 @@ struct BotDetailView: View {
         .hmCanvas()
         .navigationTitle(bot.name)
         .task(id: showAutomations) { skills = bot.skills; await load() }
-        .task { addons = (try? await API.shared.capabilities())?.addons == true }
+        .task(id: bot.id) {
+            let capabilities = try? await API.shared.capabilities()
+            guard !Task.isCancelled else { return }
+            addons = capabilities?.addons == true
+            editsIdentity = capabilities?.editsBotIdentity == true
+        }
         .refreshable { await load() }
         .sheet(item: $skillEditor) { editor in
             SkillEditorSheet(bot: bot, editor: editor) { skills = $0 }
