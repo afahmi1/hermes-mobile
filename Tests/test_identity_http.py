@@ -131,6 +131,25 @@ class IdentityHTTPTest(unittest.TestCase):
         failure = self.err(500, "failed", "GET", ROUTE)
         self.assertNotIn(str(self.soul), json.dumps(failure) + self.logs.getvalue())
 
+    def test_identity_api_failure_does_not_break_bridge(self):
+        store = identity.load_api().memory.MemoryStore
+
+        def stale_replace(self, target, old_text, new_text):
+            raise AssertionError("An unsupported write must never be called")
+
+        failures = (patch.dict(sys.modules, {"bots.roster_probe": None}),
+                    patch.object(store, "replace", stale_replace))
+        for broken in failures:
+            with self.subTest(broken=type(broken).__name__), broken:
+                caps = self.ok("GET", CAP)
+                self.assertNotIn("bot_identity_v1", caps["features"])
+                self.assertIs(caps["can_edit_identity"], False)
+                self.err(503, "unavailable", "GET", ROUTE)
+                self.err(503, "unavailable", "POST", ROUTE + "/memory/entries", {"text": "Not saved"})
+                self.assertTrue(self.ok("GET", "/m/ping")["ok"])
+                self.assertIn("personas", self.ok("GET", "/m/manage/bots"))
+        self.assertIn("bot_identity_v1", self.ok("GET", CAP)["features"])
+
     def test_body_cap_rejects_declared_length_before_reading(self):
         self.err(413, "too_long", "PUT", ROUTE + "/personality",
                  headers={"Content-Length": str(identity.MAX_BODY + 1)})

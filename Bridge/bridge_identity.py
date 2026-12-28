@@ -1,7 +1,9 @@
 """Owner identity editing; Hermes owns memory parsing, locking and persistence."""
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
+from inspect import signature
 import io
 import json
 import os
@@ -41,6 +43,38 @@ def load_api():
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from tools import memory_tool
     from utils import atomic_write_text
+
+    store = memory_tool.MemoryStore
+    # Validate the calls/override seams without opening any profile documents.
+    # Import success alone cannot detect an older replace that lacks matched_entry.
+    for fn, args, kwargs in (
+        (store, (2200, 1375), {"memory_enabled": True, "user_profile_enabled": True}),
+        (store.add, (None, "memory", ""), {}),
+        (store.replace, (None, "memory", "", ""), {"matched_entry": ""}),
+        (store.remove, (None, "memory", ""), {"matched_entry": ""}),
+        (store.target_enabled, (None, "memory"), {}),
+        (store._char_limit, (None, "memory"), {}),
+        (store._path_for, ("memory",), {}),
+        (store._parse_entries, ("",), {}),
+        (store._mutate, (None, "memory", None), {"skip_drift": True}),
+        (store._file_lock, (None,), {}),
+        (store._read_raw_checked, (None,), {}),
+        (store._write_file, (None, []), {}),
+        (memory_tool.get_builtin_memory_config, ({},), {}),
+        (memory_tool.get_builtin_memory_store_flags, ({},), {}),
+        (load_config_readonly, (), {}),
+        (is_core_memory_provider, (None,), {}),
+        (strip_legacy_protocol, ("",), {}),
+        (_get_context_file_max_chars, (), {}),
+        (set_hermes_home_override, (None,), {}),
+        (reset_hermes_home_override, (None,), {}),
+        (atomic_write_text, (None, ""), {"mode": 0o600, "fsync_dir": True}),
+        (atomic_write_text, (None, ""), {"preserve_mode": True, "create_mode": 0o644}),
+    ):
+        signature(fn).bind(*args, **kwargs)
+    if (not isinstance(memory_tool.ENTRY_DELIMITER, str) or not memory_tool.ENTRY_DELIMITER
+            or not isinstance(memory_tool.FAILURE_CLASS, ContextVar)):
+        raise TypeError("Unsupported Hermes memory API.")
 
     return SimpleNamespace(memory=memory_tool, get_config=load_config_readonly,
                            core_provider=is_core_memory_provider, soul_limit=_get_context_file_max_chars,
