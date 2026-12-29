@@ -10,7 +10,8 @@ import time
 
 
 MODES = {"light", "dark", "accessibility"}
-SCREENS = {"bot-page", "list", "fact-editor", "over-limit", "conflict", "personality", "personality-editor", "empty"}
+SCREENS = {"agent-page", "bot-page", "memory-list", "list-end", "long-press", "edit-entry",
+           "over-limit", "conflict", "personality-read", "personality-edit", "empty"}
 
 
 def main():

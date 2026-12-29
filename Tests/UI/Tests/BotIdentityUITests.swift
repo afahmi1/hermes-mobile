@@ -295,18 +295,40 @@ final class BotIdentityUITests: XCTestCase {
         for mode in modeFilter.split(separator: ",").map(String.init) {
             func shot(_ screen: String) throws { try checkpoint(mode + "--" + screen) }
             let size = mode == "accessibility" ? "UICTContentSizeCategoryAccessibilityM" : "UICTContentSizeCategoryL"
-            let app = launch(["-appMode", mode == "dark" ? "dark" : "light", "-HMDemoIdentityConflict", "1",
-                              "-UIPreferredContentSizeCategoryName", size])
+            let appearance = ["-appMode", mode == "dark" ? "dark" : "light", "-HMDemoIdentityConflict", "1",
+                              "-UIPreferredContentSizeCategoryName", size]
+            if !conflictOnly {
+                let chat = launch(appearance + ["-HMOpenChat", "default/demo-thermocline"], tab: "0")
+                tap(chat.buttons["chat.botPage"], in: chat)
+                XCTAssertTrue(item(chat, "identity.card.user").waitForExistence(timeout: 10))
+                try shot("agent-page")
+                chat.terminate()
+            }
+            let app = launch(appearance)
             openBot(app)
             XCTAssertTrue(item(app, "identity.card.user").waitForExistence(timeout: 10))
-            if !conflictOnly { try shot("bot-page") }
+            if !conflictOnly {
+                try shot("bot-page")
+                openSection(app, "memory")
+                try shot("memory-list")
+                tap(app.buttons["identity.section.done"], in: app)
+            }
             openSection(app, "user")
             if !conflictOnly {
-                try shot("list")
-                tap(button(app, containing: coffee), in: app, scroll: true)
+                let footer = item(app, "identity.facts.footer")
+                for _ in 0..<5 where !footer.isHittable { app.swipeUp() }
+                XCTAssertTrue(footer.isHittable)
+                try shot("list-end")
+                let fact = button(app, containing: coffee)
+                for _ in 0..<5 where !fact.isHittable { app.swipeDown() }
+                XCTAssertTrue(fact.isHittable)
+                fact.press(forDuration: 0.8)
+                XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5))
+                try shot("long-press")
+                tap(app.buttons["Edit"], in: app)
                 let field = input(app)
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-                try shot("fact-editor")
+                try shot("edit-entry")
                 field.typeText(" " + String(repeating: "abcdefghijklmnopqrstuvwxyz ", count: 8))
                 XCTAssertTrue(item(app, "identity.overLimit").exists)
                 XCTAssertFalse(app.buttons["identity.save"].isEnabled)
@@ -325,11 +347,11 @@ final class BotIdentityUITests: XCTestCase {
             tap(app.buttons["identity.section.done"], in: app)
             openSection(app, "personality")
             XCTAssertTrue(item(app, "identity.personality.text").waitForExistence(timeout: 10))
-            try shot("personality")
+            try shot("personality-read")
             tap(app.buttons["identity.personality.edit"], in: app)
             _ = input(app)
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-            try shot("personality-editor")
+            try shot("personality-edit")
             tap(app.buttons["identity.cancel"], in: app)
             tap(app.buttons["identity.section.done"], in: app)
             app.navigationBars.buttons.firstMatch.tap()
