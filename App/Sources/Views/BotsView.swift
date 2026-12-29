@@ -85,6 +85,7 @@ struct BotDetailView: View {
     @State private var editsIdentity = false
     @State private var identitySection: IdentitySection?
     @State private var identity: BotIdentityStore
+    @State private var headerVisible = true
 
     init(bot: Bot, presentedFromChat: Bool = false) {
         self.bot = bot
@@ -106,6 +107,8 @@ struct BotDetailView: View {
                 }
             }
             .padding(.vertical, HMDesign.small)
+            .onAppear { headerVisible = true }
+            .onDisappear { headerVisible = false }
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -159,8 +162,16 @@ struct BotDetailView: View {
             }.hmRows()
         }
         .hmCanvas()
+        .navigationTitle(bot.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // The header already says the name. The bar says it once the header has scrolled away.
+            ToolbarItem(placement: .principal) {
+                Text(bot.name).font(.headline).foregroundStyle(HMDesign.ink).lineLimit(1)
+                    .opacity(headerVisible ? 0 : 1)
+                    .accessibilityHidden(headerVisible)
+                    .accessibilityIdentifier("identity.bot.barTitle")
+            }
             if presentedFromChat {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { dismiss() } label: { Image(systemName: "xmark").hmTouchTarget() }

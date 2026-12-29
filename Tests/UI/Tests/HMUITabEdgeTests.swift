@@ -63,6 +63,8 @@ final class HMUITabEdgeTests: XCTestCase {
         sleep(1)
         keep("bot page")
         app.swipeUp()
+        XCTAssertTrue(app.staticTexts["identity.bot.barTitle"].waitForExistence(timeout: 5), "the bar names the bot once its header is gone")
+        keep("bot page scrolled")
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'Grip strength'")).firstMatch.tap()
         XCTAssertTrue(send.waitForExistence(timeout: 10))
         sleep(1)
