@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class BotIdentityUITests: XCTestCase {
     private let coffee = "I take my coffee black."
@@ -151,24 +152,40 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertTrue(row.waitForNonExistence(timeout: 10))
     }
 
-    func testLongPersonalitySaveAndUndo() {
+    @MainActor func testLongPersonalityPreservesExactTextThroughTypingPasteAndUndo() {
         let app = launch(["-HMDemoLongPersonality", "1"])
         openBot(app)
         openSection(app, "personality")
-        tap(app.buttons["identity.personality.edit"], in: app)
-        let field = input(app)
+        let edit = app.buttons["identity.personality.edit"]
+        tap(edit, in: app)
+        var field = input(app)
         let original = (field.value as? String) ?? ""
         XCTAssertEqual(original.count, 15_000)
-        field.swipeDown()
-        field.swipeUp()
-        field.typeText(" Add a sketch.")
-        XCTAssertTrue(((field.value as? String) ?? "").hasSuffix(" Add a sketch."))
+        XCTAssertTrue(original.hasPrefix("# Field Guide"))
+        XCTAssertTrue(app.navigationBars["SOUL.md"].exists)
+
+        let paste = "\n\n## ملاحظات 🐦‍⬛\ne\u{301} "
+        UIPasteboard.general.string = paste
+        field.typeKey("v", modifierFlags: .command)
+        XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), Data((original + paste).utf8))
+        field.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), Data(original.utf8))
+        field.typeKey("v", modifierFlags: .command)
+        field.typeText("A sketch.")
+        let expected = Data((original + paste + "A sketch.").utf8)
+        XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), expected, "Typing stays after the styled heading and paste")
         tap(app.buttons["identity.save"], in: app)
-        let text = app.buttons["identity.personality.text"]
-        XCTAssertTrue(text.waitForExistence(timeout: 10))
-        XCTAssertTrue(text.label.hasSuffix(" Add a sketch."))
-        tap(app.buttons["identity.undo"], in: app)
-        XCTAssertEqual(text.label, original)
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        XCTAssertTrue(item(app, "identity.personality.text").exists)
+
+        tap(edit, in: app)
+        field = input(app)
+        XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), expected, "Read back the saved bytes")
+        tap(app.buttons["identity.cancel"], in: app)
+        tap(app.buttons["identity.history"], in: app)
+        tap(app.buttons["identity.history.undo"], in: app)
+        tap(edit, in: app)
+        XCTAssertEqual(Data(((input(app).value as? String) ?? "").utf8), Data(original.utf8))
     }
 
     func testDiscardPromptKeepsDraftUntilConfirmed() {
@@ -294,7 +311,7 @@ final class BotIdentityUITests: XCTestCase {
             tap(app.buttons["identity.useTheirs"], in: app, scroll: true)
             tap(app.buttons["identity.section.done"], in: app)
             openSection(app, "personality")
-            XCTAssertTrue(app.buttons["identity.personality.text"].waitForExistence(timeout: 10))
+            XCTAssertTrue(item(app, "identity.personality.text").waitForExistence(timeout: 10))
             try shot("personality")
             tap(app.buttons["identity.personality.edit"], in: app)
             _ = input(app)

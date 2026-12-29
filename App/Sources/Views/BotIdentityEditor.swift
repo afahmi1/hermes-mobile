@@ -8,7 +8,7 @@ struct IdentityEdit: Identifiable {
 
     var original: String { fact?.text ?? personality?.text ?? "" }
     var title: String {
-        if section == .personality { return "Edit personality" }
+        if section == .personality { return section.fileName }
         return fact == nil ? "Add Entry" : "Edit Entry"
     }
 }
@@ -98,12 +98,17 @@ struct BotIdentityEditor: View {
             IdentityTextInput(text: $draft, label: edit.section == .personality ? "Personality text" : "Fact text",
                               readOnly: store.busy, compact: edit.section != .personality)
                 .frame(maxWidth: .infinity, maxHeight: edit.section == .personality ? .infinity : nil)
-                .background(HMDesign.card, in: RoundedRectangle(cornerRadius: HMDesign.panelRadius))
-                .clipShape(RoundedRectangle(cornerRadius: HMDesign.panelRadius))
-                .overlay {
-                    RoundedRectangle(cornerRadius: HMDesign.panelRadius)
-                        .strokeBorder(HMDesign.separator, lineWidth: 0.5).allowsHitTesting(false)
+                .background {
+                    if edit.section != .personality {
+                        RoundedRectangle(cornerRadius: HMDesign.panelRadius)
+                            .fill(HMDesign.card)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: HMDesign.panelRadius)
+                                    .strokeBorder(HMDesign.separator, lineWidth: 0.5).allowsHitTesting(false)
+                            }
+                    }
                 }
+                .clipShape(RoundedRectangle(cornerRadius: edit.section == .personality ? 0 : HMDesign.panelRadius))
             roomLabel
             if let failure, room >= 0 {
                 Text(failure.message).font(.footnote).foregroundStyle(HMDesign.dangerText)

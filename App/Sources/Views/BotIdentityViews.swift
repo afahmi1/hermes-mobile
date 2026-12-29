@@ -287,27 +287,17 @@ struct BotPersonalityView: View {
     var body: some View {
         ScrollView {
             if let personality = store.document?.personality {
-                VStack(alignment: .leading, spacing: HMDesign.medium) {
-                    Button { edit = IdentityEdit(section: .personality, personality: personality) } label: {
-                        Group {
-                            if personality.text.isEmpty {
-                                IdentityEmpty(section: .personality)
-                            } else {
-                                Text(personality.text)
-                                    .foregroundStyle(HMDesign.ink)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, minHeight: HMDesign.touch, alignment: .leading)
-                        .contentShape(Rectangle())
+                Group {
+                    if personality.text.isEmpty {
+                        IdentityEmpty(section: .personality)
+                    } else {
+                        MarkdownText(text: personality.text)
+                            .foregroundStyle(HMDesign.ink)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(store.busy)
-                    .accessibilityHint("Opens the personality editor")
-                    .accessibilityIdentifier("identity.personality.text")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(HMDesign.gutter)
+                .accessibilityIdentifier("identity.personality.text")
             }
         }
         .hmCanvas()
@@ -315,7 +305,7 @@ struct BotPersonalityView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             IdentitySectionToolbar(section: .personality)
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button("Edit") {
                     if let personality = store.document?.personality {
                         edit = IdentityEdit(section: .personality, personality: personality)

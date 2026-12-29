@@ -17,9 +17,9 @@ final class DemoBotIdentity: @unchecked Sendable {
     private var changedByBot: Set<String> = []
 
     init(longPersonality: Bool = false) {
-        let atlas = "Ask one clear question if the goal is ambiguous. Start with the smallest useful step.\n\nWhen exploring a new trail, note where it starts and whether the loop closes. Say when a detail comes from an old map."
+        let atlas = "# Field Guide\n\nAsk one clear question if the goal is ambiguous. Start with the smallest useful step.\n\n## On the Trail\n\nWhen exploring a new trail, note where it starts and whether the loop closes. Say when a detail comes from an old map."
         let sections = (1...135).map { index in
-            "\n\nField note \(index)\nDescribe the habitat first. Separate what you observed from what you inferred. Note what to check on the next visit."
+            "\n\n### Field note \(index)\nDescribe the habitat first. Separate what you observed from what you inferred. Note what to check on the next visit."
         }.joined()
         documents = [
             "default": Self.fixture("default", user: [

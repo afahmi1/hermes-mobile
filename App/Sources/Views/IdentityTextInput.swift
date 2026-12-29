@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// A native text view keeps long files in one scrollable layout and exposes the insertion point.
+/// Keep one native text buffer. Heading styles are attributes only, never a replacement of the typed text.
 struct IdentityTextInput: UIViewRepresentable {
     @Binding var text: String
     let label: String
@@ -15,22 +15,40 @@ struct IdentityTextInput: UIViewRepresentable {
         input.backgroundColor = .clear
         input.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
         input.keyboardDismissMode = .interactive
-        input.alwaysBounceVertical = true
-        input.adjustsFontForContentSizeCategory = true
+        input.alwaysBounceVertical = !compact
         input.accessibilityIdentifier = "identity.input"
+        if !compact {
+            input.textStorage.delegate = context.coordinator
+            input.autocorrectionType = .no
+            input.smartDashesType = .no
+            input.smartQuotesType = .no
+            input.smartInsertDeleteType = .no
+        }
         return input
     }
 
     func updateUIView(_ input: Input, context: Context) {
-        context.coordinator.owner = self
+        let coordinator = context.coordinator
+        coordinator.owner = self
         input.accessibilityLabel = label
-        input.textColor = UIColor(HMDesign.ink)
         input.tintColor = UIColor(HMDesign.accent)
-        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
-        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
-        if input.font != font { input.font = font }
         if input.isEditable == readOnly { input.isEditable = !readOnly }
-        if !(input.text ?? "").utf8.elementsEqual(text.utf8) { input.text = text }
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+        let appearance = Appearance(traits: traits, ink: UIColor(HMDesign.ink), dim: UIColor(HMDesign.text3))
+        let changedAppearance = coordinator.appearance != appearance
+        coordinator.appearance = appearance
+        if compact, changedAppearance {
+            input.font = appearance.body
+            input.textColor = appearance.ink
+        }
+        let replaced = !coordinator.displayed.utf8.elementsEqual(text.utf8)
+        if replaced {
+            coordinator.displayed = text
+            input.text = text
+        }
+        if !compact, replaced || changedAppearance {
+            coordinator.invalidateAll(in: input)
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: Input, context: Context) -> CGSize? {
@@ -44,10 +62,102 @@ struct IdentityTextInput: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    struct Appearance: Equatable {
+        let traits: UITraitCollection
+        let ink: UIColor
+        let dim: UIColor
+        var body: UIFont { .preferredFont(forTextStyle: .body, compatibleWith: traits) }
+
+        func heading(_ level: Int) -> UIFont {
+            let style: UIFont.TextStyle = level == 1 ? .title2 : level == 2 ? .title3 : .headline
+            let font = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits)
+            guard let descriptor = font.fontDescriptor.withSymbolicTraits(.traitBold) else { return font }
+            return UIFont(descriptor: descriptor, size: font.pointSize)
+        }
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate, NSTextStorageDelegate {
         var owner: IdentityTextInput
+        var displayed = ""
+        var appearance: Appearance?
+        private var pending: NSRange?
+        private var restyleAll = false
+        private var scheduled = false
+
         init(owner: IdentityTextInput) { self.owner = owner }
-        func textViewDidChange(_ textView: UITextView) { owner.text = textView.text ?? "" }
+
+        func textViewDidChange(_ textView: UITextView) {
+            displayed = textView.text ?? ""
+            owner.text = displayed
+            if !owner.compact { schedule(textView) }
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            if restyleAll || pending != nil { schedule(textView) }
+        }
+
+        func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions,
+                         range editedRange: NSRange, changeInLength delta: Int) {
+            guard editedMask.contains(.editedCharacters) else { return }
+            // Two mutations in the same turn can shift the first range. Revisit the buffer in that rare case.
+            if pending != nil { restyleAll = true }
+            pending = editedRange
+        }
+
+        func invalidateAll(in view: UITextView) {
+            restyleAll = true
+            schedule(view)
+        }
+
+        private func schedule(_ view: UITextView) {
+            guard !scheduled else { return }
+            scheduled = true
+            // UIKit handles characters, selection and undo first. Apply attributes in a separate edit so
+            // TextKit doesn't relocate the caret while processing the character change.
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self else { return }
+                self.scheduled = false
+                guard let view, view.markedTextRange == nil, let appearance = self.appearance else { return }
+                let storage = view.textStorage
+                let text = storage.mutableString
+                let changed: NSRange
+                if self.restyleAll {
+                    changed = NSRange(location: 0, length: storage.length)
+                } else if let pending = self.pending {
+                    let lower = min(pending.location, storage.length)
+                    let upper = min(NSMaxRange(pending) + 1, storage.length)
+                    changed = text.lineRange(for: NSRange(location: lower, length: upper - lower))
+                } else { return }
+                self.restyleAll = false
+                self.pending = nil
+
+                let body: [NSAttributedString.Key: Any] = [.font: appearance.body, .foregroundColor: appearance.ink]
+                if storage.length == 0 { view.typingAttributes = body }
+                storage.beginEditing()
+                var start = changed.location
+                while start < NSMaxRange(changed) {
+                    var end = 0, contentEnd = 0
+                    text.getLineStart(nil, end: &end, contentsEnd: &contentEnd, for: NSRange(location: start, length: 0))
+                    storage.setAttributes(body, range: NSRange(location: start, length: end - start))
+                    if let marks = Self.headingMarks(in: text, start: start, end: contentEnd) {
+                        storage.addAttribute(.font, value: appearance.heading(marks.length),
+                                             range: NSRange(location: start, length: contentEnd - start))
+                        storage.addAttribute(.foregroundColor, value: appearance.dim, range: marks)
+                    }
+                    start = end
+                }
+                storage.endEditing()
+            }
+        }
+
+        private static func headingMarks(in text: NSString, start: Int, end: Int) -> NSRange? {
+            var mark = start
+            while mark < end, mark - start < 3, text.character(at: mark) == 32 { mark += 1 }
+            var tail = mark
+            while tail < end, text.character(at: tail) == 35 { tail += 1 }
+            guard (1...6).contains(tail - mark), tail == end || [9, 32].contains(text.character(at: tail)) else { return nil }
+            return NSRange(location: mark, length: tail - mark)
+        }
     }
 
     final class Input: UITextView {
