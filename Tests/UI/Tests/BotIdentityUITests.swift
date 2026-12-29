@@ -208,7 +208,7 @@ final class BotIdentityUITests: XCTestCase {
 
     private func assertText(_ bytes: Data, in field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         let matches = NSPredicate { _, _ in Data(((field.value as? String) ?? "").utf8) == bytes }
-        let wait = XCTNSPredicateExpectation(predicate: matches)
+        let wait = XCTNSPredicateExpectation(predicate: matches, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 8), .completed, "Expected exact UTF-8", file: file, line: line)
     }
 
