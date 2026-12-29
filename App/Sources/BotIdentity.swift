@@ -25,7 +25,13 @@ struct IdentityEntries: Codable, Equatable {
         case externalProvider = "external_provider"
     }
 
+    func contains(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return entries.contains { $0.text.utf8.elementsEqual(trimmed.utf8) }
+    }
+
     func usedAfterSaving(_ text: String, replacing entry: IdentityEntry?) -> Int {
+        if entry == nil, contains(text) { return used }
         let size = IdentityDocument.characters(text.trimmingCharacters(in: .whitespacesAndNewlines))
         if let entry { return used - IdentityDocument.characters(entry.text) + size }
         guard !entries.isEmpty else { return size }
@@ -97,7 +103,7 @@ enum IdentityAction: Equatable {
 }
 
 enum IdentityFailure: Error, Equatable {
-    case ownerRequired, notAllowed, notFound, blocked, empty, tooLong, nothingToUndo
+    case ownerRequired, notAllowed, notFound, blocked, empty, tooLong, nothingToUndo, unavailable
     case gone(IdentityDocument?), conflict(IdentityDocument?)
     case overLimit(used: Int?, limit: Int?, over: Int?)
     case signedOut, offline, failed, malformed, busy
@@ -116,6 +122,7 @@ enum IdentityFailure: Error, Equatable {
         case "owner_required": return .ownerRequired
         case "not_allowed", "read_only": return .notAllowed
         case "not_found": return .notFound
+        case "unavailable": return .unavailable
         case "gone": return .gone(response?.identity)
         case "conflict": return .conflict(response?.identity)
         case "over_limit": return .overLimit(used: response?.used, limit: response?.limit, over: response?.over)
@@ -154,6 +161,7 @@ enum IdentityFailure: Error, Equatable {
         case .ownerRequired: "Only the owner can edit this bot."
         case .notAllowed: "Identity editing is not available for this bot."
         case .notFound: "This bot is no longer available."
+        case .unavailable: "This version of Hermes doesn’t support bot identity editing."
         case .blocked: "The bot's safety check rejected that text. Revise it and try again."
         case .empty: "Enter some text before saving."
         case .tooLong: "That text is too long. Shorten it and try again."
@@ -176,13 +184,16 @@ final class BotIdentityStore {
     private(set) var busy = false
     private(set) var loadFailure: IdentityFailure?
     enum ChangeKind {
-        case saved, deleted, undone
+        case saved, deleted, undone, alreadyThere
+
+        var offersUndo: Bool { self == .saved || self == .deleted }
 
         var message: String {
             switch self {
             case .saved: "Changes saved"
             case .deleted: "Fact deleted"
             case .undone: "Change undone"
+            case .alreadyThere: "This entry is already there"
             }
         }
     }
@@ -221,13 +232,20 @@ final class BotIdentityStore {
         guard !busy else { throw IdentityFailure.busy }
         busy = true
         defer { busy = false }
+        let before = document
         do {
             let response = try await call(action)
             guard response.bot == bot else { throw IdentityFailure.malformed }
             document = response
             switch action {
             case .load: break
-            case let .add(section, _), let .replace(section, _, _):
+            case let .add(section, text):
+                // A duplicate POST is successful but neither writes nor creates Undo history.
+                let prior = before?.entries(in: section)
+                let after = response.entries(in: section)
+                let noWrite = prior?.revision == after?.revision && after?.contains(text) == true
+                change = Change(section: section, kind: noWrite ? .alreadyThere : .saved)
+            case let .replace(section, _, _):
                 change = Change(section: section, kind: .saved)
             case let .delete(section, _):
                 change = Change(section: section, kind: .deleted)

@@ -109,6 +109,19 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertTrue(item(app, "identity.savedNote").exists)
     }
 
+    func testDuplicateAddIsNotAnnouncedAsASave() {
+        let app = launch()
+        openBot(app)
+        openSection(app, "user")
+        tap(app.buttons["identity.add"], in: app)
+        input(app).typeText(coffee)
+        tap(app.buttons["identity.save"], in: app)
+        XCTAssertTrue(app.staticTexts["This entry is already there"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Changes saved"].exists)
+        XCTAssertFalse(app.buttons["identity.undo"].exists)
+        XCTAssertFalse(app.buttons["identity.history"].exists)
+    }
+
     func testLongPressOffersEditAndDelete() {
         let app = launch()
         openBot(app)

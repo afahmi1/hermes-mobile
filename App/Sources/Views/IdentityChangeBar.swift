@@ -26,7 +26,7 @@ struct IdentityChangeBar: View {
                     Text(change.kind.message).fontWeight(.semibold)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("identity.savedNote")
-                    if change.kind != .undone, store.document?.canUndo(section) == true {
+                    if change.kind.offersUndo, store.document?.canUndo(section) == true {
                         Button { Task { await undo() } } label: {
                             Text("Undo").foregroundStyle(HMDesign.link).hmTouchTarget()
                         }

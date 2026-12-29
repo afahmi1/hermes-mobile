@@ -82,7 +82,8 @@ final class DemoBotIdentity: @unchecked Sendable {
                     switch (method, path.count) {
                     case ("POST", 2):
                         guard !text.isEmpty else { return error(400, "empty") }
-                        if !facts.contains(text) { facts.append(text) }
+                        if entries.contains(text) { return (200, json(document)) }
+                        facts.append(text)
                     case ("PUT", 3), ("DELETE", 3):
                         guard let index = entries.entries.firstIndex(where: { $0.id == path[2] }) else {
                             return error(409, "gone", identity: document)

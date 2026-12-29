@@ -40,6 +40,19 @@ struct BotIdentityTests {
         check(limit == .overLimit(used: 21, limit: 20, over: 1) && !limit.message.contains("ignore"), "limit counts map; arbitrary response text is not surfaced")
         check(IdentityFailure.from(status: 403, data: Data(#"{"code":"owner_required"}"#.utf8)) == .ownerRequired, "owner-only failure maps")
 
+        let unavailable = IdentityFailure.from(status: 503, data: Data(#"{"code":"unavailable","error":"internal detail"}"#.utf8))
+        check(unavailable == .unavailable && unavailable.message.contains("version of Hermes")
+              && !unavailable.message.contains("internal detail"), "an incompatible Hermes version has its own safe message")
+        check(IdentityFailure.from(status: 503, data: Data()) == .failed, "an unrelated 503 is not a version error")
+
+        let duplicate = BotIdentityStore(bot: "sample") { _ in document }
+        await duplicate.load()
+        try await duplicate.perform(.add(.user, text: " abc "))
+        check(duplicate.change?.kind == .alreadyThere && duplicate.change?.kind.offersUndo == false,
+              "a duplicate 200 says already there without offering a new Undo")
+        check(duplicate.document == document && document.user.usedAfterSaving(" abc ", replacing: nil) == document.user.used,
+              "duplicate add changes neither revision nor character estimate")
+
         var updated = document
         updated.user.entries.removeLast()
         var calls: [IdentityAction] = []
@@ -86,6 +99,16 @@ struct BotIdentityTests {
         let atlas = try decode(request().1)
         let research = try decode(request(bot: "research").1)
         check(atlas.personality.used == 15_000 && !research.memory.enabled && research.memory.entries.isEmpty, "demo has long and disabled-empty fixtures")
+        let duplicate = request(["user", "entries"], "POST", ["text": atlas.user.entries[0].text])
+        let unchanged = try decode(duplicate.1)
+        check(duplicate.0 == 200 && unchanged == atlas, "demo duplicate is a 200 with identical document and no Undo")
+        let plain = atlas.personality.text + "\r\n\r\n## ملاحظات 🐦‍⬛\ne\u{301} "
+        let payload = IdentityAction.personality(text: plain, revision: atlas.personality.revision).request(bot: "default").body!
+        let saved = request(["personality"], "PUT", payload)
+        let received = try decode(saved.1)
+        check(saved.0 == 200 && received.personality.text.utf8.elementsEqual(plain.utf8),
+              "long personality survives wire JSON byte for byte, including CRLF and decomposed Unicode")
+        _ = request(["personality", "undo"], "POST")
         let add = try decode(request(["user", "entries"], "POST", ["text": "I sketch sunsets."]).1)
         let deleted = try decode(request(["user", "entries", add.user.entries.last!.id], "DELETE").1)
         let undone = try decode(request(["user", "undo"], "POST").1)
