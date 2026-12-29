@@ -1,12 +1,12 @@
 # Prometheus privacy policy
 
-Last updated: December 14, 2026
+Last updated: December 28, 2026
 
 Prometheus is an iPhone app for talking to Hermes Agent, software you run on your own computer. This policy explains what the app does with your information.
 
 ## The short version
 
-- Prometheus uses a notification relay for gateways that enable it. It collects no analytics, advertising data or tracking data. Optional scroll diagnostics go to your own gateway.
+- Prometheus uses a notification relay for gateways that enable it. It collects no analytics, advertising data or tracking data. Scroll and voice diagnostics go to your own gateway when enabled.
 - Your chats go to the Hermes gateway you sign in to, usually your own Mac or PC. The optional notification relay delivers encrypted previews.
 - Your Hermes Agent sends your chats to the AI provider you chose in Hermes (for example Anthropic, OpenAI, Google or OpenRouter) so it can write replies. Before the first message goes to a provider, the app names that provider and asks your permission. See [AI providers](#ai-providers).
 
@@ -36,6 +36,14 @@ Hermes Agent writes its replies with an outside AI service, called a model provi
 **Your permission:** before anything from a chat is sent to a provider for the first time, Prometheus shows what is sent and who receives it, by name, and asks you to allow it. If a chat switches to a provider you have not allowed, it asks again. If you say no, nothing is sent and your message stays in the message box. You can withdraw permission in **Settings › Privacy**, and you will be asked again before the next message is sent.
 
 **How providers protect it:** Prometheus has no agreement with any provider. You use a provider under your own account and its terms, which must protect your data at least as well as this policy; choose and allow only providers whose terms do. Policies for common providers: [Anthropic](https://www.anthropic.com/legal/privacy), [OpenAI](https://openai.com/policies/privacy-policy/), [Google](https://policies.google.com/privacy), [OpenRouter](https://openrouter.ai/privacy), [DeepSeek](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html), [Nous Research](https://portal.nousresearch.com/privacy). A model that runs on your own computer, such as one served by Ollama or LM Studio, keeps your chats there.
+
+## Voice conversations and wake phrase
+
+Voice mode transcribes speech on your iPhone. Your computer receives the text so Hermes can reply. On supported connections, a pause can send a draft of your words to start preparing the reply before you finish talking. The provider permissions above apply to these words too. Your computer uses a speech service to read replies aloud. Voice notes and videos you choose to attach include the recorded audio.
+
+If you turn on “Listen for a wake phrase” in Settings → Voice, the microphone can stay active in the background, including while your phone is locked. Your iPhone checks for the phrase locally. Teaching it your voice saves text variants on your phone, not recordings. Changing the phrase clears those variants. When the phrase is recognized, voice mode starts in your chosen chat. Turn the switch off to stop listening for the phrase. You can revoke microphone access in iOS Settings.
+
+“Share voice diagnostics with your Mac” is on by default in Settings → Voice. Your own bridge receives playback and wake detection statistics, audio route information, timing and errors to help diagnose problems. Reports exclude recordings and transcripts. Turn off sharing to stop future reports. You control the diagnostic files on your computer and can delete them there.
 
 ## Notification delivery
 
@@ -68,7 +76,7 @@ Prometheus keeps a cached copy of recent chats, your drafts and messages waiting
 ## Permissions
 
 - Camera: only when you take a photo or video, or scan a document, to attach to a message.
-- Microphone: only when you record a voice message or a video to send.
+- Microphone: voice notes, videos, voice conversations, audio tests and optional wake phrase setup and listening.
 - Photo library: only to send the video half of a Live Photo along with the photo. Photos you pick are otherwise shared with the app one at a time by iOS, without library access.
 - Local network: to reach a gateway on your home network.
 - Notifications: to tell you when a reply is ready, a run failed, a long task finished, or Hermes needs your approval or has a question. If you set up push notifications, your gateway sends them through Apple Push Notification service. Previews can include the chat title and the first line of a reply, error or question. iOS shows that text on a locked phone only if you allow notification previews there.
