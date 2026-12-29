@@ -41,17 +41,10 @@ extension IdentitySection {
     }
 }
 
-/// Scoped to a single BotDetailView. Child destinations share this store, not a cache across bots.
 struct BotIdentityCards: View {
     @Environment(\.dynamicTypeSize) private var size
-    @State private var store: BotIdentityStore
-    @State private var opened: IdentitySection?
-    let botName: String
-
-    init(bot: String, botName: String) {
-        _store = State(initialValue: BotIdentityStore(bot: bot))
-        self.botName = botName
-    }
+    let store: BotIdentityStore
+    let open: (IdentitySection) -> Void
 
     var body: some View {
         Section {
@@ -62,7 +55,7 @@ struct BotIdentityCards: View {
                         : AnyLayout(HStackLayout(spacing: HMDesign.small))
                     layout {
                         ForEach(IdentitySection.allCases) { section in
-                            Button { opened = section } label: {
+                            Button { open(section) } label: {
                                 BotIdentityCard(section: section, document: document)
                             }
                             .buttonStyle(.plain)
@@ -83,13 +76,6 @@ struct BotIdentityCards: View {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
-        }
-        .task { if store.document == nil { await store.load() } }
-        .sheet(item: $opened) { section in
-            NavigationStack {
-                if section == .personality { BotPersonalityView(store: store) }
-                else { BotFactsView(store: store, section: section, botName: botName) }
-            }
         }
     }
 }

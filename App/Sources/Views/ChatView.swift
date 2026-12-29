@@ -2146,6 +2146,7 @@ struct ComposerField: UIViewRepresentable {
         view.onPasteImage = onPasteImage
         view.onPasteFile = onPasteFile
         view.focusOnAppearance = expanded
+        view.accessibilityIdentifier = expanded ? "chat.composer.expanded" : "chat.composer"
         view.accessibilityLabel = placeholder
         view.placeholder = placeholder
         view.text = text
@@ -2167,6 +2168,7 @@ struct ComposerField: UIViewRepresentable {
             view.shortHeight = nil
         }
         view.placeholder = placeholder
+        view.accessibilityLabel = placeholder
         view.onPasteText = onPasteText
         view.onPasteImage = onPasteImage
         view.onPasteFile = onPasteFile

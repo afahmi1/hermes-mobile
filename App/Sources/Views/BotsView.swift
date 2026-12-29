@@ -75,7 +75,7 @@ struct BotDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     let bot: Bot
-    var presentedFromChat = false
+    let presentedFromChat: Bool
     @State private var sessions: [SessionSummary] = []
     @State private var cursor: String?
     @State private var showAutomations = false
@@ -83,6 +83,14 @@ struct BotDetailView: View {
     @State private var skillEditor: SkillEditor?
     @State private var addons = false
     @State private var editsIdentity = false
+    @State private var identitySection: IdentitySection?
+    @State private var identity: BotIdentityStore
+
+    init(bot: Bot, presentedFromChat: Bool = false) {
+        self.bot = bot
+        self.presentedFromChat = presentedFromChat
+        _identity = State(initialValue: BotIdentityStore(bot: bot.id))
+    }
 
     var body: some View {
         List {
@@ -101,7 +109,7 @@ struct BotDetailView: View {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
-            if editsIdentity { BotIdentityCards(bot: bot.id, botName: bot.name).id(bot.id) }
+            if editsIdentity { BotIdentityCards(store: identity) { identitySection = $0 } }
             Section {
                 NavigationLink {
                     ChatView(ref: ChatRef(profile: bot.id, sessionId: nil))
@@ -167,10 +175,18 @@ struct BotDetailView: View {
             guard !Task.isCancelled else { return }
             addons = capabilities?.addons == true
             editsIdentity = capabilities?.editsBotIdentity == true
+            if editsIdentity, identity.document == nil { await identity.load() }
         }
         .refreshable { await load() }
         .sheet(item: $skillEditor) { editor in
             SkillEditorSheet(bot: bot, editor: editor) { skills = $0 }
+        }
+        // List rows are hosted separately. Present from the page, not from the row containing the cards.
+        .sheet(item: $identitySection) { section in
+            NavigationStack {
+                if section == .personality { BotPersonalityView(store: identity) }
+                else { BotFactsView(store: identity, section: section, botName: bot.name) }
+            }
         }
     }
 

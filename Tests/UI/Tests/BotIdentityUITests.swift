@@ -260,7 +260,7 @@ final class BotIdentityUITests: XCTestCase {
         let app = launch(["-HMOpenChat", "default/demo-thermocline"], tab: "0")
         let avatar = app.buttons["chat.botPage"]
         XCTAssertTrue(avatar.waitForExistence(timeout: 20))
-        let composer = app.textViews["Message Atlas"]
+        let composer = app.textViews["chat.composer"]
         tap(composer, in: app)
         composer.typeText("A draft")
         tap(avatar, in: app)
