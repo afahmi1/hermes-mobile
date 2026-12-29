@@ -26,8 +26,8 @@ struct IdentityTextInput: UIViewRepresentable {
             #if DEBUG && targetEnvironment(simulator)
             if DemoMode.isOn,
                let encoded = ProcessInfo.processInfo.environment["HM_TEST_IDENTITY_PASTE_BASE64"],
-               let data = Data(base64Encoded: encoded) {
-                input.demoPasteFixture = String(data: data, encoding: .utf8)
+               let data = Data(base64Encoded: encoded), let fixture = String(data: data, encoding: .utf8) {
+                input.installDemoPaste(fixture)
             }
             #endif
         }
@@ -170,7 +170,22 @@ struct IdentityTextInput: UIViewRepresentable {
     final class Input: UITextView {
         private var placedCaret = false
         #if DEBUG && targetEnvironment(simulator)
-        var demoPasteFixture: String?
+        private var demoPasteFixture = ""
+
+        func installDemoPaste(_ fixture: String) {
+            demoPasteFixture = fixture
+            let bar = UIToolbar()
+            bar.items = [
+                UIBarButtonItem(title: "Paste fixture", style: .plain, target: self, action: #selector(pasteFixture)),
+                UIBarButtonItem(title: "Undo typing", style: .plain, target: self, action: #selector(undoTyping)),
+            ]
+            bar.sizeToFit()
+            inputAccessoryView = bar
+        }
+
+        // Drive the native paste and undo paths without the simulator's shared clipboard.
+        @objc private func pasteFixture() { paste(itemProviders: [NSItemProvider(object: demoPasteFixture as NSString)]) }
+        @objc private func undoTyping() { undoManager?.undo() }
         #endif
 
         override func didMoveToWindow() {
@@ -180,14 +195,6 @@ struct IdentityTextInput: UIViewRepresentable {
                 guard let self, self.window != nil, !self.placedCaret else { return }
                 self.placedCaret = true
                 self.becomeFirstResponder()
-                #if DEBUG && targetEnvironment(simulator)
-                // The UI runner is a different process, and headless simctl pbcopy can time out.
-                // Seed only the Debug demo on-device. The test still uses UIKit's normal Paste action.
-                if let fixture = self.demoPasteFixture {
-                    UIPasteboard.general.setItems([["public.utf8-plain-text": fixture]],
-                                                  options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(90)])
-                }
-                #endif
                 self.selectedTextRange = self.textRange(from: self.endOfDocument, to: self.endOfDocument)
                 self.scrollRangeToVisible(self.selectedRange)
             }

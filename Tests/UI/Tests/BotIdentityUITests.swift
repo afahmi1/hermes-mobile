@@ -181,11 +181,14 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertTrue(original.hasPrefix("# Field Guide"))
         XCTAssertTrue(app.navigationBars["SOUL.md"].exists)
 
-        field.typeKey("v", modifierFlags: .command)
-        XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), Data((original + paste).utf8))
-        field.typeKey("z", modifierFlags: .command)
-        XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), Data(original.utf8))
-        field.typeKey("v", modifierFlags: .command)
+        let pasteButton = app.buttons["Paste fixture"]
+        let pasted = Data((original + paste).utf8)
+        tap(pasteButton, in: app)
+        assertText(pasted, in: field)
+        tap(app.buttons["Undo typing"], in: app)
+        assertText(Data(original.utf8), in: field)
+        tap(pasteButton, in: app)
+        assertText(pasted, in: field)
         field.typeText(" A sketch.")
         let expected = Data((original + paste + " A sketch.").utf8)
         XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), expected, "Typing stays after the styled heading and paste")
@@ -201,6 +204,12 @@ final class BotIdentityUITests: XCTestCase {
         tap(app.buttons["identity.history.undo"], in: app)
         tap(edit, in: app)
         XCTAssertEqual(Data(((input(app).value as? String) ?? "").utf8), Data(original.utf8))
+    }
+
+    private func assertText(_ bytes: Data, in field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let matches = NSPredicate { _, _ in Data(((field.value as? String) ?? "").utf8) == bytes }
+        let wait = XCTNSPredicateExpectation(predicate: matches)
+        XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 8), .completed, "Expected exact UTF-8", file: file, line: line)
     }
 
     func testDiscardPromptKeepsDraftUntilConfirmed() {
