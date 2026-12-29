@@ -79,6 +79,7 @@ import bridge_dashboard_auth
 from bridge_agent_status import with_phone_turns
 from bridge_process import pid_alive
 import bridge_owner, bridge_manage  # owner PIN/epoch and the managed overlay (stdlib only)
+import bridge_identity  # owner-only About You, Memory and Personality editing
 import bridge_pins  # pinned messages (own SQLite file, stdlib only)
 import bridge_uploads  # resumable uploads for big files (stdlib only)
 import bridge_titles  # title suggestions from Hermes's own generator
@@ -2459,6 +2460,8 @@ class H(BaseHTTPRequestHandler):
         # a missing reply or notification. Errors, and every other request, are still logged.
         if str(code)[:1] in ("2", "3") and QUIET_POLL.match(self.path or ""):
             return
+        if bridge_identity.ROUTE.match(urlsplit(self.path or "").path):
+            return log("Bot identity request: %s" % code)
         super().log_request(code, size)
 
     def _send_ranged(self, path, ctype):
@@ -2589,6 +2592,12 @@ class H(BaseHTTPRequestHandler):
         if diagnostics_kind(path):
             cap = bridge_diagnostics.MAX_BODY
             scoped = True
+        if bridge_identity.ROUTE.match(path):
+            cap = bridge_identity.MAX_BODY
+            if n > cap:
+                self.close_connection = True
+                self.send(413, {"error": "This identity request is too large.", "code": "too_long"}, close=True)
+                return False
         if n < 0 or n > cap:
             self.close_connection = True
             self.send(413 if n > cap else 400, {"error": "Bad request body."}, close=True)
@@ -2722,7 +2731,11 @@ class H(BaseHTTPRequestHandler):
             if autoprojects is not None:
                 features.append("local_cli_v1")  # signed loopback CLI: POST /m/local/autoprojects/from-chat
             owner = self.owner_ok()
+            identity_available = bridge_identity.available()
+            if identity_available:
+                features.append(bridge_identity.FEATURE)
             return self.send(200, {"protocol": 2, "features": features,
+                                   "can_edit_identity": owner and identity_available,
                                    "battery": bridge_battery.cached(),
                                    "device_id": self.device_claims["did"], "manage_devices": owner,
                                    "can_restart": owner, "can_manage_addons": owner, "bridge_id": bridge_id()})
@@ -3279,6 +3292,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(201, m.create_project(d.get("title"), d.get("summary"), d.get("id"), ids))
             if len(parts) >= 2 and parts[0] == "projects" and bridge_projects.ID_RE.fullmatch(parts[1]):
                 return self.manage_project(m, parts[1], parts[2:])
+            if bridge_identity.ROUTE.match(path):
+                return self.manage_bot(m, parts[1], parts[2:])
             if len(parts) >= 2 and parts[0] == "bots" and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", parts[1]):
                 return self.manage_bot(m, parts[1], parts[2:])
             return self.send(404, {"error": "not found"})
@@ -3324,6 +3339,8 @@ class H(BaseHTTPRequestHandler):
 
     def manage_bot(self, m, bid, rest):
         method = self.command
+        if rest[:1] == ["identity"]:
+            return self.manage_identity(bid, rest[1:])
         if rest == ["chats"] and method == "POST":
             persona = m.persona(bid)
             if not persona or persona["archived"]:
@@ -3366,6 +3383,37 @@ class H(BaseHTTPRequestHandler):
                 return self._err(404, "Not found.", "not_found")
             return self.send(200, {"ok": True, "id": bid, "archived": False})
         return self.send(405 if rest in (["chats"], ["archive"], ["restore"]) else 404, {"error": "not found"})
+
+    def manage_identity(self, bid, rest):
+        try:
+            if bid not in profile_ids():
+                return self._err(404, "That bot was not found.", "not_found")
+            if profile_protected(bid, explicit=True):
+                return self._err(403, "This bot is not available for identity editing.", "not_allowed")
+            identity = bridge_identity.Identity(bid, profile_home(bid), STATE_DIR)
+            match self.command, rest:
+                case "GET", []:
+                    doc = identity.read()
+                case "PUT", ["personality"]:
+                    body = self.json_body()
+                    doc = identity.personality(body.get("text"), body.get("revision"))
+                case "POST", [section, "undo"] if section in bridge_identity.SECTIONS:
+                    doc = identity.undo(section)
+                case "POST", [section, "entries"] if section in bridge_identity.MEMORIES:
+                    doc = identity.entry(section, "add", text=self.json_body().get("text"))
+                case ("PUT" | "DELETE"), [section, "entries", entry_id] if section in bridge_identity.MEMORIES:
+                    if self.command == "PUT":
+                        doc = identity.entry(section, "replace", entry_id, self.json_body().get("text"))
+                    else:
+                        doc = identity.entry(section, "remove", entry_id)
+                case _:
+                    return self._err(404, "That identity route was not found.", "not_found")
+        except bridge_identity.IdentityError as exc:
+            return self._err(exc.status, str(exc), exc.code, **exc.details)
+        except Exception as exc:
+            log("Bot identity request failed: %s" % type(exc).__name__)
+            return self._err(500, "The bridge could not access this bot's identity.", "failed")
+        return self.send(200, doc)
 
     # ---- Projects workspaces (single owner; every route sits behind the bearer check in route()) ----
     def workspace_route(self, path, q=None):
