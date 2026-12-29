@@ -42,6 +42,9 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 104, items: [
+            WhatsNewItem(symbol: "person.crop.circle", text: "Edit what each bot knows. Tap its face at the top of a chat, then About You, Memory or Personality. Tap a fact, type, and tap the check. Undo brings the last version back."),
+        ]),
         WhatsNewRelease(build: 103, items: [
             WhatsNewItem(symbol: "textformat.size", text: "A bolder look: every screen says one thing first"),
             WhatsNewItem(symbol: "waveform.path.ecg", text: "Status opens with the answer, then what needs a look"),

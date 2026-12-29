@@ -6,7 +6,10 @@ targets:
     type: bundle.ui-testing
     platform: iOS
     deploymentTarget: "17.0"
-    sources: [Tests]
+    sources:
+      - Tests
+      - path: Fixtures
+        buildPhase: resources
     settings:
       GENERATE_INFOPLIST_FILE: YES
       CODE_SIGN_IDENTITY: "-"

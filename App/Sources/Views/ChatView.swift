@@ -334,6 +334,32 @@ struct ChatScreen: View {
         }
     }
 
+    @State private var botPage: Bot?
+    @State private var composerAccess = ChatComposerAccess()
+
+    private var chatHeader: some View {
+        HStack(spacing: 0) {
+            if let bot {
+                Button {
+                    composerAccess.suspend()
+                    botPage = bot
+                } label: {
+                    BotAvatar(id: bot.id, name: bot.name, size: 26)
+                        .accessibilityHidden(true)
+                        .hmTouchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(bot.name) bot page")
+                .accessibilityIdentifier("chat.botPage")
+            }
+            Button { showRuntime = true } label: { titleBlock.frame(minHeight: HMDesign.touch).contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(runtimeLabel)
+                .accessibilityHint("Change model, provider and effort")
+                .disabled(chat.savingRuntime)
+        }
+    }
+
     private var presentedChat: some View {
         transcriptView
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
@@ -341,14 +367,13 @@ struct ChatScreen: View {
         .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Button { showRuntime = true } label: { titleBlock.frame(minHeight: HMDesign.touch).contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(runtimeLabel)
-                    .accessibilityHint("Change model, provider and effort")
-                    .disabled(chat.savingRuntime)
-            }
+            ToolbarItem(placement: .principal) { chatHeader }
             ToolbarItem(placement: .topBarTrailing) { trailingActions }
+        }
+        .sheet(item: $botPage, onDismiss: {
+            composerAccess.restore(focus: chat.approval == nil)
+        }) { bot in
+            NavigationStack { BotDetailView(bot: bot, presentedFromChat: true) }
         }
         .alert("Couldn't make the project", isPresented: makeProjectFailed) {
             Button("OK", role: .cancel) {}
@@ -370,6 +395,7 @@ struct ChatScreen: View {
             if id != nil {
                 showThinking = false
                 showRuntime = false
+                botPage = nil
                 showSendAt = false
                 showPins = false
                 showCommands = false
@@ -766,7 +792,8 @@ struct ChatScreen: View {
     private func composerField(expanded: Bool) -> some View {
         ComposerField(text: $chat.draft, placeholder: "Message \(bot?.name ?? "Hermes")",
                       expanded: expanded, onPasteText: chat.absorbPaste, onPasteImage: importPastedImage,
-                      onPasteFile: importPastedFile, focusOnAppear: !expanded && typingAfterVoice)
+                      onPasteFile: importPastedFile, focusOnAppear: !expanded && typingAfterVoice,
+                      onMount: expanded ? nil : { composerAccess.field = $0 })
     }
 
     /// The voice control takes the send slot only while there is nothing to send, and only on a bridge that lists
@@ -2149,6 +2176,24 @@ struct PasteTextArea: UIViewRepresentable {
 /// A native, growing text field that intercepts the standard paste gesture so an image on the
 /// pasteboard becomes an attachment instead of being dropped, and long text still rides the
 /// existing PasteSplit path. The pasteboard is never read on load — only inside `paste(_:)`.
+private final class ChatComposerAccess {
+    weak var field: PasteTextView?
+    private var selection: NSRange?
+
+    func suspend() {
+        guard let field, field.isFirstResponder else { selection = nil; return }
+        selection = field.selectedRange
+        field.resignFirstResponder()
+    }
+
+    func restore(focus: Bool) {
+        defer { selection = nil }
+        guard focus, let field, let selection, field.window != nil else { return }
+        field.becomeFirstResponder()
+        if NSMaxRange(selection) <= field.textStorage.length { field.selectedRange = selection }
+    }
+}
+
 struct ComposerField: UIViewRepresentable {
     @Binding var text: String
     var placeholder: String
@@ -2158,6 +2203,7 @@ struct ComposerField: UIViewRepresentable {
     var onPasteFile: (NSItemProvider, UTType) -> Void
     /// Takes the keyboard when it appears (voice mode's "type instead").
     var focusOnAppear = false
+    var onMount: ((PasteTextView) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -2184,12 +2230,13 @@ struct ComposerField: UIViewRepresentable {
         view.onPasteImage = onPasteImage
         view.onPasteFile = onPasteFile
         view.focusOnAppearance = expanded || focusOnAppear
-        view.accessibilityIdentifier = "chat-composer"
+        view.accessibilityIdentifier = expanded ? "chat-composer-expanded" : "chat-composer"
         view.accessibilityLabel = placeholder
         view.placeholder = placeholder
         view.text = text
         context.coordinator.current = text
         view.updatePlaceholder()
+        onMount?(view)
         return view
     }
 
@@ -2205,6 +2252,7 @@ struct ComposerField: UIViewRepresentable {
             view.shortHeight = nil
         }
         view.placeholder = placeholder
+        view.accessibilityLabel = placeholder
         view.onPasteText = onPasteText
         view.onPasteImage = onPasteImage
         view.onPasteFile = onPasteFile

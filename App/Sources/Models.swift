@@ -925,6 +925,8 @@ struct BridgeCapabilities: Decodable {
     /// The owner phone on a bridge with the Add-ons routes.
     var canManageAddons: Bool? = nil
     var addons: Bool { features.contains("addons_v1") && canManageAddons == true }
+    var canEditIdentity: Bool? = nil
+    var editsBotIdentity: Bool { features.contains("bot_identity_v1") && canEditIdentity == true }
     /// The bridge makes projects from chats (and on its own).
     var autoProjects: Bool { features.contains("auto_projects_v1") }
     /// The bridge keeps a backup of unsent drafts (`/m/drafts`).
@@ -948,7 +950,7 @@ struct BridgeCapabilities: Decodable {
     var bridgeID: String? = nil
     enum CodingKeys: String, CodingKey {
         case battery, features, deviceID = "device_id", manageDevices = "manage_devices", canRestart = "can_restart"
-        case canManageAddons = "can_manage_addons", bridgeID = "bridge_id"
+        case canManageAddons = "can_manage_addons", bridgeID = "bridge_id", canEditIdentity = "can_edit_identity"
     }
 }
 

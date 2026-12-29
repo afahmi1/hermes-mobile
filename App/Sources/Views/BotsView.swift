@@ -72,18 +72,48 @@ struct BotRow: View {
 
 struct BotDetailView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     let bot: Bot
+    let presentedFromChat: Bool
     @State private var sessions: [SessionSummary] = []
     @State private var cursor: String?
     @State private var showAutomations = false
     @State private var skills: [String] = []
     @State private var skillEditor: SkillEditor?
     @State private var addons = false
+    @State private var editsIdentity = false
+    @State private var identitySection: IdentitySection?
+    @State private var identity: BotIdentityStore
+
+    init(bot: Bot, presentedFromChat: Bool = false) {
+        self.bot = bot
+        self.presentedFromChat = presentedFromChat
+        _identity = State(initialValue: BotIdentityStore(bot: bot.id))
+    }
 
     var body: some View {
         List {
+            HStack(spacing: HMDesign.medium) {
+                BotAvatar(id: bot.id, name: bot.name, size: 46).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: HMDesign.micro) {
+                    Text(bot.name).font(.title2.bold()).foregroundStyle(HMDesign.ink)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("identity.bot.name")
+                    Text(bot.blurb.isEmpty ? (bot.front ? "Default bot" : "Bot profile") : bot.blurb)
+                        .font(.subheadline).foregroundStyle(HMDesign.text2)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                }
+            }
+            .padding(.vertical, HMDesign.small)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            if editsIdentity { BotIdentityCards(store: identity) { identitySection = $0 } }
             Section {
-                NavigationLink(value: ChatRef(profile: bot.id, sessionId: nil)) {
+                NavigationLink {
+                    ChatView(ref: ChatRef(profile: bot.id, sessionId: nil))
+                } label: {
                     Label("New chat with \(bot.name)", systemImage: "square.and.pencil").font(.body.weight(.semibold))
                 }
             } footer: { Text("Default: \(bot.model) · \(bot.provider). You can switch per chat.") }.hmRows()
@@ -115,7 +145,9 @@ struct BotDetailView: View {
             ManageBotSection(bot: bot)  // build5 manage hook
             Section(header: HMHeader("Sessions")) {
                 ForEach(sessions) { s in
-                    NavigationLink(value: ChatRef(profile: s.profile, sessionId: s.id)) {
+                    NavigationLink {
+                        ChatView(ref: ChatRef(profile: s.profile, sessionId: s.id))
+                    } label: {
                         SessionRow(session: s, botName: bot.name)
                     }
                 }
@@ -127,12 +159,34 @@ struct BotDetailView: View {
             }.hmRows()
         }
         .hmCanvas()
-        .navigationTitle(bot.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if presentedFromChat {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { dismiss() } label: { Image(systemName: "xmark").hmTouchTarget() }
+                        .accessibilityLabel("Close bot page")
+                        .accessibilityIdentifier("identity.bot.close")
+                }
+            }
+        }
         .task(id: showAutomations) { skills = bot.skills; await load() }
-        .task { addons = (try? await API.shared.capabilities())?.addons == true }
+        .task(id: bot.id) {
+            let capabilities = try? await API.shared.capabilities()
+            guard !Task.isCancelled else { return }
+            addons = capabilities?.addons == true
+            editsIdentity = capabilities?.editsBotIdentity == true
+            if editsIdentity, identity.document == nil { await identity.load() }
+        }
         .refreshable { await load() }
         .sheet(item: $skillEditor) { editor in
             SkillEditorSheet(bot: bot, editor: editor) { skills = $0 }
+        }
+        // List rows are hosted separately. Present from the page, not from the row containing the cards.
+        .sheet(item: $identitySection) { section in
+            NavigationStack {
+                if section == .personality { BotPersonalityView(store: identity) }
+                else { BotFactsView(store: identity, section: section, botName: bot.name) }
+            }
         }
     }
 
