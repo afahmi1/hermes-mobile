@@ -73,6 +73,7 @@ struct BotRow: View {
 struct BotDetailView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     let bot: Bot
     var presentedFromChat = false
     @State private var sessions: [SessionSummary] = []
@@ -85,6 +86,22 @@ struct BotDetailView: View {
 
     var body: some View {
         List {
+            HStack(spacing: HMDesign.medium) {
+                BotAvatar(id: bot.id, name: bot.name, size: 46).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: HMDesign.micro) {
+                    Text(bot.name).font(.title2.bold()).foregroundStyle(HMDesign.ink)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("identity.bot.name")
+                    Text(bot.blurb.isEmpty ? (bot.front ? "Default bot" : "Bot profile") : bot.blurb)
+                        .font(.subheadline).foregroundStyle(HMDesign.text2)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                }
+            }
+            .padding(.vertical, HMDesign.small)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            if editsIdentity { BotIdentityCards(bot: bot.id).id(bot.id) }
             Section {
                 NavigationLink {
                     ChatView(ref: ChatRef(profile: bot.id, sessionId: nil))
@@ -92,7 +109,6 @@ struct BotDetailView: View {
                     Label("New chat with \(bot.name)", systemImage: "square.and.pencil").font(.body.weight(.semibold))
                 }
             } footer: { Text("Default: \(bot.model) · \(bot.provider). You can switch per chat.") }.hmRows()
-            if editsIdentity { BotIdentityCards(bot: bot.id).id(bot.id) }
             Section {
                 Button { skillEditor = SkillEditor(name: "", appending: false) } label: {
                     Label("Teach a skill", systemImage: "plus")
@@ -135,8 +151,7 @@ struct BotDetailView: View {
             }.hmRows()
         }
         .hmCanvas()
-        .navigationTitle(bot.name)
-        .navigationBarTitleDisplayMode(presentedFromChat ? .inline : .automatic)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if presentedFromChat {
                 ToolbarItem(placement: .topBarTrailing) {

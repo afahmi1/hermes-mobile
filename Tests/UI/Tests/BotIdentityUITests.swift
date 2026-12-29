@@ -35,7 +35,8 @@ final class BotIdentityUITests: XCTestCase {
     private func openBot(_ app: XCUIApplication, _ bot: String = "Atlas") {
         let row = app.staticTexts[bot].firstMatch
         tap(row, in: app, scroll: true)
-        XCTAssertTrue(app.navigationBars[bot].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["identity.bot.name"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["identity.bot.name"].label, bot)
     }
 
     private func openSection(_ app: XCUIApplication, _ key: String) {
@@ -55,6 +56,31 @@ final class BotIdentityUITests: XCTestCase {
         for _ in 0..<5 where !fact.isHittable { app.swipeUp() }
         XCTAssertTrue(fact.waitForExistence(timeout: 10))
         return fact
+    }
+
+    func testIdentityCardsAreSquareAndStackAtAccessibilitySizes() {
+        for accessible in [false, true] {
+            let size = accessible ? "UICTContentSizeCategoryAccessibilityM" : "UICTContentSizeCategoryL"
+            let app = launch(["-UIPreferredContentSizeCategoryName", size])
+            openBot(app)
+            let cards = ["user", "memory", "personality"].map { item(app, "identity.card." + $0) }
+            for card in cards { XCTAssertTrue(card.waitForExistence(timeout: 10)) }
+            XCTAssertTrue(cards[0].label.contains("8 entries"))
+            XCTAssertTrue(cards[1].label.contains("2 entries"))
+            XCTAssertTrue(cards[2].label.contains("SOUL.md"))
+            XCTAssertFalse(cards[0].label.contains(coffee))
+            if accessible {
+                XCTAssertEqual(cards[0].frame.minX, cards[1].frame.minX, accuracy: 1)
+                XCTAssertLessThan(cards[0].frame.minY, cards[1].frame.minY)
+            } else {
+                for card in cards {
+                    XCTAssertEqual(card.frame.width, card.frame.height, accuracy: 2)
+                    XCTAssertEqual(card.frame.width, cards[0].frame.width, accuracy: 2)
+                    XCTAssertEqual(card.frame.minY, cards[0].frame.minY, accuracy: 1)
+                }
+            }
+            app.terminate()
+        }
     }
 
     func testEditFactInTwoTapsAndSave() {
@@ -152,7 +178,7 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertTrue(app.textFields["identity.search"].exists)
         XCTAssertFalse(button(app, containing: leaves).exists)
         app.navigationBars["About You"].buttons.firstMatch.tap()
-        app.navigationBars["Atlas"].buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
         openBot(app, "Research")
         openSection(app, "user")
         XCTAssertTrue(button(app, containing: leaves).waitForExistence(timeout: 10))
@@ -168,7 +194,7 @@ final class BotIdentityUITests: XCTestCase {
         tap(composer, in: app)
         composer.typeText("A draft")
         tap(avatar, in: app)
-        XCTAssertTrue(app.navigationBars["Atlas"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["identity.bot.name"].waitForExistence(timeout: 10))
         XCTAssertTrue(item(app, "identity.card.user").waitForExistence(timeout: 10))
         tap(app.buttons["identity.bot.close"], in: app)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
@@ -242,7 +268,7 @@ final class BotIdentityUITests: XCTestCase {
             try shot("personality-editor")
             tap(app.buttons["identity.cancel"], in: app)
             app.navigationBars["Personality"].buttons.firstMatch.tap()
-            app.navigationBars["Atlas"].buttons.firstMatch.tap()
+            app.navigationBars.buttons.firstMatch.tap()
             openBot(app, "Research")
             openSection(app, "memory")
             XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "No facts yet")).firstMatch.waitForExistence(timeout: 10))

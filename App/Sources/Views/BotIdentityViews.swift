@@ -9,6 +9,14 @@ extension IdentitySection {
         }
     }
 
+    var fileName: String {
+        switch self {
+        case .user: "USER.md"
+        case .memory: "MEMORY.md"
+        case .personality: "SOUL.md"
+        }
+    }
+
     var symbol: String {
         switch self {
         case .user: "person.crop.circle"
@@ -35,37 +43,44 @@ extension IdentitySection {
 
 /// Scoped to a single BotDetailView. Child destinations share this store, not a cache across bots.
 struct BotIdentityCards: View {
+    @Environment(\.dynamicTypeSize) private var size
     @State private var store: BotIdentityStore
 
     init(bot: String) { _store = State(initialValue: BotIdentityStore(bot: bot)) }
 
     var body: some View {
         Section {
-            if let document = store.document {
-                ForEach(IdentitySection.allCases) { section in
-                    NavigationLink {
-                        if section == .personality { BotPersonalityView(store: store) }
-                        else { BotFactsView(store: store, section: section) }
-                    } label: {
-                        BotIdentityCard(section: section, document: document)
+            Group {
+                if let document = store.document {
+                    let layout = size.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(spacing: HMDesign.small))
+                        : AnyLayout(HStackLayout(spacing: HMDesign.small))
+                    layout {
+                        ForEach(IdentitySection.allCases) { section in
+                            NavigationLink {
+                                if section == .personality { BotPersonalityView(store: store) }
+                                else { BotFactsView(store: store, section: section) }
+                            } label: {
+                                BotIdentityCard(section: section, document: document)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("identity.card.\(section.rawValue)")
+                        }
                     }
-                    .accessibilityIdentifier("identity.card.\(section.rawValue)")
-                }
-                .hmRows()
-            } else if let failure = store.loadFailure {
-                VStack(alignment: .leading, spacing: HMDesign.micro) {
-                    Text(failure.message).foregroundStyle(HMDesign.text2)
-                    if failure != .notAllowed && failure != .notFound {
-                        Button("Try again") { Task { await store.load() } }.hmTouchTarget()
+                } else if let failure = store.loadFailure {
+                    VStack(alignment: .leading, spacing: HMDesign.micro) {
+                        Text(failure.message).foregroundStyle(HMDesign.text2)
+                        if failure != .notAllowed && failure != .notFound {
+                            Button("Try again") { Task { await store.load() } }.hmTouchTarget()
+                        }
                     }
+                } else {
+                    HMLoadingRows(label: "Loading identity", rows: 1)
                 }
-                .hmRows()
-            } else {
-                HMLoadingRows(label: "Loading identity", rows: 3)
-                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
-        } header: {
-            HMHeader("Identity")
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
         .task { if store.document == nil { await store.load() } }
     }
@@ -76,58 +91,55 @@ private struct BotIdentityCard: View {
     let section: IdentitySection
     let document: IdentityDocument
 
-    private var preview: String {
-        let text: String
-        if let facts = document.entries(in: section) {
-            text = facts.entries.prefix(2).map(\.text).joined(separator: " · ")
-        } else {
-            text = String(document.personality.text.prefix(300))
-        }
-        return text.split(whereSeparator: \.isNewline).joined(separator: " ")
-    }
-
-    private var count: String {
-        if let facts = document.entries(in: section) {
-            let count = facts.entries.count
-            return count == 1 ? "1 fact" : "\(count) facts"
-        }
-        return "\(document.personality.used.formatted()) chars"
+    private var caption: String {
+        guard let entries = document.entries(in: section)?.entries else { return section.fileName }
+        return entries.count == 1 ? "1 entry" : "\(entries.count.formatted()) entries"
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: HMDesign.medium) {
-            if !size.isAccessibilitySize {
-                Image(systemName: section.symbol)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(HMDesign.accent)
-                    .frame(width: 32, height: 32)
-                    .background(HMDesign.selectedFill, in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: HMDesign.micro) {
-                if size.isAccessibilitySize {
-                    Text(section.title).font(HMDesign.rowTitle).foregroundStyle(HMDesign.ink)
-                    countLabel
-                } else {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(section.title).font(HMDesign.rowTitle).foregroundStyle(HMDesign.ink)
-                        Spacer(minLength: HMDesign.small)
-                        countLabel
-                    }
+        Group {
+            if size.isAccessibilitySize {
+                HStack(alignment: .top, spacing: HMDesign.medium) {
+                    icon
+                    labels
+                    Spacer(minLength: 0)
                 }
-                Text(preview.isEmpty ? section.emptyTitle : preview)
-                    .font(.subheadline)
-                    .foregroundStyle(HMDesign.text2)
-                    .lineLimit(2)
+                .frame(minHeight: HMDesign.touch)
+                .padding(HMDesign.medium)
+            } else {
+                Color.clear.aspectRatio(1, contentMode: .fit)
+                    .overlay(alignment: .topLeading) {
+                        VStack(alignment: .leading, spacing: HMDesign.small) {
+                            icon
+                            Spacer(minLength: HMDesign.micro)
+                            labels
+                        }
+                        .padding(HMDesign.medium)
+                    }
             }
         }
-        .frame(minHeight: HMDesign.touch, alignment: .leading)
-        .padding(.vertical, HMDesign.micro)
+        .background(HMDesign.card, in: shape)
+        .overlay { shape.strokeBorder(HMDesign.separator, lineWidth: 0.5).allowsHitTesting(false) }
+        .contentShape(shape)
         .accessibilityElement(children: .combine)
     }
 
-    private var countLabel: some View {
-        Text(count).font(HMDesign.number(.caption)).foregroundStyle(HMDesign.text3)
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: HMDesign.panelRadius) }
+
+    private var icon: some View {
+        Image(systemName: section.symbol)
+            .font(.title3.weight(.medium))
+            .foregroundStyle(HMDesign.accent)
+            .accessibilityHidden(true)
+    }
+
+    private var labels: some View {
+        VStack(alignment: .leading, spacing: HMDesign.micro) {
+            Text(section.title).font(.subheadline.bold()).foregroundStyle(HMDesign.ink)
+            Text(caption).font(HMDesign.number(.caption)).foregroundStyle(HMDesign.text3)
+        }
+        .lineLimit(size.isAccessibilitySize ? nil : 1)
+        .minimumScaleFactor(size.isAccessibilitySize ? 1 : 0.72)
     }
 }
 
