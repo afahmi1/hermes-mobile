@@ -293,6 +293,7 @@ final class BotIdentityUITests: XCTestCase {
         let handoff = URL(fileURLWithPath: try XCTUnwrap(rawPath), isDirectory: true)
         let modeFilter = ProcessInfo.processInfo.environment["HM_IDENTITY_SHOT_MODES"] ?? "accessibility,light,dark"
         let conflictOnly = ProcessInfo.processInfo.environment["HM_IDENTITY_CONFLICT_ONLY"] == "1"
+        let personalityOnly = ProcessInfo.processInfo.environment["HM_IDENTITY_PERSONALITY_ONLY"] == "1"
         func checkpoint(_ name: String) throws {
             let ready = handoff.appendingPathComponent(name + ".ready")
             let done = handoff.appendingPathComponent(name + ".done")
@@ -314,6 +315,24 @@ final class BotIdentityUITests: XCTestCase {
             let size = mode == "accessibility" ? "UICTContentSizeCategoryAccessibilityM" : "UICTContentSizeCategoryL"
             let appearance = ["-appMode", mode == "dark" ? "dark" : "light", "-HMDemoIdentityConflict", "1",
                               "-UIPreferredContentSizeCategoryName", size]
+            func capturePersonality(_ app: XCUIApplication) throws {
+                openSection(app, "personality")
+                XCTAssertTrue(item(app, "identity.personality.text").waitForExistence(timeout: 10))
+                try shot("personality-read")
+                tap(app.buttons["identity.personality.edit"], in: app)
+                _ = input(app)
+                XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+                try shot("personality-edit")
+                tap(app.buttons["identity.cancel"], in: app)
+                tap(app.buttons["identity.section.done"], in: app)
+            }
+            if personalityOnly {
+                let app = launch(appearance)
+                openBot(app)
+                try capturePersonality(app)
+                app.terminate()
+                continue
+            }
             if !conflictOnly {
                 let chat = launch(appearance + ["-HMOpenChat", "default/demo-thermocline"], tab: "0")
                 tap(chat.buttons["chat.botPage"], in: chat)
@@ -362,15 +381,7 @@ final class BotIdentityUITests: XCTestCase {
             if conflictOnly { app.terminate(); continue }
             tap(app.buttons["identity.useTheirs"], in: app, scroll: true)
             tap(app.buttons["identity.section.done"], in: app)
-            openSection(app, "personality")
-            XCTAssertTrue(item(app, "identity.personality.text").waitForExistence(timeout: 10))
-            try shot("personality-read")
-            tap(app.buttons["identity.personality.edit"], in: app)
-            _ = input(app)
-            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-            try shot("personality-edit")
-            tap(app.buttons["identity.cancel"], in: app)
-            tap(app.buttons["identity.section.done"], in: app)
+            try capturePersonality(app)
             app.navigationBars.buttons.firstMatch.tap()
             openBot(app, "Research")
             openSection(app, "memory")

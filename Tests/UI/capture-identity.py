@@ -19,10 +19,16 @@ def main():
     parser.add_argument("udid")
     parser.add_argument("output", type=Path)
     parser.add_argument("--mode", action="append", choices=sorted(MODES))
-    parser.add_argument("--conflict-only", action="store_true")
+    subset = parser.add_mutually_exclusive_group()
+    subset.add_argument("--conflict-only", action="store_true")
+    subset.add_argument("--personality-only", action="store_true")
     args = parser.parse_args()
     modes = set(args.mode or MODES)
-    screens = {"conflict"} if args.conflict_only else SCREENS
+    screens = SCREENS
+    if args.conflict_only:
+        screens = {"conflict"}
+    if args.personality_only:
+        screens = {"personality-read", "personality-edit"}
     root = Path(__file__).resolve().parents[2]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -34,7 +40,8 @@ def main():
         log = handoff.with_name(handoff.name + ".log")
         env = dict(os.environ, TEST_RUNNER_HM_IDENTITY_SHOTS=str(handoff),
                    TEST_RUNNER_HM_IDENTITY_SHOT_MODES=",".join(sorted(modes)),
-                   TEST_RUNNER_HM_IDENTITY_CONFLICT_ONLY="1" if args.conflict_only else "0")
+                   TEST_RUNNER_HM_IDENTITY_CONFLICT_ONLY="1" if args.conflict_only else "0",
+                   TEST_RUNNER_HM_IDENTITY_PERSONALITY_ONLY="1" if args.personality_only else "0")
         command = ["bash", "Tests/UI/run-ui.sh", args.udid, "-collect-test-diagnostics", "never",
                    "-only-testing:HMUITests/BotIdentityUITests/testCaptureIdentityScreens"]
         print(f"Log: {log}", flush=True)

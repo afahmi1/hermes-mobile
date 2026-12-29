@@ -288,7 +288,7 @@ struct BotPersonalityView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             IdentitySectionToolbar(section: .personality)
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarLeading) {
                 Button("Edit") {
                     if let personality = store.document?.personality {
                         edit = IdentityEdit(section: .personality, personality: personality)
