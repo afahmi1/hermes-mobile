@@ -42,6 +42,14 @@ enum WhatsNew {
 
     /// Newest first. Add a release at the top for each build that changes something you'd notice.
     static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(build: 103, items: [
+            WhatsNewItem(symbol: "textformat.size", text: "A bolder look: every screen says one thing first"),
+            WhatsNewItem(symbol: "waveform.path.ecg", text: "Status opens with the answer, then what needs a look"),
+            WhatsNewItem(symbol: "circle.circle", text: "In Chats, a ring marks a bot that is working"),
+            WhatsNewItem(symbol: "gauge.with.dots.needle.67percent", text: "A provider's page opens with its fullest limit"),
+            .fix("Rows no longer show through the tab bar"),
+            .fix("“All good” now needs a fresh report from your Mac"),
+        ]),
         WhatsNewRelease(build: 100, items: [
             WhatsNewItem(symbol: "waveform", text: "Hands-free voice lets the Mac start on a reply while you pause"),
         ]),

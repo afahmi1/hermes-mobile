@@ -896,13 +896,15 @@ extension EnvironmentValues {
 /// through the glass as garbled text. A plain gradient: no blur and no mask, so scrolling costs nothing extra.
 private struct HMTabEdge: View {
     private let rise: CGFloat = 32
+    /// The screen's own canvas, so a fade that ever lands on a raised sheet at least matches it.
+    private var canvas: Color { HMThemeSpec.thermoclineCanvas }
     var body: some View {
         GeometryReader { geo in
             // The keyboard also reports as a bottom inset; the bar itself is never taller than this.
             let bar = min(geo.safeAreaInsets.bottom, 96)
-            LinearGradient(stops: [.init(color: Thermocline.bg.opacity(0), location: 0),
-                                   .init(color: Thermocline.bg.opacity(0.92), location: rise / (rise + bar)),
-                                   .init(color: Thermocline.bg, location: 1)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: canvas.opacity(0), location: 0),
+                                   .init(color: canvas.opacity(0.92), location: rise / (rise + bar)),
+                                   .init(color: canvas, location: 1)], startPoint: .top, endPoint: .bottom)
                 .frame(height: rise + bar)
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .ignoresSafeArea(edges: .bottom)
@@ -915,7 +917,7 @@ private struct HMTabEdge: View {
 /// Where the canvas rises over the last rows. `.always`: a page of rows under the tab bar, which also ends 32 pt higher
 /// to clear the fade. `.automatic`: the fade alone, and only where a tab bar really sits under the screen. A chat hides
 /// the bar and a sheet has none, so their composers and scroll geometry stay their own. `.none`: a page of text that
-/// already ends above the bar, where a fade would wash out its last line.
+/// already ends above the bar, or a sheet with its own bottom toolbar, which measures like a tab bar.
 enum HMTabEdgeUse { case automatic, always, none }
 
 /// Draws the fade only over a real tab bar. The bottom inset says so: the bar makes it 49 pt or more, the home indicator
