@@ -46,8 +46,12 @@ struct BotIdentityCards: View {
     @Environment(\.dynamicTypeSize) private var size
     @State private var store: BotIdentityStore
     @State private var opened: IdentitySection?
+    let botName: String
 
-    init(bot: String) { _store = State(initialValue: BotIdentityStore(bot: bot)) }
+    init(bot: String, botName: String) {
+        _store = State(initialValue: BotIdentityStore(bot: bot))
+        self.botName = botName
+    }
 
     var body: some View {
         Section {
@@ -84,7 +88,7 @@ struct BotIdentityCards: View {
         .sheet(item: $opened) { section in
             NavigationStack {
                 if section == .personality { BotPersonalityView(store: store) }
-                else { BotFactsView(store: store, section: section) }
+                else { BotFactsView(store: store, section: section, botName: botName) }
             }
         }
     }
@@ -171,6 +175,7 @@ private struct IdentitySectionToolbar: ToolbarContent {
 struct BotFactsView: View {
     let store: BotIdentityStore
     let section: IdentitySection
+    let botName: String
     @State private var query = ""
     @State private var edit: IdentityEdit?
     @State private var failure: IdentityFailure?
@@ -178,18 +183,19 @@ struct BotFactsView: View {
     var body: some View {
         List {
             if let facts = store.document?.entries(in: section) {
-                Section {
-                    IdentityUsage(used: facts.used, limit: facts.limit)
-                    if !facts.enabled {
-                        Text("This store is off. You can still edit its facts.")
-                            .font(.footnote).foregroundStyle(HMDesign.text2)
+                if !facts.enabled || facts.entries.count > 6 {
+                    Section {
+                        if !facts.enabled {
+                            Text("This store is off. You can still edit its facts.")
+                                .font(.footnote).foregroundStyle(HMDesign.text2)
+                        }
+                        if facts.entries.count > 6 {
+                            HMSearchField(prompt: "Search facts", query: $query)
+                                .accessibilityIdentifier("identity.search")
+                        }
                     }
-                    if facts.entries.count > 6 {
-                        HMSearchField(prompt: "Search facts", query: $query)
-                            .accessibilityIdentifier("identity.search")
-                    }
+                    .hmRows()
                 }
-                .hmRows()
                 Section {
                     if facts.entries.isEmpty {
                         IdentityEmpty(section: section)
@@ -224,6 +230,11 @@ struct BotFactsView: View {
                             }
                         }
                     }
+                } footer: {
+                    Text("\(botName) reads this when a chat starts, so a change shows in chats you start after it. \(facts.used.formatted()) of \(facts.limit.formatted()) characters used.")
+                        .font(.footnote).foregroundStyle(HMDesign.text3)
+                        .textCase(nil)
+                        .accessibilityIdentifier("identity.facts.footer")
                 }
                 .hmRows()
             }
@@ -242,6 +253,11 @@ struct BotFactsView: View {
                 .disabled(store.busy)
                 .accessibilityLabel("Add fact")
                 .accessibilityIdentifier("identity.add")
+            }
+            if store.document?.canUndo(section) == true {
+                ToolbarItem(placement: .topBarLeading) {
+                    IdentityUndoMenu(busy: store.busy) { await apply(.undo(section)) }
+                }
             }
         }
         .sheet(item: $edit) { BotIdentityEditor(store: store, edit: $0) }
@@ -272,7 +288,6 @@ struct BotPersonalityView: View {
         ScrollView {
             if let personality = store.document?.personality {
                 VStack(alignment: .leading, spacing: HMDesign.medium) {
-                    IdentityUsage(used: personality.used, limit: personality.limit)
                     Button { edit = IdentityEdit(section: .personality, personality: personality) } label: {
                         Group {
                             if personality.text.isEmpty {
@@ -311,6 +326,11 @@ struct BotPersonalityView: View {
                 .accessibilityLabel("Edit personality")
                 .accessibilityIdentifier("identity.personality.edit")
             }
+            if store.document?.canUndo(.personality) == true {
+                ToolbarItem(placement: .topBarLeading) {
+                    IdentityUndoMenu(busy: store.busy) { await undo() }
+                }
+            }
         }
         .fullScreenCover(item: $edit) { BotIdentityEditor(store: store, edit: $0) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -324,36 +344,6 @@ struct BotPersonalityView: View {
         do { try await store.perform(.undo(.personality)) }
         catch let error as IdentityFailure { failure = error }
         catch { failure = .failed }
-    }
-}
-
-struct IdentityUsage: View {
-    let used: Int
-    let limit: Int
-    private var level: Double { min(1, max(0, Double(used) / Double(max(1, limit)))) }
-    private var nearlyFull: Bool { level >= 0.85 }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: HMDesign.small) {
-            ProgressView(value: level)
-                .tint(nearlyFull ? HMDesign.warning : HMDesign.accent)
-                .accessibilityHidden(true)
-            ViewThatFits(in: .horizontal) {
-                HStack { status; Spacer(minLength: HMDesign.small); counts }
-                VStack(alignment: .leading, spacing: HMDesign.micro) { status; counts }
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var status: some View {
-        Text(level == 1 ? "Full" : nearlyFull ? "Almost full" : "Storage")
-            .font(.footnote.weight(.medium)).foregroundStyle(nearlyFull ? HMDesign.warningText : HMDesign.text2)
-    }
-
-    private var counts: some View {
-        Text("\(used.formatted()) / \(limit.formatted()) characters")
-            .font(HMDesign.number(.caption)).foregroundStyle(HMDesign.text3)
     }
 }
 

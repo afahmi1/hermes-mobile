@@ -128,6 +128,11 @@ final class BotIdentityUITests: XCTestCase {
         let app = launch()
         openBot(app)
         openSection(app, "memory")
+        let footer = item(app, "identity.facts.footer")
+        XCTAssertTrue(footer.waitForExistence(timeout: 5))
+        XCTAssertTrue(footer.label.contains("Atlas reads this when a chat starts"))
+        XCTAssertTrue(footer.label.hasSuffix("of 1,300 characters used."))
+        XCTAssertFalse(item(app, "identity.savedNote").exists)
         tap(app.buttons["identity.add"], in: app)
         let added = "The sketchbook is in the green bag."
         input(app).typeText(added)
@@ -140,6 +145,10 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertFalse(row.exists)
         tap(app.buttons["identity.undo"], in: app)
         XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(item(app, "identity.savedNote").waitForNonExistence(timeout: 12))
+        tap(app.buttons["identity.history"], in: app)
+        tap(app.buttons["identity.history.undo"], in: app)
+        XCTAssertTrue(row.waitForNonExistence(timeout: 10))
     }
 
     func testLongPersonalitySaveAndUndo() {

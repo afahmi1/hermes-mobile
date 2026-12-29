@@ -101,7 +101,7 @@ struct BotDetailView: View {
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
-            if editsIdentity { BotIdentityCards(bot: bot.id).id(bot.id) }
+            if editsIdentity { BotIdentityCards(bot: bot.id, botName: bot.name).id(bot.id) }
             Section {
                 NavigationLink {
                     ChatView(ref: ChatRef(profile: bot.id, sessionId: nil))

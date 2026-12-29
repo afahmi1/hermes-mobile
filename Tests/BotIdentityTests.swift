@@ -56,9 +56,14 @@ struct BotIdentityTests {
         check(store.document == document && store.loadFailure == nil, "injected load publishes document")
         do { try await store.perform(.replace(.user, id: "b2", text: "mine")) }
         catch { check(error as? IdentityFailure == .gone(updated), "store forwards conflict to editor") }
-        check(store.document == updated && store.lastChangedSection == nil, "conflict refreshes rows without marking a save")
+        check(store.document == updated && store.change == nil, "conflict refreshes rows without marking a save")
         try await store.perform(.add(.user, text: "mine"))
-        check(store.lastChangedSection == .user && calls.last == .add(.user, text: "mine"), "keep mine can add without replacing another entry")
+        check(store.change?.section == .user && calls.last == .add(.user, text: "mine"), "keep mine can add without replacing another entry")
+        let notice = store.change!.id
+        store.clearChange(UUID())
+        check(store.change?.id == notice, "an old timer cannot clear a newer notice")
+        store.clearChange(notice)
+        check(store.change == nil && store.document == updated, "clearing feedback does not change identity or history")
         do { try await store.perform(.undo(.user)) }
         catch { check(error as? IdentityFailure == .offline, "offline failure can be retried") }
         check(store.document == updated && !store.busy, "failure preserves document and unblocks retry")

@@ -175,10 +175,29 @@ final class BotIdentityStore {
     private(set) var document: IdentityDocument?
     private(set) var busy = false
     private(set) var loadFailure: IdentityFailure?
-    enum ChangeKind { case saved, deleted, undone }
+    enum ChangeKind {
+        case saved, deleted, undone
 
-    private(set) var lastChangedSection: IdentitySection?
-    private(set) var lastChangeKind: ChangeKind?
+        var message: String {
+            switch self {
+            case .saved: "Changes saved"
+            case .deleted: "Fact deleted"
+            case .undone: "Change undone"
+            }
+        }
+    }
+
+    struct Change {
+        let id = UUID()
+        let section: IdentitySection
+        let kind: ChangeKind
+    }
+
+    private(set) var change: Change?
+
+    func clearChange(_ id: UUID) {
+        if change?.id == id { change = nil }
+    }
 
     init(bot: String, call: @escaping (IdentityAction) async throws -> IdentityDocument) {
         self.bot = bot
@@ -209,17 +228,13 @@ final class BotIdentityStore {
             switch action {
             case .load: break
             case let .add(section, _), let .replace(section, _, _):
-                lastChangedSection = section
-                lastChangeKind = .saved
+                change = Change(section: section, kind: .saved)
             case let .delete(section, _):
-                lastChangedSection = section
-                lastChangeKind = .deleted
+                change = Change(section: section, kind: .deleted)
             case let .undo(section):
-                lastChangedSection = section
-                lastChangeKind = .undone
+                change = Change(section: section, kind: .undone)
             case .personality:
-                lastChangedSection = .personality
-                lastChangeKind = .saved
+                change = Change(section: .personality, kind: .saved)
             }
         } catch let failure as IdentityFailure {
             if let current = failure.current {
