@@ -162,7 +162,7 @@ enum IdentityFailure: Error, Equatable {
         case .notAllowed: "Identity editing is not available for this bot."
         case .notFound: "This bot is no longer available."
         case .unavailable: "This version of Hermes doesn’t support bot identity editing."
-        case .blocked: "The bot's safety check rejected that text. Revise it and try again."
+        case .blocked: "Hermes's safety check refused that text. Joined emoji, like a family, can cause this."
         case .empty: "Enter some text before saving."
         case .tooLong: "That text is too long. Shorten it and try again."
         case .nothingToUndo: "There's nothing left to undo."
