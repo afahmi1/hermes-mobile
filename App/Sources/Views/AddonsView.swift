@@ -34,7 +34,7 @@ struct AddonsView: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             } footer: {
-                Text(kind.blurb + (botName.map { " For \($0)." } ?? ""))
+                Text(kind.blurb + (botName.map { " For \($0)." } ?? "")).foregroundStyle(HMDesign.text2)
             }
             if let failure {
                 Section {
@@ -61,8 +61,9 @@ struct AddonsView: View {
                 Section { Text(note).font(.footnote).foregroundStyle(HMDesign.text2) }.hmRows()
             }
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Add-ons")
+        .hmPageTitle()
         .searchable(text: $query, prompt: "Search \(kind.title.lowercased())")
         .overlay { if loading && items.isEmpty { ProgressView() } }
         .task(id: "\(kind.rawValue)|\(query)") {
@@ -107,6 +108,13 @@ struct AddonRoute: Hashable {
     let item: AddonItem
 }
 
+/// The install sheet sits on the theme's canvas in Thermocline. Classic keeps the system form it always had.
+private struct ThemedInstallSheet: ViewModifier {
+    func body(content: Content) -> some View {
+        if HMTheme.isThermocline { content.hmCanvas() } else { content }
+    }
+}
+
 private struct AddonRow: View {
     let item: AddonItem
     let kind: AddonKind
@@ -116,7 +124,8 @@ private struct AddonRow: View {
 
     var body: some View {
         HStack(alignment: large ? .top : .center, spacing: 12) {
-            if !large { tile }
+            // Thermocline drops the tile: every row in a tab wears the same one, so it says nothing.
+            if !large, !HMTheme.isThermocline { tile }
             VStack(alignment: .leading, spacing: 3) {
                 // The name keeps its width; the trust mark moves under it when both do not fit on one line.
                 ViewThatFits(in: .horizontal) {
@@ -294,7 +303,7 @@ struct AddonDetailView: View {
                 Section { HStack { Spacer(); ProgressView(); Spacer() } }.hmRows()
             }
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle(item.name)
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadDetail() }
@@ -319,7 +328,7 @@ struct AddonDetailView: View {
                 Label(kind == .skills ? "Scan and install" : "Install", systemImage: "arrow.down.circle.fill")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .hmSystemProminent()
         } else {
             if item.updateAvailable {
                 Button { Task { await run("Updating…") { try await API.shared.addonUpdate(kind, id: item.id, profile: profile) } } } label: {
@@ -427,6 +436,7 @@ struct AddonInstallSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Group {
                 Section {
                     LabeledContent("From", value: [item.sourceLabel, item.repo].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · "))
                     LabeledContent("Trust", value: item.trustLabel)
@@ -445,15 +455,15 @@ struct AddonInstallSheet: View {
                             }
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                         }
-                    } header: { Text("Settings") } footer: {
-                        Text("Saved on your Mac in Hermes's settings. Secrets are never shown again or sent anywhere else.")
+                    } header: { HMHeader("Settings") } footer: {
+                        Text("Saved on your Mac in Hermes's settings. Secrets are never shown again or sent anywhere else.").foregroundStyle(HMDesign.text2)
                     }
                 }
                 if let consentNeeded {
                     Section {
                         ForEach(consentNeeded, id: \.self) { Label($0, systemImage: "key.fill") }
-                    } header: { Text("It asks to") } footer: {
-                        Text("Hermes paused the install until you agree to these.")
+                    } header: { HMHeader("It asks to") } footer: {
+                        Text("Hermes paused the install until you agree to these.").foregroundStyle(HMDesign.text2)
                     }
                 }
                 if needsAcknowledge, scan?.blocked != true {
@@ -473,8 +483,10 @@ struct AddonInstallSheet: View {
                         }
                     }
                 }
-                if let failure { Section { Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) } }
+                if let failure { Section { warning(failure) } }
+                }.hmRows()
             }
+            .modifier(ThemedInstallSheet())
             .navigationTitle("Install \(item.name)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -491,8 +503,14 @@ struct AddonInstallSheet: View {
     @ViewBuilder private var scanSection: some View {
         Section {
             if let scan {
-                Label(scanTitle(scan), systemImage: scan.blocked ? "hand.raised.fill" : scan.needsCare ? "exclamationmark.shield" : "checkmark.shield.fill")
-                    .foregroundStyle(scan.blocked ? .red : scan.needsCare ? .orange : HMDesign.success)
+                let verdict = Label(scanTitle(scan), systemImage: scan.blocked ? "hand.raised.fill" : scan.needsCare ? "exclamationmark.shield" : "checkmark.shield.fill")
+                if HMTheme.isThermocline {
+                    // The mark carries the color, the words stay in ink: this is the line a person decides on.
+                    verdict.labelStyle(HMTintedIconLabel(icon: scan.blocked ? HMDesign.danger : scan.needsCare ? HMDesign.caution : HMDesign.success))
+                        .font(.headline).foregroundStyle(HMDesign.ink)
+                } else {
+                    verdict.foregroundStyle(scan.blocked ? .red : scan.needsCare ? .orange : HMDesign.success)
+                }
                 if let reason = scan.reason, !reason.isEmpty { Text(reason).font(.footnote).foregroundStyle(HMDesign.text2) }
                 let counts = scan.severityCounts.filter { $0.value > 0 }.sorted { $0.key < $1.key }
                 if !counts.isEmpty {
@@ -505,12 +523,20 @@ struct AddonInstallSheet: View {
                     }
                 }
             } else if let scanFailure {
-                Label(scanFailure, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                warning(scanFailure)
                 Button("Scan again") { Task { await runScan() } }
             } else {
                 HStack { ProgressView(); Text(kind == .skills ? "Hermes is scanning it…" : "Checking…") }
             }
-        } header: { Text(kind == .skills ? "Security scan" : "Check") }
+        } header: { HMHeader(kind == .skills ? "Security scan" : "Check") }
+    }
+
+    @ViewBuilder private func warning(_ text: String) -> some View {
+        if HMTheme.isThermocline {
+            Label(text, systemImage: "exclamationmark.triangle.fill").hmProblem()
+        } else {
+            Label(text, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        }
     }
 
     private func scanTitle(_ scan: AddonScan) -> String {

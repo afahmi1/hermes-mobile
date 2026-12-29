@@ -62,8 +62,8 @@ struct VoiceSettingsSection: View {
             VoiceTestSoundRows()
             Toggle("Share voice diagnostics with your Mac", isOn: $shareDiagnostics)
         } header: { HMHeader("Voice") } footer: {
-            Text("Diagnostics include playback counts, audio routes and errors from new voice sessions. No words or recordings.")
-            if available || installed { Text(VoiceSettings.attribution) }
+            Text("Diagnostics include playback counts, audio routes and errors from new voice sessions. No words or recordings.").foregroundStyle(HMDesign.text2)
+            if available || installed { Text(VoiceSettings.attribution).foregroundStyle(HMDesign.text2) }
         }
         .hmRows()
         .confirmationDialog("Delete the speech model?", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -171,7 +171,7 @@ struct VoiceWordsView: View {
                 }
                 if let problem = words.problem { Text(problem).font(.footnote).foregroundStyle(HMDesign.warningText) }
             } footer: {
-                Text("Voice mode spells these your way when it hears something close, like Zayd or Thermocline.")
+                Text("Voice mode spells these your way when it hears something close, like Zayd or Thermocline.").foregroundStyle(HMDesign.text2)
             }
             .hmRows()
             if !words.words.isEmpty {
@@ -182,7 +182,7 @@ struct VoiceWordsView: View {
                 .hmRows()
             }
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Personal words")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { words.reload() }

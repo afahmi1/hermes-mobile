@@ -154,7 +154,7 @@ struct AIPrivacySection: View {
                 Button("Withdraw AI Permission", role: .destructive) { confirming = true }
             }
         } header: { HMHeader("Privacy") } footer: {
-            Text("Before a chat's message goes to an AI provider, Prometheus names it and asks. Withdrawing means you are asked again before the next message is sent.")
+            Text("Before a chat's message goes to an AI provider, Prometheus names it and asks. Withdrawing means you are asked again before the next message is sent.").foregroundStyle(HMDesign.text2)
         }
         .hmRows()
         .confirmationDialog("Withdraw permission for every AI provider?", isPresented: $confirming, titleVisibility: .visible) {

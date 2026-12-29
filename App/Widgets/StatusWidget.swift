@@ -126,14 +126,17 @@ struct StatusWidgetView: View {
     private var small: some View {
         VStack(alignment: .leading, spacing: 6) {
             header
-            WidgetStyle.label(snapshot.gateway.label).foregroundStyle(WidgetStyle.gatewayColor(snapshot.gateway))
+            WidgetStyle.label(snapshot.gateway.label).foregroundStyle(Thermocline.text2)
             Spacer(minLength: 0)
             if let chat = snapshot.chats.first {
                 if let word = WidgetStyle.chatWord(chat.state) {
-                    Label(word, systemImage: WidgetStyle.chatSymbol(chat.state) ?? "sparkles")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(chat.state == .working ? accent.tint : accent.spark)
-                        .lineLimit(1)
+                    Label { Text(word) } icon: {
+                        Image(systemName: WidgetStyle.chatSymbol(chat.state) ?? "sparkles")
+                            .foregroundStyle(chat.state == .working ? accent.tint : accent.spark)
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Thermocline.text)
+                    .lineLimit(1).minimumScaleFactor(0.8)
                 }
                 Text(chat.title)
                     .font(.footnote.weight(.medium))
@@ -165,7 +168,7 @@ struct StatusWidgetView: View {
                             .lineLimit(1)
                     }
                     HStack(spacing: 6) {
-                        WidgetStyle.label(snapshot.gateway.label).foregroundStyle(WidgetStyle.gatewayColor(snapshot.gateway))
+                        WidgetStyle.label(snapshot.gateway.label).foregroundStyle(Thermocline.text2)
                         if snapshot.running > 0 {
                             WidgetStyle.label("· \(snapshot.running) active").foregroundStyle(Thermocline.text3)
                         }
@@ -212,13 +215,14 @@ struct StatusWidgetView: View {
                 HStack(spacing: 4) {
                     if let word = WidgetStyle.chatWord(chat.state) {
                         Image(systemName: WidgetStyle.chatSymbol(chat.state) ?? "sparkles")
-                        Text(word)
+                            .foregroundStyle(chat.state == .working ? accent.tint : accent.spark)
+                        Text(word).foregroundStyle(Thermocline.text)
                     } else {
                         Text(chat.bot)
                     }
                 }
                 .font(Thermocline.Font.mono(11, relativeTo: .caption2))
-                .foregroundStyle(chat.state == .idle ? Thermocline.text3 : chat.state == .working ? accent.tint : accent.spark)
+                .foregroundStyle(Thermocline.text3)
                 .lineLimit(1)
             }
             Spacer(minLength: 4)

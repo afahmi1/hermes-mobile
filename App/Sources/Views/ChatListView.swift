@@ -156,7 +156,7 @@ struct ChatListView: View {
 
     private var inboxNavigation: some View {
         content
-            .hmCanvas()
+            .hmCanvas(tabEdge: .always, showsEdge: !selecting)
             .navigationTitle(selecting ? "\(selection.count) selected" : (profile.map { app.botName($0) } ?? "Chats"))
             // Large title only on the real top-level inbox, not a bot's inbox or while selecting.
             .navigationBarTitleDisplayMode(fixedProfile == nil && !selecting ? .large : .inline)
@@ -272,8 +272,9 @@ struct ChatListView: View {
             if let results {
                 if results.isEmpty {
                     if HMTheme.isThermocline {
-                        HMUnavailable(title: "No results for “\(query.trimmingCharacters(in: .whitespaces))”", symbol: "magnifyingglass",
-                                      message: "Check the spelling or try another word.")
+                        // His words go in the message: they can be any script, and the display face is Latin.
+                        HMUnavailable(title: "No results.", symbol: "magnifyingglass",
+                                      message: "Nothing matches “\(query.trimmingCharacters(in: .whitespaces))”. Check the spelling or try another word.")
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     } else {
@@ -287,7 +288,8 @@ struct ChatListView: View {
                     dayLabel(section.0)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 2, trailing: 16))
+                        // Closer to the day it names than to the one before it.
+                        .listRowInsets(EdgeInsets(top: HMTheme.isThermocline ? 20 : 14, leading: 16, bottom: HMTheme.isThermocline ? 0 : 2, trailing: 16))
                         .accessibilityAddTraits(.isHeader)
                     ForEach(section.1, id: \.key) { row($0, sectioned: true) }
                 }
@@ -296,7 +298,7 @@ struct ChatListView: View {
                         .task(id: cursor) { await loadMore() }  // re-runs for every new page, even an empty one
                         .listRowBackground(HMTheme.isThermocline && colorScheme == .dark ? Color.clear : nil)
                 } else if sessions.isEmpty && loading {
-                    HMLoadingRows(label: "Loading chats")
+                    HMLoadingRows(label: "Loading chats", lines: !HMTheme.isThermocline)
                         .listRowInsets(EdgeInsets())
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -309,6 +311,8 @@ struct ChatListView: View {
         }
         .listStyle(.plain)
         .environment(\.defaultMinListHeaderHeight, 24)
+        // A day label is shorter than a List row's minimum, which would push it away from its own day.
+        .transformEnvironment(\.defaultMinListRowHeight) { if HMTheme.isThermocline { $0 = 1 } }
         .listSectionSpacing(.compact)
         .safeAreaInset(edge: .bottom, spacing: 0) { if selecting { selectionActions } }
         .overlay {
@@ -323,10 +327,10 @@ struct ChatListView: View {
         }
     }
 
-    /// Thermocline: the mono section label every other list uses. Classic keeps its footnote label.
+    /// Thermocline: the section header every other list uses. Classic keeps its footnote label.
     @ViewBuilder private func dayLabel(_ title: String) -> some View {
         if HMTheme.isThermocline {
-            Text(title).hmLabel()
+            HMHeader(title)
         } else {
             Text(title).font(.footnote.weight(.semibold)).foregroundStyle(HMDesign.text2)
         }
@@ -366,7 +370,7 @@ struct ChatListView: View {
                             .padding(.horizontal, 12).frame(minHeight: 32)
                             .background {
                                 Capsule().fill(filter == f ? HMDesign.accentFill : HMDesign.panel)
-                                    .hmHalo(HMTheme.thermoclineAccent.tint, active: chipGlows && filter == f)
+                                    .hmHalo(HMTheme.thermoclineAccent.tint, active: chipGlows && filter == f, bloom: HMGlow.workingRadius)
                             }
                             // The chip is drawn 32 pt tall; the padding makes its tap area the 44 pt minimum.
                             .padding(.vertical, 6)
@@ -394,7 +398,7 @@ struct ChatListView: View {
                         .padding(.horizontal, 12).frame(minHeight: 32)
                         .background {
                             Capsule().fill(selectedBot == nil ? HMDesign.panel : HMDesign.accentFill)
-                                .hmHalo(HMTheme.thermoclineAccent.tint, active: chipGlows && selectedBot != nil)
+                                .hmHalo(HMTheme.thermoclineAccent.tint, active: chipGlows && selectedBot != nil, bloom: HMGlow.workingRadius)
                         }
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
@@ -402,9 +406,21 @@ struct ChatListView: View {
                     .accessibilityLabel("Bot, " + (selectedBot.map { app.botName($0) } ?? "All bots"))
                 }
             }
-            .padding(.horizontal, 16)
+            // At the end of the strip the last chip clears the fade.
+            .padding(.leading, 16).padding(.trailing, HMTheme.isThermocline ? HMDesign.touch : 16)
         }
         .scrollClipDisabled()  // the selected chip's halo would be cut off at the row's edges
+        // More chips than fit: the strip fades out at the right edge, so a cut word reads as "keep going".
+        .overlay(alignment: .trailing) {
+            if HMTheme.isThermocline {
+                LinearGradient(colors: [Thermocline.bg.opacity(0), Thermocline.bg], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: HMDesign.touch).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func isWorking(_ s: SessionSummary) -> Bool {
+        if case .working = activity[s.profile + "|" + s.id] { true } else { false }
     }
 
     /// `sectioned`: the row sits under a day or Pinned label, so a pinned chat's section already says it is pinned.
@@ -416,12 +432,14 @@ struct ChatListView: View {
                         .frame(width: HMDesign.touch, height: HMDesign.touch)
                         .font(.title3)
                         .foregroundStyle(selection.contains(s.key) ? HMDesign.accent : HMDesign.text2)
-                    SessionRow(session: s, botName: app.botName(s.profile), showAvatar: false, hasDraft: draftScopes.contains(s.profile + "|session/" + s.id))
+                    SessionRow(session: s, botName: app.botName(s.profile), showAvatar: false, hasDraft: draftScopes.contains(s.profile + "|session/" + s.id),
+                               usualModel: app.bot(s.profile)?.model)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(batchBusy)
             .listRowBackground(Color.clear)
+            .listRowSeparator(HMTheme.isThermocline && !typeSize.isAccessibilitySize ? .hidden : .automatic)
             .accessibilityAddTraits(selection.contains(s.key) ? .isSelected : [])
         } else {
             // The whole row opens the chat. No disclosure chevron: every row opens, so it says nothing.
@@ -442,23 +460,26 @@ struct ChatListView: View {
                                 }
                                 .padding(.top, 2).accessibilityHidden(true)
                         case .bot:
-                            BotAvatar(id: s.profile, name: app.botName(s.profile), size: 32).padding(.top, 2).accessibilityHidden(true)
+                            BotAvatar(id: s.profile, name: app.botName(s.profile), size: HMTheme.isThermocline ? 34 : 32, working: isWorking(s)).padding(.top, 2).accessibilityHidden(true)
                         case .auto where mixedBots:
-                            BotAvatar(id: s.profile, name: app.botName(s.profile), size: 32).padding(.top, 2).accessibilityHidden(true)
+                            BotAvatar(id: s.profile, name: app.botName(s.profile), size: HMTheme.isThermocline ? 34 : 32, working: isWorking(s)).padding(.top, 2).accessibilityHidden(true)
                         default:
                             EmptyView()
                         }
                     }
                     SessionRow(session: s, botName: app.botName(s.profile), showAvatar: false, showBot: mixedBots,
                                pinnedBySection: sectioned, activity: activity[s.profile + "|" + s.id],
-                               hasDraft: draftScopes.contains(s.profile + "|session/" + s.id))
+                               hasDraft: draftScopes.contains(s.profile + "|session/" + s.id),
+                               usualModel: app.bot(s.profile)?.model)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(RowPress())
             .listRowBackground(Color.clear)
             .listRowSeparatorTint(HMDesign.separator)
-            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+            // On the bare canvas space separates the rows. At accessibility sizes, with no avatar and long rows, a line helps.
+            .listRowSeparator(HMTheme.isThermocline && !typeSize.isAccessibilitySize ? .hidden : .automatic)
+            .listRowInsets(EdgeInsets(top: HMTheme.isThermocline ? 12 : 10, leading: 16, bottom: HMTheme.isThermocline ? 12 : 10, trailing: 16))
             .swipeActions(edge: .trailing) {
                 Button {
                     requestArchive(s)
@@ -854,6 +875,8 @@ struct SessionRow: View {
     var pinnedBySection = false
     var activity: ChatActivity? = nil
     var hasDraft = false
+    /// The model this bot answers with by default. A row names its model only when it is a different one.
+    var usualModel: String? = nil
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -863,13 +886,18 @@ struct SessionRow: View {
     /// Pinned is worth a word only where no Pinned label sits above the row (search results).
     private var showsPinned: Bool { session.pinned == true && !pinnedBySection }
 
+    /// Thermocline keeps a row to one quiet line, so pinned messages are part of it. Large text gives them their own.
+    private var pinsInLine: Bool { HMTheme.isThermocline && !large && session.pinnedMessages > 0 }
+
     private var metadata: [String] {
         var parts: [String] = []
         if showBot { parts.append(botName) }
         // "Mobile" on every row is noise in your own inbox; other sources (Telegram, desktop, cron) are worth a word.
         if !session.sourceLabel.isEmpty, session.sourceLabel != "Mobile" { parts.append(session.sourceLabel) }
         // The model's family and version is what differs between rows; the context size ("1M") doesn't.
-        if let m = session.shownModel, !m.isEmpty { parts.append(ModelName.short(m).components(separatedBy: " · ").first ?? m) }
+        if let m = session.shownModel, !m.isEmpty, !(HMTheme.isThermocline && usualModel.map { ModelName.same($0, m) } == true) { parts.append(ModelName.short(m).components(separatedBy: " · ").first ?? m) }
+        // Before the cost: `spokenMetadata` rewrites the last part when there is one.
+        if pinsInLine { parts.append(session.pinnedMessages == 1 ? "1 pinned message" : "\(session.pinnedMessages) pinned messages") }
         if let cost = session.cost?.rowLabel { parts.append(cost) }
         return parts
     }
@@ -887,10 +915,11 @@ struct SessionRow: View {
                 // Title keeps the full width; the time moves below it at accessibility sizes.
                 let head = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: HMDesign.small))
                 head {
-                    // Working chats dim, like T3: it's busy, nothing to read yet.
+                    // Classic dims a working chat, like T3. In Thermocline the disc lights up and the timer runs instead,
+                    // so the liveliest row is not the faintest one.
                     Text(session.displayTitle).font(HMDesign.rowTitle).lineLimit(large ? 4 : 2)
                         .fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(isWorking ? Color.secondary : Color.primary)
+                        .foregroundStyle(HMTheme.isThermocline ? HMDesign.ink : isWorking ? Color.secondary : Color.primary)
                     if !large { Spacer(minLength: HMDesign.micro) }
                     if let activity { ActivityBadge(activity: activity) } else {
                     Text(session.date, format: relative).font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2)
@@ -906,23 +935,23 @@ struct SessionRow: View {
                     Text(p).font(.subheadline).foregroundStyle(HMDesign.text2).lineLimit(large ? 4 : 2)
                 }
                 // One wrapping line, so a long bot or model name never squeezes the title or the pin state.
-                Text(metadata.joined(separator: " · "))
+                if !metadata.isEmpty { Text(metadata.joined(separator: " · "))
                     .font(HMDesign.data).foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2)
                     .lineLimit(large ? 4 : 2).truncationMode(.middle)
-                    .accessibilityLabel(spokenMetadata)
-                if showsPinned || session.pinnedMessages > 0 {
+                    .accessibilityLabel(spokenMetadata) }
+                if showsPinned || (session.pinnedMessages > 0 && !pinsInLine) {
                     let pins = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
                     pins {
                         if showsPinned {
                             Label("Pinned", icon: .pinFilled, relativeTo: .footnote)
                         }
-                        if session.pinnedMessages > 0 {
+                        if session.pinnedMessages > 0, !pinsInLine {
                             Label(session.pinnedMessages == 1 ? "1 pinned message" : "\(session.pinnedMessages) pinned messages", icon: .pin, relativeTo: .footnote)
                         }
                     }
                     .font(HMDesign.metadata).foregroundStyle(HMDesign.text2)
                     // List's default label spacing left a wide gap after the pin; keep the mark next to its words.
-                    .labelStyle(HMTintedIconLabel(icon: HMDesign.text2))
+                    .labelStyle(HMTintedIconLabel(icon: HMDesign.text2, align: HMTheme.isThermocline ? .center : .firstTextBaseline))
                 }
             }
             // Every row's separator starts under the title. Without this, List lines it up with whatever text comes
@@ -946,9 +975,11 @@ struct NewChatSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(app.bots.filter(\.reachable)) { bot in
-                Button { onPick(bot) } label: { BotRow(bot: bot) }
-                    .buttonStyle(.plain)
+            List {
+                ForEach(app.bots.filter(\.reachable)) { bot in
+                    Button { onPick(bot) } label: { BotRow(bot: bot) }
+                        .buttonStyle(.plain)
+                }.hmRows()
             }
             .hmCanvas()
             .navigationTitle("New chat with…")
@@ -1072,8 +1103,8 @@ struct RenameChatSheet: View {
                     .disabled(suggesting)
                 } footer: {
                     Text(problem ?? "Suggestions come from Hermes's quick helper model and read what this chat is about now, not just how it started. Tap again for another.")
-                        .foregroundStyle(problem == nil ? Color.secondary : HMDesign.warning)
-                }
+                        .foregroundStyle(problem == nil ? HMDesign.text2 : HMDesign.warningText)
+                }.hmRows()
             }
             .hmCanvas()
             .navigationTitle("Rename chat")
@@ -1197,7 +1228,8 @@ struct ActivityBadge: View {
                     Text(Self.elapsed(ctx.date.timeIntervalSince(since))).monospacedDigit()
                 }
             }
-            .font(.system(.caption, design: .monospaced).weight(.medium)).foregroundStyle(.blue.opacity(0.85))
+            .font(.system(.caption, design: .monospaced).weight(.medium))
+            .foregroundStyle(HMTheme.isThermocline ? HMDesign.accent : .blue.opacity(0.85))
         case .done:
             Label("Done", systemImage: "checkmark.circle")
                 .font(.caption.weight(.semibold)).foregroundStyle(HMDesign.success)

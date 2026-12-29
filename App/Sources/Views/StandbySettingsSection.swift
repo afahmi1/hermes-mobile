@@ -71,6 +71,7 @@ private struct WakePhraseSection: View {
                 Text(WakePhrasePanel.truths).accessibilityIdentifier("wake.truths")
                 Text(WakePhrasePanel.attribution)
             }
+            .foregroundStyle(HMDesign.text2)
         }
         .hmRows()
         .confirmationDialog(title, isPresented: Binding(get: { question != nil }, set: { if !$0 { answered() } }), titleVisibility: .visible,

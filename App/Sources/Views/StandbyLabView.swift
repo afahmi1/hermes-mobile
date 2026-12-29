@@ -45,7 +45,7 @@ struct WakePhraseTeachingView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, HMDesign.small)
             } footer: {
-                Text("Tap, then say it once. It stops by itself. Only the spelling stays, on this iPhone. The sound is not kept.")
+                Text("Tap, then say it once. It stops by itself. Only the spelling stays, on this iPhone. The sound is not kept.").foregroundStyle(HMDesign.text2)
             }
             .hmRows()
             Section {
@@ -53,11 +53,11 @@ struct WakePhraseTeachingView: View {
                     TakeRow(row: row, hint: teacher.hint, refused: refused) { teacher.forget(row.spelling) }
                 }
             } header: { HMHeader("\(min(teacher.shown.count, StandbyTeacher.goal)) of \(StandbyTeacher.goal)") } footer: {
-                Text(footer)
+                Text(footer).foregroundStyle(HMDesign.text2)
             }
             .hmRows()
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Teach it your voice")
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear { teacher.close() }
@@ -159,7 +159,7 @@ struct WakePhraseChatPicker: View {
             } header: { HMHeader("Always the same chat") }
             .hmRows()
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Chat")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }

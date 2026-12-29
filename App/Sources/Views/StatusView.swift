@@ -13,6 +13,8 @@ struct StatusView: View {
     @AppStorage(StatusPulse.key) private var pulse = true
     @State private var restartAllowed = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Read so the statement is worked out again when the app comes back: an old page must not say "All good."
+    @Environment(\.scenePhase) private var scenePhase
     #if DEBUG
     // Screenshot QA (debug builds only): `-HMOpenProvider anthropic` opens that provider's usage screen.
     @State private var debugProvider = UserDefaults.standard.string(forKey: "HMOpenProvider")
@@ -37,8 +39,19 @@ struct StatusView: View {
         NavigationStack(path: $path) {
             ScrollViewReader { proxy in
             List {
-                attention(p)
-                if let p {
+                if HMTheme.isThermocline, let p {
+                    // The answer, what needs a look, what is running, then the numbers and the rest.
+                    summary(p)
+                    running(p)
+                    numbers(p)
+                    jobs(p)
+                    changes(p)
+                    recent(p)
+                    gateway(p)
+                    ProviderUsageSection()
+                    tokens(p)
+                } else if let p {
+                    attention(p)
                     summary(p)
                     running(p)
                     changes(p)
@@ -48,7 +61,8 @@ struct StatusView: View {
                     gateway(p)
                     ProviderUsageSection()
                     tokens(p)
-                } else if status.error == nil {
+                } else { attention(nil) }
+                if p == nil, status.error == nil {
                     HMLoadingRows(label: "Loading status", rows: 3, disc: false)
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
@@ -57,7 +71,8 @@ struct StatusView: View {
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(.compact)
-            .hmCanvas()
+            .contentMargins(.top, HMTheme.isThermocline ? 0 : nil, for: .scrollContent)
+            .hmCanvas(tabEdge: .always)
             .task { restartAllowed = (try? await API.shared.capabilities())?.restartable ?? false }
             #if DEBUG
             .task(id: p != nil) {
@@ -69,6 +84,8 @@ struct StatusView: View {
             }
             #endif
             .navigationTitle("Status")
+            // The state is this page's headline; its name is already in the bar and the tab.
+            .navigationBarTitleDisplayMode(HMTheme.isThermocline ? .inline : .automatic)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { ConnectionBadge(pill: true) }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -141,6 +158,10 @@ struct StatusView: View {
     }
 
     /// What needs a decision first: a failed refresh, emergency stop, gateway reasons. Freshness comes with it.
+    private func hasAttention(_ p: JV) -> Bool {
+        status.error != nil || !p["gateway"]["estop"].array.isEmpty || !p["gateway"]["reasons"].array.compactMap(\.string).isEmpty
+    }
+
     @ViewBuilder private func attention(_ p: JV?) -> some View {
         let stop = p?["gateway"]["estop"].array.isEmpty == false
         let reasons = (p?["gateway"]["reasons"].array ?? []).compactMap(\.string)
@@ -169,81 +190,190 @@ struct StatusView: View {
         }
     }
 
-    /// One sentence for how everything is, then only the numbers that say something. Zeros stay out.
+    /// Thermocline's statement: a few fixed words, never a name, with one plain line above them.
+    private struct Statement {
+        var words: String
+        var line: String
+        var tone: Color
+        /// The page below is not what the Mac says now.
+        var old = false
+    }
+
+    /// The words follow the live check first, then the age of the page, then what the page says. "All good." is last:
+    /// it needs a fresh, healthy report from a Mac that answers and accepts this phone.
+    private func statement(_ p: JV, name: String, trouble: [String], running: Int, now: Date = .now) -> Statement {
+        _ = scenePhase
+        let health = (p["gateway"]["health"].string ?? "unknown").lowercased()
+        let phase = (app.health?.phase ?? p["gateway"]["state"].string ?? "").lowercased()
+        func at(_ date: Date?) -> String? {
+            date.map { Calendar.current.isDateInToday($0) ? $0.formatted(date: .omitted, time: .shortened) : $0.formatted(date: .abbreviated, time: .shortened) }
+        }
+        let page = at(status.updatedAt).map { "Last update at \($0)" } ?? "No update yet"
+        if app.needsLogin { return Statement(words: "Sign in again.", line: "\(name) did not accept this phone's sign-in", tone: HMDesign.caution, old: true) }
+        if app.healthFailure != nil {
+            return Statement(words: "No answer.", line: at([app.lastHealthCheck, status.updatedAt].compactMap { $0 }.max()).map { "\(name) last answered at \($0)" } ?? "\(name) has not answered yet",
+                             tone: HMDesign.danger, old: true)
+        }
+        if status.error != nil { return Statement(words: "Out of date.", line: page, tone: HMDesign.caution, old: true) }
+        if phase == "draining" { return Statement(words: "Finishing.", line: "\(name) finishes current replies, then restarts", tone: HMDesign.caution) }
+        if ["starting", "restarting", "stopping", "waiting"].contains(phase) { return Statement(words: "Restarting.", line: "\(name) is not ready yet", tone: HMDesign.caution) }
+        if health == "down" || ["stopped", "unavailable"].contains(phase) || app.health?.ok == false {
+            return Statement(words: "Down.", line: "Hermes is not answering on \(name)", tone: HMDesign.danger)
+        }
+        // The page refreshes every 30 s or faster. Older than this means the app was away and has not caught up.
+        let age = status.updatedAt.map { now.timeIntervalSince($0) } ?? .infinity
+        if age > 90 { return Statement(words: "Checking.", line: page, tone: HMDesign.text3, old: true) }
+        if !trouble.isEmpty { return Statement(words: "Needs a look.", line: trouble.joined(separator: ", "), tone: HMDesign.caution) }
+        if health == "degraded" { return Statement(words: "Needs a look.", line: "\(name) is only partly working", tone: HMDesign.caution) }
+        guard health == "healthy" else { return Statement(words: "Not sure.", line: "\(name) did not report its health", tone: HMDesign.text3) }
+        // The report's own age, plus how long it has been on this phone.
+        let heard = p["gateway"]["heartbeat_age_s"].double.map { max(0, Int(($0 + max(0, age)).rounded())) }
+            .map { $0 <= 2 ? "heard just now" : $0 < 120 ? "heard \($0)s ago" : "last heard \($0 / 60) min ago" }
+        return Statement(words: running > 0 ? "Working." : "All good.", line: [name, heard].compactMap { $0 }.joined(separator: ", "), tone: HMDesign.success)
+    }
+
+    /// One statement for how everything is, then only the numbers that say something. Zeros stay out.
     @ViewBuilder private func summary(_ p: JV) -> some View {
         let g = p["gateway"], J = p["jobs"]
-        let jobs = J["jobs"].array
-        let failing = jobs.filter(isFailing).count
+        let failing = J["jobs"].array.filter(isFailing).count
         let incidents = J["incidents"].array.count
-        let health = (g["health"].string ?? "unknown").lowercased()
-        let phase = (app.health?.phase ?? g["state"].string ?? "").lowercased()
         let name = API.shared.baseURL.map(SavedGateways.displayName) ?? "Your Mac"
         let running = p["agents"].array.count
-        let heard = g["heartbeat_age_s"].double.map { max(0, Int($0.rounded())) }
-        let (headline, tone): (String, Color) = {
-            // Theme state colors: warm for "needs a look", beak red when down (system orange and red were off palette).
-            if health == "down" || phase == "stopped" { return ("\(name) is down", HMDesign.danger) }
-            if phase == "draining" { return ("Finishing current replies, then restarting", HMDesign.caution) }
-            if ["starting", "restarting"].contains(phase) { return ("\(name) is restarting", HMDesign.caution) }
-            if failing > 0 || incidents > 0 || health == "degraded" { return ("\(name) needs a look", HMDesign.caution) }
-            return (running > 0 ? "\(name) is working" : "All good on \(name)", HMDesign.success)
-        }()
-        // What needs a look comes first: the headline promises it, so the line opens with it.
-        let detail: [String] = [
-            failing > 0 ? "\(failing) failing job\(failing == 1 ? "" : "s")" : nil,
-            incidents > 0 ? "\(incidents) incident\(incidents == 1 ? "" : "s")" : nil,
-            running > 0 ? (running == 1 ? "1 reply running" : "\(running) replies running") : "Idle",
-            heard.map { $0 <= 2 ? "heard just now" : $0 < 120 ? "heard \($0)s ago" : "last heard \($0 / 60) min ago" },
-            "\(p["bots"].array.count) bots",
-        ].compactMap { $0 }
-        Section {
-            // At accessibility sizes the 44 pt disc took a third of the width beside a wrapping headline; the mark
-            // shrinks to a dot on the headline's first line so the words get the full row.
-            let large = typeSize.isAccessibilitySize
-            HStack(alignment: large ? .firstTextBaseline : .center, spacing: large ? HMDesign.small : 14) {
-                ZStack {
-                    if !large { Circle().fill(tone.opacity(0.16)).frame(width: 44, height: 44) }
-                    Circle().fill(tone).frame(width: 12, height: 12)
-                }
-                .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(headline).font(.headline)
-                    Text(detail.joined(separator: " · ")).font(.subheadline).foregroundStyle(HMDesign.text2)
-                }
+        let trouble = [failing > 0 ? "\(failing) failing job\(failing == 1 ? "" : "s")" : nil,
+                       incidents > 0 ? "\(incidents) incident\(incidents == 1 ? "" : "s")" : nil].compactMap { $0 }
+        if HMTheme.isThermocline {
+            let now = statement(p, name: name, trouble: trouble, running: running)
+            Section {
+                hero(words: now.words, tone: now.tone, line: now.line)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
-            .padding(.vertical, 6)
-            .accessibilityElement(children: .combine)
-            if pulse { HeartbeatStrip(beats: app.beats) }
-            let tokens = J["tokens_24h"].array.reduce(0) { $0 + ($1["prompt"].int ?? 0) + ($1["completion"].int ?? 0) }
-            let active = jobs.filter { !$0["paused"].bool }.count
-            let stats: [(String, String)] = [
-                active > 0 ? ("Scheduled", "\(active)") : nil,
-                tokens > 0 ? ("Cron tokens 24h", Self.compact(tokens)) : nil,
-            ].compactMap { $0 }
-            if !stats.isEmpty {
-            // Top-aligned: a caption that wraps at large text must not push its neighbor's number down.
-            HStack(alignment: .top, spacing: 0) {
+            attention(p)
+            // Straight under "Needs a look." it needs no title of its own. With anything else in between, it does.
+            self.trouble(p, header: now.words == "Needs a look." && !hasAttention(p) ? nil : now.old ? "Needed a look at the last update" : "Needs a look")
+        } else {
+            let health = (g["health"].string ?? "unknown").lowercased()
+            let phase = (app.health?.phase ?? g["state"].string ?? "").lowercased()
+            let heard = g["heartbeat_age_s"].double.map { max(0, Int($0.rounded())) }
+            let (headline, tone): (String, Color) = {
+                if health == "down" || phase == "stopped" { return ("\(name) is down", HMDesign.danger) }
+                if phase == "draining" { return ("Finishing current replies, then restarting", HMDesign.caution) }
+                if ["starting", "restarting"].contains(phase) { return ("\(name) is restarting", HMDesign.caution) }
+                if failing > 0 || incidents > 0 || health == "degraded" { return ("\(name) needs a look", HMDesign.caution) }
+                return (running > 0 ? "\(name) is working" : "All good on \(name)", HMDesign.success)
+            }()
+            // What needs a look comes first: the headline promises it, so the line opens with it.
+            let detail = trouble + [running > 0 ? (running == 1 ? "1 reply running" : "\(running) replies running") : "Idle",
+                                    heard.map { $0 <= 2 ? "heard just now" : $0 < 120 ? "heard \($0)s ago" : "last heard \($0 / 60) min ago" },
+                                    "\(p["bots"].array.count) bots"].compactMap { $0 }
+            let (active, tokens) = counts(p)
+            Section {
+                classicOverview(headline, tone: tone, detail: detail)
+                if pulse { HeartbeatStrip(beats: app.beats) }
+                figures([active > 0 ? ("Scheduled", "\(active)") : nil,
+                         tokens > 0 ? ("Cron tokens 24h", Self.compact(tokens)) : nil].compactMap { $0 })
+            }
+            .hmRows()
+        }
+    }
+
+    /// Jobs that are on, and what scheduled jobs used in a day.
+    private func counts(_ p: JV) -> (active: Int, tokens: Int) {
+        (p["jobs"]["jobs"].array.filter { !$0["paused"].bool }.count,
+         p["jobs"]["tokens_24h"].array.reduce(0) { $0 + ($1["prompt"].int ?? 0) + ($1["completion"].int ?? 0) })
+    }
+
+    /// Thermocline: the numbers and the connection strip stand on the canvas under the lists they sum up.
+    @ViewBuilder private func numbers(_ p: JV) -> some View {
+        let (active, tokens) = counts(p)
+        let stats = [active > 0 ? ("Scheduled jobs", "\(active)") : nil,
+                     tokens > 0 ? ("Cron tokens, last 24h", Self.compact(tokens)) : nil].compactMap { $0 }
+        if pulse || !stats.isEmpty {
+            Section {
+                figures(stats)
+                if pulse { HeartbeatStrip(beats: app.beats) }
+            }
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        }
+    }
+
+    /// Thermocline: everything behind "Needs a look.", directly under it. A failing job and an incident can be the same
+    /// problem, but the Mac does not say so, and hiding one on a guess could hide a real one: both are listed.
+    /// It has a header only when the statement says something else.
+    @ViewBuilder private func trouble(_ p: JV, header: String?) -> some View {
+        let failing = StatusJobs.ranked(p["jobs"]["jobs"].array.filter(isFailing))
+        let open = p["jobs"]["incidents"].array
+        if !failing.isEmpty || !open.isEmpty {
+            Section {
+                capped("failing", failing, limit: 3) { JobRow(job: $0, botName: app.botName($0["profile"].string ?? ""), showReason: false) }
+                capped("incidents", open, limit: 3) { incidentRow($0) }
+            } header: { if let header { HMHeader(header) } }.hmRows()
+        }
+    }
+
+    /// The page's one loud line, on the bare canvas: a state dot and a plain sentence, then the state itself.
+    private func hero(words: String, tone: Color, line: String) -> some View {
+        VStack(alignment: .leading, spacing: HMDesign.small) {
+            HStack(alignment: typeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: 10) {
+                Circle().fill(tone).frame(width: 11, height: 11).accessibilityHidden(true)
+                Text(line).font(.subheadline.weight(.semibold)).foregroundStyle(HMDesign.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(words).hmStatement(40, lines: typeSize.isAccessibilitySize && words.contains(" ") ? 2 : 1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // The list clips each row to its section's rounded corner; without this the corner cut the dot.
+        .padding(.top, HMDesign.section).padding(.bottom, HMDesign.small)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(words) \(line)")
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Large numbers with their labels under them. Side by side, stacked at accessibility sizes in Thermocline.
+    @ViewBuilder private func figures(_ stats: [(String, String)]) -> some View {
+        if !stats.isEmpty {
+            let loud = HMTheme.isThermocline
+            let layout = loud && typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.medium))
+                // Top-aligned: a caption that wraps at large text must not push its neighbor's number down.
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
+            layout {
                 ForEach(stats, id: \.0) { s in
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(s.1).font(HMDesign.number(.title3, weight: .semibold))
+                        Text(s.1).font(loud ? HMDisplay.font(28, relativeTo: .title).monospacedDigit() : HMDesign.number(.title3, weight: .semibold))
+                            .foregroundStyle(HMDesign.ink).lineLimit(loud ? 1 : nil).minimumScaleFactor(loud ? 0.6 : 1)
                         Text(s.0).font(.caption).foregroundStyle(HMDesign.text2).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(OneSpokenFigure(on: loud))
                 }
             }
+            .padding(.vertical, loud ? HMDesign.micro : 0)
+        }
+    }
+
+    private func classicOverview(_ headline: String, tone: Color, detail: [String]) -> some View {
+        // At accessibility sizes the 44 pt disc took a third of the width beside a wrapping headline; the mark
+        // shrinks to a dot on the headline's first line so the words get the full row.
+        let large = typeSize.isAccessibilitySize
+        return HStack(alignment: large ? .firstTextBaseline : .center, spacing: large ? HMDesign.small : 14) {
+            ZStack {
+                if !large { Circle().fill(tone.opacity(0.16)).frame(width: 44, height: 44) }
+                Circle().fill(tone).frame(width: 12, height: 12)
+            }
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(headline).font(.headline)
+                Text(detail.joined(separator: " · ")).font(.subheadline).foregroundStyle(HMDesign.text2)
             }
         }
-        .hmRows()
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: sections
 
-    private func sectionHeading(_ title: String) -> some View {
-        VStack(alignment: .leading, spacing: HMDesign.small) {
-            if HMTheme.isThermocline { LateralLine() }
-            HMHeader(title)
-        }
-    }
+    /// One kind of header for the whole page. Some sections used to carry a dotted line and some did not.
+    private func sectionHeading(_ title: String) -> some View { HMHeader(title) }
 
     @ViewBuilder private func running(_ p: JV) -> some View {
         let agents = p["agents"].array
@@ -269,11 +399,14 @@ struct StatusView: View {
                 capped("changes", events, limit: 3) { e in
                     let change = e["type"].string == "removed" ? "Removed" : e["type"].string == "renamed" ? "Renamed" : "Added"
                     HStack(alignment: .firstTextBaseline, spacing: HMDesign.medium) {
-                        Image(systemName: ["removed": "minus.circle.fill", "renamed": "pencil.circle.fill"][e["type"].string ?? ""] ?? "plus.circle.fill")
-                            .foregroundStyle(e["type"].string == "removed" ? HMDesign.text2 : e["type"].string == "renamed" ? HMDesign.link : HMDesign.success)
-                            .accessibilityHidden(true)
+                        // Thermocline: the line below already says Added, Renamed or Removed.
+                        if !HMTheme.isThermocline {
+                            Image(systemName: ["removed": "minus.circle.fill", "renamed": "pencil.circle.fill"][e["type"].string ?? ""] ?? "plus.circle.fill")
+                                .foregroundStyle(e["type"].string == "removed" ? HMDesign.text2 : e["type"].string == "renamed" ? HMDesign.link : HMDesign.success)
+                                .accessibilityHidden(true)
+                        }
                         VStack(alignment: .leading, spacing: HMDesign.micro) {
-                            Text(e["name"].string ?? "Unnamed").font(HMDesign.rowTitle).lineLimit(1)
+                            Text(e["name"].string ?? "Unnamed").font(HMDesign.rowTitle).foregroundStyle(HMDesign.ink).lineLimit(1)
                             (Text([change, e["kind"].string?.capitalized, e["kind"].string == "bot" ? nil : app.botName(e["profile"].string ?? ""),
                                    e["old_name"].string.map { "was \($0)" }]
                                 .compactMap { $0 }.joined(separator: " · ")) + RelTime.suffix(e["at"].date))
@@ -287,7 +420,8 @@ struct StatusView: View {
 
     @ViewBuilder private func jobs(_ p: JV) -> some View {
         let all = p["jobs"]["jobs"].array
-        let top = StatusJobs.top(all)
+        // Failing jobs already stand at the top of the page in Thermocline; "All jobs" still lists every one.
+        let top = StatusJobs.top(HMTheme.isThermocline ? all.filter { !isFailing($0) } : all)
         let ranked = StatusJobs.ranked(all)
         let filtered = ranked.filter { j in
             switch jobFilter {
@@ -321,7 +455,7 @@ struct StatusView: View {
                     JobRow(job: j, botName: app.botName(j["profile"].string ?? ""), showReason: false)
                 }
             }
-            if all.count > StatusJobs.defaultLimit {
+            if all.count > StatusJobs.defaultLimit || (HMTheme.isThermocline && top.count < all.count) {
                 Button {
                     withAnimation(HMMotion.standard) { showAllJobs.toggle(); jobFilter = .all }
                 } label: {
@@ -338,7 +472,7 @@ struct StatusView: View {
                 .accessibilityHint(showAllJobs ? "Collapses the job list" : "Shows every cron job")
                 .id("jobsEnd")
             }
-        } header: { Text("Scheduled jobs · \(all.filter { !$0["paused"].bool }.count) on").id("jobs") }.hmRows()
+        } header: { HMHeader("Scheduled jobs · \(all.filter { !$0["paused"].bool }.count) on").id("jobs") }.hmRows()
         }
     }
 
@@ -346,10 +480,15 @@ struct StatusView: View {
         let inc = p["jobs"]["incidents"].array
         if !inc.isEmpty {
             Section(header: sectionHeading("Open incidents")) {
-                capped("incidents", inc, limit: 5) { i in
+                capped("incidents", inc, limit: 5) { incidentRow($0) }
+            }.hmRows()
+        }
+    }
+
+    private func incidentRow(_ i: JV) -> some View {
                     VStack(alignment: .leading, spacing: HMDesign.micro) {
                         AdaptiveTitleRow {
-                            Text(i["name"].string ?? "Unnamed incident").font(HMDesign.rowTitle)
+                            Text(i["name"].string ?? "Unnamed incident").font(HMDesign.rowTitle).foregroundStyle(HMDesign.ink)
                         } trailing: {
                             StatusPill(text: i["state"].string)
                         }
@@ -359,9 +498,6 @@ struct StatusView: View {
                             Label(err, systemImage: "exclamationmark.triangle.fill").font(HMDesign.metadata).hmProblem().lineLimit(3)
                         }
                     }
-                }
-            }.hmRows()
-        }
     }
 
     @ViewBuilder private func recent(_ p: JV) -> some View {
@@ -371,7 +507,7 @@ struct StatusView: View {
                 capped("recent", rec, limit: 5) { r in
                     VStack(alignment: .leading, spacing: HMDesign.micro) {
                         HStack(spacing: HMDesign.small) {
-                            Text(r["name"].string ?? "Unnamed run").font(HMDesign.rowTitle).lineLimit(1)
+                            Text(r["name"].string ?? "Unnamed run").font(HMDesign.rowTitle).foregroundStyle(HMDesign.ink).lineLimit(1)
                             Spacer(minLength: HMDesign.small)
                             StatusMark(text: r["status"].string)
                         }
@@ -460,6 +596,14 @@ struct StatusView: View {
 
 // MARK: - Rows
 
+/// A number and its caption read as one element in Thermocline. Classic keeps two, as it was.
+private struct OneSpokenFigure: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.accessibilityElement(children: .combine) } else { content }
+    }
+}
+
 /// Page-local: success states collapse to a small green check; everything else keeps the pill.
 struct StatusMark: View {
     let text: String?
@@ -542,6 +686,7 @@ private struct AgentRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var kind: String { agent["kind"].string ?? "" }
+    private var agesAtRight: Bool { HMTheme.isThermocline && !typeSize.isAccessibilitySize }
     private var source: String? {
         if let label = agent["source_label"].string { return label }
         if kind == "phone" { return "Phone" }
@@ -558,16 +703,25 @@ private struct AgentRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: HMDesign.medium) {
             // Like the inbox, the kind symbol steps aside at accessibility sizes, where it would overlap the title.
-            if !typeSize.isAccessibilitySize {
+            // In Thermocline the line below says what it is, and every title on the page starts on one edge.
+            if !typeSize.isAccessibilitySize, !HMTheme.isThermocline {
                 Image(systemName: ["chat": "bubble.left.and.bubble.right.fill", "subagent": "person.2.fill",
                                    "cron": "clock.fill", "phone": "iphone"][kind] ?? "bolt.fill")
                     .foregroundStyle(.tint).frame(width: 24).accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: HMDesign.micro) {
-                Text(agent["title"].string ?? (kind == "subagent" ? "Delegated task" : "Running chat"))
-                    .font(HMDesign.rowTitle).lineLimit(typeSize.isAccessibilitySize ? 5 : 2)
+                HStack(alignment: .firstTextBaseline, spacing: HMDesign.small) {
+                    Text(agent["title"].string ?? (kind == "subagent" ? "Delegated task" : "Running chat"))
+                        .font(HMDesign.rowTitle).foregroundStyle(HMDesign.ink).lineLimit(typeSize.isAccessibilitySize ? 5 : 2)
+                    if agesAtRight, let started = agent["started_at"].date {
+                        Spacer(minLength: HMDesign.micro)
+                        Text(ActivityBadge.elapsed(max(0, Date.now.timeIntervalSince(started))).components(separatedBy: " ").first ?? "")
+                            .font(HMDesign.data).monospacedDigit().foregroundStyle(HMDesign.accent).fixedSize()
+                            .accessibilityLabel("Started " + started.formatted(.relative(presentation: .numeric)))
+                    }
+                }
                 (Text([agent["model"].string.map { ModelName.short($0).components(separatedBy: " · ").first ?? $0 }, kind == "subagent" ? nil : source, botName]
-                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")) + RelTime.suffix(agent["started_at"].date))
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")) + (agesAtRight ? Text("") : RelTime.suffix(agent["started_at"].date)))
                     .font(HMDesign.data).foregroundStyle(HMDesign.text2).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 if !["subagent", "cron"].contains(kind), let sid = agent["session_id"].string, let bot = agent["profile"].string {
                     ContextMiniBar(profile: bot, session: sid)
@@ -593,24 +747,28 @@ private struct JobRow: View {
     let job: JV
     let botName: String
     var showReason = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         let failing = StatusJobs.isFailing(job)
         let paused = job["paused"].bool
+        // At accessibility sizes the state moves under the name, and nothing is cut: this row can be the page's first.
+        let large = HMTheme.isThermocline && typeSize.isAccessibilitySize
+        let head = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: HMDesign.micro)) : AnyLayout(HStackLayout(spacing: HMDesign.small))
         VStack(alignment: .leading, spacing: HMDesign.micro) {
-            HStack(spacing: HMDesign.small) {
-                Text(job["name"].string ?? "Unnamed job").font(HMDesign.rowTitle).lineLimit(1)
+            head {
+                Text(job["name"].string ?? "Unnamed job").font(HMDesign.rowTitle).foregroundStyle(HMDesign.ink).lineLimit(large ? 4 : 1)
                 if job["new"].bool { NewBadge() }
-                Spacer(minLength: HMDesign.small)
+                if !large { Spacer(minLength: HMDesign.small) }
                 if paused || job["last_status"].string != nil { StatusMark(text: paused ? "paused" : job["last_status"].string) }
             }
             line2
-                .font(HMDesign.data).foregroundStyle(HMDesign.text2).lineLimit(2)
+                .font(HMDesign.data).foregroundStyle(HMDesign.text2).lineLimit(large ? nil : 2)
             if failing {
                 let streak = job["failure_streak"].int ?? 0
                 let detail = [streak > 0 ? "\(streak)× failing" : nil, job["last_error"].string].compactMap { $0 }.joined(separator: " · ")
                 if !detail.isEmpty {
                     Label(detail, systemImage: "exclamationmark.triangle.fill")
-                        .font(HMDesign.metadata).hmProblem().lineLimit(2)
+                        .font(HMDesign.metadata).hmProblem().lineLimit(large ? 6 : 2)
                 }
             }
             if showReason, let why = job["paused_reason"].string { Text(why).font(HMDesign.metadata).foregroundStyle(HMDesign.text2).lineLimit(2) }
@@ -650,6 +808,8 @@ struct HeartbeatStrip: View {
                     }()
                     for r in 0..<rows {
                         let on = rows - r <= lit
+                        // Checks that have not happened yet are a baseline, not a wall of unlit dots.
+                        if b == nil, HMTheme.isThermocline, r < rows - 1 { continue }
                         let color: Color = b == nil ? HMDesign.separator.opacity(0.5)
                             : b!.ok ? (on ? HMDesign.accent : HMDesign.separator) : (r == rows - 1 ? HMDesign.danger : HMDesign.separator)
                         let x = CGFloat(c) * cell + (cell - dot) / 2
@@ -662,7 +822,11 @@ struct HeartbeatStrip: View {
             .frame(height: 26)
             HStack {
                 // Say what the two numbers are: how far back the strip reaches, and the latest answer time.
-                Text(beats.first.map { "Last \($0.at, style: .relative)" } ?? "Waiting for checks").monospacedDigit()
+                if HMTheme.isThermocline {
+                    Text(beats.isEmpty ? "Waiting for checks" : beats.count == 1 ? "Answer time, 1 check" : "Answer time, \(beats.count) checks").monospacedDigit()
+                } else {
+                    Text(beats.first.map { "Last \($0.at, style: .relative)" } ?? "Waiting for checks").monospacedDigit()
+                }
                 Spacer()
                 if let last = beats.last {
                     Text(last.ms.map { "Latest \($0) ms" } ?? "No answer").monospacedDigit()
@@ -672,7 +836,16 @@ struct HeartbeatStrip: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Connection over the last \(beats.count) checks, \(beats.filter { !$0.ok }.count) missed")
+        .accessibilityLabel(spoken)
+    }
+
+    /// The caption's own words, then what was missed.
+    private var spoken: String {
+        let missed = beats.filter { !$0.ok }.count
+        guard HMTheme.isThermocline else { return "Connection over the last \(beats.count) checks, \(missed) missed" }
+        guard let last = beats.last else { return "Connection, waiting for checks" }
+        return ["Connection over the last \(beats.count == 1 ? "check" : "\(beats.count) checks")", "\(missed) missed",
+                last.ms.map { "latest answer in \($0) milliseconds" } ?? "no answer to the latest"].joined(separator: ", ")
     }
 }
 
@@ -718,7 +891,7 @@ struct RestartSection: View {
     }
 
     private var footer: some View {
-        Text("Hermes restarts on its own after a crash. Use these if it seems stuck.")
+        Text("Hermes restarts on its own after a crash. Use these if it seems stuck.").foregroundStyle(HMDesign.text2)
     }
 
     private func dialog(_ t: Target) -> Binding<Bool> {

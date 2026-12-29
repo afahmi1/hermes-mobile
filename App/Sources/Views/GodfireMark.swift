@@ -16,7 +16,7 @@ struct GodfireMark: View {
             let s = min(size.width, size.height) / 100
             let ox = (size.width - 100 * s) / 2, oy = (size.height - 100 * s) / 2
             func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * s, y: oy + y * s) }
-            let ink = Color.primary
+            let ink = GraphicsContext.Shading.foreground
 
             if !monochrome {
                 // A low halo so the fire reads as light, not a sticker.
@@ -38,7 +38,7 @@ struct GodfireMark: View {
             flame.addCurve(to: p(71, 57), control1: p(72, 38), control2: p(73, 49))
             flame.addCurve(to: p(50, 77), control1: p(71, 69), control2: p(63, 77))
             flame.closeSubpath()
-            ctx.fill(flame, with: monochrome ? .color(ink)
+            ctx.fill(flame, with: monochrome ? ink
                      : .linearGradient(Gradient(colors: [Self.flare, Self.ember]), startPoint: p(50, 8), endPoint: p(50, 76)))
 
             // The white-hot core.
@@ -68,7 +68,7 @@ struct GodfireMark: View {
             hand.addCurve(to: p(50, 94), control1: p(93, 78), control2: p(70, 94))
             hand.addCurve(to: p(11, 62), control1: p(29, 94), control2: p(13, 79))
             hand.closeSubpath()
-            ctx.fill(hand, with: .color(monochrome ? ink : Self.ember))
+            ctx.fill(hand, with: monochrome ? ink : .color(Self.ember))
 
             // Two sparks rising off the tip: the fire is still alive.
             func spark(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> Path {
@@ -80,7 +80,7 @@ struct GodfireMark: View {
                 s4.addQuadCurve(to: p(x, y - r), control: p(x, y))
                 return s4
             }
-            let sparkInk: GraphicsContext.Shading = .color(monochrome ? ink : Self.flare)
+            let sparkInk: GraphicsContext.Shading = monochrome ? ink : .color(Self.flare)
             ctx.fill(spark(68, 13, 5), with: sparkInk)
             ctx.fill(spark(77, 24, 2.6), with: sparkInk)
         }

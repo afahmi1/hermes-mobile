@@ -272,6 +272,7 @@ struct MainTabs: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(4)
         }
+        .environment(\.hmInTabs, true)
         .task(id: phase) {
             guard phase == .active else { return }
             var misses = 0
@@ -303,7 +304,7 @@ private struct Announcement: View {
                 if HMTheme.isThermocline {
                     Label(text, icon: .spark, relativeTo: .subheadline)
                         .font(.subheadline.weight(.semibold))
-                        .labelStyle(HMTintedIconLabel(icon: Thermocline.plum))
+                        .labelStyle(HMTintedIconLabel(icon: Thermocline.plum, align: .center))
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .hmGlass(Capsule())
                         .transition(.offset(y: -8).combined(with: .opacity))

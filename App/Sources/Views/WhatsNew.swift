@@ -13,6 +13,7 @@ struct WhatsNewSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                Group {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { i, r in
                     if i == 0 {
                         let new = r.items.filter { !$0.isFix }, fixed = r.items.filter(\.isFix)
@@ -45,6 +46,7 @@ struct WhatsNewSheet: View {
                         }
                     }
                 }
+                }.hmRows()
             }
             .hmCanvas()
             .navigationTitle("What's new")

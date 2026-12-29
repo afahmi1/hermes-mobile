@@ -29,18 +29,19 @@ struct DeletionPinView: View {
                     Button(configured ? "Change PIN" : "Set PIN") { Task { await save(configured) } }
                         .disabled(busy || PINSetup.problem(new: new, confirm: confirm, current: current, configured: configured) != nil)
                         .accessibilityIdentifier("pinsetup.save")
-                } footer: {
+                } footer: { Group {
                     if let p = PINSetup.problem(new: new, confirm: confirm, current: current, configured: configured),
                        !(new.isEmpty && confirm.isEmpty && current.isEmpty) { Text(p) }
-                }.hmRows()
+                }.foregroundStyle(HMDesign.text2) }.hmRows()
             } else if failure == nil {
                 Section { ProgressView("Checking your Mac…") }.hmRows()
             }
             if let failure { Section { Text(failure).foregroundStyle(HMDesign.danger).accessibilityIdentifier("pinsetup.error") }.hmRows() }
             if let done { Section { Text(done).accessibilityIdentifier("pinsetup.done") }.hmRows() }
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Deletion PIN")
+        .hmPageTitle()
         .task { await load() }
         .onDisappear { clear() }
     }

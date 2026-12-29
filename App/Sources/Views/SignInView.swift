@@ -32,18 +32,21 @@ struct SignInView: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: HMDesign.small) {
-                        HStack(spacing: HMDesign.small) {
-                            if HMTheme.isThermocline {
-                                GodfireMark().frame(width: 46).accessibilityHidden(true)
-                                Text("Prometheus").font(.largeTitle.weight(.semibold)).tracking(-0.7)
-                                    .foregroundStyle(Thermocline.text).accessibilityAddTraits(.isHeader)
-                            } else {
+                        let line = adding ? "Add a Hermes gateway." : "Sign in to your Hermes gateway."
+                        if HMTheme.isThermocline {
+                            HStack(spacing: 10) {
+                                GodfireMark().frame(width: 34).accessibilityHidden(true)
+                                Text(line).font(.callout.weight(.semibold)).foregroundStyle(HMDesign.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Text("Prometheus").hmStatement(44).accessibilityAddTraits(.isHeader)
+                        } else {
+                            HStack(spacing: HMDesign.small) {
                                 GodfireMark().frame(width: 44).accessibilityHidden(true)
                                 Text("Prometheus").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                             }
+                            Text(line).font(.subheadline).foregroundStyle(HMDesign.text2)
                         }
-                        Text(adding ? "Add a Hermes gateway." : "Sign in to your Hermes gateway.")
-                            .font(.subheadline).foregroundStyle(HMDesign.text2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, HMDesign.small)
                     .listRowBackground(Color.clear)
@@ -67,13 +70,13 @@ struct SignInView: View {
                 }
                 Section {
                     TextField("Server address", text: $server, prompt: Text("https://your-server.tailnet.ts.net:10001")
-                        .foregroundStyle(HMTheme.isThermocline ? HMDesign.link : HMDesign.text2))
+                        .foregroundStyle(HMTheme.isThermocline ? HMDesign.text3 : HMDesign.text2))
                         .font(HMTheme.isThermocline ? HMType.data : .body)
                         .keyboardType(.URL).textContentType(.URL).textInputAutocapitalization(.never)
                         .autocorrectionDisabled().focused($focus, equals: .server)
                         .accessibilityLabel("Server address")
                         .submitLabel(.next).onSubmit { focus = .user }
-                } header: { HMHeader("Server") } footer: {
+                } header: { HMHeader("Server") } footer: { Group {
                     if let peerOrigin {
                         Text("Connect to ") + Text(peerOrigin.absoluteString).foregroundColor(HMTheme.isThermocline ? HMDesign.link : HMDesign.text2)
                     } else if adding, SavedGateways.peerOrigin("peer", relativeTo: API.shared.baseURL) != nil {
@@ -81,7 +84,7 @@ struct SignInView: View {
                     } else {
                         Text("Use your Hermes bridge’s HTTPS address. Keep Tailscale connected.")
                     }
-                }.hmRows()
+                }.foregroundStyle(HMDesign.text2) }.hmRows()
                 Section {
                     methodPicker
                     if pairing {
@@ -101,7 +104,7 @@ struct SignInView: View {
                     }
                 } header: { HMHeader("Account") } footer: {
                     Text(pairing ? "Use a code from the host or a signed-in owner device. It expires in five minutes."
-                                 : "Use your Hermes dashboard login. Google sign-in is for Tailscale.")
+                                 : "Use your Hermes dashboard login. Google sign-in is for Tailscale.").foregroundStyle(HMDesign.text2)
                 }.hmRows()
                 if let error {
                     Section { Label(error, systemImage: "exclamationmark.triangle.fill").hmProblem() }.hmRows()
@@ -132,7 +135,7 @@ struct SignInView: View {
                         .accessibilityHint("Opens sample chats on this iPhone. Nothing is sent anywhere.")
                     } footer: {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("No Mac with Hermes yet? Look around with sample chats. They stay on this iPhone and nothing is sent anywhere.")
+                            Text("No Mac with Hermes yet? Look around with sample chats. They stay on this iPhone and nothing is sent anywhere.").foregroundStyle(HMDesign.text2)
                             Link("Privacy Policy", destination: Legal.privacy)
                         }
                     }.hmRows()

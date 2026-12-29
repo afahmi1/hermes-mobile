@@ -77,6 +77,7 @@ enum UsageWords {
 
 struct ProviderUsageSection: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showHistorical = false
     private var data: JV? { app.status.payload?["providers"] }
 
@@ -102,13 +103,13 @@ struct ProviderUsageSection: View {
             }
         } header: {
             HMHeader("Provider usage")
-        } footer: {
+        } footer: { Group {
             if data?["refreshing"].bool == true {
                 Text("Updating provider readings…")
             } else if let date = data?["fetched_at"].date {
                 Text("Updated \(date, style: .relative) ago")
             }
-        }.hmRows()
+        }.foregroundStyle(HMDesign.text2) }.hmRows()
     }
 
     static func displayName(_ name: String) -> String {
@@ -143,10 +144,23 @@ struct ProviderUsageSection: View {
             ProviderUsageDetail(name: name)
         } label: {
             VStack(alignment: .leading, spacing: HMDesign.micro) {
-                Text(Self.displayName(name)).font(HMDesign.rowTitle)
+                HStack(alignment: .firstTextBaseline, spacing: HMDesign.small) {
+                    Text(Self.displayName(name)).font(HMDesign.rowTitle).foregroundStyle(HMDesign.ink)
+                    // The tightest limit, where the eye lands. No limit reported: nothing here, never a zero.
+                    // A reading that could not be refreshed does not get the big figure.
+                    if HMTheme.isThermocline, !typeSize.isAccessibilitySize, !provider["usage"]["stale"].bool,
+                       let used = provider["usage"]["windows"].array.compactMap({ $0["used_percent"].double }).max() {
+                        Spacer(minLength: HMDesign.micro)
+                        Text("\(Int(used.rounded()))%").font(HMDesign.number(.title3, weight: .medium))
+                            .foregroundStyle(used >= 80 ? UsageWords.textColor(used) : HMDesign.ink).accessibilityHidden(true)
+                    }
+                }
                 if let headline = UsageWords.headline(provider) {
                     Text(headline).font(HMDesign.metadata.weight(.medium))
-                        .foregroundStyle(provider["usage"]["windows"].array.contains { ($0["used_percent"].double ?? 0) >= 80 } ? HMDesign.warningText : .secondary)
+                        .foregroundStyle(provider["usage"]["windows"].array.contains { ($0["used_percent"].double ?? 0) >= 80 } ? HMDesign.warningText : HMDesign.text2)
+                }
+                if HMTheme.isThermocline, provider["usage"]["stale"].bool, let at = provider["usage"]["stale_since"].date {
+                    Text("Reading from \(at.formatted(date: .abbreviated, time: .shortened))").font(HMDesign.metadata).foregroundStyle(HMDesign.warningText)
                 }
                 if let calls = local["calls"].int {
                     Text("\(UsageWords.compact(calls)) requests from Hermes\(modelSuffix(name))").font(HMDesign.data).foregroundStyle(HMDesign.text2)
@@ -201,12 +215,35 @@ private struct ProviderUsageDetail: View {
                     if let scope { Task { await app.catalogStore.refresh(scope) } }
                 }
                 .disabled(state.isRefreshing || scope == nil)
-            } header: { HMHeader("Available models") } footer: {
+            } header: { HMHeader("Available models") } footer: { Group {
                 VStack(alignment: .leading, spacing: 2) {
                     if state.catalog != nil || state.lastError != nil { Text(state.caption(now: Date())) }
                     Text("From Hermes’s model catalog (default profile)")
                 }
-            }.hmRows()
+            }.foregroundStyle(HMDesign.text2) }.hmRows()
+        }
+    }
+
+    /// The number this page is opened for, alone on the canvas: the fullest limit the provider reports. Nothing when it
+    /// reports none, and a reading that could not be refreshed says so right under it.
+    @ViewBuilder private func tightestLimit(_ usage: JV) -> some View {
+        let fullest = usage["windows"].array.compactMap { w in w["used_percent"].double.map { (w, max(0, min(100, $0))) } }.max { $0.1 < $1.1 }
+        if let (w, used) = fullest {
+            Section {
+                VStack(alignment: .leading, spacing: HMDesign.micro) {
+                    Text("\(Int(used.rounded()))%").hmStatement(64)
+                    Text(UsageWords.windowTitle(w["label"].string) + " used").font(.body.weight(.semibold)).foregroundStyle(HMDesign.ink)
+                    if usage["stale"].bool, let at = usage["stale_since"].date {
+                        Text("Reading from \(at.formatted(date: .abbreviated, time: .shortened))").font(.subheadline).foregroundStyle(HMDesign.warningText)
+                    } else {
+                        Text(UsageWords.windowDetail(used: used, resets: w["resets_at"].date)).font(.subheadline).foregroundStyle(HMDesign.text2)
+                    }
+                }
+                // Clear of the section's rounded corner, which clips the row.
+                .padding(.vertical, HMDesign.gutter)
+                .accessibilityElement(children: .combine)
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
         }
     }
 
@@ -218,6 +255,7 @@ private struct ProviderUsageDetail: View {
             if let provider {
                 let local = provider["local_usage"]
                 let usage = provider["usage"]
+                if HMTheme.isThermocline, !provider["historical_only"].bool { tightestLimit(usage) }
                 Section {
                     if let calls = local["calls"].int {
                         LabeledContent("Requests", value: calls.formatted())
@@ -230,12 +268,12 @@ private struct ProviderUsageDetail: View {
                     } else {
                         Text("Hermes hasn't used this provider yet.")
                     }
-                } header: { HMHeader("What Hermes used") } footer: {
+                } header: { HMHeader("What Hermes used") } footer: { Group {
                     if let coverage = inventory?["ledger"], let read = coverage["profiles_read"].int {
                         let missing = coverage["profiles_unavailable"].int ?? 0
                         Text("All time, across \(read) bot\(read == 1 ? "" : "s")" + (missing > 0 ? ". \(missing) couldn't be read." : "."))
                     }
-                }.hmRows()
+                }.foregroundStyle(HMDesign.text2) }.hmRows()
                 modelsSection(historicalOnly: provider["historical_only"].bool)
                 if !provider["historical_only"].bool {
                     Section(header: HMHeader("Your account")) {
@@ -299,7 +337,8 @@ private struct ProviderUsageDetail: View {
             } else { Text("This provider is no longer in the latest inventory. Pull to refresh.").foregroundStyle(HMDesign.text2) }
             if let error = app.status.error { Label(error, icon: .macOff).foregroundStyle(HMDesign.text2) }
         }
-        .hmCanvas()
+        .contentMargins(.top, HMTheme.isThermocline ? 0 : nil, for: .scrollContent)
+        .hmCanvas(tabEdge: .always)
         .navigationTitle(ProviderUsageSection.displayName(name))
         .navigationBarTitleDisplayMode(.inline)
         #if DEBUG

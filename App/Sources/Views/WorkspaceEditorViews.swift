@@ -27,7 +27,7 @@ struct BotAssignmentView: View {
                 loaded
             }
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle("Assigned bots")
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.load() }
@@ -56,7 +56,7 @@ struct BotAssignmentView: View {
                     Label(app.botName(id), icon: .bot)
                 }
                 if (model.assignment?.assigned ?? []).isEmpty { Text("No bots assigned").foregroundStyle(HMDesign.text2) }
-            } footer: { Text("Bot access for this project is set on the Mac.") }.hmRows()
+            } footer: { Text("Bot access for this project is set on the Mac.").foregroundStyle(HMDesign.text2) }.hmRows()
         } else {
             Section {
                 if model.eligible.isEmpty {
@@ -81,7 +81,7 @@ struct BotAssignmentView: View {
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             } header: { HMHeader("Eligible bots") } footer: {
-                Text("Choose which bots can work in this project, then tap Save.")
+                Text("Choose which bots can work in this project, then tap Save.").foregroundStyle(HMDesign.text2)
             }.hmRows()
         }
         if !model.inactive.isEmpty {
@@ -94,7 +94,7 @@ struct BotAssignmentView: View {
                     .accessibilityElement(children: .combine)
                 }
             } header: { HMHeader("Not available") } footer: {
-                Text("These stay assigned and come back if the bot is available again.")
+                Text("These stay assigned and come back if the bot is available again.").foregroundStyle(HMDesign.text2)
             }.hmRows()
         }
         if let note = model.hiddenChatsNote {
@@ -174,7 +174,7 @@ struct InstructionsView: View {
             }
         }
         .padding()
-        .hmCanvas()
+        .hmCanvas(tabEdge: .none)
         .navigationTitle("Instructions")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(model.instructionsEditing)
@@ -240,7 +240,7 @@ struct RulesView: View {
             }
         }
         .padding()
-        .hmCanvas()
+        .hmCanvas(tabEdge: .none)
         .navigationTitle("Rules")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(model.rulesEditing)
@@ -282,11 +282,10 @@ struct WorkspaceFileView: View {
             case .idle, .loading:
                 ProgressView("Loading file…").frame(maxWidth: .infinity, maxHeight: .infinity)
             case .failed(let f):
-                ContentUnavailableView {
-                    Label("File unavailable", systemImage: "exclamationmark.triangle")
-                } description: { Text(f.message) } actions: {
+                HMUnavailable(title: "File unavailable", symbol: "exclamationmark.triangle", message: f.message) {
                     Button("Try again") { Task { await editor.load() } }.hmButton(.quiet, classic: .prominent)
                 }
+                .modifier(HMEmptyPage())
             case .loaded:
                 VStack(alignment: .leading, spacing: 10) {
                     if let c = editor.conflict {
@@ -325,7 +324,7 @@ struct WorkspaceFileView: View {
                 .padding()
             }
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .none)
         .navigationTitle(editor.name)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(editor.isEditing)
@@ -377,7 +376,7 @@ struct NewFileSheet: View {
                         .textInputAutocapitalization(.never)
                         .accessibilityIdentifier("newfile.name")
                 } header: { HMHeader("File name") } footer: {
-                    Text("Ends in .md, .txt, .csv or .json. Up to 4 files, 8192 bytes each.")
+                    Text("Ends in .md, .txt, .csv or .json. Up to 4 files, 8192 bytes each.").foregroundStyle(HMDesign.text2)
                 }.hmRows()
                 Section {
                     TextEditor(text: $e.draft)
@@ -462,14 +461,14 @@ struct ReferenceDetailView: View {
                             .font(.footnote).foregroundStyle(HMDesign.text2)
                     }
                 }
-            } footer: {
+            } footer: { Group {
                 if added { Text("Added to the Workspace. It's a separate copy; the original on your Mac is unchanged.") }
                 else if workspaceProject != nil && typeSupported {
                     Text("The copy starts empty: type or paste its text. It isn't read from your Mac.")
                 }
-            }.hmRows()
+            }.foregroundStyle(HMDesign.text2) }.hmRows()
         }
-        .hmCanvas()
+        .hmCanvas(tabEdge: .always)
         .navigationTitle(basename)
         .navigationBarTitleDisplayMode(.inline)
     }

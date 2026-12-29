@@ -2006,7 +2006,7 @@ struct PasteSheet: View {
         NavigationStack {
             PasteTextArea(text: chunk.text, large: chunk.bytes > 16_384, editing: editing, handle: area, onEdit: edit.noteEdit)
                 .ignoresSafeArea(.container, edges: .bottom)
-                .hmCanvas()
+                .hmCanvas(tabEdge: .none)
                 .navigationTitle("Pasted text")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -3407,7 +3407,7 @@ struct PinsSheet: View {
                 }.hmRows()
             }
             .overlay { if chat.pins.isEmpty { ContentUnavailableView { Label("No pinned messages", icon: .pin, relativeTo: .largeTitle) } description: { Text("Touch and hold a message, then choose Pin.") } } }
-            .hmCanvas()
+            .hmCanvas(tabEdge: .none)
             .navigationTitle(chat.pins.isEmpty ? "Pinned" : "Pinned · \(chat.pins.count)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
