@@ -24,7 +24,7 @@ struct IdentityTextInput: UIViewRepresentable {
             input.smartQuotesType = .no
             input.smartInsertDeleteType = .no
             #if DEBUG && targetEnvironment(simulator)
-            if DemoServer.isOn,
+            if DemoMode.isOn,
                let encoded = ProcessInfo.processInfo.environment["HM_TEST_IDENTITY_PASTE_BASE64"],
                let data = Data(base64Encoded: encoded) {
                 input.demoPasteFixture = String(data: data, encoding: .utf8)
