@@ -1,5 +1,4 @@
 import XCTest
-import UIKit
 
 final class BotIdentityUITests: XCTestCase {
     private let coffee = "I take my coffee black."
@@ -165,7 +164,7 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertTrue(row.waitForNonExistence(timeout: 10))
     }
 
-    @MainActor func testLongPersonalityPreservesExactTextThroughTypingPasteAndUndo() {
+    func testLongPersonalityPreservesExactTextThroughTypingPasteAndUndo() throws {
         let app = launch(["-HMDemoLongPersonality", "1"])
         openBot(app)
         openSection(app, "personality")
@@ -177,15 +176,15 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertTrue(original.hasPrefix("# Field Guide"))
         XCTAssertTrue(app.navigationBars["SOUL.md"].exists)
 
-        let paste = "\n\n## ملاحظات 🐦‍⬛\ne\u{301} "
-        UIPasteboard.general.string = paste
+        let pasteURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "IdentityPaste", withExtension: "txt"))
+        let paste = try String(contentsOf: pasteURL, encoding: .utf8)
         field.typeKey("v", modifierFlags: .command)
         XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), Data((original + paste).utf8))
         field.typeKey("z", modifierFlags: .command)
         XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), Data(original.utf8))
         field.typeKey("v", modifierFlags: .command)
-        field.typeText("A sketch.")
-        let expected = Data((original + paste + "A sketch.").utf8)
+        field.typeText(" A sketch.")
+        let expected = Data((original + paste + " A sketch.").utf8)
         XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), expected, "Typing stays after the styled heading and paste")
         tap(app.buttons["identity.save"], in: app)
         XCTAssertTrue(edit.waitForExistence(timeout: 10))
