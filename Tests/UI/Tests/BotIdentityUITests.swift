@@ -87,18 +87,23 @@ final class BotIdentityUITests: XCTestCase {
         }
     }
 
-    func testEditFactInTwoTapsAndSave() {
-        let app = launch()
-        openBot(app)
-        // From the bot page: 1. card, 2. fact. Type without tapping the input.
-        openSection(app, "user")
-        tap(button(app, containing: coffee), in: app)
+    func testEditFactFromChatInFourTapsIncludingSave() {
+        let app = launch(["-HMOpenChat", "default/demo-thermocline"], tab: "0")
+        // The only taps: face, card, entry, check. Typing does not require a field tap or scroll.
+        tap(app.buttons["chat.botPage"], in: app)                         // 1
+        let card = item(app, "identity.card.user")
+        tap(card, in: app)                                                // 2
+        tap(button(app, containing: coffee), in: app)                     // 3
         let field = input(app)
+        let check = app.buttons["identity.save"]
+        XCTAssertTrue(app.navigationBars["Edit Entry"].exists)
+        XCTAssertTrue(item(app, "identity.room").exists)
+        XCTAssertFalse(check.isEnabled)
         XCTAssertEqual(field.value as? String, coffee)
         XCTAssertTrue((field.value(forKey: "hasKeyboardFocus") as? Bool) ?? false)
         field.typeText(" Always.")
         XCTAssertEqual(field.value as? String, coffee + " Always.", "Caret starts at the end")
-        tap(app.buttons["identity.save"], in: app)
+        tap(check, in: app)                                               // 4
         XCTAssertTrue(button(app, containing: coffee + " Always.").waitForExistence(timeout: 10))
         XCTAssertTrue(item(app, "identity.savedNote").exists)
     }

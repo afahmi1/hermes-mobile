@@ -225,6 +225,7 @@ struct BotFactsView: View {
             }
         }
         .hmCanvas()
+        .listStyle(.insetGrouped)
         .navigationTitle(section.title)
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.immediately)

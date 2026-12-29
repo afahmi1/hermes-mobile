@@ -9,7 +9,7 @@ struct IdentityEdit: Identifiable {
     var original: String { fact?.text ?? personality?.text ?? "" }
     var title: String {
         if section == .personality { return "Edit personality" }
-        return fact == nil ? "Add fact" : "Edit fact"
+        return fact == nil ? "Add Entry" : "Edit Entry"
     }
 }
 
@@ -57,19 +57,20 @@ struct BotIdentityEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: close)
-                        .frame(minHeight: HMDesign.touch)
+                    Button(action: close) { Image(systemName: "xmark").hmTouchTarget() }
+                        .accessibilityLabel("Cancel")
                         .disabled(store.busy)
                         .accessibilityIdentifier("identity.cancel")
                 }
                 if !showConflict {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") {
+                        Button {
                             if conflictPending { showConflict = true }
                             else { Task { await save(override: false) } }
+                        } label: {
+                            Image(systemName: "checkmark").fontWeight(.semibold).hmTouchTarget()
                         }
-                        .fontWeight(.semibold)
-                        .frame(minHeight: HMDesign.touch)
+                        .accessibilityLabel("Save")
                         .disabled(!canSave)
                         .accessibilityIdentifier("identity.save")
                     }
@@ -95,22 +96,24 @@ struct BotIdentityEditor: View {
                     .frame(minHeight: HMDesign.touch)
             }
             IdentityTextInput(text: $draft, label: edit.section == .personality ? "Personality text" : "Fact text",
-                              readOnly: store.busy)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                              readOnly: store.busy, compact: edit.section != .personality)
+                .frame(maxWidth: .infinity, maxHeight: edit.section == .personality ? .infinity : nil)
                 .background(HMDesign.card, in: RoundedRectangle(cornerRadius: HMDesign.panelRadius))
                 .clipShape(RoundedRectangle(cornerRadius: HMDesign.panelRadius))
                 .overlay {
                     RoundedRectangle(cornerRadius: HMDesign.panelRadius)
                         .strokeBorder(HMDesign.separator, lineWidth: 0.5).allowsHitTesting(false)
                 }
+            roomLabel
             if let failure, room >= 0 {
                 Text(failure.message).font(.footnote).foregroundStyle(HMDesign.dangerText)
                     .accessibilityIdentifier("identity.error")
             }
-            roomLabel
+            if edit.section != .personality { Spacer(minLength: 0) }
         }
         .padding(.horizontal, HMDesign.gutter)
-        .padding(.vertical, HMDesign.small)
+        .padding(.top, edit.section == .personality ? HMDesign.small : HMDesign.section)
+        .padding(.bottom, HMDesign.small)
     }
 
     private var roomLabel: some View {
