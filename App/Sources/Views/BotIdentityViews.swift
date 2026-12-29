@@ -45,6 +45,7 @@ extension IdentitySection {
 struct BotIdentityCards: View {
     @Environment(\.dynamicTypeSize) private var size
     @State private var store: BotIdentityStore
+    @State private var opened: IdentitySection?
 
     init(bot: String) { _store = State(initialValue: BotIdentityStore(bot: bot)) }
 
@@ -57,10 +58,7 @@ struct BotIdentityCards: View {
                         : AnyLayout(HStackLayout(spacing: HMDesign.small))
                     layout {
                         ForEach(IdentitySection.allCases) { section in
-                            NavigationLink {
-                                if section == .personality { BotPersonalityView(store: store) }
-                                else { BotFactsView(store: store, section: section) }
-                            } label: {
+                            Button { opened = section } label: {
                                 BotIdentityCard(section: section, document: document)
                             }
                             .buttonStyle(.plain)
@@ -83,6 +81,12 @@ struct BotIdentityCards: View {
             .listRowSeparator(.hidden)
         }
         .task { if store.document == nil { await store.load() } }
+        .sheet(item: $opened) { section in
+            NavigationStack {
+                if section == .personality { BotPersonalityView(store: store) }
+                else { BotFactsView(store: store, section: section) }
+            }
+        }
     }
 }
 
@@ -140,6 +144,27 @@ private struct BotIdentityCard: View {
         }
         .lineLimit(size.isAccessibilitySize ? nil : 1)
         .minimumScaleFactor(size.isAccessibilitySize ? 1 : 0.72)
+    }
+}
+
+private struct IdentitySectionToolbar: ToolbarContent {
+    @Environment(\.dismiss) private var dismiss
+    let section: IdentitySection
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            VStack(spacing: 0) {
+                Text(section.title).font(.headline).foregroundStyle(HMDesign.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Text(section.fileName).font(HMDesign.data).foregroundStyle(HMDesign.text3)
+                    .accessibilityIdentifier("identity.section.file")
+            }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Done") { dismiss() }
+                .frame(minHeight: HMDesign.touch)
+                .accessibilityIdentifier("identity.section.done")
+        }
     }
 }
 
@@ -201,9 +226,11 @@ struct BotFactsView: View {
         }
         .hmCanvas()
         .navigationTitle(section.title)
+        .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.immediately)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            IdentitySectionToolbar(section: section)
+            ToolbarItem(placement: .topBarLeading) {
                 Button { edit = IdentityEdit(section: section) } label: {
                     Image(systemName: "plus").hmTouchTarget()
                 }
@@ -261,8 +288,10 @@ struct BotPersonalityView: View {
         }
         .hmCanvas()
         .navigationTitle(IdentitySection.personality.title)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            IdentitySectionToolbar(section: .personality)
+            ToolbarItem(placement: .topBarLeading) {
                 Button("Edit") {
                     if let personality = store.document?.personality {
                         edit = IdentityEdit(section: .personality, personality: personality)

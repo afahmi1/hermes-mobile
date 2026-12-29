@@ -43,6 +43,10 @@ final class BotIdentityUITests: XCTestCase {
         let card = item(app, "identity.card." + key)
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         tap(card, in: app, scroll: true)
+        let file = app.staticTexts["identity.section.file"]
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        XCTAssertEqual(file.label, ["user": "USER.md", "memory": "MEMORY.md", "personality": "SOUL.md"][key])
+        XCTAssertTrue(app.buttons["identity.section.done"].isHittable)
     }
 
     private func input(_ app: XCUIApplication) -> XCUIElement {
@@ -177,7 +181,7 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertTrue(button(app, containing: coffee).waitForExistence(timeout: 10))
         XCTAssertTrue(app.textFields["identity.search"].exists)
         XCTAssertFalse(button(app, containing: leaves).exists)
-        app.navigationBars["About You"].buttons.firstMatch.tap()
+        tap(app.buttons["identity.section.done"], in: app)
         app.navigationBars.buttons.firstMatch.tap()
         openBot(app, "Research")
         openSection(app, "user")
@@ -258,7 +262,7 @@ final class BotIdentityUITests: XCTestCase {
             try shot("conflict")
             if conflictOnly { app.terminate(); continue }
             tap(app.buttons["identity.useTheirs"], in: app, scroll: true)
-            app.navigationBars["About You"].buttons.firstMatch.tap()
+            tap(app.buttons["identity.section.done"], in: app)
             openSection(app, "personality")
             XCTAssertTrue(app.buttons["identity.personality.text"].waitForExistence(timeout: 10))
             try shot("personality")
@@ -267,7 +271,7 @@ final class BotIdentityUITests: XCTestCase {
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
             try shot("personality-editor")
             tap(app.buttons["identity.cancel"], in: app)
-            app.navigationBars["Personality"].buttons.firstMatch.tap()
+            tap(app.buttons["identity.section.done"], in: app)
             app.navigationBars.buttons.firstMatch.tap()
             openBot(app, "Research")
             openSection(app, "memory")
