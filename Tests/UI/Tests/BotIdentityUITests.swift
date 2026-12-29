@@ -108,6 +108,22 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertTrue(item(app, "identity.savedNote").exists)
     }
 
+    func testLongPressOffersEditAndDelete() {
+        let app = launch()
+        openBot(app)
+        openSection(app, "user")
+        let fact = findFact(coffee, in: app)
+        fact.press(forDuration: 0.8)
+        XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 5))
+        tap(app.buttons["Edit"], in: app)
+        XCTAssertEqual(input(app).value as? String, coffee)
+        tap(app.buttons["identity.cancel"], in: app)
+        fact.press(forDuration: 0.8)
+        tap(app.buttons["Delete"], in: app)
+        XCTAssertTrue(app.staticTexts["Fact deleted"].waitForExistence(timeout: 10))
+        XCTAssertFalse(fact.exists)
+    }
+
     func testAddThenSwipeDeleteAndUndo() {
         let app = launch()
         openBot(app)

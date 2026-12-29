@@ -209,14 +209,18 @@ struct BotFactsView: View {
                             .buttonStyle(.plain)
                             .disabled(store.busy)
                             .accessibilityIdentifier("identity.fact.\(entry.id)")
-                            .swipeActions(edge: .trailing) {
-                                Button {
-                                    Task { await apply(.delete(section, id: entry.id)) }
-                                } label: {
+                            .contextMenu {
+                                Button { edit = IdentityEdit(section: section, fact: entry) } label: {
+                                    Label("Edit", systemImage: "pencil")
+                                }
+                                Button(role: .destructive) { delete(entry) } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
-                                .tint(HMDesign.danger)
-                                .disabled(store.busy)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button { delete(entry) } label: { Label("Delete", systemImage: "trash") }
+                                    .tint(HMDesign.danger)
+                                    .disabled(store.busy)
                             }
                         }
                     }
@@ -245,6 +249,10 @@ struct BotFactsView: View {
             IdentityChangeBar(store: store, section: section, failure: failure) { await apply(.undo(section)) }
         }
         .refreshable { await store.load() }
+    }
+
+    private func delete(_ entry: IdentityEntry) {
+        Task { await apply(.delete(section, id: entry.id)) }
     }
 
     private func apply(_ action: IdentityAction) async {
