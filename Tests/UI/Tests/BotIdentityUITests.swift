@@ -248,6 +248,12 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertTrue(button(app, containing: leaves).waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["identity.search"].exists)
         XCTAssertFalse(button(app, containing: coffee).exists)
+        tap(app.buttons["identity.section.done"], in: app)
+        openSection(app, "memory")
+        let footer = item(app, "identity.facts.footer")
+        XCTAssertTrue(footer.waitForExistence(timeout: 5))
+        XCTAssertTrue(footer.label.hasPrefix("This store is off."))
+        XCTAssertTrue(app.buttons["identity.add"].isEnabled)
     }
 
     func testChatAvatarOpensBotWhileModelControlStillWorks() {

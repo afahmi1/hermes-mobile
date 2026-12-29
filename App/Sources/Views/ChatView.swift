@@ -363,7 +363,9 @@ struct ChatScreen: View {
             ToolbarItem(placement: .principal) { chatHeader }
             ToolbarItem(placement: .topBarTrailing) { trailingActions }
         }
-        .sheet(item: $botPage, onDismiss: composerAccess.restore) { bot in
+        .sheet(item: $botPage, onDismiss: {
+            composerAccess.restore(focus: chat.approval == nil)
+        }) { bot in
             NavigationStack { BotDetailView(bot: bot, presentedFromChat: true) }
         }
         .alert("Couldn't make the project", isPresented: makeProjectFailed) {
@@ -2102,9 +2104,9 @@ private final class ChatComposerAccess {
         field.resignFirstResponder()
     }
 
-    func restore() {
+    func restore(focus: Bool) {
         defer { selection = nil }
-        guard let field, let selection, field.window != nil else { return }
+        guard focus, let field, let selection, field.window != nil else { return }
         field.becomeFirstResponder()
         if NSMaxRange(selection) <= field.textStorage.length { field.selectedRange = selection }
     }

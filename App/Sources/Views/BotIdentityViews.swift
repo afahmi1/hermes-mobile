@@ -183,16 +183,10 @@ struct BotFactsView: View {
     var body: some View {
         List {
             if let facts = store.document?.entries(in: section) {
-                if !facts.enabled || facts.entries.count > 6 {
+                if facts.entries.count > 6 {
                     Section {
-                        if !facts.enabled {
-                            Text("This store is off. You can still edit its facts.")
-                                .font(.footnote).foregroundStyle(HMDesign.text2)
-                        }
-                        if facts.entries.count > 6 {
-                            HMSearchField(prompt: "Search facts", query: $query)
-                                .accessibilityIdentifier("identity.search")
-                        }
+                        HMSearchField(prompt: "Search facts", query: $query)
+                            .accessibilityIdentifier("identity.search")
                     }
                     .hmRows()
                 }
@@ -231,7 +225,10 @@ struct BotFactsView: View {
                         }
                     }
                 } footer: {
-                    Text("\(botName) reads this when a chat starts, so a change shows in chats you start after it. \(facts.used.formatted()) of \(facts.limit.formatted()) characters used.")
+                    let timing = facts.enabled
+                        ? "\(botName) reads this when a chat starts, so a change shows in chats you start after it."
+                        : "This store is off. You can still edit its entries."
+                    Text("\(timing) \(facts.used.formatted()) of \(facts.limit.formatted()) characters used.")
                         .font(.footnote).foregroundStyle(HMDesign.text3)
                         .textCase(nil)
                         .accessibilityIdentifier("identity.facts.footer")
