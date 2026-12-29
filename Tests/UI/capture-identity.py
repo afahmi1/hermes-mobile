@@ -21,14 +21,14 @@ def main():
     parser.add_argument("--mode", action="append", choices=sorted(MODES))
     subset = parser.add_mutually_exclusive_group()
     subset.add_argument("--conflict-only", action="store_true")
-    subset.add_argument("--personality-only", action="store_true")
+    subset.add_argument("--details-only", action="store_true")
     args = parser.parse_args()
     modes = set(args.mode or MODES)
     screens = SCREENS
     if args.conflict_only:
         screens = {"conflict"}
-    if args.personality_only:
-        screens = {"personality-read", "personality-edit"}
+    if args.details_only:
+        screens = {"list-end", "personality-read", "personality-edit"}
     root = Path(__file__).resolve().parents[2]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -41,7 +41,7 @@ def main():
         env = dict(os.environ, TEST_RUNNER_HM_IDENTITY_SHOTS=str(handoff),
                    TEST_RUNNER_HM_IDENTITY_SHOT_MODES=",".join(sorted(modes)),
                    TEST_RUNNER_HM_IDENTITY_CONFLICT_ONLY="1" if args.conflict_only else "0",
-                   TEST_RUNNER_HM_IDENTITY_PERSONALITY_ONLY="1" if args.personality_only else "0")
+                   TEST_RUNNER_HM_IDENTITY_DETAILS_ONLY="1" if args.details_only else "0")
         command = ["bash", "Tests/UI/run-ui.sh", args.udid, "-collect-test-diagnostics", "never",
                    "-only-testing:HMUITests/BotIdentityUITests/testCaptureIdentityScreens"]
         print(f"Log: {log}", flush=True)

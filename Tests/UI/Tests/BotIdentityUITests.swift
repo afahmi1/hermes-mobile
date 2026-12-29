@@ -293,7 +293,7 @@ final class BotIdentityUITests: XCTestCase {
         let handoff = URL(fileURLWithPath: try XCTUnwrap(rawPath), isDirectory: true)
         let modeFilter = ProcessInfo.processInfo.environment["HM_IDENTITY_SHOT_MODES"] ?? "accessibility,light,dark"
         let conflictOnly = ProcessInfo.processInfo.environment["HM_IDENTITY_CONFLICT_ONLY"] == "1"
-        let personalityOnly = ProcessInfo.processInfo.environment["HM_IDENTITY_PERSONALITY_ONLY"] == "1"
+        let detailsOnly = ProcessInfo.processInfo.environment["HM_IDENTITY_DETAILS_ONLY"] == "1"
         func checkpoint(_ name: String) throws {
             let ready = handoff.appendingPathComponent(name + ".ready")
             let done = handoff.appendingPathComponent(name + ".done")
@@ -326,9 +326,22 @@ final class BotIdentityUITests: XCTestCase {
                 tap(app.buttons["identity.cancel"], in: app)
                 tap(app.buttons["identity.section.done"], in: app)
             }
-            if personalityOnly {
+            func captureFooter(_ app: XCUIApplication) throws {
+                let footer = item(app, "identity.facts.footer")
+                let bottom = app.frame.maxY - 16
+                for _ in 0..<6 {
+                    if footer.exists, footer.isHittable, footer.frame.maxY <= bottom { break }
+                    app.swipeUp()
+                }
+                XCTAssertTrue(footer.isHittable && footer.frame.maxY <= bottom)
+                try shot("list-end")
+            }
+            if detailsOnly {
                 let app = launch(appearance)
                 openBot(app)
+                openSection(app, "user")
+                try captureFooter(app)
+                tap(app.buttons["identity.section.done"], in: app)
                 try capturePersonality(app)
                 app.terminate()
                 continue
@@ -351,10 +364,7 @@ final class BotIdentityUITests: XCTestCase {
             }
             openSection(app, "user")
             if !conflictOnly {
-                let footer = item(app, "identity.facts.footer")
-                for _ in 0..<5 where !footer.isHittable { app.swipeUp() }
-                XCTAssertTrue(footer.isHittable)
-                try shot("list-end")
+                try captureFooter(app)
                 let fact = button(app, containing: coffee)
                 for _ in 0..<5 where !fact.isHittable { app.swipeDown() }
                 XCTAssertTrue(fact.isHittable)
