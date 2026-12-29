@@ -23,6 +23,13 @@ struct IdentityTextInput: UIViewRepresentable {
             input.smartDashesType = .no
             input.smartQuotesType = .no
             input.smartInsertDeleteType = .no
+            #if DEBUG && targetEnvironment(simulator)
+            if DemoServer.isOn,
+               let encoded = ProcessInfo.processInfo.environment["HM_TEST_IDENTITY_PASTE_BASE64"],
+               let data = Data(base64Encoded: encoded) {
+                input.demoPasteFixture = String(data: data, encoding: .utf8)
+            }
+            #endif
         }
         return input
     }
@@ -162,6 +169,9 @@ struct IdentityTextInput: UIViewRepresentable {
 
     final class Input: UITextView {
         private var placedCaret = false
+        #if DEBUG && targetEnvironment(simulator)
+        var demoPasteFixture: String?
+        #endif
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -170,6 +180,14 @@ struct IdentityTextInput: UIViewRepresentable {
                 guard let self, self.window != nil, !self.placedCaret else { return }
                 self.placedCaret = true
                 self.becomeFirstResponder()
+                #if DEBUG && targetEnvironment(simulator)
+                // The UI runner is a different process, and headless simctl pbcopy can time out.
+                // Seed only the Debug demo on-device. The test still uses UIKit's normal Paste action.
+                if let fixture = self.demoPasteFixture {
+                    UIPasteboard.general.setItems([["public.utf8-plain-text": fixture]],
+                                                  options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(90)])
+                }
+                #endif
                 self.selectedTextRange = self.textRange(from: self.endOfDocument, to: self.endOfDocument)
                 self.scrollRangeToVisible(self.selectedRange)
             }

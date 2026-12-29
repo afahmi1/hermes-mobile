@@ -7,9 +7,10 @@ final class BotIdentityUITests: XCTestCase {
 
     override func setUp() { continueAfterFailure = false }
 
-    private func launch(_ extra: [String] = [], tab: String = "1") -> XCUIApplication {
+    private func launch(_ extra: [String] = [], tab: String = "1", environment: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: "com.example.hermesmobile")
         app.launchArguments = ["-HMDemo", "1", "-HMNoWhatsNew", "1", "-appTheme", "thermocline", "-HMTab", tab] + extra
+        app.launchEnvironment = environment
         app.launch()
         return app
     }
@@ -165,7 +166,11 @@ final class BotIdentityUITests: XCTestCase {
     }
 
     func testLongPersonalityPreservesExactTextThroughTypingPasteAndUndo() throws {
-        let app = launch(["-HMDemoLongPersonality", "1"])
+        let pasteURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "IdentityPaste", withExtension: "txt"))
+        let fixture = try Data(contentsOf: pasteURL)
+        let paste = try XCTUnwrap(String(data: fixture, encoding: .utf8))
+        let app = launch(["-HMDemoLongPersonality", "1"],
+                         environment: ["HM_TEST_IDENTITY_PASTE_BASE64": fixture.base64EncodedString()])
         openBot(app)
         openSection(app, "personality")
         let edit = app.buttons["identity.personality.edit"]
@@ -176,8 +181,6 @@ final class BotIdentityUITests: XCTestCase {
         XCTAssertTrue(original.hasPrefix("# Field Guide"))
         XCTAssertTrue(app.navigationBars["SOUL.md"].exists)
 
-        let pasteURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "IdentityPaste", withExtension: "txt"))
-        let paste = try String(contentsOf: pasteURL, encoding: .utf8)
         field.typeKey("v", modifierFlags: .command)
         XCTAssertEqual(Data(((field.value as? String) ?? "").utf8), Data((original + paste).utf8))
         field.typeKey("z", modifierFlags: .command)

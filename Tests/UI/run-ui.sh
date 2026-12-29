@@ -15,15 +15,5 @@ xcrun simctl bootstatus "$udid" >/dev/null
 bash Tests/UI/sim-free.sh "$udid" || exit 4
 xcrun simctl install "$udid" "$work/app/Build/Products/Debug-iphonesimulator/Hermes.app"
 (cd Tests/UI && xcodegen generate >/dev/null)
-# Seed the selected simulator, not the test runner's background pasteboard.
-selection=""
-for arg in "$@"; do
-  [[ "$arg" != -only-testing:* ]] || selection+="$arg "
-done
-if [[ -z "$selection" || "$selection" == *"-only-testing:HMUITests "* \
-      || "$selection" == *"-only-testing:HMUITests/BotIdentityUITests "* \
-      || "$selection" == *"/testLongPersonalityPreservesExactTextThroughTypingPasteAndUndo "* ]]; then
-  xcrun simctl pbcopy "$udid" < Tests/UI/Fixtures/IdentityPaste.txt
-fi
 xcodebuild test -project Tests/UI/HMUITests.xcodeproj -scheme HMUITests -destination "id=$udid" \
   -parallel-testing-enabled NO -derivedDataPath "$work/tests" "$@"
